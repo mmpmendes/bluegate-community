@@ -253,10 +253,10 @@ def main():
                                     import catalog_p1
                                     def browser():
                                         output=cmd(["node",str(ROOT/"tests/security/catalog_p1_ui.cjs")],env={**os.environ,"DB_SECURITY_URL":api_url,
-                                            "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ)})
+                                            "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ),"DB_SECURITY_WRITER":connection(engine,dr,"dbcmp_writer",WRITE)})
                                         print(output,flush=True);check("PASS P1 real UI" in output,"P1 browser workflow")
                                     catalog_p1.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
-                                        target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),dbcmd=dbcmd,check=check,browser=browser)
+                                        target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),low_writer_connection=connection(engine,dr,"dbcmp_lowwriter",WRITE),dbcmd=dbcmd,check=check,browser=browser)
                                     continue
                                 dual_alias(engine,dst,dr)
                                 api=Api(api_url)

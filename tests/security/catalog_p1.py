@@ -17,6 +17,11 @@ CREATE TABLE dbo.p1_default(n int NULL CONSTRAINT DF_p1_default DEFAULT (42));
 INSERT dbo.p1_default(n) VALUES(NULL);
 CREATE TABLE dbo.p1_check(n int NOT NULL, CONSTRAINT CK_p1_positive CHECK(n>=0), CONSTRAINT CK_p1_limit CHECK(n<=100));
 INSERT dbo.p1_check VALUES(11);
+CREATE TABLE dbo.p1_stale(n int NULL CONSTRAINT DF_p1_stale DEFAULT (9));
+CREATE TABLE dbo.p1_ui(n int NOT NULL,CONSTRAINT CK_p1_ui CHECK(n>=0));
+INSERT dbo.p1_ui VALUES(1);
+CREATE TABLE dbo.p1_trigger(n int NOT NULL,CONSTRAINT CK_p1_trigger CHECK(n>=0));
+INSERT dbo.p1_trigger VALUES(1);
 CREATE TABLE dbo.p1_rollback_a(n int NULL CONSTRAINT DF_p1_rollback_first DEFAULT (7));
 CREATE TABLE dbo.p1_rollback_z(n int NOT NULL, CONSTRAINT CK_p1_rollback_after7 CHECK(n>=0));
 INSERT dbo.p1_rollback_z VALUES(9);
@@ -27,12 +32,24 @@ CREATE TABLE dbo.p1_default(n int NULL);
 INSERT dbo.p1_default(n) VALUES(NULL);
 CREATE TABLE dbo.p1_check(n int NOT NULL);
 INSERT dbo.p1_check VALUES(11);
+CREATE TABLE dbo.p1_stale(n int NULL);
+CREATE TABLE dbo.p1_ui(n int NOT NULL);
+INSERT dbo.p1_ui VALUES(1);
+CREATE TABLE dbo.p1_trigger(n int NOT NULL);
+INSERT dbo.p1_trigger VALUES(1);
 CREATE TABLE dbo.p1_rollback_a(n int NULL);
 CREATE TABLE dbo.p1_rollback_z(n int NOT NULL);
 INSERT dbo.p1_rollback_z VALUES(-9);
+GRANT ALTER ON dbo.p1_default TO dbcmp_writer,dbcmp_lowwriter;
+GRANT ALTER ON dbo.p1_check TO dbcmp_writer;
+GRANT ALTER ON dbo.p1_rollback_a TO dbcmp_writer;
+GRANT ALTER ON dbo.p1_rollback_z TO dbcmp_writer;
+GRANT ALTER ON dbo.p1_stale TO dbcmp_writer;
+GRANT ALTER ON dbo.p1_trigger TO dbcmp_writer;
+GRANT ALTER ON dbo.p1_ui TO dbcmp_writer;
 GO
 """
-def run(*, api_url, api_type, src, dst, source_connection, target_connection, writer_connection, dbcmd, check, browser):
+def run(*, api_url, api_type, src, dst, source_connection, target_connection, writer_connection, low_writer_connection, dbcmd, check, browser):
     engine = "SqlServer"
     def sql(name, text, query=False):
         return dbcmd(engine,name,text,query=query)
@@ -97,12 +114,18 @@ INSERT dbo.p1_cross_check VALUES(1,2);
 GO
 CREATE SCHEMA p1_heap_schema AUTHORIZATION dbo;
 GO
+GRANT ALTER ON dbo.p1_cross_check TO dbcmp_writer;
 GRANT CREATE TABLE TO dbcmp_writer;
 GRANT ALTER ON SCHEMA::p1_heap_schema TO dbcmp_writer;
 GO
 """)
 
+    dbcmd(engine,dst,"BACKUP DATABASE dbcmp TO DISK=N'/var/opt/mssql/data/p1before.bak' WITH INIT,CHECKSUM; RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/p1before.bak' WITH CHECKSUM; RESTORE DATABASE p1_restore FROM DISK=N'/var/opt/mssql/data/p1before.bak' WITH MOVE N'dbcmp' TO N'/var/opt/mssql/data/p1_restore.mdf', MOVE N'dbcmp_log' TO N'/var/opt/mssql/data/p1_restore_log.ldf', CHECKSUM;",database="master")
+    check(dbcmd(engine,dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.p1_ui WHERE n=1;",database="p1_restore",query=True)=="1","P1 backup restored independent pre-apply fixture row")
+    check(dbcmd(engine,dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.check_constraints WHERE name=N'CK_p1_ui';",database="p1_restore",query=True)=="0","P1 backup contains pre-apply catalog")
+    dbcmd(engine,dst,"DROP DATABASE p1_restore;",database="master")
     browser()
+    check(sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.check_constraints WHERE name=N'CK_p1_ui' AND is_disabled=0 AND is_not_trusted=0;",query=True)=="1","P1 browser applied trusted CHECK on destination only")
     api=api_type(api_url);api.connect(engine,source_connection,target_connection)
     def compare():
         api.compare("ddl")
@@ -125,13 +148,14 @@ GO
             check(r["row"]["selectable"],"P1 eligible export difference "+name)
             selected.append(r["row"]["differenceId"])
         return selected
-    def preview(*names):
-        review=api.review("ddl",choose(*names));check(not review["eligible"],"P1 manual-only review")
+    def preview(*names,automatic=False):
+        review=api.review("ddl",choose(*names));check(review["eligible"]==automatic,"P1 exact eligible constraint policy" if automatic else "P1 manual-only review")
         status,plan=api.req("preview");assert status==200
         req=urllib.request.Request(api.url+"/api/export/sql?hash="+plan["planSha256"],headers={"X-DbCompare-Client":"web-v1","X-DbCompare-Token":api.token})
         with api.op.open(req,timeout=10) as response: exact=response.read()
         check(exact==plan["script"].encode() and hashlib.sha256(exact).hexdigest()==plan["scriptSha256"],"P1 exact reviewed SQL and download SHA-256")
-        api.apply(review,writer_connection,"export-only")
+        if not automatic:api.apply(review,writer_connection,"export-only")
+        plan["executionReview"]=review
         return plan
     compare()
     check(not lookup("p1_granted")["row"]["selectable"],"P1 explicit schema grants block export")
@@ -145,21 +169,20 @@ GO
     # labelled disposable target. This is never a product Apply bypass.
     sql(dst,plan["script"]);compare()
     check(all(lookup(n)["row"]["state"]=="Equal" for n in ("p1_schema","p1_seq","p1_nocache")),"P1 schema and sequences recompare equal")
-    plan=preview("DF_p1_default");check("DEFAULT ((42)) FOR [n]" in plan["script"] and "WITH VALUES" not in plan["script"],"P1 default does not modify existing rows")
-    sql(dst,plan["script"]);compare();check(lookup("DF_p1_default")["row"]["state"]=="Equal","P1 default recompare equal")
+    plan=preview("DF_p1_default",automatic=True);check("DEFAULT ((42)) FOR [n]" in plan["script"] and "WITH VALUES" not in plan["script"],"P1 default does not modify existing rows")
+    bad=api.apply(plan["executionReview"],low_writer_connection,"rejected");check("ddl_trigger_visibility" in bad["code"],"P1 actual writer missing metadata blocked")
+    compare();plan=preview("DF_p1_default",automatic=True)
+    api.apply(plan["executionReview"],writer_connection,"committed");compare();check(lookup("DF_p1_default")["row"]["state"]=="Equal","P1 default recompare equal")
     # Record exact source CHECK flags when triaging a rejected real catalog predicate.
     if not lookup("CK_p1_positive")["row"]["selectable"]:
         print("Fixture CHECK flags:",sql(src,"SET NOCOUNT ON; SELECT name,parent_column_id,is_disabled,is_not_trusted,is_not_for_replication,uses_database_collation,definition FROM sys.check_constraints WHERE name LIKE N'CK_p1%';",query=True),flush=True)
-    plan=preview("CK_p1_positive");check("WITH CHECK ADD CONSTRAINT [CK_p1_positive]" in plan["script"] and "CK_p1_limit" not in plan["script"],"P1 granular trusted CHECK validates existing rows")
-    sql(dst,plan["script"]);compare();check(lookup("CK_p1_positive")["row"]["state"]=="Equal" and lookup("CK_p1_limit")["row"]["selectable"],"P1 unselected CHECK remains")
-    plan=preview("DF_p1_rollback_first","CK_p1_rollback_after7")
+    plan=preview("CK_p1_positive",automatic=True);check("WITH CHECK ADD CONSTRAINT [CK_p1_positive]" in plan["script"] and "CK_p1_limit" not in plan["script"],"P1 granular trusted CHECK validates existing rows")
+    api.apply(plan["executionReview"],writer_connection,"committed");compare();check(lookup("CK_p1_positive")["row"]["state"]=="Equal" and lookup("CK_p1_limit")["row"]["selectable"],"P1 unselected CHECK remains")
+    plan=preview("DF_p1_rollback_first","CK_p1_rollback_after7",automatic=True)
     # Hash-based object IDs determine order; require first successful mutation
     # followed by validation failure, or deliberately order via individual test.
     check(plan["script"].index("[DF_p1_rollback_first]")<plan["script"].index("[CK_p1_rollback_after7]"),"P1 rollback actually executes first default before failing CHECK")
-    failed=False
-    try:sql(dst,plan["script"])
-    except RuntimeError:failed=True
-    check(failed,"P1 CHECK incompatible data aborts transaction")
+    rolled=api.apply(plan["executionReview"],writer_connection,"rolled_back");check("547" in rolled["code"],"P1 CHECK incompatible data aborts actual approved transaction")
     compare();check(lookup("DF_p1_rollback_first")["row"]["selectable"] and lookup("CK_p1_rollback_after7")["row"]["selectable"],"P1 both rolled-back changes still differ")
     for name,expected in ((src,1),(dst,0)):
         check(sql(name,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.p1_default WHERE n IS NULL;",query=True)=="1","P1 existing rows unchanged")
@@ -192,8 +215,24 @@ GO
     r=api.review("ddl",[w["row"]["differenceId"]]);check(not r["eligible"],"P1 widening is export-only")
     _,p=api.req("preview");check("ALTER COLUMN [label] nvarchar(40)" in p["script"] and "COLLATE" in p["script"],"P1 width, type and collation exact")
     api.apply(r,writer_connection,"export-only");sql(dst,p["script"]);compare();check(column("p1_widen")["row"]["state"]=="Equal","P1 widening recompare equal")
-    plan=preview("CK_p1_cross");check("WITH CHECK ADD CONSTRAINT [CK_p1_cross]" in plan["script"],"P1 restricted multi-column CHECK exact")
-    sql(dst,plan["script"]);compare();check(lookup("CK_p1_cross")["row"]["state"]=="Equal","P1 multi-column CHECK recompare equal")
+    plan=preview("CK_p1_cross",automatic=True);check("WITH CHECK ADD CONSTRAINT [CK_p1_cross]" in plan["script"],"P1 restricted multi-column CHECK exact")
+    api.apply(plan["executionReview"],writer_connection,"committed");compare();check(lookup("CK_p1_cross")["row"]["state"]=="Equal","P1 multi-column CHECK recompare equal")
+    # New typed auto class cannot bypass stale catalogue and server DDL-trigger guards.
+    plan=preview("DF_p1_stale",automatic=True)
+    sql(dst,"CREATE TABLE dbo.p1_stale_probe(id int NULL);")
+    stale=api.apply(plan["executionReview"],writer_connection,"rejected")
+    check("stale" in stale["code"] or "fingerprint" in stale["code"],"P1 stale approval refused")
+    compare();check(lookup("DF_p1_stale")["row"]["selectable"],"P1 stale change not applied")
+    plan=preview("CK_p1_trigger",automatic=True)
+    dbcmd(engine,dst,"CREATE TRIGGER bluegate_p1_ddl ON ALL SERVER FOR ALTER_TABLE AS BEGIN SET NOCOUNT ON; INSERT dbcmp.dbo.audit_probe VALUES(1); END;\nGO\n",database="master")
+    try:
+        blocked=api.apply(plan["executionReview"],writer_connection,"rejected")
+        check("ddl_triggers" in blocked["code"],"P1 newly active DDL trigger rejects approved constraint")
+        check(sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.audit_probe;",query=True)=="0","P1 DDL trigger never fired")
+    finally:
+        dbcmd(engine,dst,"DROP TRIGGER bluegate_p1_ddl ON ALL SERVER;\nGO\n",database="master")
+    compare();plan=preview("CK_p1_trigger",automatic=True)
+    api.apply(plan["executionReview"],writer_connection,"committed");compare();check(lookup("CK_p1_trigger")["row"]["state"]=="Equal","P1 trusted CHECK eligible again only after trigger removed")
     # Existing restricted automatic policy supports simple table creation with
     # genuinely empty constraints/indexes as well as the prior PK/unique case.
     heap=lookup("p1_heap_only");check(heap["row"]["selectable"],"P1 simple heap table selectable")

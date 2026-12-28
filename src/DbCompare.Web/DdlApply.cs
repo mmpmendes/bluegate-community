@@ -10,8 +10,8 @@ using Npgsql;
 using Endpoint=DbCompare.Core.Endpoint;
 
 // A deliberately narrow DDL execution policy. The wider M1 catalogue remains exportable.
-sealed record ExpectedDefinition(string Id,string Definition,bool IgnoreOrdinal=false);
-sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions);
+sealed record ExpectedDefinition(string Id,string Definition,bool IgnoreOrdinal=false,[property:System.Text.Json.Serialization.JsonIgnore] bool CompareJson=false);
+sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false);
 static class DdlApply
 {
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report)
@@ -23,6 +23,13 @@ static class DdlApply
             if(spec is null)return null;
             return new(spec.Sql,spec.Tables.Select(t=>new TableRef(t.Schema,t.Name)).ToImmutableArray(),
                 spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray());
+        }
+        if(plan.Engine==Engine.SqlServer&&plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint))
+        {
+            var spec=SqlServerSimpleConstraintApply.Prepare(plan,report);
+            if(spec is null)return null;
+            return new(spec.Sql,spec.Tables.Select(t=>new TableRef(t.Schema,t.Name)).ToImmutableArray(),
+                spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),RequireUnselectedCatalogUnchanged:true);
         }
         var newTables=plan.Changes.Where(c=>c.Key.Kind==ObjectKind.Table).Select(c=>new TableRef(c.Key.Schema,c.Key.Name)).ToHashSet();
         var tables=plan.Changes.Where(c=>c.Key.Kind is ObjectKind.Column or ObjectKind.Constraint).Select(c=>new TableRef(c.Key.Schema,c.Key.Parent!)).Where(t=>!newTables.Contains(t)).Distinct().OrderBy(t=>t.Schema,StringComparer.Ordinal).ThenBy(t=>t.Table,StringComparer.Ordinal).ToImmutableArray();
@@ -65,9 +72,9 @@ static class DdlApply
     static bool DefinitionMatches(ExpectedDefinition expected,CatalogObject actual)
     {
         if(expected.Id!=actual.Id)return false;
-        if(!expected.IgnoreOrdinal)return expected.Definition==actual.Definition;
+        if(!expected.IgnoreOrdinal&&!expected.CompareJson)return expected.Definition==actual.Definition;
         var a=JsonNode.Parse(expected.Definition)?.AsObject();var b=JsonNode.Parse(actual.Definition)?.AsObject();if(a is null||b is null)return false;
-        a.Remove("ordinal");a.Remove("position");b.Remove("ordinal");b.Remove("position");return JsonNode.DeepEquals(a,b);
+        if(expected.IgnoreOrdinal){a.Remove("ordinal");a.Remove("position");b.Remove("ordinal");b.Remove("position");}return JsonNode.DeepEquals(a,b);
     }
     static async Task<CatalogSnapshot> Catalog(DataSession s,CancellationToken token)=>s.Engine==Engine.SqlServer?await SqlServerAdapter.CatalogInTransaction((SqlConnection)s.Connection,(SqlTransaction)s.Transaction,token):await PostgreSqlAdapter.CatalogInTransaction((NpgsqlConnection)s.Connection,(NpgsqlTransaction)s.Transaction,token);
     public static async Task<ApplyOutcome> Execute(Endpoint source,Endpoint target,Endpoint writer,IDdlAdapter adapter,ExportPlan plan,DdlExecutionSpec spec,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token)
@@ -89,6 +96,15 @@ static class DdlApply
             stage="source_pre";await using(var read=await DataSession.Open(source,true,token)){if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before apply");}
             stage="ddl_body";token.ThrowIfCancellationRequested();sent=true;await session.ExecuteApproved(spec.Sql,[],token);
             stage="catalog_post";var after=await Catalog(session,token);if(plan.Included.Any(id=>!after.Objects.Any(o=>o.Id==id))||spec.ExpectedDefinitions.Any(e=>!after.Objects.Any(o=>DefinitionMatches(e,o))))throw new PlanBlockedException("postcondition","Selected object missing or new table/constraint definition differs after DDL");
+            if(spec.RequireUnselectedCatalogUnchanged)
+            {
+                var allowed=spec.ExpectedDefinitions.Select(e=>e.Id).ToHashSet(StringComparer.Ordinal);
+                var beforeById=current.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);var afterById=after.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
+                if(beforeById.Values.Where(o=>!allowed.Contains(o.Id)).Any(o=>!afterById.TryGetValue(o.Id,out var actual)||
+                    o.Definition!=actual.Definition||o.Supported!=actual.Supported||o.UnsupportedReason!=actual.UnsupportedReason||!o.Dependencies.SequenceEqual(actual.Dependencies))||
+                    afterById.Keys.Any(id=>!beforeById.ContainsKey(id)&&!allowed.Contains(id)))
+                    throw new PlanBlockedException("unselected_postcondition","Unselected catalog object changed during constraint DDL");
+            }
             token.ThrowIfCancellationRequested();commitStarted=true;await session.Commit(CancellationToken.None);return new("committed",plan.Included.Length,"ok","Committed. Recompare the destination to verify the result.");
         }catch(Exception ex){var code=ex is SqlException se?"sql_"+se.Number:ex is PostgresException pg?"pg_"+pg.SqlState:ex is PlanBlockedException pbx?pbx.Code:ex is OperationCanceledException?"cancelled":ex.GetType().Name;code=stage+":"+code;if(commitStarted)return new("unknown",0,"commit_unknown","Commit acknowledgement unavailable. Do not retry; inspect destination and recompare.");try{await session.Rollback(CancellationToken.None);}catch{return new(sent?"unknown":"rejected",0,"rollback_unconfirmed:"+code,"Rollback acknowledgement unavailable; inspect destination before retrying.");}return new(sent?"rolled_back":"rejected",0,code,"Transaction rolled back. Recompare before another attempt.");}
     }

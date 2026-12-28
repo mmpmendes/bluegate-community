@@ -297,3 +297,13 @@ var flWide=WideP1(80);flWide["ordinal"]=2;var flNarrow=WideP1(20);flNarrow["ordi
 Check(!State(VersionSnap(16,PhysicalTableP1("wide",[TypedColumn("id",1),flWide],[filtered])),VersionSnap(16,PhysicalTableP1("wide",[TypedColumn("id",1),flNarrow],[filtered]))).Report.Differences.Any(x=>x.ExportSupported),"P1 widening with filtered index dependencies blocked");
 
 Check(!State(VersionSnap(16,SchemaP1("Collision"),PermissionsP1()),VersionSnap(16,SchemaP1("collision"),PermissionsP1())).Report.Differences.Any(x=>x.ExportSupported),"P1 potential schema collation name collision blocked");
+var dauto=State(VersionSnap(16,NullEmptyArrays(dsrc)),VersionSnap(16,NullEmptyArrays(ddst)));
+var dplan=SqlServerAdapter.PlanCatalog(dauto,Selection(dauto.Report,dsrc[^1].Id));
+var dex=SqlServerSimpleConstraintApply.Prepare(dplan,dauto.Report);
+Check(dex is not null&&dex.Tables.Length==1&&dex.Expected.Length==3&&dex.Sql.Contains("DEFAULT ((42)) FOR [n]"),"P1d DEFAULT exact execution proof includes constraint, column and parent");
+Check(SqlServerSimpleConstraintApply.Prepare(dplan with{Script=dplan.Script+"\nDROP TABLE dbo.defaults;"},dauto.Report) is null,"P1d modified script refused");
+var cauto=State(VersionSnap(16,NullEmptyArrays(checkSrc)),VersionSnap(16,NullEmptyArrays(checkDst)));
+var cplan2=SqlServerAdapter.PlanCatalog(cauto,Selection(cauto.Report,checkSrc[^1].Id));
+var cexec=SqlServerSimpleConstraintApply.Prepare(cplan2,cauto.Report);
+Check(cexec is not null&&cexec.Expected.Length==2&&cexec.Sql.Contains("WITH CHECK ADD CONSTRAINT"),"P1d CHECK exact execution proof includes constraint and parent");
+Check(SqlServerSimpleConstraintApply.Prepare(SqlServerAdapter.PlanCatalog(keyState,Selection(keyState.Report,uqDiff.Id)),keyState.Report) is null,"P1d unproven key class remains manual");
