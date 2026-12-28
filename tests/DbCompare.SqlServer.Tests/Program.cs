@@ -121,7 +121,7 @@ static JsonObject TypedColumn(string name,int ordinal,bool nullable=true,string 
 static CatalogObject[] TypedTable(string name,params JsonObject[] cols)
 {
     var tableKey=new ObjectKey(ObjectKind.Table,"dbo",name);
-    var table=new CatalogObject(tableKey,new JsonObject{["objectType"]="USER_TABLE",["explicitOwner"]=null,["has_explicit_owner"]=false,["has_security_policy"]=false,
+    var table=new CatalogObject(tableKey,new JsonObject{["objectType"]="USER_TABLE",["explicitOwner"]=null,["has_explicit_owner"]=false,["has_security_policy"]=false,["databaseCollation"]="SQL_Latin1_General_CP1_CI_AS",
         ["columns"]=new JsonArray(cols.Select(c=>(JsonNode?)c.DeepClone()).ToArray()),["children"]=new JsonArray(),["indexes"]=new JsonArray()}.ToJsonString(),true,null,[]);
     return [table,..cols.Select(c=>new CatalogObject(new(ObjectKind.Column,"dbo",c["name"]!.GetValue<string>(),name),c.ToJsonString(),true,null,[table.Id]))];
 }
@@ -156,3 +156,68 @@ Check(SqlServerSimpleViewApply.Prepare(directPlan,direct.Report) is not null,"Di
 var schemaOnly=new CatalogObject(new(ObjectKind.Schema,"other","other"),"owner",true,null,[]);
 var nativeOnly=State(VersionSnap(16,schemaOnly),VersionSnap(16));
 Check(nativeOnly.Report.Differences.Any(x=>x.Id==schemaOnly.Id&&!x.ExportSupported),"Removed native schema creation is explicitly inventory-only");
+static CatalogObject SchemaP1(string name,string owner="dbo")=>new(new(ObjectKind.Schema,name,name),new JsonObject{["owner"]=owner}.ToJsonString(),true,null,[]);
+static CatalogObject PermissionsP1(string raw="[]")=>new(new(ObjectKind.Permission,"dbo","database_permissions"),raw,false,null,[]);
+static CatalogObject SequenceP1(string schema,string name, bool alias=false,bool dependent=false,string inc="2")=>new(new(ObjectKind.Sequence,schema,name),new JsonObject{
+ ["objectType"]="SEQUENCE_OBJECT",["has_explicit_owner"]=false,["has_security_policy"]=false,
+ ["sequence"]=new JsonArray(new JsonObject{["typeName"]="int",["startValue"]="11",["incrementValue"]=inc,["minValue"]="-10",["maxValue"]="100",
+ ["is_cycling"]=false,["is_cached"]=true,["cache_size"]=20,["is_user_defined"]=alias,["has_catalog_dependents"]=dependent})}.ToJsonString(),true,null,[]);
+var sch=SchemaP1("p1]schema");var seq=SequenceP1(sch.Key.Name,"a]seq");
+var p1struct=State(VersionSnap(16,sch,seq,PermissionsP1()),VersionSnap(16,PermissionsP1()));
+Check(p1struct.Report.Differences.Single(x=>x.Id==sch.Id).ExportSupported,"P1 dbo-owned source-only schema export");
+Check(p1struct.Report.Differences.Single(x=>x.Id==seq.Id).Dependencies.SequenceEqual([sch.Id]),"P1 sequence names new schema dependency");
+var pp=SqlServerAdapter.PlanCatalog(p1struct,Selection(p1struct.Report,sch.Id));
+Check(pp.Script.Contains("CREATE SCHEMA [p1]]schema] AUTHORIZATION [dbo]")&&!pp.Script.Contains("CREATE SEQUENCE"),"P1 single schema export excludes sequence");
+var both=SqlServerAdapter.PlanCatalog(p1struct,Selection(p1struct.Report,seq.Id,sch.Id));
+Check(both.Script.IndexOf("CREATE SCHEMA",StringComparison.Ordinal)<both.Script.IndexOf("CREATE SEQUENCE",StringComparison.Ordinal)&&both.Script.Contains("[p1]]schema].[a]]seq] AS int START WITH 11 INCREMENT BY 2 MINVALUE -10 MAXVALUE 100 NO CYCLE CACHE 20"),"P1 topologically ordered exact escaped schema and sequence");
+foreach(var bad in new[]{SequenceP1(sch.Key.Name,"a]seq",alias:true),SequenceP1(sch.Key.Name,"a]seq",dependent:true),SequenceP1(sch.Key.Name,"a]seq",inc:"2; DROP TABLE t"),SequenceP1(sch.Key.Name,"a]seq",inc:"0")})
+ Check(!State(VersionSnap(16,sch,bad,PermissionsP1()),VersionSnap(16,PermissionsP1())).Report.Differences.Single(x=>x.Id==bad.Id).ExportSupported,"P1 sequence unsupported metadata rejected");
+Check(!State(VersionSnap(16,sch,seq),VersionSnap(16)).Report.Differences.Any(x=>x.ExportSupported),"P1 absent permissions metadata rejects structural export");
+Check(!State(VersionSnap(16,SchemaP1("unsafe","guest"),PermissionsP1()),VersionSnap(16,PermissionsP1())).Report.Differences.Any(x=>x.ExportSupported),"P1 non-dbo owner rejected");
+Check(!State(VersionSnap(16,sch,PermissionsP1("[{\"class_desc\":\"SCHEMA\",\"objectName\":\"p1]schema\"}]")),VersionSnap(16,PermissionsP1())).Report.Differences.Any(x=>x.ExportSupported),"P1 explicit schema permissions rejected");
+Check(!State(VersionSnap(16,sch,seq,PermissionsP1()),VersionSnap(16,sch,SequenceP1(sch.Key.Name,seq.Key.Name,inc:"3"),PermissionsP1())).Report.Differences.Any(x=>x.ExportSupported),"P1 alteration of existing sequence rejected");
+static CatalogObject[] ConstraintTable(string name,JsonObject[] columns,params JsonObject[] constraints)
+{
+    var set=TypedTable(name,columns);var root=JsonNode.Parse(set[0].Definition)!.AsObject();root["children"]=new JsonArray(constraints.Select(c=>(JsonNode?)c.DeepClone()).ToArray());
+    set[0]=set[0] with { Definition=root.ToJsonString() };
+    return [..set,..constraints.Select(c=>new CatalogObject(new(ObjectKind.Constraint,"dbo",c["name"]!.GetValue<string>(),name),c.ToJsonString(),true,null,[set[0].Id]))];
+}
+static JsonObject DefaultP1(string definition="((42))")=>new(){["name"]="DF_one",["type_desc"]="DEFAULT_CONSTRAINT",["definition"]=definition,["constraintColumn"]="n"};
+static JsonObject CheckP1(string definition="([n]>=(0))",bool untrusted=false,bool disabled=false,string? column="n")=>new(){["name"]="CK_one",["type_desc"]="CHECK_CONSTRAINT",["definition"]=definition,["constraintColumn"]=column,
+    ["check_disabled"]=disabled,["check_not_trusted"]=untrusted,["check_not_for_replication"]=false,["check_uses_database_collation"]=true};
+var dsrc=ConstraintTable("defaults",[TypedColumn("n",1,defaultSql:"((42))")],DefaultP1());
+var ddst=ConstraintTable("defaults",[TypedColumn("n",1)]);
+var dp=State(VersionSnap(16,dsrc),VersionSnap(16,ddst));
+Check(dp.Report.Differences.Single(x=>x.Id==dsrc[^1].Id).ExportSupported,"P1 literal default independently selectable");
+var dsql=SqlServerAdapter.PlanCatalog(dp,Selection(dp.Report,dsrc[^1].Id)).Script;
+Check(dsql.Contains("ALTER TABLE [dbo].[defaults] ADD CONSTRAINT [DF_one] DEFAULT ((42)) FOR [n];")&&!dsql.Contains("WITH VALUES"),"P1 default exact existing rows untouched");
+foreach(var definition in new[]{"(getdate())","(NEXT VALUE FOR dbo.seq)","((42));DROP TABLE dbo.defaults;","(dbo.unproven())"})
+{
+    var ds=ConstraintTable("defaults",[TypedColumn("n",1,defaultSql:definition)],DefaultP1(definition));
+    Check(!State(VersionSnap(16,ds),VersionSnap(16,ddst)).Report.Differences.Any(x=>x.ExportSupported),"P1 default nonliteral or multiple statements blocked");
+}
+var changed=ConstraintTable("defaults",[TypedColumn("n",1,defaultSql:"(7)")],DefaultP1("(7)"));
+Check(!State(VersionSnap(16,dsrc),VersionSnap(16,changed)).Report.Differences.Any(x=>x.ExportSupported),"P1 existing default change blocked");
+var checkSrc=ConstraintTable("checks",[TypedColumn("n",1)],CheckP1());
+var checkDst=ConstraintTable("checks",[TypedColumn("n",1)]);
+var checkState=State(VersionSnap(16,checkSrc),VersionSnap(16,checkDst));
+Check(checkState.Report.Differences.Single(x=>x.Id==checkSrc[^1].Id).ExportSupported,"P1 trusted table CHECK selectable");
+Check(SqlServerAdapter.PlanCatalog(checkState,Selection(checkState.Report,checkSrc[^1].Id)).Script.Contains("ALTER TABLE [dbo].[checks] WITH CHECK ADD CONSTRAINT [CK_one] CHECK ([n]>=(0));"),"P1 CHECK validates existing rows and preserves expression");
+foreach(var unsafeCheck in new[]{CheckP1(untrusted:true),CheckP1(disabled:true),CheckP1(column:"wrong"),CheckP1("([missing]>0)"),CheckP1("(dbo.fn([n])>0)"),CheckP1("([n]>0);DROP TABLE dbo.checks;")})
+{
+    var cs2=ConstraintTable("checks",[TypedColumn("n",1)],unsafeCheck);
+    Check(!State(VersionSnap(16,cs2),VersionSnap(16,checkDst)).Report.Differences.Any(x=>x.ExportSupported),"P1 CHECK unsafe metadata/expression blocked");
+}
+
+static CatalogObject[] NullEmptyArrays(CatalogObject[] set)
+{
+    var clone=set.ToArray();var root=JsonNode.Parse(clone[0].Definition)!.AsObject();
+    foreach(var key in new[]{"indexes","children"})if(root[key] is JsonArray v&&v.Count==0)root[key]=null;
+    clone[0]=clone[0] with { Definition=root.ToJsonString() };return clone;
+}
+Check(State(VersionSnap(16,NullEmptyArrays(dsrc)),VersionSnap(16,NullEmptyArrays(ddst))).Report.Differences.Single(x=>x.Id==dsrc[^1].Id).ExportSupported,"P1 actual SQL Server explicit null empty JSON arrays supported");
+var missingIndexes=NullEmptyArrays(ddst);var mroot=JsonNode.Parse(missingIndexes[0].Definition)!.AsObject();mroot.Remove("indexes");missingIndexes[0]=missingIndexes[0] with { Definition=mroot.ToJsonString() };
+Check(!State(VersionSnap(16,NullEmptyArrays(dsrc)),VersionSnap(16,missingIndexes)).Report.Differences.Any(x=>x.ExportSupported),"P1 missing array metadata remains blocked");
+
+var altCollation=checkDst.ToArray();var altRoot=JsonNode.Parse(altCollation[0].Definition)!.AsObject();altRoot["databaseCollation"]="Latin1_General_100_CI_AS";altCollation[0]=altCollation[0] with { Definition=altRoot.ToJsonString() };
+Check(!State(VersionSnap(16,checkSrc),VersionSnap(16,altCollation)).Report.Differences.Any(x=>x.ExportSupported),"P1 different database collation blocks CHECK");

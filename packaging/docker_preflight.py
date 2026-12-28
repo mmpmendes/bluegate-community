@@ -79,6 +79,8 @@ def main():
     inventory=json.loads((out/"app-notices/INVENTORY.json").read_text())
     profile=json.loads((out/"app-notices/PROFILE.json").read_text())
     check(profile["profile"]=="docker-linux-x64-catalog-only" and profile["portableZip"] is False and profile["externalRelease"] is False,"Restricted image profile")
+    check(profile.get("ownCodeLicense")=="0BSD" and profile.get("publicSource") is True and run_text(a.image,"sha256sum /app/LICENSE").split()[0]==sha(ROOT/"LICENSE"),"Public-source 0BSD license text exact inside image; not image redistribution authorization")
+    report["publicSourceLicense"]="0BSD"
     check(set(pkgs)=={e["package"] for e in inventory["packages"]} and not inventory["redistributionHold"],"Embedded app inventory exactly covers deployed dependency set with no known restricted package-version HOLD")
     listing=run_text(a.image,"find /app -type f | sort").splitlines()
     check(not any(prohibited(x) for x in listing),"No prohibited filename in actual final app filesystem")

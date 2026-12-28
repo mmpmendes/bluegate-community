@@ -19,11 +19,13 @@ Prova real SQL Server 2022 (major 16). O código admite catálogo major 17 (SQL 
 | Criação de view nova de projeção direta simples sobre tabela ordinária idêntica, mesmo esquema | Sim | Sim, CREATE específico | Sim | Sim, somente CREATE elegível |
 | Views, funções e procedimentos com definição/assinatura/dependências verificáveis; trigger de tabela apenas quando comprovado pelo parser/catálogo | Delta observado, ou indeterminado se metadata insuficiente | Apenas classe restrita comprovada | **Manual**, sem aplicação automática (exceto view simples anterior) | Não |
 | Índice novo ordinário nas condições catalogadas (ex.: btree e opção/filtro comprovados) | Sim, se metadata presente | Apenas índice suportado | **Manual** | Não |
-| Schema novo/diferente, sequência, grupos estruturais nativos complexos, DROP, alterações complexas de tabela/coluna, FK/rebuild/constraints fora de tabela simples | Inventário observado, diferenças visíveis, não selecionáveis | Não | Não | Não |
+| Schema novo dbo-owned sem grants explícitos; sequência inteira nova independente (configuração, não contador vivo), schema equivalente ou dependência de criação | Sim | Sim, CREATE tipado e dependências explícitas | **Manual** | Não |
+| DEFAULT literal nomeado em coluna existente compatível sem default; CHECK nomeado restrito e confiável, coluna(s) e collation verificadas | Sim | Sim, expressão validada por AST; sem WITH VALUES; CHECK valida as linhas existentes | **Manual**, não converter expressão arbitrária | Não |
+| Schema existente diferente, sequência existente (ALTER/RESTART), grupos estruturais nativos complexos, DROP, alterações complexas de tabela/coluna, FK/rebuild e outras constraints ainda não comprovadas | Inventário observado, diferenças visíveis, não selecionáveis | Não | Não | Não |
 | Objeto físico especial, ledger, tabela/definição não comprovada, referências dinâmicas/cross-DB, permissões/security/owners ou outro não suportado | Inventário quando detetável; indeterminado se não comprovado | Não, salvo classe restrita comprovada anterior | Não | Não |
 | Marcador global **Native schema comparison not included** | Sempre indeterminado, não selecionável, mesmo sem deltas observados | Não | Não | Não |
 
-Um trigger DDL ativo na base **ou no servidor** impede a aplicação DDL mesmo para classes tipadas. A prova de ausência requer visibilidade integral de metadata server/database para leitor destino e writer. Não conceder sysadmin para desbloquear. Os grupos atómicos DacFx da versão histórica deixaram de existir: não confundir deteção de delta com geração/aplicação de qualquer DDL arbitrário.
+Um trigger DDL ativo na base **ou no servidor** impede a aplicação DDL mesmo para classes tipadas. A prova de ausência requer visibilidade integral de metadata server/database para leitor destino e writer. Não conceder sysadmin para desbloquear. Os grupos atómicos DacFx da versão histórica deixaram de existir: não confundir deteção de delta com geração/aplicação de qualquer DDL arbitrário. Criação de sequência utiliza START WITH configurado e nunca copia/reinicia o contador atual. Schema/sequence com ownership/permissões ou dependentes não comprovados bloqueia. DEFAULT não altera linhas existentes; CHECK exige metadata trusted/enabled, sem NOT FOR REPLICATION e exatamente a associação de colunas/collation observada, com predicados limitados. Se dados existentes não cumprirem a restrição, o script manual transacional falha e reverte; não desativar CHECK para contornar.
 
 ## PostgreSQL — motor de catálogo anterior, mantido
 
@@ -65,3 +67,8 @@ Sem compromisso de implementação. Cada classe exige fixtures reais, definiçã
 | P3 | PostgreSQL: classes hoje indeterminadas e DDL não elegível; dados com tipos/dependências ainda não suportados | Backlog anterior ao abandono de DacFx, não regressão desta migração |
 
 A aplicação automática de operações mais complexas é uma fase distinta da recuperação de exportação manual. Um catálogo de maior cobertura não equivale a certificação de igualdade global.
+
+
+## Evolução incremental da cobertura
+
+Próximas classes prioritárias: PK/UNIQUE/FK independentes, índices ordinários e widening finito de colunas; depois módulos/objetos mais complexos e versões de motor adicionais. Recuperar exportação tipada de cada classe com fixtures reais e dependências completas antes de considerar aplicação automática. Nenhum caso não comprovado equivale a igualdade global; não gerar DDL arbitrário por aproximação.
