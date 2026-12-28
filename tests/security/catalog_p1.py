@@ -38,6 +38,7 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
         return dbcmd(engine,name,text,query=query)
     sql(src,SRC);sql(dst,DST)
     sql(src,"""
+SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF;
 CREATE TABLE dbo.p1_keys(id int NOT NULL, code int NOT NULL, CONSTRAINT PK_p1_keys PRIMARY KEY NONCLUSTERED(id), CONSTRAINT UQ_p1_keys UNIQUE NONCLUSTERED(code));
 INSERT dbo.p1_keys VALUES(1,11),(2,22);
 CREATE TABLE dbo.p1_ref_parent(id int NOT NULL CONSTRAINT PK_p1_ref_parent PRIMARY KEY);
@@ -69,6 +70,7 @@ CREATE TABLE p1_heap_schema.p1_heap_only(n int NULL);
 GO
 """)
     sql(dst,"""
+SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF;
 CREATE TABLE dbo.p1_keys(id int NOT NULL, code int NOT NULL);
 INSERT dbo.p1_keys VALUES(1,11),(2,22);
 CREATE TABLE dbo.p1_ref_parent(id int NOT NULL CONSTRAINT PK_p1_ref_parent PRIMARY KEY);
