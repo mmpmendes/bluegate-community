@@ -204,7 +204,7 @@ internal static class SqlServerModuleExport
             if(next is null)throw new PlanBlockedException("module_dependency","Module dependencies missing or cyclic");
             ordered.Add(next);pending.Remove(next);
         }
-        var header=selected.All(id=>modules[id].AutoViewTable is not null)?"-- SQL Server reviewed simple view creation":"-- SQL Server catalog module/index export only; review manually";
+        var header=selected.All(id=>modules[id].AutoViewTable is not null)?"-- SQL Server reviewed simple view creation":"-- SQL Server catalog structural/module/index export only; review manually";
         return header+"\nSET XACT_ABORT ON;\nSET ANSI_NULLS ON;\nSET ANSI_PADDING ON;\nSET ANSI_WARNINGS ON;\nSET ARITHABORT ON;\nSET CONCAT_NULL_YIELDS_NULL ON;\nSET QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\nIF DB_NAME() <> "+Literal(database)+" THROW 50000, 'Review target database', 1;\nBEGIN TRY\nBEGIN TRANSACTION;\n"+
             string.Join("\n",ordered.Select(id=>"EXEC sys.sp_executesql "+Literal(modules[id].Sql)+";"))+"\nCOMMIT;\nEND TRY\nBEGIN CATCH\nIF @@TRANCOUNT > 0 ROLLBACK;\nTHROW;\nEND CATCH;\n";
     }

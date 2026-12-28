@@ -14,7 +14,7 @@ public sealed class SqlServerAdapter : IDdlAdapter
     public Engine Engine => Engine.SqlServer;
     private static readonly string[] Limits =
     [
-        "SQL Server catalog-only: typed safe simple table and independent nullable-column additions; no native DacFx atomic groups, schema/sequence synchronization, or arbitrary complex table alterations.",
+        "SQL Server catalog-only: typed safe simple table and independent nullable-column additions; source-only dbo-owned schemas and independent integer sequences for manual export; no native DacFx atomic groups or arbitrary complex table alterations.",
         "Restricted catalog-verified module/index exports are manual review only except proven source-only direct projection view creation; permissions, principals, specialized features and unproven modules remain inventory-only. No global equality is certified.",
         "Restricted catalog scripts are not a universal rollback guarantee; review warnings and target environment. SQL Server 2022/2025 catalog families only for typed exports; other versions are inventory-only if their catalogs can be read."
     ];
@@ -142,13 +142,17 @@ SELECT RTRIM(o.type),s.name,o.name,
       FROM sys.indexes i LEFT JOIN sys.key_constraints kc ON kc.parent_object_id=i.object_id AND kc.unique_index_id=i.index_id WHERE i.object_id=o.object_id AND i.index_id>0 ORDER BY name,i.type_desc,i.is_unique FOR JSON PATH,INCLUDE_NULL_VALUES)) AS indexes,
     JSON_QUERY((SELECT CASE WHEN COALESCE(kc2.is_system_named,dc2.is_system_named,cc2.is_system_named,fk.is_system_named,0)=1 THEN CONCAT('<system-generated:',child.type_desc,'>') COLLATE DATABASE_DEFAULT ELSE child.name COLLATE DATABASE_DEFAULT END AS name,child.type_desc,OBJECT_DEFINITION(child.object_id) AS definition,(SELECT m.uses_quoted_identifier FROM sys.sql_modules m WHERE m.object_id=child.object_id) AS moduleUsesQuotedIdentifier,COL_NAME(child.parent_object_id,COALESCE(dc2.parent_column_id,cc2.parent_column_id)) AS constraintColumn,
       fk.delete_referential_action_desc,fk.update_referential_action_desc,fk.is_disabled,fk.is_not_trusted,
+      cc2.is_disabled AS check_disabled,cc2.is_not_trusted AS check_not_trusted,cc2.is_not_for_replication AS check_not_for_replication,cc2.uses_database_collation AS check_uses_database_collation,
       OBJECT_SCHEMA_NAME(fk.referenced_object_id) AS referenceSchema,OBJECT_NAME(fk.referenced_object_id) AS referenceTable,
       JSON_QUERY((SELECT COL_NAME(fc.parent_object_id,fc.parent_column_id) AS parentColumn,COL_NAME(fc.referenced_object_id,fc.referenced_column_id) AS referenceColumn
       FROM sys.foreign_key_columns fc WHERE fc.constraint_object_id=fk.object_id ORDER BY fc.constraint_column_id FOR JSON PATH,INCLUDE_NULL_VALUES)) AS fkColumns
       FROM sys.objects child LEFT JOIN sys.foreign_keys fk ON fk.object_id=child.object_id
       LEFT JOIN sys.key_constraints kc2 ON kc2.object_id=child.object_id LEFT JOIN sys.default_constraints dc2 ON dc2.object_id=child.object_id LEFT JOIN sys.check_constraints cc2 ON cc2.object_id=child.object_id
       WHERE child.parent_object_id=o.object_id ORDER BY name,child.type_desc,definition FOR JSON PATH,INCLUDE_NULL_VALUES)) AS children,
-    JSON_QUERY((SELECT TYPE_NAME(q.user_type_id) AS typeName,CONVERT(nvarchar(128),q.start_value) AS startValue,CONVERT(nvarchar(128),q.increment) AS incrementValue,CONVERT(nvarchar(128),q.minimum_value) AS minValue,CONVERT(nvarchar(128),q.maximum_value) AS maxValue,q.is_cycling,q.is_cached,q.cache_size FROM sys.sequences q WHERE q.object_id=o.object_id FOR JSON PATH,INCLUDE_NULL_VALUES)) AS sequence,
+    JSON_QUERY((SELECT TYPE_NAME(q.user_type_id) AS typeName,CONVERT(nvarchar(128),q.start_value) AS startValue,CONVERT(nvarchar(128),q.increment) AS incrementValue,CONVERT(nvarchar(128),q.minimum_value) AS minValue,CONVERT(nvarchar(128),q.maximum_value) AS maxValue,q.is_cycling,q.is_cached,q.cache_size,
+      CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.types sty WHERE sty.user_type_id=q.user_type_id AND sty.is_user_defined=1) THEN 1 ELSE 0 END AS bit) AS is_user_defined,
+      CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.sql_expression_dependencies dep WHERE dep.referenced_id=q.object_id) THEN 1 ELSE 0 END AS bit) AS has_catalog_dependents FROM sys.sequences q WHERE q.object_id=o.object_id FOR JSON PATH,INCLUDE_NULL_VALUES)) AS sequence,
+    CASE WHEN t.object_id IS NOT NULL THEN CONVERT(nvarchar(128),DATABASEPROPERTYEX(DB_NAME(),'Collation')) END AS databaseCollation,
     t.temporal_type,t.is_memory_optimized,t.is_filetable,t.is_external,t.is_node,t.is_edge
   FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER),
  CAST(CASE WHEN t.object_id IS NOT NULL AND (t.temporal_type<>0 OR t.is_memory_optimized=1 OR t.is_filetable=1 OR t.is_external=1 OR t.is_node=1 OR t.is_edge=1{ledgerGuard}) THEN 0
@@ -212,7 +216,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
     private static int ColumnOrdinal(CatalogObject column){using var json=JsonDocument.Parse(column.Definition);return json.RootElement.GetProperty("ordinal").GetInt32();}
     private static string? SafeNullableColumnSql(CatalogObject? column)
     {var definition=SafeColumnDefinition(column,true);return definition is null?null:"ALTER TABLE "+Q(column!.Key.Schema)+"."+Q(column.Key.Parent!)+" ADD "+definition+";";}
-    private static string? SafeColumnDefinition(CatalogObject? column,bool nullableOnly)
+    internal static string? SafeColumnDefinition(CatalogObject? column,bool nullableOnly)
     {
         if(column is null||!column.Supported||column.Key.Kind!=ObjectKind.Column)return null;
         using var json=JsonDocument.Parse(column.Definition);var p=json.RootElement;
@@ -292,6 +296,8 @@ SELECT 'Principal','dbo','database_principals',NULL,
         foreach(var table in am.Values.Where(o=>proven&&o.Key.Kind==ObjectKind.Table&&!bm.ContainsKey(o.Id)))if(SafeSimpleCreateTable(ac,bc,table) is { } sql){typed.Add(table.Id,sql);foreach(var child in am.Values.Where(o=>o.Key.Schema==table.Key.Schema&&o.Key.Parent==table.Key.Name&&o.Key.Kind is ObjectKind.Column or ObjectKind.Constraint or ObjectKind.Index))explained.Add(child.Id);}
         var modules=proven?SqlServerModuleExport.Build(ac,bc):new Dictionary<string,ModuleExport>(StringComparer.Ordinal);
         if(proven)foreach(var pair in SqlServerIndexExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
+        if(proven)foreach(var pair in SqlServerStructuralExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
+        if(proven)foreach(var pair in SqlServerConstraintExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
         var diffs=new List<Difference>();
         foreach(var id in am.Keys.Union(bm.Keys,StringComparer.Ordinal).Where(id=>!explained.Contains(id)))
         {
@@ -301,7 +307,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
             if(modules.TryGetValue(id,out var module))
             {
                 diffs.Add(new(id,key,action,module.Sql,b?.Definition,true,null,module.Dependencies,
-                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":"Catalog-verified module export only (manual review)"));
+                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence CREATE export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review)":"Catalog-verified module export only (manual review)"));
                 continue;
             }
             var exportable=typed.TryGetValue(id,out var sql);
@@ -313,7 +319,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
             "Native schema comparison is not included; catalog-only coverage cannot certify global equality or unsupported DDL changes",[],[Risk.Unknown,Risk.Unsupported]));
         var sb=new SqlConnectionStringBuilder(sourceConnection);var tb=new SqlConnectionStringBuilder(targetConnection);
         var report=new ComparisonReport(Engine.SqlServer,ac,bc,diffs.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),
-            Limits.Append(proven?"Native schema comparison not included. Catalog-only typed additions and restricted module/index exports; other observed changes need review.":"Unverified SQL Server catalog version; inventory only, no DDL export or automatic application.").ToImmutableArray(),
+            Limits.Append(proven?"Native schema comparison not included. Catalog-only typed additions and restricted structural/module/index exports; other observed changes need review.":"Unverified SQL Server catalog version; inventory only, no DDL export or automatic application.").ToImmutableArray(),
             SourceEndpoint:new(sb.DataSource,sb.InitialCatalog),TargetEndpoint:new(tb.DataSource,tb.InitialCatalog));
         return new(report,typed,modules);
     }
@@ -347,7 +353,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
             script=SqlServerModuleExport.Script(dbName,selected,state.ModuleSql);
             warnings=selected.All(id=>state.ModuleSql[id].AutoViewTable is not null)
                 ?["Only source-only direct projection views over identical ordinary tables; CREATE (never ALTER), reviewed destination, table locks and postcondition required before commit.","DDL can expose data to principals; review permissions, backup and maintenance window. No grants copied."]
-                :["Catalog-derived SQL module/index export only; review dependencies, effects, permissions and backup before manual execution. No automatic execution by DB Compare.","Existing database objects are not dropped; ALTER can change behaviour of callers. Transactions do not validate application semantics."];
+                :["Catalog-derived SQL structural/module/index export only; review dependencies, effects, permissions and backup before manual execution. No automatic execution by Bluegate.","Existing database objects are not dropped; ALTER can change behaviour of callers. Transactions do not validate application semantics. New sequences start at the configured START WITH, not the live source counter. No grants or owners are copied."];
         }
         else if(selected.All(id=>state.TypedColumnSql.ContainsKey(id)))
         {
