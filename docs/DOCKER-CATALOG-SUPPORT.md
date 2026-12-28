@@ -1,0 +1,67 @@
+# Âmbito do MVP Docker Linux-x64 — comparação e sincronização
+
+**Âmbito atual:** edição Docker Linux-x64 sem DacFx, com redução explícita da exportação DDL SQL Server. PostgreSQL e comparação de dados mantêm o motor existente. Esta matriz descreve o âmbito suportado pela política do candidato, não certifica cobertura de toda a base de dados nem autorização de distribuição.
+
+## Ler a matriz
+
+- **Detetar:** observação de catálogo ou valores, quando a metadata e o tipo permitem. Igualdade é apenas igualdade da definição observada. Objeto/funcionalidade não comprovados têm estado indeterminado ou delta de inventário, nunca uma declaração de igualdade global.
+- **Pré-visualizar / exportar:** somente diferenças selecionáveis com geração SQL comprovada; o texto integral e SHA-256 são apresentados antes de qualquer execução. O SQL não é gerado por aproximação.
+- **Aplicar:** apenas operações para as quais o servidor tem uma estratégia automática validada e um plano elegível, com todos os controlos de identidade, metadados, dependências, permissões, revalidação, writer distinto, backup, prazo e confirmação. Se falhar uma condição, não aplicar. Export-only não é aplicação automática.
+
+## SQL Server — apenas catálogo + ScriptDom
+
+Prova real SQL Server 2022 (major 16). O código admite catálogo major 17 (SQL Server 2025) mas esse motor ainda não foi retestado nesta evolução; noutras versões, se a leitura da metadata funcionar, inventário apenas e sem DDL exportável/aplicável. Não há paridade de comparação nativa DacFx.
+
+| Família / diferença | Detetar / alinhar | Pré-visualizar SQL | Exportar | Aplicar |
+|---|---|---|---|---|
+| Adição independente de coluna simples nullable em tabela ordinária compatível | Sim, definição observada | Sim, SQL tipado | Sim | Sim, se elegível |
+| Criação de tabela ordinária simples, todas as colunas comprovadas e PK/unique comuns no mesmo esquema existente | Sim, grupo atómico explícito | Sim, geração integral do grupo | Sim | Sim, se elegível e sem dependências não comprovadas |
+| Criação de view nova de projeção direta simples sobre tabela ordinária idêntica, mesmo esquema | Sim | Sim, CREATE específico | Sim | Sim, somente CREATE elegível |
+| Views, funções e procedimentos com definição/assinatura/dependências verificáveis; trigger de tabela apenas quando comprovado pelo parser/catálogo | Delta observado, ou indeterminado se metadata insuficiente | Apenas classe restrita comprovada | **Manual**, sem aplicação automática (exceto view simples anterior) | Não |
+| Índice novo ordinário nas condições catalogadas (ex.: btree e opção/filtro comprovados) | Sim, se metadata presente | Apenas índice suportado | **Manual** | Não |
+| Schema novo/diferente, sequência, grupos estruturais nativos complexos, DROP, alterações complexas de tabela/coluna, FK/rebuild/constraints fora de tabela simples | Inventário observado, diferenças visíveis, não selecionáveis | Não | Não | Não |
+| Objeto físico especial, ledger, tabela/definição não comprovada, referências dinâmicas/cross-DB, permissões/security/owners ou outro não suportado | Inventário quando detetável; indeterminado se não comprovado | Não, salvo classe restrita comprovada anterior | Não | Não |
+| Marcador global **Native schema comparison not included** | Sempre indeterminado, não selecionável, mesmo sem deltas observados | Não | Não | Não |
+
+Um trigger DDL ativo na base **ou no servidor** impede a aplicação DDL mesmo para classes tipadas. A prova de ausência requer visibilidade integral de metadata server/database para leitor destino e writer. Não conceder sysadmin para desbloquear. Os grupos atómicos DacFx da versão histórica deixaram de existir: não confundir deteção de delta com geração/aplicação de qualquer DDL arbitrário.
+
+## PostgreSQL — motor de catálogo anterior, mantido
+
+Prova real PostgreSQL 17. Igualdade global não é certificada.
+
+| Família / diferença | Detetar / alinhar | Pré-visualizar SQL | Exportar | Aplicar |
+|---|---|---|---|---|
+| Nova tabela ordinária heap simples, colunas comprovadas e PK/unique elegíveis | Sim | Sim | Sim | Sim, se conjunto elegível e schema já existente |
+| Adição independente nullable sem default/identity/generated em tabela ordinária | Sim | Sim | Sim | Sim, se elegível |
+| Schemas, sequências independentes, views ordinárias, constraints PK/FK/unique/check válidas, índices btree ordinários, outros casos tipados comprovados | Sim, dentro da cobertura | Sim nas alterações comprovadas, dependências explícitas | Manual; operações destrutivas exigem opção específica e revisão | Não fora das duas classes anteriores |
+| Alteração de tipo, apertar NOT NULL, replacement não comprovado, defaults não elegíveis, views com forma de saída alterada | Delta observado / bloqueio | Só casos expressamente comprovados pelo planner, sem conversão arbitrária | Manual quando suportado | Não |
+| Funções/procedures/triggers/policies/permissões/owners, tipos definidos pelo utilizador, extensões, particionamento/foreign/materialized, identity/generated, owned sequences e demais objetos/metadata não suportados | Inventário quando disponível; indeterminado sem prova | Não | Não | Não |
+| Event trigger ativo, identidade de origem/destino não comprovada ou metadata relevante incompleta | Risco explicitado / recusa | Revisão/exportação manual conforme cobertura | Manual conforme elegibilidade de exportação | Não |
+
+## Dados, ambos os motores
+
+| Caso | Comparação | SQL/Exportação | Aplicação |
+|---|---|---|---|
+| Mesma tabela compatível, chave estável válida, valores suportados | Alinhamento por chave; Tudo/Iguais/Diferentes, valores NULL/vazio/ausência/binário distinguíveis, paginação | Seleção individual de linha/célula, SQL exato e parâmetros | INSERT/UPDATE/DELETE apenas quando elegíveis, conforme políticas e confirmação |
+| Alterar valor não referenciado de forma independente | Sim | Sim quando comprovado | Pode ser elegível; demais células e originais são revalidados |
+| Remoções/updates com FK ON DELETE/UPDATE CASCADE, SET NULL/DEFAULT/desconhecidos, dependências RLS/metadata incompletas, triggers/regras inseguros | Risco visível ou revisão export-only | Apenas revisão manual se suportada, não inferir ausência de filhos | Não |
+| Chave inexistente/não válida, schema incompatível, tipo não suportado ou tabela especial | Relatório ou indeterminado, sem fabricar alinhamento elegível | Não se não comprovado | Não |
+
+Mesmo motor entre origem/destino; sem transformação SQL Server ↔ PostgreSQL, sem sincronização automática de toda a base. Não expor o Bluegate a utilizadores não confiáveis. O writer é sempre separado, a origem/destino devem ser fisicamente distintas, e revisão caduca em até dez minutos. Estado de COMMIT desconhecido não é autorização para repetir.
+
+Ver também [segurança e instalação](SECURITY.md), [licenças e distribuição](DISTRIBUTION.md) e [testes](TESTING.md).
+
+## Possíveis melhorias futuras
+
+Sem compromisso de implementação. Cada classe exige fixtures reais, definição canónica completa, prova negativa de metadata incompleta, pré-visualização SQL exata, dependências, revalidação e oráculos independentes antes de desbloquear exportação ou aplicação.
+
+| Prioridade | Lacuna | Primeira meta |
+|---|---|---|
+| P1 | SQL Server: schemas e sequências independentes; FKs e constraints ordinárias; alterações seguras de coluna, defaults e índices | Recuperar comparação detalhada e exportação manual tipada por classe, antes de aplicação automática |
+| P1 | SQL Server: construção e alteração de tabelas com dependências entre objetos e operações destrutivas/rebuild | Plano explícito, nunca simular grupos nativos DacFx; bloqueio se conversão ou perda de dados não comprovada |
+| P2 | SQL Server: views, funções, procedures, triggers e índices fora do subconjunto restrito | Alargar gramática/catálogo e exportação manual; preservar dependências e contexto de execução |
+| P2 | Compatibilidade de motores e metadados | Ensaiar SQL Server major 17 e outras versões reais separadamente; não prometer equivalência de catálogo |
+| P3 | Tipos/objetos especiais, security/owners, ledger/partições, referências dinâmicas/cross-DB | Inventário e classificação explícita primeiro; avaliar benefício e risco caso a caso |
+| P3 | PostgreSQL: classes hoje indeterminadas e DDL não elegível; dados com tipos/dependências ainda não suportados | Backlog anterior ao abandono de DacFx, não regressão desta migração |
+
+A aplicação automática de operações mais complexas é uma fase distinta da recuperação de exportação manual. Um catálogo de maior cobertura não equivale a certificação de igualdade global.

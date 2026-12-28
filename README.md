@@ -1,0 +1,57 @@
+# Bluegate Community
+
+**Código-fonte aberto, licença 0BSD.** Bluegate é uma ferramenta de comparação e sincronização seletiva de estrutura (DDL) e dados entre bases de dados do mesmo motor — SQL Server ou PostgreSQL — com interface Web e execução local.
+
+Bluegate Community is the clean, source-only edition. It uses a restricted, catalog-based SQL Server comparison engine and supports reviewed synchronization of eligible changes. It is not a hosted service or a binary distribution.
+
+## O que permite fazer
+
+- Comparar uma base de origem com uma de destino, lado a lado, com filtros Tudo / Iguais / Diferentes.
+- Selecionar diferenças individuais de estrutura, linhas ou células e consultar o SQL integral antes de exportar ou aplicar.
+- Gerar planos vinculados à seleção, revisão e identidade do destino; aplicar somente operações elegíveis, com credenciais de escrita separadas, confirmação, revalidação e transação.
+- Manter sessões temporárias, sem guardar uma conta de aplicação nem credenciais de arranque.
+
+O âmbito desta edição **não inclui DacFx** nem a geração nativa de alterações DDL complexas SQL Server. A aplicação automática é deliberadamente restrita; há objetos apenas inventariados, exportações manuais e diferenças não selecionáveis. A igualdade global da base de dados não é certificada. A versão efetivamente ensaiada com dados sintéticos foi SQL Server 2022 e PostgreSQL 17. O catálogo SQL Server 2025 é reconhecido pelo código, mas não está validado nesta evolução. Consultar a [matriz de cobertura](docs/DOCKER-CATALOG-SUPPORT.md).
+
+## Utilização local
+
+**Docker Compose, Linux x86-64 (amd64)**, com os SDK/runtime .NET 10 fixados por digest. A imagem é construída localmente a partir deste código, numa publicação framework-dependent com RID `linux-x64`.
+
+```sh
+git clone https://github.com/mmpmendes/bluegate-community.git
+cd bluegate-community
+export BLUEGATE_SOURCE_REVISION="$(git rev-parse HEAD)"
+docker compose up -d --build
+```
+
+Abrir **http://127.0.0.1:5097** (usar o endereço exato; não `localhost`). As duas BDs já devem existir e ser acessíveis ao container; indicar as strings de ligação no browser. A origem e destino devem usar o mesmo motor. A aplicação não cria servidores de BD nem precisa das suas credenciais no arranque.
+
+Terminar a sessão na interface e, quando já não for necessária, parar a instância:
+
+```sh
+docker compose down
+```
+
+A imagem não é publicada neste repositório. Não existe instalador Windows, ZIP portátil, release binária ou serviço de produção. A construção/execução local requer que o utilizador respeite as condições das dependências, ferramentas e imagem base.
+
+## Desenvolvimento e testes
+
+Requisitos: SDK .NET 10 (versão em `global.json`), Git; Python 3.11+ para os utilitários de verificação.
+
+```sh
+dotnet restore DbCompare.slnx --locked-mode
+dotnet build DbCompare.slnx -c Release --no-restore
+for suite in Core Data SqlServer; do
+  dotnet run --project "tests/DbCompare.$suite.Tests" -c Release --no-build --no-restore
+done
+```
+
+Os testes unitários funcionam sem uma base de dados. Em [testes](docs/TESTING.md) encontram-se as instruções do laboratório descartável de segurança. Não utilizar bases reais para testar o produto.
+
+## Segurança e licenças
+
+Bluegate é destinado a **um operador confiável**. Não deve ser exposto à Internet, à LAN pública ou a utilizadores locais não confiáveis; a publicação Docker é limitada a loopback. Usar TLS validado nas ligações às BDs, permissões mínimas, backups/restauro verificados e consultar [segurança e instalação](docs/SECURITY.md).
+
+O código próprio de Márcio Mendes é disponibilizado sob [BSD Zero Clause License (0BSD)](LICENSE). Dependências e componentes de terceiros mantêm as licenças e avisos próprios. O inventário de aplicação Linux-x64 encontra-se em [THIRD-PARTY](distribution/docker-notices/README.md). O [guia de distribuição](docs/DISTRIBUTION.md) distingue uma partilha de código-fonte de distribuição de imagem/binários. O lock de restauro referencia também um pacote SNI Windows, mas este não integra a publicação Linux-x64; não criar nem distribuir a publicação genérica/Windows a partir deste perfil.
+
+Para reportar um problema de segurança, **não publicar dados de bases, credenciais, tokens, planos ou logs sensíveis em issues públicas**. Usar um canal privado de reporte disponibilizado pelo GitHub ou pedir ao mantenedor um canal privado apropriado.

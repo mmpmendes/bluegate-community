@@ -1,0 +1,7 @@
+Package: System.IdentityModel.Tokens.Jwt/8.16.0
+NuGet integrity: sha512-rrs2u7DRMXQG2yh0oVyF/vLwosfRv20Ld2iEpYcKwQWXHjfV+gFXNQsQ9p008kR9Ou4pxBs68Q6/9zC8Gi1wjg==
+Declared license: expression MIT
+Copyright (package metadata): © Microsoft Corporation. All rights reserved.
+Authors (package metadata): Microsoft
+Upstream evidence scope: declared revision
+Original package and upstream license/notice files are preserved separately; this attribution is not a new license grant.

@@ -1,0 +1,381 @@
+{
+  "Microsoft.Bcl.Cryptography/9.0.21": {
+    "files": [
+      {
+        "file": "microsoft.bcl.cryptography/9.0.21/upstream-LICENSE.TXT",
+        "sha256": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310",
+        "source": "https://raw.githubusercontent.com/dotnet/runtime/d280e4fb388c6deed22d480daada060b6b456008/LICENSE.TXT"
+      },
+      {
+        "file": "microsoft.bcl.cryptography/9.0.21/upstream-THIRD-PARTY-NOTICES.TXT",
+        "sha256": "fa3e9d0a2c52476f04fe798d7dc4f6e7edb7b68a3d2f4d5f59a39bce957eedc8",
+        "source": "https://raw.githubusercontent.com/dotnet/runtime/d280e4fb388c6deed22d480daada060b6b456008/THIRD-PARTY-NOTICES.TXT"
+      }
+    ],
+    "packagePath": "microsoft.bcl.cryptography/9.0.21",
+    "sourceScope": "declared revision",
+    "upstreamTree": "d280e4fb388c6deed22d480daada060b6b456008"
+  },
+  "Microsoft.Data.SqlClient.Extensions.Abstractions/7.1.2": {
+    "files": [
+      {
+        "file": "microsoft.data.sqlclient.extensions.abstractions/7.1.2/upstream-LICENSE",
+        "sha256": "9fa73cb72fb654d029c9214f0e3eec32c301a0c23be71b50fe3910e61553fa34",
+        "source": "https://raw.githubusercontent.com/dotnet/SqlClient/b1dd9db72cd9e6eb9fc83ca308558e73b57dd449/LICENSE"
+      },
+      {
+        "file": "microsoft.data.sqlclient.extensions.abstractions/7.1.2/upstream-NOTICE.txt",
+        "sha256": "db4e07b72af7b58c5a6cd39762fe757e7db7f9af4e67e8d6ecc05731dd7ff66c",
+        "source": "https://raw.githubusercontent.com/dotnet/SqlClient/b1dd9db72cd9e6eb9fc83ca308558e73b57dd449/NOTICE.txt"
+      }
+    ],
+    "packagePath": "microsoft.data.sqlclient.extensions.abstractions/7.1.2",
+    "sourceScope": "declared revision",
+    "upstreamTree": "b1dd9db72cd9e6eb9fc83ca308558e73b57dd449"
+  },
+  "Microsoft.Data.SqlClient.Internal.Logging/7.1.2": {
+    "files": [
+      {
+        "file": "microsoft.data.sqlclient.internal.logging/7.1.2/upstream-LICENSE",
+        "sha256": "9fa73cb72fb654d029c9214f0e3eec32c301a0c23be71b50fe3910e61553fa34",
+        "source": "https://raw.githubusercontent.com/dotnet/SqlClient/b1dd9db72cd9e6eb9fc83ca308558e73b57dd449/LICENSE"
+      },
+      {
+        "file": "microsoft.data.sqlclient.internal.logging/7.1.2/upstream-NOTICE.txt",
+        "sha256": "db4e07b72af7b58c5a6cd39762fe757e7db7f9af4e67e8d6ecc05731dd7ff66c",
+        "source": "https://raw.githubusercontent.com/dotnet/SqlClient/b1dd9db72cd9e6eb9fc83ca308558e73b57dd449/NOTICE.txt"
+      }
+    ],
+    "packagePath": "microsoft.data.sqlclient.internal.logging/7.1.2",
+    "sourceScope": "declared revision",
+    "upstreamTree": "b1dd9db72cd9e6eb9fc83ca308558e73b57dd449"
+  },
+  "Microsoft.Data.SqlClient/7.1.2": {
+    "files": [
+      {
+        "file": "microsoft.data.sqlclient/7.1.2/upstream-LICENSE",
+        "sha256": "9fa73cb72fb654d029c9214f0e3eec32c301a0c23be71b50fe3910e61553fa34",
+        "source": "https://raw.githubusercontent.com/dotnet/SqlClient/b1dd9db72cd9e6eb9fc83ca308558e73b57dd449/LICENSE"
+      },
+      {
+        "file": "microsoft.data.sqlclient/7.1.2/upstream-NOTICE.txt",
+        "sha256": "db4e07b72af7b58c5a6cd39762fe757e7db7f9af4e67e8d6ecc05731dd7ff66c",
+        "source": "https://raw.githubusercontent.com/dotnet/SqlClient/b1dd9db72cd9e6eb9fc83ca308558e73b57dd449/NOTICE.txt"
+      }
+    ],
+    "packagePath": "microsoft.data.sqlclient/7.1.2",
+    "sourceScope": "declared revision",
+    "upstreamTree": "b1dd9db72cd9e6eb9fc83ca308558e73b57dd449"
+  },
+  "Microsoft.Data.Sqlite.Core/10.0.16": {
+    "files": [
+      {
+        "file": "microsoft.data.sqlite.core/10.0.16/upstream-LICENSE.TXT",
+        "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b",
+        "source": "https://raw.githubusercontent.com/dotnet/dotnet/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT"
+      },
+      {
+        "file": "microsoft.data.sqlite.core/10.0.16/upstream-THIRD-PARTY-NOTICES.txt",
+        "sha256": "aa50d5f812efc707aacf96f001e7d1daff85abf9e01608fd3eabb052e04eee2f",
+        "source": "https://raw.githubusercontent.com/dotnet/dotnet/70751fcf866e05a69b085a8d9e233b5da81aef80/THIRD-PARTY-NOTICES.txt"
+      }
+    ],
+    "packagePath": "microsoft.data.sqlite.core/10.0.16",
+    "sourceScope": "declared revision",
+    "upstreamTree": "70751fcf866e05a69b085a8d9e233b5da81aef80"
+  },
+  "Microsoft.Data.Sqlite/10.0.16": {
+    "files": [
+      {
+        "file": "microsoft.data.sqlite/10.0.16/upstream-LICENSE.TXT",
+        "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b",
+        "source": "https://raw.githubusercontent.com/dotnet/dotnet/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT"
+      },
+      {
+        "file": "microsoft.data.sqlite/10.0.16/upstream-THIRD-PARTY-NOTICES.txt",
+        "sha256": "aa50d5f812efc707aacf96f001e7d1daff85abf9e01608fd3eabb052e04eee2f",
+        "source": "https://raw.githubusercontent.com/dotnet/dotnet/70751fcf866e05a69b085a8d9e233b5da81aef80/THIRD-PARTY-NOTICES.txt"
+      }
+    ],
+    "packagePath": "microsoft.data.sqlite/10.0.16",
+    "sourceScope": "declared revision",
+    "upstreamTree": "70751fcf866e05a69b085a8d9e233b5da81aef80"
+  },
+  "Microsoft.IdentityModel.Abstractions/8.16.0": {
+    "files": [
+      {
+        "file": "microsoft.identitymodel.abstractions/8.16.0/upstream-LICENSE.txt",
+        "sha256": "cba03f5387b05405e56b688376421acae396136af4b5116738dc6e5160f87ddd",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/LICENSE.txt"
+      },
+      {
+        "file": "microsoft.identitymodel.abstractions/8.16.0/upstream-NOTICE.html.txt",
+        "sha256": "d9f0289a2c38b4eedf5f22a045b6b37212d0989afb5f416a5f9ace59958136f7",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/NOTICE.html"
+      },
+      {
+        "file": "microsoft.identitymodel.abstractions/8.16.0/upstream-ThirdPartyNotice.txt",
+        "sha256": "8d53e3a82ef34420b78b856dc5199ebed5ad854fc586014526ac17224fbbbc5e",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/ThirdPartyNotice.txt"
+      }
+    ],
+    "packagePath": "microsoft.identitymodel.abstractions/8.16.0",
+    "sourceScope": "declared revision",
+    "upstreamTree": "f8172402e711c043a59bef81bba2609cf1fb9f46"
+  },
+  "Microsoft.IdentityModel.JsonWebTokens/8.16.0": {
+    "files": [
+      {
+        "file": "microsoft.identitymodel.jsonwebtokens/8.16.0/upstream-LICENSE.txt",
+        "sha256": "cba03f5387b05405e56b688376421acae396136af4b5116738dc6e5160f87ddd",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/LICENSE.txt"
+      },
+      {
+        "file": "microsoft.identitymodel.jsonwebtokens/8.16.0/upstream-NOTICE.html.txt",
+        "sha256": "d9f0289a2c38b4eedf5f22a045b6b37212d0989afb5f416a5f9ace59958136f7",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/NOTICE.html"
+      },
+      {
+        "file": "microsoft.identitymodel.jsonwebtokens/8.16.0/upstream-ThirdPartyNotice.txt",
+        "sha256": "8d53e3a82ef34420b78b856dc5199ebed5ad854fc586014526ac17224fbbbc5e",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/ThirdPartyNotice.txt"
+      }
+    ],
+    "packagePath": "microsoft.identitymodel.jsonwebtokens/8.16.0",
+    "sourceScope": "declared revision",
+    "upstreamTree": "f8172402e711c043a59bef81bba2609cf1fb9f46"
+  },
+  "Microsoft.IdentityModel.Logging/8.16.0": {
+    "files": [
+      {
+        "file": "microsoft.identitymodel.logging/8.16.0/upstream-LICENSE.txt",
+        "sha256": "cba03f5387b05405e56b688376421acae396136af4b5116738dc6e5160f87ddd",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/LICENSE.txt"
+      },
+      {
+        "file": "microsoft.identitymodel.logging/8.16.0/upstream-NOTICE.html.txt",
+        "sha256": "d9f0289a2c38b4eedf5f22a045b6b37212d0989afb5f416a5f9ace59958136f7",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/NOTICE.html"
+      },
+      {
+        "file": "microsoft.identitymodel.logging/8.16.0/upstream-ThirdPartyNotice.txt",
+        "sha256": "8d53e3a82ef34420b78b856dc5199ebed5ad854fc586014526ac17224fbbbc5e",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/ThirdPartyNotice.txt"
+      }
+    ],
+    "packagePath": "microsoft.identitymodel.logging/8.16.0",
+    "sourceScope": "declared revision",
+    "upstreamTree": "f8172402e711c043a59bef81bba2609cf1fb9f46"
+  },
+  "Microsoft.IdentityModel.Protocols.OpenIdConnect/8.16.0": {
+    "files": [
+      {
+        "file": "microsoft.identitymodel.protocols.openidconnect/8.16.0/upstream-LICENSE.txt",
+        "sha256": "cba03f5387b05405e56b688376421acae396136af4b5116738dc6e5160f87ddd",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/LICENSE.txt"
+      },
+      {
+        "file": "microsoft.identitymodel.protocols.openidconnect/8.16.0/upstream-NOTICE.html.txt",
+        "sha256": "d9f0289a2c38b4eedf5f22a045b6b37212d0989afb5f416a5f9ace59958136f7",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/NOTICE.html"
+      },
+      {
+        "file": "microsoft.identitymodel.protocols.openidconnect/8.16.0/upstream-ThirdPartyNotice.txt",
+        "sha256": "8d53e3a82ef34420b78b856dc5199ebed5ad854fc586014526ac17224fbbbc5e",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/ThirdPartyNotice.txt"
+      }
+    ],
+    "packagePath": "microsoft.identitymodel.protocols.openidconnect/8.16.0",
+    "sourceScope": "declared revision",
+    "upstreamTree": "f8172402e711c043a59bef81bba2609cf1fb9f46"
+  },
+  "Microsoft.IdentityModel.Protocols/8.16.0": {
+    "files": [
+      {
+        "file": "microsoft.identitymodel.protocols/8.16.0/upstream-LICENSE.txt",
+        "sha256": "cba03f5387b05405e56b688376421acae396136af4b5116738dc6e5160f87ddd",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/LICENSE.txt"
+      },
+      {
+        "file": "microsoft.identitymodel.protocols/8.16.0/upstream-NOTICE.html.txt",
+        "sha256": "d9f0289a2c38b4eedf5f22a045b6b37212d0989afb5f416a5f9ace59958136f7",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/NOTICE.html"
+      },
+      {
+        "file": "microsoft.identitymodel.protocols/8.16.0/upstream-ThirdPartyNotice.txt",
+        "sha256": "8d53e3a82ef34420b78b856dc5199ebed5ad854fc586014526ac17224fbbbc5e",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/ThirdPartyNotice.txt"
+      }
+    ],
+    "packagePath": "microsoft.identitymodel.protocols/8.16.0",
+    "sourceScope": "declared revision",
+    "upstreamTree": "f8172402e711c043a59bef81bba2609cf1fb9f46"
+  },
+  "Microsoft.IdentityModel.Tokens/8.16.0": {
+    "files": [
+      {
+        "file": "microsoft.identitymodel.tokens/8.16.0/upstream-LICENSE.txt",
+        "sha256": "cba03f5387b05405e56b688376421acae396136af4b5116738dc6e5160f87ddd",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/LICENSE.txt"
+      },
+      {
+        "file": "microsoft.identitymodel.tokens/8.16.0/upstream-NOTICE.html.txt",
+        "sha256": "d9f0289a2c38b4eedf5f22a045b6b37212d0989afb5f416a5f9ace59958136f7",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/NOTICE.html"
+      },
+      {
+        "file": "microsoft.identitymodel.tokens/8.16.0/upstream-ThirdPartyNotice.txt",
+        "sha256": "8d53e3a82ef34420b78b856dc5199ebed5ad854fc586014526ac17224fbbbc5e",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/ThirdPartyNotice.txt"
+      }
+    ],
+    "packagePath": "microsoft.identitymodel.tokens/8.16.0",
+    "sourceScope": "declared revision",
+    "upstreamTree": "f8172402e711c043a59bef81bba2609cf1fb9f46"
+  },
+  "Microsoft.SqlServer.Server/1.0.0": {
+    "files": [
+      {
+        "file": "microsoft.sqlserver.server/1.0.0/SPDX-MIT.txt",
+        "sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5",
+        "source": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/MIT.txt"
+      }
+    ],
+    "packagePath": "microsoft.sqlserver.server/1.0.0",
+    "sourceScope": "SPDX expression with package copyright",
+    "upstreamTree": null
+  },
+  "Microsoft.SqlServer.TransactSql.ScriptDom/180.154.0": {
+    "files": [
+      {
+        "file": "microsoft.sqlserver.transactsql.scriptdom/180.154.0/SPDX-MIT.txt",
+        "sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5",
+        "source": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/MIT.txt"
+      }
+    ],
+    "packagePath": "microsoft.sqlserver.transactsql.scriptdom/180.154.0",
+    "sourceScope": "SPDX expression with package copyright",
+    "upstreamTree": null
+  },
+  "Npgsql/10.0.4": {
+    "files": [
+      {
+        "file": "npgsql/10.0.4/upstream-LICENSE",
+        "sha256": "2e1d9cc6ed4eb7fe6fa82091846c06b4f58571a2c3b54777db6baeca10dd2d74",
+        "source": "https://raw.githubusercontent.com/npgsql/npgsql/a445c040bf90b22e8921c4a079549c6ce154c9e3/LICENSE"
+      }
+    ],
+    "packagePath": "npgsql/10.0.4",
+    "sourceScope": "declared revision",
+    "upstreamTree": "a445c040bf90b22e8921c4a079549c6ce154c9e3"
+  },
+  "SQLitePCLRaw.bundle_e_sqlite3/2.1.14": {
+    "files": [
+      {
+        "file": "sqlitepclraw.bundle_e_sqlite3/2.1.14/SPDX-Apache-2.0.txt",
+        "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+        "source": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
+      }
+    ],
+    "packagePath": "sqlitepclraw.bundle_e_sqlite3/2.1.14",
+    "sourceScope": "SPDX expression with package copyright",
+    "upstreamTree": null
+  },
+  "SQLitePCLRaw.core/2.1.14": {
+    "files": [
+      {
+        "file": "sqlitepclraw.core/2.1.14/SPDX-Apache-2.0.txt",
+        "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+        "source": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
+      }
+    ],
+    "packagePath": "sqlitepclraw.core/2.1.14",
+    "sourceScope": "SPDX expression with package copyright",
+    "upstreamTree": null
+  },
+  "SQLitePCLRaw.lib.e_sqlite3/2.1.14": {
+    "files": [
+      {
+        "file": "sqlitepclraw.lib.e_sqlite3/2.1.14/SPDX-Apache-2.0.txt",
+        "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+        "source": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
+      },
+      {
+        "file": "sqlitepclraw.lib.e_sqlite3/2.1.14/SQLite-public-domain-copyright.html.txt",
+        "sha256": "44ca9f793055c8e32fc65f65a4f5bcf813a33f5bdaaa084067dd617a4ed3cc70",
+        "source": "https://www.sqlite.org/copyright.html"
+      }
+    ],
+    "packagePath": "sqlitepclraw.lib.e_sqlite3/2.1.14",
+    "sourceScope": "SPDX expression with package copyright",
+    "upstreamTree": null
+  },
+  "SQLitePCLRaw.provider.e_sqlite3/2.1.14": {
+    "files": [
+      {
+        "file": "sqlitepclraw.provider.e_sqlite3/2.1.14/SPDX-Apache-2.0.txt",
+        "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+        "source": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
+      }
+    ],
+    "packagePath": "sqlitepclraw.provider.e_sqlite3/2.1.14",
+    "sourceScope": "SPDX expression with package copyright",
+    "upstreamTree": null
+  },
+  "System.Configuration.ConfigurationManager/9.0.21": {
+    "files": [
+      {
+        "file": "system.configuration.configurationmanager/9.0.21/upstream-LICENSE.TXT",
+        "sha256": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310",
+        "source": "https://raw.githubusercontent.com/dotnet/runtime/d280e4fb388c6deed22d480daada060b6b456008/LICENSE.TXT"
+      },
+      {
+        "file": "system.configuration.configurationmanager/9.0.21/upstream-THIRD-PARTY-NOTICES.TXT",
+        "sha256": "fa3e9d0a2c52476f04fe798d7dc4f6e7edb7b68a3d2f4d5f59a39bce957eedc8",
+        "source": "https://raw.githubusercontent.com/dotnet/runtime/d280e4fb388c6deed22d480daada060b6b456008/THIRD-PARTY-NOTICES.TXT"
+      }
+    ],
+    "packagePath": "system.configuration.configurationmanager/9.0.21",
+    "sourceScope": "declared revision",
+    "upstreamTree": "d280e4fb388c6deed22d480daada060b6b456008"
+  },
+  "System.IdentityModel.Tokens.Jwt/8.16.0": {
+    "files": [
+      {
+        "file": "system.identitymodel.tokens.jwt/8.16.0/upstream-LICENSE.txt",
+        "sha256": "cba03f5387b05405e56b688376421acae396136af4b5116738dc6e5160f87ddd",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/LICENSE.txt"
+      },
+      {
+        "file": "system.identitymodel.tokens.jwt/8.16.0/upstream-NOTICE.html.txt",
+        "sha256": "d9f0289a2c38b4eedf5f22a045b6b37212d0989afb5f416a5f9ace59958136f7",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/NOTICE.html"
+      },
+      {
+        "file": "system.identitymodel.tokens.jwt/8.16.0/upstream-ThirdPartyNotice.txt",
+        "sha256": "8d53e3a82ef34420b78b856dc5199ebed5ad854fc586014526ac17224fbbbc5e",
+        "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/ThirdPartyNotice.txt"
+      }
+    ],
+    "packagePath": "system.identitymodel.tokens.jwt/8.16.0",
+    "sourceScope": "declared revision",
+    "upstreamTree": "f8172402e711c043a59bef81bba2609cf1fb9f46"
+  },
+  "System.Security.Cryptography.ProtectedData/9.0.21": {
+    "files": [
+      {
+        "file": "system.security.cryptography.protecteddata/9.0.21/upstream-LICENSE.TXT",
+        "sha256": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310",
+        "source": "https://raw.githubusercontent.com/dotnet/runtime/d280e4fb388c6deed22d480daada060b6b456008/LICENSE.TXT"
+      },
+      {
+        "file": "system.security.cryptography.protecteddata/9.0.21/upstream-THIRD-PARTY-NOTICES.TXT",
+        "sha256": "fa3e9d0a2c52476f04fe798d7dc4f6e7edb7b68a3d2f4d5f59a39bce957eedc8",
+        "source": "https://raw.githubusercontent.com/dotnet/runtime/d280e4fb388c6deed22d480daada060b6b456008/THIRD-PARTY-NOTICES.TXT"
+      }
+    ],
+    "packagePath": "system.security.cryptography.protecteddata/9.0.21",
+    "sourceScope": "declared revision",
+    "upstreamTree": "d280e4fb388c6deed22d480daada060b6b456008"
+  }
+}

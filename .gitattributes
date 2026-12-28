@@ -1,0 +1,12 @@
+
+# Preserve exact upstream legal-notice bytes for pinned SHA-256.
+packaging/third-party-upstream/** -text
+
+# Preserve exact license snapshots in the technical evidence.
+docs/audited-evidence/license-* -text
+
+packaging/docker-upstream/** -text
+distribution/docker-notices/** -text
+
+docs/catalog-evidence/image-inventory/base-os-notices/** -text
+docs/catalog-evidence/image-inventory/runtime-notices/** -text

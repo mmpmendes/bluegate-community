@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bluegate · Área de trabalho</title>
+<link rel="stylesheet" href="/app.css"><script defer src="/comparison.js"></script><script defer src="/app.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#workspace">Saltar para a área de trabalho</a>
+<header class="topbar">
+  <div class="brand"><span class="mark" aria-hidden="true">⇄</span><div>Bluegate<small>Área de trabalho</small></div></div>
+  <div class="connection-identity" aria-label="Identidade das bases de dados">
+    <div class="identity-side identity-source"><span>ORIGEM</span><strong id="identitySource">Por configurar</strong></div>
+    <span class="direction" aria-hidden="true">→</span>
+    <div class="identity-side identity-target"><span>DESTINO</span><strong id="identityTarget">Por configurar</strong></div>
+  </div>
+  <div class="session-header"><span id="sessionState" class="session-state">Sessão por iniciar</span><button id="themeToggle" class="quiet" type="button" aria-pressed="false" aria-label="Ativar tema escuro" title="Tema claro/escuro">◐ <span>Tema</span></button><button id="settings" class="quiet" aria-controls="connectionCard" aria-expanded="true">Ligações</button><button id="close" class="quiet">Fechar sessão</button></div>
+</header>
+    <nav class="mode-tabs global-mode-tabs" aria-label="Área de comparação">
+      <button id="modeDdl" aria-pressed="true">Estrutura <small>DDL</small></button>
+      <button id="modeData" aria-pressed="false">Dados <small>Registos</small></button>
+    </nav>
+<main id="workspace" tabindex="-1">
+  <details class="card connection-card" id="connectionCard" open>
+    <summary><span>Ligações</span><small id="connectionSummary">Configura as bases de dados de leitura</small></summary>
+    <div class="connection-content">
+      <p>Escolhe duas bases do mesmo motor. As credenciais ficam apenas na sessão do servidor.</p>
+      <div class="controls"><label>Motor <select id="engine"><option value="SqlServer">SQL Server</option><option value="PostgreSql">PostgreSQL</option></select></label><label id="labLabel" hidden><input type="checkbox" id="lab"> Instâncias descartáveis locais (laboratório)</label></div>
+      <div class="pair"><label>Origem <input id="source" type="password" autocomplete="off" aria-describedby="sessionPolicy connectionFeedback" placeholder="String de ligação da origem"></label><label>Destino <input id="target" type="password" autocomplete="off" aria-describedby="sessionPolicy connectionFeedback" placeholder="String de ligação do destino"></label></div>
+      <div class="controls"><button id="connect" class="primary">Configurar ligações</button><small id="sessionPolicy" class="muted">Sessão efémera: nenhuma ligação, resultado ou histórico é guardado após terminar.</small></div><p id="connectionFeedback" class="form-feedback" role="alert" hidden></p>
+    </div>
+  </details>
+  <section class="card workspace-card" aria-label="Comparar bases de dados">
+    <div class="workspace-actions">
+      <div id="ddlOptions"><h1>Comparar estrutura</h1><p>Compara os objetos das duas bases. Escolhe apenas as diferenças que queres rever.</p><button id="ddl" class="primary" disabled>Comparar DDL</button></div>
+      <div id="dataOptions" hidden><h1>Comparar dados</h1><p>Alinha os registos por uma chave e compara valores.</p><div id="catalogPicker" class="controls catalog-picker" hidden><label>Escolher do catálogo <select id="catalogTable"><option value="">Indicar manualmente</option></select></label><button id="catalogMore" type="button">Carregar tabelas DDL</button><small id="catalogHint" class="muted"></small></div><div class="controls data-options"><label>Esquema <input id="schema" value="dbo"></label><label>Tabela <input id="table"></label><label>Chave explícita <textarea id="key" rows="2" placeholder="Uma coluna por linha"></textarea></label><label>Limite (MiB) <input id="quota" type="number" min="1" max="2048" value="2048"></label><label><input id="locking" type="checkbox"> Autorizar leitura com bloqueios</label></div><button id="data" class="primary" disabled>Comparar dados</button></div>
+      <button id="cancel" disabled>Cancelar operação</button>
+    </div>
+    <div class="status-bar"><div class="status-copy"><div role="status" id="status">Configura as ligações para começar.</div><details id="statusTechnical" hidden><summary>Mensagem técnica original</summary><pre id="statusOriginal" tabindex="0"></pre></details></div><progress id="progress" aria-label="Operação em curso" hidden></progress></div>
+  </section>
+  <section class="card result-card" id="results" hidden>
+    <div class="result-toolbar">
+      <div><h2 id="resultTitle" tabindex="-1">Diferenças</h2><span id="counts" class="counts"></span></div>
+      <div class="filters" aria-label="Filtrar diferenças"><button data-filter="All" aria-pressed="false">Tudo</button><button data-filter="Equal" aria-pressed="false">Iguais</button><button data-filter="Different" aria-pressed="true">Diferentes</button></div>
+    </div>
+    <div id="ddlSearch" class="controls search-controls"><label>Pesquisar objeto <input id="search" type="search" placeholder="Schema, tabela ou nome"></label><label>Tipo <select id="objectKind"><option value="">Todos os tipos</option><option value="Schema">Esquema</option><option value="Table">Tabelas</option><option value="Column">Colunas</option><option value="Constraint">Restrições</option><option value="Index">Índices</option><option value="View">Views</option><option value="Sequence">Sequências</option><option value="Function">Funções</option><option value="Procedure">Procedimentos</option><option value="Trigger">Triggers</option><option value="Permission">Permissões</option><option value="Principal">Utilizadores e funções</option><option value="Type">Tipos</option><option value="Extension">Extensões</option><option value="Policy">Políticas</option><option value="Other">Outros</option></select></label></div>
+    <div id="dataGridOptions" class="controls data-grid-options" hidden><label><input id="onlyChangedColumns" type="checkbox"> Só colunas diferentes nesta página</label><small id="dataGridHint" class="muted"></small></div><details class="coverage-notice"><summary>Limites da comparação e informação de cobertura</summary><p id="coverage" class="muted"></p></details>
+    <div class="comparison-scroll" tabindex="0" aria-label="Resultados de comparação, deslocação interna">
+      <div class="panel-head" id="panelHead"><span class="object-heading">Objeto / estado</span><div class="source-heading"><strong>ORIGEM</strong><small id="leftId"></small></div><div class="target-heading"><strong>DESTINO</strong><small id="rightId"></small></div><span class="action-heading">Ação</span></div>
+      <div id="rows" class="rows"></div>
+    </div>
+    <div class="pagination"><button id="prev">← Anterior</button><span id="page"></span><button id="next">Seguinte →</button><label>Linhas <select id="limit"><option>25</option><option>50</option><option>100</option></select></label></div>
+    <section id="detailPanel" class="detail-panel" aria-labelledby="detailTitle" hidden>
+      <div class="detail-heading"><div><p class="detail-eyebrow" id="detailEyebrow">INSPEÇÃO DO CATÁLOGO</p><h3 id="detailTitle" tabindex="-1">Detalhe do objeto</h3><p class="muted" id="detailState"></p></div><div class="detail-tools"><label>Altura <input id="detailHeight" type="range" min="180" max="640" step="20" value="340" aria-label="Altura do painel de detalhe"></label><button id="detailClose" type="button">Fechar detalhe</button></div></div>
+      <nav id="detailTabs" class="detail-tabs" aria-label="Detalhe da diferença"><button id="detailDiff" data-detail-tab="diff" aria-pressed="true">Diferenças</button><button id="detailDeps" data-detail-tab="deps" aria-pressed="false">Dependências</button><button id="detailRisks" data-detail-tab="risks" aria-pressed="false">Riscos</button><button id="detailJson" data-detail-tab="json" aria-pressed="false">Diagnóstico JSON</button></nav>
+      <div id="detailBody" class="detail-body" tabindex="0"></div>
+    </section>
+  </section>
+  <section class="card review-card" id="review" hidden>
+    <div class="toolbar"><div><h2>Revisão da seleção</h2><small id="selected">0 selecionadas</small></div><button id="clear">Limpar seleção</button></div>
+    <p id="hiddenSelection" class="muted" aria-live="polite"></p><div id="selectionList"></div>
+    <button id="moreSelection" hidden>Mostrar mais selecionadas</button>
+    <div class="controls"><label id="dependencyLabel"><input type="checkbox" id="deps"> Aceitar dependências identificadas no plano</label><label><input type="checkbox" id="destructive"> Permitir alterações destrutivas</label><label id="identityLabel"><input type="checkbox" id="identity"> Permitir inserção em coluna de identidade</label></div>
+    <p class="muted">A possibilidade de aplicação só é decidida pelo servidor depois da pré-visualização. Selecionar não autoriza executar.</p>
+    <button class="primary" id="preview" disabled>Gerar pré-visualização SQL</button>
+  </section>
+  <section class="card plan-workspace" id="plan" aria-labelledby="planTitle" hidden>
+    <header class="plan-header"><div><p class="detail-eyebrow">REVISÃO · ANTES DE EXECUTAR</p><h2 id="planTitle" tabindex="-1">Rever plano de alterações</h2><p id="planDestination"></p><span id="planEligibility" class="plan-badge" role="status"></span></div><button id="planBack" type="button">← Voltar à seleção</button></header>
+    <div id="planInfo" class="plan-summary"></div>
+    <nav class="plan-tabs" aria-label="Revisão do plano"><button id="planSummaryTab" aria-pressed="true">Seleção e riscos</button><button id="planSqlTab" aria-pressed="false">SQL de exportação</button><button id="planCommandsTab" aria-pressed="false">Comandos e parâmetros</button><button id="planTechnicalTab" aria-pressed="false">Detalhe técnico</button></nav>
+    <section id="planSummaryPanel" class="plan-pane"><h3>Alterações selecionadas e ordem do plano</h3><p>O plano apresenta os itens pedidos e as dependências adicionais, quando autorizadas. Não equivale a uma aprovação.</p><div id="planRisks" class="plan-risks"></div><pre id="planItems" tabindex="0"></pre><p id="planWarnings" class="warning" hidden></p></section>
+    <section id="planSqlPanel" class="plan-pane" hidden><h3>SQL de exportação — texto integral</h3><p>Este texto é o produzido pelo servidor, sem reformatação. A exportação não executa nem aprova alterações.</p><div class="sql-tools"><label>Procurar SQL <input id="sqlSearch" type="search" autocomplete="off"></label><button id="sqlPrevious" type="button" aria-label="Ocorrência anterior" disabled>↑</button><button id="sqlNext" type="button" aria-label="Ocorrência seguinte" disabled>↓</button><span id="sqlMatches" role="status"></span><button id="copySql" type="button">Copiar SQL</button><button id="exportSql">Descarregar SQL</button></div><pre id="sql" class="sql-reader" tabindex="0"></pre></section>
+    <section id="planCommandsPanel" class="plan-pane" hidden><h3>Comandos efetivamente enviados e parâmetros</h3><p>Comandos de alteração aprováveis, em ordem, com parâmetros exatos e linhas afetadas esperadas. Não é o script de exportação.</p><pre id="executionSql" class="sql-reader" tabindex="0"></pre></section>
+    <section id="planTechnicalPanel" class="plan-pane" hidden><h3>Identidade e hashes</h3><div id="planTechnicalInfo"></div><button id="exportPlan">Exportar plano JSON</button><pre id="planJson" tabindex="0"></pre></section>
+    <div id="executionReview" class="execution" hidden><h3>Revisão da aplicação</h3><div id="executionInfo"></div><div id="approvalFields" hidden><p class="warning">A operação pode bloquear tabelas. Confirma a cópia de segurança/restauro, o destino e os comandos. Uma falha de ligação durante COMMIT pode deixar resultado desconhecido; não repetir automaticamente.</p><p class="muted" id="commandsNotice">Abre o separador Comandos e parâmetros antes de confirmares a leitura.</p><div class="approval-checks"><label><input id="reviewed" type="checkbox"> Li integralmente a revisão, a seleção e os comandos e parâmetros apresentados.</label><label><input id="backup" type="checkbox"> Confirmei backup consistente e procedimento de restauro.</label><label id="maintenanceLabel" hidden><input id="maintenance" type="checkbox"> Confirmei janela exclusiva de manutenção DDL, sem outras alterações de catálogo.</label></div><div class="approval-inputs"><label>Escreve a confirmação indicada <span id="confirmInstruction" class="confirm-instruction"></span><input id="confirm" autocomplete="off" aria-describedby="confirmInstruction"></label><label id="extraLabel" hidden>Confirmação destrutiva adicional <span id="extraInstruction" class="confirm-instruction"></span><input id="extraConfirm" autocomplete="off" aria-describedby="extraInstruction"></label><label>String de ligação de escrita do destino (credencial distinta) <input id="writer" type="password" autocomplete="off"></label></div><button id="apply" class="danger" disabled>Aplicar plano aprovado</button></div></div>
+  </section>
+  <section class="card operation-result" id="applyResult" aria-labelledby="applyResultTitle" hidden><p class="detail-eyebrow">RESULTADO DA OPERAÇÃO</p><h2 id="applyResultTitle" tabindex="-1">Resultado de aplicação</h2><div id="applyState" class="plan-badge" role="status"></div><p id="applyMessage"></p><details id="applyTechnical" hidden><summary>Resultado técnico original</summary><pre id="applyOriginal" tabindex="0"></pre></details><p id="applyGuidance">É obrigatório voltar a comparar para confirmar o estado. Nunca repetir automaticamente uma aplicação com resultado desconhecido.</p><div class="controls"><button id="recompare" class="primary" type="button">Comparar novamente</button><button id="recoverStatus" type="button" hidden>Consultar estado (sem reenviar)</button></div></section>
+  <details class="card history-card"><summary>Histórico da sessão (temporário)</summary><div class="toolbar"><button id="history">Atualizar</button><button id="exportHistory">Exportar histórico JSON</button></div><div id="historyRows"></div></details>
+</main>
+<aside class="selection-bar" id="selectionBar" aria-label="Resumo da seleção" hidden><div><strong id="selectionCount">0 selecionadas</strong><small id="selectionHidden">0 fora da página/filtro</small></div><button id="selectionJump">Rever seleção</button><button id="previewJump" class="primary" disabled>Pré-visualizar SQL</button></aside>
+<footer>Bluegate · <span id="buildVersion">Build por identificar</span> · Sessão temporária · Escrita só após revisão e confirmação explícitas <span class="keyboard-hint">· Ctrl+Shift+F: procurar</span></footer>
+</body></html>

@@ -1,0 +1,7 @@
+Package: Microsoft.Data.SqlClient.Extensions.Abstractions/7.1.2
+NuGet integrity: sha512-UaHg/zJIaJRF+Qu6ywK9s66CL3digE+X640sfjUsF8TCY5gGapNXgHgm+HJ5VWnKgQF1ksHygRRKc8aV6orlJQ==
+Declared license: expression MIT
+Copyright (package metadata): © Microsoft Corporation. All rights reserved.
+Authors (package metadata): Microsoft
+Upstream evidence scope: declared revision
+Original package and upstream license/notice files are preserved separately; this attribution is not a new license grant.

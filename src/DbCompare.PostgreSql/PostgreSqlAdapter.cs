@@ -1,0 +1,463 @@
+using System.Collections.Immutable;
+using System.Data;
+using System.Text;
+using System.Text.Json;
+using DbCompare.Core;
+using Npgsql;
+
+namespace DbCompare.PostgreSql;
+
+/// <summary>Conservative catalog-native PostgreSQL planner. No SQL execution API.</summary>
+public sealed class PostgreSqlAdapter : IDdlAdapter
+{
+    public Engine Engine => Engine.PostgreSql;
+    private static readonly string[] Limits =
+    [
+        "PostgreSQL: export subset is ordinary permanent tables, selected safe columns, PK/FK/unique/check constraints, valid ordinary indexes, ordinary views, schemas and independent sequences.",
+        "Permissions/owners, user-defined types, functions, procedures, triggers, policies, extensions, partitions, foreign/materialized tables, identity/generated columns and owned sequences are inventory-only or blocked.",
+        "Column type changes, non-null tightening, constraint/index replacement and other unproven changes are blocked rather than guessed. No global equality is certified."
+    ];
+    private sealed record TableDef(string Kind,string Persistence,bool Partition,bool Rls,bool ForceRls,string? Options,string? PartitionKey,string? PartitionBound,string? AccessMethod,string? Tablespace,string ReplicaIdentity,bool Inheritance);
+    private sealed record ColumnDef(int Position,string Type,string TypeSchema,bool NotNull,string? Default,string Identity,string Generated,string? CollationSchema,string? Collation,bool OwnedSequence,string Storage,string TypeStorage,string Compression,int StatisticsTarget,string? Options,bool IsLocal,int InheritanceCount);
+    private sealed record ConstraintDef(string Type,string Sql,bool Valid);
+    private sealed record IndexDef(string Sql,bool Valid,string Method,bool Clustered,bool ReplicaIdentity);
+    private sealed record ViewDef(string Sql,string? Options,string Kind);
+    private sealed record SequenceDef(string Type,long Start,long Increment,long Min,long Max,long Cache,bool Cycle,bool Owned);
+    private sealed record PermissionDef(string Kind,string Owner,string? Acl);
+    private sealed record SchemaDef(string Kind);
+    private static string Q(string value) => "\"" + value.Replace("\"","\"\"") + "\"";
+    private static string Name(ObjectKey key) => Q(key.Schema)+"."+Q(key.Name);
+    private static string Parent(ObjectKey key) => Q(key.Schema)+"."+Q(key.Parent??throw new InvalidOperationException("Parent required"));
+    private static T Parse<T>(string text) => JsonSerializer.Deserialize<T>(text,ModelJson.Options) ?? throw new InvalidOperationException("Invalid catalog definition");
+    private static string SecretConnection(Endpoint endpoint)
+    {
+        if(endpoint.Engine!=Engine.PostgreSql) throw new PlanBlockedException("cross_engine","PostgreSQL adapter received non-PostgreSQL endpoint");
+        NpgsqlConnectionStringBuilder b;
+        try { b=new(endpoint.GetConnectionString()); }
+        catch(ArgumentException) { throw new PlanBlockedException("invalid_connection","Invalid PostgreSQL connection options"); }
+        if(string.IsNullOrWhiteSpace(b.Host)||string.IsNullOrWhiteSpace(b.Database)) throw new PlanBlockedException("explicit_database_required","Explicit host and database required");
+        var local=endpoint.AllowInsecureLocalLab && b.Host=="127.0.0.1" && b.Database=="dbcmp";
+        if(endpoint.AllowInsecureLocalLab&&!local) throw new PlanBlockedException("invalid_lab_endpoint","Insecure lab exception requires loopback and dbcmp");
+        if(!local && b.SslMode!=SslMode.VerifyFull) throw new PlanBlockedException("tls_required","PostgreSQL TLS VerifyFull is required");
+        return b.ConnectionString;
+    }
+    private static async Task<CatalogSnapshot> Catalog(string conn,CancellationToken token)
+    {
+        await using var db=new NpgsqlConnection(conn);
+        await db.OpenAsync(token);
+        await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
+        await using(var c=db.CreateCommand()) {c.Transaction=tx;c.CommandText="SET TRANSACTION READ ONLY; SET LOCAL search_path TO pg_catalog;";await c.ExecuteNonQueryAsync(token);}
+        var result=await CatalogInTransaction(db,tx,token);await tx.CommitAsync(token);return result;
+    }
+    public static async Task<CatalogSnapshot> CatalogInTransaction(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken token)
+    {
+        var objects=new Dictionary<string,CatalogObject>(StringComparer.Ordinal);
+        var relationKeys=new Dictionary<long,ObjectKey>();
+        var columnKeys=new Dictionary<(long,int),ObjectKey>();
+        var constraints=new Dictionary<long,ObjectKey>();
+        var indexKeys=new Dictionary<long,ObjectKey>();
+        var constraintIndexes=new Dictionary<long,ObjectKey>();
+        var procKeys=new Dictionary<long,ObjectKey>();
+        var typeKeys=new Dictionary<long,ObjectKey>();
+        var defaultKeys=new Dictionary<long,ObjectKey>();
+        async Task Query(string sql,Action<NpgsqlDataReader> row)
+        {
+            await using var c=db.CreateCommand();c.Transaction=tx;c.CommandTimeout=45;c.CommandText=sql;
+            await using var r=await c.ExecuteReaderAsync(token);
+            while(await r.ReadAsync(token)) row(r);
+        }
+
+        string? S(NpgsqlDataReader r,int i)=>r.IsDBNull(i)?null:r.GetString(i);
+        ObjectKey Schema(string name)=>new(ObjectKind.Schema,name,name);
+        void Add(ObjectKey key,object definition,bool supported,string? reason,params string[] deps)
+        {
+            if(!objects.TryAdd(key.Id,new(key,ModelJson.Serialize(definition),supported,supported?null:reason,deps.ToImmutableArray())))
+                throw new PlanBlockedException("ambiguous_catalog","Duplicate catalog identity");
+        }
+        void Link(ObjectKey key,ObjectKey dependency)
+        {
+            if(key.Id==dependency.Id||!objects.TryGetValue(key.Id,out var o))return;
+            objects[key.Id]=o with {Dependencies=o.Dependencies.Add(dependency.Id)};
+        }
+        void Unsupported(ObjectKey key,string reason)
+        {
+            if(objects.TryGetValue(key.Id,out var o)) objects[key.Id]=o with {Supported=false,UnsupportedReason=reason};
+        }
+        void Permission(ObjectKey parent,string owner,string? acl)
+        {
+            var key=new ObjectKey(ObjectKind.Permission,parent.Schema,parent.Kind+":"+parent.Name,parent.Parent);
+            Add(key,new PermissionDef(parent.Kind.ToString(),owner,acl),false,"Permission/owner comparison is inventory only",parent.Id);
+        }
+        await Query("""
+SELECT n.nspname,pg_get_userbyid(n.nspowner),n.nspacl::text
+FROM pg_namespace n WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+ORDER BY n.nspname
+""",r=>{
+            var key=Schema(r.GetString(0));Add(key,new SchemaDef("schema"),true,null);
+            Permission(key,r.GetString(1),S(r,2));
+        });
+        await Query("""
+SELECT c.oid::bigint,n.nspname,c.relname,c.relkind::text,c.relpersistence::text,c.relispartition,c.relrowsecurity,c.relforcerowsecurity,c.reloptions::text,
+ CASE WHEN c.relkind='p' THEN pg_get_partkeydef(c.oid) END,
+ CASE WHEN c.relispartition THEN pg_get_expr(c.relpartbound,c.oid,true) END,
+ CASE WHEN c.relkind IN ('v','m') THEN pg_get_viewdef(c.oid,true) END,
+ pg_get_userbyid(c.relowner),c.relacl::text,am.amname,ts.spcname,c.relreplident::text,
+ EXISTS(SELECT 1 FROM pg_inherits inh WHERE inh.inhrelid=c.oid OR inh.inhparent=c.oid)
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_am am ON am.oid=c.relam LEFT JOIN pg_tablespace ts ON ts.oid=c.reltablespace
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+AND c.relkind IN ('r','p','f','v','m')
+ORDER BY n.nspname,c.relname
+""",r=>{
+            var kind=r.GetString(3);var key=new ObjectKey(kind is "v" or "m"?ObjectKind.View:ObjectKind.Table,r.GetString(1),r.GetString(2));
+            relationKeys.Add(r.GetInt64(0),key);
+            if(key.Kind==ObjectKind.Table)
+            {
+                var def=new TableDef(kind,r.GetString(4),r.GetBoolean(5),r.GetBoolean(6),r.GetBoolean(7),S(r,8),S(r,9),S(r,10),S(r,14),S(r,15),r.GetString(16),r.GetBoolean(17));
+                Add(key,def,kind=="r"&&def.Persistence=="p"&&!def.Partition&&!def.Rls&&!def.ForceRls&&def.Options is null&&def.AccessMethod=="heap"&&def.Tablespace is null&&def.ReplicaIdentity=="d"&&!def.Inheritance,
+                    "Partitioned/foreign/temporary/RLS/inheritance/tablespace/replication/special table unsupported",Schema(key.Schema).Id);
+            }
+            else
+            {
+                var def=new ViewDef(S(r,11)??"",S(r,8),kind);
+                Add(key,def,kind=="v"&&def.Options is null&&!string.IsNullOrWhiteSpace(def.Sql),
+                    "Materialized/special view unsupported",Schema(key.Schema).Id);
+            }
+            Permission(key,r.GetString(12),S(r,13));
+        });
+        await Query("""
+SELECT s.seqrelid::bigint,n.nspname,c.relname,format_type(s.seqtypid,NULL),s.seqstart,s.seqincrement,s.seqmin,s.seqmax,s.seqcache,s.seqcycle,
+ EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.refclassid='pg_class'::regclass AND d.refobjsubid>0 AND d.deptype IN ('a','i')),
+ pg_get_userbyid(c.relowner),c.relacl::text
+FROM pg_sequence s JOIN pg_class c ON c.oid=s.seqrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+ORDER BY n.nspname,c.relname
+""",r=>{
+            var k=new ObjectKey(ObjectKind.Sequence,r.GetString(1),r.GetString(2));relationKeys.Add(r.GetInt64(0),k);
+            var d=new SequenceDef(r.GetString(3),r.GetInt64(4),r.GetInt64(5),r.GetInt64(6),r.GetInt64(7),r.GetInt64(8),r.GetBoolean(9),r.GetBoolean(10));
+            Add(k,d,!d.Owned,"Owned/identity sequence unsupported; sequence current value is data, not DDL",Schema(k.Schema).Id);Permission(k,r.GetString(11),S(r,12));
+        });
+        await Query("""
+SELECT p.oid::bigint,n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),p.prokind::text,
+ CASE WHEN p.prokind<>'a' THEN pg_get_functiondef(p.oid) ELSE pg_get_function_arguments(p.oid) END,
+ pg_get_userbyid(p.proowner),p.proacl::text
+FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)
+""",r=>{
+            var k=new ObjectKey(r.GetString(4)=="p"?ObjectKind.Procedure:ObjectKind.Function,r.GetString(1),r.GetString(2),r.GetString(3));
+            procKeys.Add(r.GetInt64(0),k);Add(k,new { Kind=r.GetString(4),Sql=S(r,5),Owner=r.GetString(6),Acl=S(r,7) },false,"Function/procedure/aggregate inventory only",Schema(k.Schema).Id);
+        });
+        await Query("""
+SELECT t.oid::bigint,n.nspname,t.typname,t.typtype::text,format_type(t.typbasetype,t.typtypmod),
+ (SELECT jsonb_agg(e.enumlabel ORDER BY e.enumsortorder)::text FROM pg_enum e WHERE e.enumtypid=t.oid),
+ t.typnotnull,t.typdefault,pg_get_userbyid(t.typowner),t.typacl::text
+FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+AND t.typtype IN ('e','d','r','m','c','b') AND (t.typrelid=0 OR EXISTS(SELECT 1 FROM pg_class c WHERE c.oid=t.typrelid AND c.relkind='c'))
+AND NOT (t.typelem<>0 AND t.typlen=-1)
+ORDER BY n.nspname,t.typname
+""",r=>{
+            var k=new ObjectKey(ObjectKind.Type,r.GetString(1),r.GetString(2)); typeKeys.Add(r.GetInt64(0),k);
+            Add(k,new {Kind=r.GetString(3),Base=S(r,4),Enum=S(r,5),NotNull=r.GetBoolean(6),Default=S(r,7),Owner=r.GetString(8),Acl=S(r,9)},false,"User-defined type inventory only",Schema(k.Schema).Id);
+        });
+        await Query("""
+SELECT a.attrelid::bigint,a.attnum::int,a.attname,format_type(a.atttypid,a.atttypmod),tn.nspname,a.attnotnull,
+ pg_get_expr(ad.adbin,ad.adrelid,true),a.attidentity::text,a.attgenerated::text,
+ CASE WHEN a.attcollation<>t.typcollation THEN cn.nspname END,CASE WHEN a.attcollation<>t.typcollation THEN co.collname END,
+ EXISTS(SELECT 1 FROM pg_depend d JOIN pg_class sq ON sq.oid=d.refobjid AND sq.relkind='S' WHERE d.classid='pg_attrdef'::regclass AND d.objid=ad.oid AND d.refclassid='pg_class'::regclass AND EXISTS(SELECT 1 FROM pg_depend own WHERE own.classid='pg_class'::regclass AND own.objid=sq.oid AND own.refclassid='pg_class'::regclass AND own.refobjsubid>0 AND own.deptype IN ('a','i'))),
+ ad.oid::bigint,a.atttypid::bigint,a.attstorage::text,t.typstorage::text,a.attcompression::text,a.attstattarget,NULLIF(ARRAY(SELECT opt FROM unnest(a.attoptions) AS opt WHERE split_part(opt,'=',1)<>'pg_attver' ORDER BY opt)::text,'{}'),a.attislocal,a.attinhcount,a.attacl::text,pg_get_userbyid(c.relowner)
+FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+JOIN pg_type t ON t.oid=a.atttypid JOIN pg_namespace tn ON tn.oid=t.typnamespace
+LEFT JOIN pg_attrdef ad ON ad.adrelid=a.attrelid AND ad.adnum=a.attnum
+LEFT JOIN pg_collation co ON co.oid=a.attcollation LEFT JOIN pg_namespace cn ON cn.oid=co.collnamespace
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)' AND c.relkind IN ('r','p','f','v','m')
+AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attrelid,a.attnum
+""",r=>{
+            var oid=r.GetInt64(0);if(!relationKeys.TryGetValue(oid,out var parent))return;
+            var k=new ObjectKey(ObjectKind.Column,parent.Schema,r.GetString(2),parent.Name);
+            var d=new ColumnDef(r.GetInt32(1),r.GetString(3),r.GetString(4),r.GetBoolean(5),S(r,6),r.GetString(7),r.GetString(8),S(r,9),S(r,10),r.GetBoolean(11),r.GetString(14),r.GetString(15),r.GetString(16),r.IsDBNull(17)?-1:r.GetInt32(17),S(r,18),r.GetBoolean(19),r.GetInt32(20));
+            columnKeys.Add((oid,d.Position),k);
+            var support=parent.Kind==ObjectKind.Table&&objects[parent.Id].Supported&&d.TypeSchema=="pg_catalog"&&d.Identity==""&&d.Generated==""&&d.Collation is null&&!d.OwnedSequence&&d.Storage==d.TypeStorage&&d.Compression==""&&d.StatisticsTarget==-1&&d.Options is null&&d.IsLocal&&d.InheritanceCount==0;
+            Add(k,d,support,support?null:"View output/identity/generated/custom type/collation/owned sequence/storage/inherited column inventory-only",parent.Id);
+            if(S(r,21) is { } acl)Permission(k,r.GetString(22),acl);
+            if(!r.IsDBNull(12))defaultKeys.Add(r.GetInt64(12),k);
+            if(typeKeys.TryGetValue(r.GetInt64(13),out var t))Link(k,t);
+        });
+        var fkReferences=new List<(ObjectKey Key,long Referenced,long Index)>();
+        await Query("""
+SELECT c.oid::bigint,c.conrelid::bigint,c.conname,c.contype::text,pg_get_constraintdef(c.oid,true),c.convalidated,c.confrelid::bigint,c.conindid::bigint
+FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+ORDER BY c.conrelid,c.conname
+""",r=>{
+            if(!relationKeys.TryGetValue(r.GetInt64(1),out var parent))return;
+            var k=new ObjectKey(ObjectKind.Constraint,parent.Schema,r.GetString(2),parent.Name);var d=new ConstraintDef(r.GetString(3),r.GetString(4),r.GetBoolean(5));
+            constraints.Add(r.GetInt64(0),k);
+            Add(k,d,objects[parent.Id].Supported && d.Valid && d.Type is "p" or "u" or "f" or "c","Unsupported/nonvalidated constraint",parent.Id);
+            if(d.Type=="f")fkReferences.Add((k,r.GetInt64(6),r.GetInt64(7)));
+            else if(r.GetInt64(7)>0)constraintIndexes[r.GetInt64(7)]=k;
+        });
+        await Query("""
+SELECT i.indexrelid::bigint,i.indrelid::bigint,x.relname,pg_get_indexdef(i.indexrelid),i.indisvalid AND i.indisready,am.amname,i.indisclustered,i.indisreplident
+FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_class t ON t.oid=i.indrelid JOIN pg_namespace n ON n.oid=t.relnamespace
+JOIN pg_am am ON am.oid=x.relam
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+AND NOT EXISTS(SELECT 1 FROM pg_constraint c WHERE c.conindid=i.indexrelid AND c.contype IN ('p','u','x'))
+ORDER BY i.indrelid,x.relname
+""",r=>{
+            if(!relationKeys.TryGetValue(r.GetInt64(1),out var parent))return;
+            var k=new ObjectKey(ObjectKind.Index,parent.Schema,r.GetString(2),parent.Name);var d=new IndexDef(r.GetString(3),r.GetBoolean(4),r.GetString(5),r.GetBoolean(6),r.GetBoolean(7));
+            indexKeys.Add(r.GetInt64(0),k);
+            Add(k,d,objects[parent.Id].Supported&&d.Valid&&d.Method=="btree"&&!d.Clustered&&!d.ReplicaIdentity,"Only valid ordinary btree indexes are exportable",parent.Id);
+        });
+        foreach(var f in fkReferences)
+        {
+            if(relationKeys.TryGetValue(f.Referenced,out var parent))Link(f.Key,parent);
+            else Unsupported(f.Key,"FK referenced relation not in catalog");
+            if(constraintIndexes.TryGetValue(f.Index,out var unique))Link(f.Key,unique);
+            else if(indexKeys.TryGetValue(f.Index,out var idx))Link(f.Key,idx);
+            else Unsupported(f.Key,"FK referenced unique key not in catalog");
+        }
+        // Views depend on referenced relations, columns, and user functions/types, not merely names.
+        ObjectKey? Ref(string cls,long oid,int sub)
+        {
+            if(cls=="pg_class") {
+                if(sub>0&&columnKeys.TryGetValue((oid,sub),out var column))return column;
+                if(relationKeys.TryGetValue(oid,out var rel))return rel;
+            }
+            if(cls=="pg_proc"&&procKeys.TryGetValue(oid,out var proc))return proc;
+            if(cls=="pg_type"&&typeKeys.TryGetValue(oid,out var type))return type;
+            if(cls=="pg_constraint"&&constraints.TryGetValue(oid,out var constraint))return constraint;
+            return null;
+        }
+        await Query("""
+SELECT rw.ev_class::bigint,d.refclassid::regclass::text,d.refobjid::bigint,d.refobjsubid
+FROM pg_rewrite rw JOIN pg_depend d ON d.classid='pg_rewrite'::regclass AND d.objid=rw.oid
+JOIN pg_class c ON c.oid=rw.ev_class JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE c.relkind IN ('v','m') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+AND NOT (d.refclassid='pg_class'::regclass AND d.refobjid=rw.ev_class)
+ORDER BY rw.ev_class,d.refclassid,d.refobjid,d.refobjsubid
+""",r=>{if(relationKeys.TryGetValue(r.GetInt64(0),out var view)&&Ref(r.GetString(1),r.GetInt64(2),r.GetInt32(3)) is { } dep){Link(view,dep);if(r.GetString(1)=="pg_class"&&relationKeys.TryGetValue(r.GetInt64(2),out var relation)&&relation.Kind==ObjectKind.View)Link(view,relation);}});
+        await Query("""
+SELECT d.classid::regclass::text,d.objid::bigint,d.refclassid::regclass::text,d.refobjid::bigint,d.refobjsubid
+FROM pg_depend d
+WHERE d.refclassid IN ('pg_class'::regclass,'pg_proc'::regclass,'pg_type'::regclass)
+AND (
+(d.classid='pg_attrdef'::regclass AND EXISTS(SELECT 1 FROM pg_attrdef ad JOIN pg_class c ON c.oid=ad.adrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE ad.oid=d.objid AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'))
+OR (d.classid='pg_constraint'::regclass AND EXISTS(SELECT 1 FROM pg_constraint k JOIN pg_namespace n ON n.oid=k.connamespace WHERE k.oid=d.objid AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'))
+OR (d.classid='pg_class'::regclass AND EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.oid=d.objid AND c.relkind='i' AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)')))
+ORDER BY d.classid,d.objid,d.refclassid,d.refobjid,d.refobjsubid
+""",r=>{
+            var cls=r.GetString(0);var oid=r.GetInt64(1);
+            ObjectKey? obj=cls switch {"pg_attrdef"=>defaultKeys.GetValueOrDefault(oid),"pg_constraint"=>constraints.GetValueOrDefault(oid),"pg_class"=>indexKeys.GetValueOrDefault(oid),_=>null};
+            if(obj is not null&&Ref(r.GetString(2),r.GetInt64(3),r.GetInt32(4)) is { } dep)Link(obj,dep);
+        });
+        await Query("""
+SELECT t.tgrelid::bigint,t.tgname,pg_get_triggerdef(t.oid,true),t.tgenabled::text
+FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE NOT t.tgisinternal AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+ORDER BY t.tgrelid,t.tgname
+""",r=>{if(relationKeys.TryGetValue(r.GetInt64(0),out var parent)){var k=new ObjectKey(ObjectKind.Trigger,parent.Schema,r.GetString(1),parent.Name);Add(k,new{Sql=r.GetString(2),Enabled=r.GetString(3)},false,"Trigger inventory only",parent.Id);}});
+        await Query("""
+SELECT p.polrelid::bigint,p.polname,p.polcmd::text,p.polpermissive,p.polroles::text,pg_get_expr(p.polqual,p.polrelid,true),pg_get_expr(p.polwithcheck,p.polrelid,true)
+FROM pg_policy p ORDER BY p.polrelid,p.polname
+""",r=>{if(relationKeys.TryGetValue(r.GetInt64(0),out var parent)){var k=new ObjectKey(ObjectKind.Policy,parent.Schema,r.GetString(1),parent.Name);Add(k,new{Command=r.GetString(2),Permissive=r.GetBoolean(3),Roles=r.GetString(4),Using=S(r,5),Check=S(r,6)},false,"RLS policy inventory only",parent.Id);}});
+        await Query("SELECT n.nspname,e.extname,e.extversion FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace ORDER BY n.nspname,e.extname",r=>
+            Add(new(ObjectKind.Extension,r.GetString(0),r.GetString(1)),new{Version=r.GetString(2)},false,"Extension inventory-only"));
+        return CatalogSnapshot.Create(Engine.PostgreSql,objects.Values,Limits);
+    }
+    private static bool CanExport(CatalogObject? source,CatalogObject? target,out string? reason)
+    {
+        var item=source??target!;
+        if(!item.Supported)
+        { reason=item.UnsupportedReason;return false; }
+        if(source is not null&&target is not null)
+        {
+            if(!target.Supported) {reason=target.UnsupportedReason;return false;}
+            if(item.Key.Kind==ObjectKind.Column)
+            {
+                var a=Parse<ColumnDef>(source.Definition);var b=Parse<ColumnDef>(target.Definition);
+                if(a with {NotNull=b.NotNull,Default=b.Default}==b && (!a.NotNull||b.NotNull))
+                {reason=null;return true;}
+            }
+            // Same view output structure is separately verified by observed output-column inventory.
+            if(item.Key.Kind==ObjectKind.View) {reason=null;return true;}
+            reason="Unproven modification; no automatic replacement or type conversion";return false;
+        }
+        reason=null;return true;
+    }
+    private static ComparisonReport Compare(CatalogSnapshot a,CatalogSnapshot b)
+    {
+        var am=a.Objects.ToDictionary(x=>x.Id);var bm=b.Objects.ToDictionary(x=>x.Id);
+        var differences=new Dictionary<string,Difference>(StringComparer.Ordinal);
+        foreach(var id in am.Keys.Union(bm.Keys,StringComparer.Ordinal))
+        {
+            am.TryGetValue(id,out var src);bm.TryGetValue(id,out var dst);
+            if(src?.Definition==dst?.Definition)continue;
+            var item=src??dst!;var action=src is null?ChangeAction.Remove:dst is null?ChangeAction.Add:ChangeAction.Change;
+            var supported=CanExport(src,dst,out var why);
+            if(supported&&src is not null&&action==ChangeAction.Add&&src.Key.Kind==ObjectKind.Column)
+            {
+                var def=Parse<ColumnDef>(src.Definition);
+                var parent=new ObjectKey(ObjectKind.Table,src.Key.Schema,src.Key.Parent!);
+                if(bm.ContainsKey(parent.Id)&&(def.NotNull||def.Default is not null))
+                {supported=false;why="Existing table add-column with NOT NULL/default requires a reviewed data migration";}
+            }
+            // Table creation requires every physical column. View output columns belong to the view,
+            // not independent ALTER COLUMN statements.
+            if(item.Key.Kind==ObjectKind.View&&action==ChangeAction.Change)
+            {
+                var key=item.Key;
+                var srcCols=am.Values.Where(x=>x.Key.Kind==ObjectKind.Column&&x.Key.Schema==key.Schema&&x.Key.Parent==key.Name).Select(x=>x.Id+"="+x.Definition).Order(StringComparer.Ordinal);
+                var dstCols=bm.Values.Where(x=>x.Key.Kind==ObjectKind.Column&&x.Key.Schema==key.Schema&&x.Key.Parent==key.Name).Select(x=>x.Id+"="+x.Definition).Order(StringComparer.Ordinal);
+                if(!srcCols.SequenceEqual(dstCols,StringComparer.Ordinal)) {supported=false;why="View output shape changed; replacement is not proven safe";}
+            }
+            var deps=item.Dependencies.ToImmutableArray();
+            if(item.Key.Kind==ObjectKind.Table&&action==ChangeAction.Add)
+            {
+                var children=am.Values.Where(x=>x.Key.Schema==item.Key.Schema&&x.Key.Parent==item.Key.Name&&x.Key.Kind is ObjectKind.Column or ObjectKind.Constraint or ObjectKind.Index);
+                deps=deps.Concat(children.Select(x=>x.Id)).Distinct(StringComparer.Ordinal).ToImmutableArray();
+                if(children.Any(x=>!x.Supported)){supported=false;why="New table includes an unsupported physical column, constraint or index";}
+            }
+            var risk=ImmutableArray.CreateBuilder<Risk>();risk.Add(Risk.Locking);
+            if(action==ChangeAction.Remove)risk.Add(Risk.PossibleDataLoss);
+            if(!supported)risk.Add(Risk.Unsupported);
+            if(deps.Length!=0)risk.Add(Risk.Dependency);
+            if(item.Key.Kind==ObjectKind.Permission)risk.Add(Risk.Security);
+            differences.Add(id,new(id,item.Key,action,src?.Definition,dst?.Definition,supported,why,deps,risk.ToImmutable()));
+        }
+        // View output-column changes are transparently shown but covered by new-view creation
+        // (never emitted as ALTER TABLE). Ordinary view columns are dependent on view.
+        foreach(var diff in differences.Values.ToArray())
+        {
+            if(diff.Key.Kind==ObjectKind.Column)
+            {
+                var view=new ObjectKey(ObjectKind.View,diff.Key.Schema,diff.Key.Parent!);
+                if(differences.TryGetValue(view.Id,out var vd)&&vd.ExportSupported&&vd.Action==diff.Action&&vd.Action is ChangeAction.Add or ChangeAction.Remove)
+                {
+                    differences[diff.Id]=diff with {ExportSupported=true,UnsupportedReason=null,Dependencies=[view.Id],Risks=vd.Action==ChangeAction.Remove?[Risk.PossibleDataLoss,Risk.Dependency]:[Risk.Dependency]};
+                    differences[view.Id]=vd with {Dependencies=vd.Dependencies.Add(diff.Id)};
+                }
+            }
+        }
+        // On removal, dependent differences must be removed first; unchanged dependent
+        // objects block a hazardous selection. Never emit CASCADE.
+        foreach(var removed in differences.Values.Where(x=>x.Action==ChangeAction.Remove).ToArray())
+        {
+            var deps=new List<string>();
+            var blocked=false;
+            foreach(var dependent in bm.Values.Where(x=>x.Dependencies.Contains(removed.Id,StringComparer.Ordinal)))
+            {
+                if(dependent.Key.Kind==ObjectKind.Permission)continue; // ACL goes with dropped object
+                if(differences.TryGetValue(dependent.Id,out var dd)&&dd.Action==ChangeAction.Remove)deps.Add(dd.Id);
+                else blocked=true;
+            }
+            differences[removed.Id]=removed with {Dependencies=deps.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray(),ExportSupported=removed.ExportSupported&&!blocked,
+                UnsupportedReason=blocked?"An unchanged/unsupported dependent object prevents removal":removed.UnsupportedReason};
+        }
+        return new(Engine.PostgreSql,a,b,differences.Values.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),Limits.ToImmutableArray());
+    }
+    public async Task<ComparisonReport> CompareAsync(Endpoint source,Endpoint target,CancellationToken cancellationToken)
+    {
+        Planning.ValidateEndpoints(Engine,source,target);
+        var a=await Catalog(SecretConnection(source),cancellationToken);var b=await Catalog(SecretConnection(target),cancellationToken);
+        var sa=new NpgsqlConnectionStringBuilder(SecretConnection(source));var sb=new NpgsqlConnectionStringBuilder(SecretConnection(target));
+        var r=Compare(a,b) with {SourceEndpoint=new(sa.Host+":"+sa.Port,sa.Database!),TargetEndpoint=new(sb.Host+":"+sb.Port,sb.Database!)};
+        Planning.VerifyUnchanged(r,await Catalog(SecretConnection(source),cancellationToken),await Catalog(SecretConnection(target),cancellationToken));
+        return r;
+    }
+    private static string ColumnSql(ObjectKey k,ColumnDef d)=>Q(k.Name)+" "+d.Type+(d.Default is null?"":" DEFAULT "+d.Default)+(d.NotNull?" NOT NULL":"");
+    private static int Level(Difference d)
+    {
+        if(d.Action==ChangeAction.Remove)return d.Key.Kind switch {ObjectKind.View=>0,ObjectKind.Constraint=>Parse<ConstraintDef>(d.TargetDefinition!).Type=="f"?1:2,ObjectKind.Index=>2,ObjectKind.Column=>3,ObjectKind.Table=>4,ObjectKind.Sequence=>5,ObjectKind.Schema=>6,_=>7};
+        return d.Key.Kind switch {ObjectKind.Schema=>10,ObjectKind.Sequence=>11,ObjectKind.Table=>12,ObjectKind.Column=>13,ObjectKind.Constraint=>Parse<ConstraintDef>(d.SourceDefinition!).Type=="f"?16:14,ObjectKind.Index=>15,ObjectKind.View=>17,_=>18};
+    }
+    private static IEnumerable<Difference> Order(IEnumerable<Difference> all)
+    {
+        // Phase order handles table/column/FK cycles; view-to-view order is topological.
+        var list=all.OrderBy(Level).ThenBy(x=>x.Id,StringComparer.Ordinal).ToList();
+        var nonViews=list.Where(x=>x.Key.Kind!=ObjectKind.View).ToArray();
+        IEnumerable<Difference> Views(ChangeAction? remove)
+        {
+            var pending=list.Where(x=>x.Key.Kind==ObjectKind.View&&(remove is null?x.Action!=ChangeAction.Remove:x.Action==remove)).ToList();
+            while(pending.Count!=0)
+            {
+                var next=pending.Find(x=>!x.Dependencies.Any(id=>pending.Any(p=>p.Id==id)));
+                if(next is null)throw new PlanBlockedException("view_cycle","View dependency cycle prevents safe ordering");
+                pending.Remove(next);yield return next;
+            }
+        }
+        foreach(var view in Views(ChangeAction.Remove))yield return view;
+        foreach(var x in nonViews)yield return x;
+        foreach(var view in Views(null))yield return view;
+    }
+    public async Task<ExportPlan> ExportAsync(Endpoint source,Endpoint target,SelectionRequest selection,CancellationToken cancellationToken)
+    {
+        var report=await CompareAsync(source,target,cancellationToken);
+        var included=Planning.CloseSelection(report,selection);
+        var set=included.ToHashSet(StringComparer.Ordinal);
+        var changes=report.Differences.Where(x=>set.Contains(x.Id)).ToArray();
+        var addedTables=changes.Where(x=>x.Key.Kind==ObjectKind.Table&&x.Action==ChangeAction.Add).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
+        var removedTables=changes.Where(x=>x.Key.Kind==ObjectKind.Table&&x.Action==ChangeAction.Remove).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
+        var addedViews=changes.Where(x=>x.Key.Kind==ObjectKind.View&&x.Action==ChangeAction.Add).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
+        var removedViews=changes.Where(x=>x.Key.Kind==ObjectKind.View&&x.Action==ChangeAction.Remove).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
+        var text=new StringBuilder("-- PostgreSQL reviewed DDL export (no execution by DbCompare)\nBEGIN;\nSET LOCAL search_path TO pg_catalog;\nSET LOCAL lock_timeout='3s';\n");
+        foreach(var d in Order(changes))
+        {
+            var k=d.Key;var parent=(k.Schema,k.Parent??"");
+            if(d.Action==ChangeAction.Remove)
+            {
+                if(removedTables.Contains(parent)&&k.Kind is ObjectKind.Column or ObjectKind.Constraint or ObjectKind.Index)continue;
+                if(removedViews.Contains(parent)&&k.Kind==ObjectKind.Column)continue;
+                var sql=k.Kind switch {
+                    ObjectKind.Schema=>"DROP SCHEMA "+Q(k.Schema)+" RESTRICT",
+                    ObjectKind.Table=>"DROP TABLE "+Name(k)+" RESTRICT",
+                    ObjectKind.Column=>"ALTER TABLE "+Parent(k)+" DROP COLUMN "+Q(k.Name)+" RESTRICT",
+                    ObjectKind.Constraint=>"ALTER TABLE "+Parent(k)+" DROP CONSTRAINT "+Q(k.Name)+" RESTRICT",
+                    ObjectKind.Index=>"DROP INDEX "+Name(k)+" RESTRICT",
+                    ObjectKind.View=>"DROP VIEW "+Name(k)+" RESTRICT",
+                    ObjectKind.Sequence=>"DROP SEQUENCE "+Name(k)+" RESTRICT",
+                    _=>throw new PlanBlockedException("unsupported_drop","Unsupported removal")
+                };
+                text.AppendLine(sql+";");continue;
+            }
+            if(d.Action==ChangeAction.Change)
+            {
+                if(k.Kind==ObjectKind.View){text.AppendLine("CREATE OR REPLACE VIEW "+Name(k)+" AS "+Parse<ViewDef>(d.SourceDefinition!).Sql.TrimEnd().TrimEnd(';')+";");continue;}
+                if(k.Kind==ObjectKind.Column)
+                {
+                    var a=Parse<ColumnDef>(d.SourceDefinition!);var b=Parse<ColumnDef>(d.TargetDefinition!);
+                    var prefix="ALTER TABLE "+Parent(k)+" ALTER COLUMN "+Q(k.Name)+" ";
+                    if(a.Default!=b.Default)text.AppendLine(prefix+(a.Default is null?"DROP DEFAULT":"SET DEFAULT "+a.Default)+";");
+                    if(!a.NotNull&&b.NotNull)text.AppendLine(prefix+"DROP NOT NULL;");
+                    continue;
+                }
+                throw new PlanBlockedException("unsupported_change","Unsupported modification");
+            }
+            var definition=d.SourceDefinition!;
+            switch(k.Kind)
+            {
+                case ObjectKind.Schema:text.AppendLine("CREATE SCHEMA "+Q(k.Schema)+";");break;
+                case ObjectKind.Sequence:
+                    var seq=Parse<SequenceDef>(definition);
+                    text.AppendLine($"CREATE SEQUENCE {Name(k)} AS {seq.Type} INCREMENT BY {seq.Increment} MINVALUE {seq.Min} MAXVALUE {seq.Max} START WITH {seq.Start} CACHE {seq.Cache} {(seq.Cycle?"CYCLE":"NO CYCLE")};");break;
+                case ObjectKind.Table:
+                    var cols=changes.Where(x=>x.Key.Kind==ObjectKind.Column&&x.Key.Schema==k.Schema&&x.Key.Parent==k.Name&&x.Action==ChangeAction.Add)
+                        .OrderBy(x=>Parse<ColumnDef>(x.SourceDefinition!).Position).Select(x=>ColumnSql(x.Key,Parse<ColumnDef>(x.SourceDefinition!))).ToArray();
+                    var required=report.Source.Objects.Count(x=>x.Key.Kind==ObjectKind.Column&&x.Key.Schema==k.Schema&&x.Key.Parent==k.Name);
+                    if(cols.Length!=required)throw new PlanBlockedException("table_columns_required","New table requires all physical columns");
+                    text.AppendLine("CREATE TABLE "+Name(k)+" ("+string.Join(",\n  ",cols)+");");break;
+                case ObjectKind.Column:
+                    if(!addedTables.Contains(parent)&&!addedViews.Contains(parent))text.AppendLine("ALTER TABLE "+Parent(k)+" ADD COLUMN "+ColumnSql(k,Parse<ColumnDef>(definition))+";");break;
+                case ObjectKind.Constraint:
+                    text.AppendLine("ALTER TABLE "+Parent(k)+" ADD CONSTRAINT "+Q(k.Name)+" "+Parse<ConstraintDef>(definition).Sql+";");break;
+                case ObjectKind.Index:text.AppendLine(Parse<IndexDef>(definition).Sql.TrimEnd().TrimEnd(';')+";");break;
+                case ObjectKind.View:text.AppendLine("CREATE VIEW "+Name(k)+" AS "+Parse<ViewDef>(definition).Sql.TrimEnd().TrimEnd(';')+";");break;
+                default:throw new PlanBlockedException("unsupported_kind","Unsupported object");
+            }
+        }
+        text.AppendLine("COMMIT;");
+        Planning.VerifyUnchanged(report,await Catalog(SecretConnection(source),cancellationToken),await Catalog(SecretConnection(target),cancellationToken));
+        return Planning.CreatePlan(report,selection,included,text.ToString(),["Review the script; no changes have been applied.","Ordinary DDL transaction only. Locking, privileges and preconditions require review.","Selecting appended columns out of source ordinal order can leave ordinal drift; no rebuild is attempted."]);
+    }
+}

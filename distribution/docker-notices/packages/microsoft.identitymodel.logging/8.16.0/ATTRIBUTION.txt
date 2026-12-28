@@ -1,0 +1,7 @@
+Package: Microsoft.IdentityModel.Logging/8.16.0
+NuGet integrity: sha512-MTzXmETkNQPACR7/XCXM1OGM6oU9RkyibqeJRtO9Ndew2LnGjMf9Atqj2VSf4XC27X0FQycUAlzxxEgQMWn2xQ==
+Declared license: expression MIT
+Copyright (package metadata): © Microsoft Corporation. All rights reserved.
+Authors (package metadata): Microsoft
+Upstream evidence scope: declared revision
+Original package and upstream license/notice files are preserved separately; this attribution is not a new license grant.

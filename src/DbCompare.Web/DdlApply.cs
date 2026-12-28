@@ -1,0 +1,95 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using DbCompare.Core;
+using DbCompare.Data;
+using DbCompare.SqlServer;
+using DbCompare.PostgreSql;
+using Microsoft.Data.SqlClient;
+using Npgsql;
+using Endpoint=DbCompare.Core.Endpoint;
+
+// A deliberately narrow DDL execution policy. The wider M1 catalogue remains exportable.
+sealed record ExpectedDefinition(string Id,string Definition,bool IgnoreOrdinal=false);
+sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions);
+static class DdlApply
+{
+    public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report)
+    {
+        if(plan.Changes.Length==0||plan.Changes.Any(c=>c.Action!=ChangeAction.Add||c.Risks.Contains(Risk.PossibleDataLoss)))return null;
+        if(plan.Engine==Engine.SqlServer&&plan.Changes.All(c=>c.Key.Kind==ObjectKind.View))
+        {
+            var spec=SqlServerSimpleViewApply.Prepare(plan,report);
+            if(spec is null)return null;
+            return new(spec.Sql,spec.Tables.Select(t=>new TableRef(t.Schema,t.Name)).ToImmutableArray(),
+                spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray());
+        }
+        var newTables=plan.Changes.Where(c=>c.Key.Kind==ObjectKind.Table).Select(c=>new TableRef(c.Key.Schema,c.Key.Name)).ToHashSet();
+        var tables=plan.Changes.Where(c=>c.Key.Kind is ObjectKind.Column or ObjectKind.Constraint).Select(c=>new TableRef(c.Key.Schema,c.Key.Parent!)).Where(t=>!newTables.Contains(t)).Distinct().OrderBy(t=>t.Schema,StringComparer.Ordinal).ThenBy(t=>t.Table,StringComparer.Ordinal).ToImmutableArray();
+        if(tables.Any(t=>!report.Target.Objects.Any(o=>o.Key.Kind==ObjectKind.Table&&o.Key.Schema==t.Schema&&o.Key.Name==t.Table&&o.Supported)))return null;
+        var expected=ImmutableArray.CreateBuilder<ExpectedDefinition>();
+        foreach(var c in plan.Changes.Where(c=>c.Key.Kind is ObjectKind.Table or ObjectKind.Schema or ObjectKind.Constraint or ObjectKind.Column))
+        {var o=report.Source.Objects.SingleOrDefault(x=>x.Id==c.Id);if(o is null||!o.Supported)return null;expected.Add(new(o.Id,o.Definition,c.Key.Kind==ObjectKind.Column&&!newTables.Contains(new(c.Key.Schema,c.Key.Parent!))));}
+        string prefix;
+        if(plan.Engine==Engine.SqlServer)
+        {
+            if(plan.Changes.Any(c=>c.Key.Kind==ObjectKind.Column?c.SelectionGranularity?.StartsWith("Independent typed nullable-column addition",StringComparison.Ordinal)!=true:c.Key.Kind==ObjectKind.Table?c.SelectionGranularity?.StartsWith("Independent typed simple table creation",StringComparison.Ordinal)!=true:true))return null;
+            var db="N'"+plan.TargetEndpoint!.Database.Replace("'","''")+"'";
+            prefix=(newTables.Count!=0?"-- SQL Server reviewed typed table/column export\n":"-- SQL Server reviewed independent nullable-column export\n")+"SET XACT_ABORT ON;\nIF DB_NAME() <> "+db+" THROW 50000, 'Review target database', 1;\nBEGIN TRANSACTION;\n";
+        }
+        else
+        {
+            foreach(var c in plan.Changes)
+            {
+                var item=report.Source.Objects.SingleOrDefault(o=>o.Id==c.Id);if(item is null||!item.Supported)return null;
+                using var j=JsonDocument.Parse(item.Definition);var d=j.RootElement;
+                switch(c.Key.Kind)
+                {
+                    case ObjectKind.Schema: return null;
+                    case ObjectKind.Table:
+                        if(d.GetProperty("kind").GetString()!="r"||d.GetProperty("persistence").GetString()!="p"||d.GetProperty("partition").GetBoolean()||d.GetProperty("inheritance").GetBoolean()||d.GetProperty("rls").GetBoolean()||d.GetProperty("forceRls").GetBoolean()||d.GetProperty("options").ValueKind!=JsonValueKind.Null||d.GetProperty("tablespace").ValueKind!=JsonValueKind.Null||d.GetProperty("accessMethod").GetString()!="heap")return null;break;
+                    case ObjectKind.Column:
+                        if(c.Key.Parent is null||d.GetProperty("typeSchema").GetString()!="pg_catalog"||d.GetProperty("notNull").GetBoolean()&&!newTables.Contains(new(c.Key.Schema,c.Key.Parent))||d.GetProperty("default").ValueKind!=JsonValueKind.Null||!string.IsNullOrEmpty(d.GetProperty("identity").GetString())||!string.IsNullOrEmpty(d.GetProperty("generated").GetString())||d.GetProperty("ownedSequence").GetBoolean())return null;break;
+                    case ObjectKind.Constraint:
+                        if(c.Key.Parent is null||!newTables.Contains(new(c.Key.Schema,c.Key.Parent))||d.GetProperty("type").GetString() is not ("p" or "u")||!d.GetProperty("valid").GetBoolean())return null;break;
+                    default:return null;
+                }
+            }
+            prefix="-- PostgreSQL reviewed DDL export (no execution by DbCompare)\nBEGIN;\nSET LOCAL search_path TO pg_catalog;\nSET LOCAL lock_timeout='3s';\n";
+        }
+        const string suffix="COMMIT;\n";
+        if(!plan.Script.StartsWith(prefix,StringComparison.Ordinal)||!plan.Script.EndsWith(suffix,StringComparison.Ordinal))return null;
+        var sql=plan.Script[prefix.Length..^suffix.Length];if(string.IsNullOrWhiteSpace(sql))return null;
+        return new(sql,tables,expected.ToImmutable());
+    }
+    static bool DefinitionMatches(ExpectedDefinition expected,CatalogObject actual)
+    {
+        if(expected.Id!=actual.Id)return false;
+        if(!expected.IgnoreOrdinal)return expected.Definition==actual.Definition;
+        var a=JsonNode.Parse(expected.Definition)?.AsObject();var b=JsonNode.Parse(actual.Definition)?.AsObject();if(a is null||b is null)return false;
+        a.Remove("ordinal");a.Remove("position");b.Remove("ordinal");b.Remove("position");return JsonNode.DeepEquals(a,b);
+    }
+    static async Task<CatalogSnapshot> Catalog(DataSession s,CancellationToken token)=>s.Engine==Engine.SqlServer?await SqlServerAdapter.CatalogInTransaction((SqlConnection)s.Connection,(SqlTransaction)s.Transaction,token):await PostgreSqlAdapter.CatalogInTransaction((NpgsqlConnection)s.Connection,(NpgsqlTransaction)s.Transaction,token);
+    public static async Task<ApplyOutcome> Execute(Endpoint source,Endpoint target,Endpoint writer,IDdlAdapter adapter,ExportPlan plan,DdlExecutionSpec spec,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token)
+    {
+        var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
+        var fresh=await adapter.ExportAsync(source,target,request,token);if(fresh.PlanSha256!=plan.PlanSha256)throw new PlanBlockedException("stale_plan","Revalidated DDL plan differs from reviewed plan");
+        var sa=await DatabaseGuard.Read(source,token);var tb=await DatabaseGuard.Read(target,token);if(sa!=reviewedSource||tb!=reviewedTarget)throw new PlanBlockedException("endpoint_changed","Actual source/destination changed since review");
+        DatabaseGuard.Check(sa,tb,await DatabaseGuard.Read(writer,token));var principal=await DatabaseGuard.CheckWriterPrincipal(source,target,writer,token);await using var session=await DataSession.Open(writer,true,token,write:true);
+        if(session.Identity!=plan.TargetEndpoint)throw new PlanBlockedException("destination_identity","Writer endpoint must match reviewed destination");
+        bool sent=false,commitStarted=false;string stage="locks";
+        try {
+            await session.PrepareWrite(token);foreach(var t in spec.Tables)await session.LockTable(t,token);
+            DatabaseGuard.Check(sa,tb,await session.ActualIdentity(token));
+            if(await session.ActualPrincipal(token)!=principal)throw new PlanBlockedException("principal_changed","Writer login changed before execution");
+            // Verify the actual writer sees all database and server trigger
+            // metadata, then reject enabled triggers before executing DDL.
+            await session.CheckDdlTriggerSafety(token);
+            stage="catalog_pre";var current=await Catalog(session,token);if(current.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","Destination catalog changed inside write transaction");
+            stage="source_pre";await using(var read=await DataSession.Open(source,true,token)){if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before apply");}
+            stage="ddl_body";token.ThrowIfCancellationRequested();sent=true;await session.ExecuteApproved(spec.Sql,[],token);
+            stage="catalog_post";var after=await Catalog(session,token);if(plan.Included.Any(id=>!after.Objects.Any(o=>o.Id==id))||spec.ExpectedDefinitions.Any(e=>!after.Objects.Any(o=>DefinitionMatches(e,o))))throw new PlanBlockedException("postcondition","Selected object missing or new table/constraint definition differs after DDL");
+            token.ThrowIfCancellationRequested();commitStarted=true;await session.Commit(CancellationToken.None);return new("committed",plan.Included.Length,"ok","Committed. Recompare the destination to verify the result.");
+        }catch(Exception ex){var code=ex is SqlException se?"sql_"+se.Number:ex is PostgresException pg?"pg_"+pg.SqlState:ex is PlanBlockedException pbx?pbx.Code:ex is OperationCanceledException?"cancelled":ex.GetType().Name;code=stage+":"+code;if(commitStarted)return new("unknown",0,"commit_unknown","Commit acknowledgement unavailable. Do not retry; inspect destination and recompare.");try{await session.Rollback(CancellationToken.None);}catch{return new(sent?"unknown":"rejected",0,"rollback_unconfirmed:"+code,"Rollback acknowledgement unavailable; inspect destination before retrying.");}return new(sent?"rolled_back":"rejected",0,code,"Transaction rolled back. Recompare before another attempt.");}
+    }
+}

@@ -1,0 +1,1145 @@
+{
+  "schema": 1,
+  "profile": "docker-linux-x64-catalog-only",
+  "frameworkDependent": true,
+  "runtimeProvidedByDockerBase": true,
+  "dotnetRuntimeBundled": false,
+  "packageCount": 22,
+  "packages": [
+    {
+      "package": "Microsoft.Bcl.Cryptography/9.0.21",
+      "packagePath": "microsoft.bcl.cryptography/9.0.21",
+      "nugetSha512": "sha512-IhLL+yg+vSw/m8IJIPP0oWZ6Nzwvun7Dm9UNnJ13cDH+0hK2C5Ut7kr0hXLPOusAz6YugPcQbsSXImTNgil2ew==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/Microsoft.Bcl.Cryptography.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://dot.net/",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/dotnet/runtime",
+        "commit": "d280e4fb388c6deed22d480daada060b6b456008"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "d280e4fb388c6deed22d480daada060b6b456008",
+      "notices": [
+        {
+          "file": "packages/microsoft.bcl.cryptography/9.0.21/package-metadata/microsoft.bcl.cryptography.nuspec",
+          "sha256": "051e970caeb9ad1d196e2489354512774937bed1369a388c7129141251987692",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/microsoft.bcl.cryptography/9.0.21/package/LICENSE.TXT",
+          "sha256": "d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b",
+          "source": "locked NuGet package unchanged"
+        },
+        {
+          "file": "packages/microsoft.bcl.cryptography/9.0.21/package/THIRD-PARTY-NOTICES.TXT",
+          "sha256": "40686c6447a7d5b5d3693068e4571b5f483d7ed335aeee773ef662440de4c5d5",
+          "source": "locked NuGet package unchanged"
+        },
+        {
+          "file": "packages/microsoft.bcl.cryptography/9.0.21/upstream/upstream-LICENSE.TXT",
+          "sha256": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310",
+          "source": "https://raw.githubusercontent.com/dotnet/runtime/d280e4fb388c6deed22d480daada060b6b456008/LICENSE.TXT"
+        },
+        {
+          "file": "packages/microsoft.bcl.cryptography/9.0.21/upstream/upstream-THIRD-PARTY-NOTICES.TXT",
+          "sha256": "fa3e9d0a2c52476f04fe798d7dc4f6e7edb7b68a3d2f4d5f59a39bce957eedc8",
+          "source": "https://raw.githubusercontent.com/dotnet/runtime/d280e4fb388c6deed22d480daada060b6b456008/THIRD-PARTY-NOTICES.TXT"
+        },
+        {
+          "file": "packages/microsoft.bcl.cryptography/9.0.21/ATTRIBUTION.txt",
+          "sha256": "da92841d7c66d5e5ada97aeb9ff1ac322700a50c557d85eec14dcf5264edd3b6",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "Microsoft.Data.SqlClient.Extensions.Abstractions/7.1.2",
+      "packagePath": "microsoft.data.sqlclient.extensions.abstractions/7.1.2",
+      "nugetSha512": "sha512-UaHg/zJIaJRF+Qu6ywK9s66CL3digE+X640sfjUsF8TCY5gGapNXgHgm+HJ5VWnKgQF1ksHygRRKc8aV6orlJQ==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/Microsoft.Data.SqlClient.Extensions.Abstractions.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://aka.ms/sqlclientproject",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/dotnet/SqlClient",
+        "commit": "b1dd9db72cd9e6eb9fc83ca308558e73b57dd449"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "b1dd9db72cd9e6eb9fc83ca308558e73b57dd449",
+      "notices": [
+        {
+          "file": "packages/microsoft.data.sqlclient.extensions.abstractions/7.1.2/package-metadata/microsoft.data.sqlclient.extensions.abstractions.nuspec",
+          "sha256": "309714e295885510c2ba41666709c83de9e0e6b2c66d1fd91894cb2dd7a90d9a",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/microsoft.data.sqlclient.extensions.abstractions/7.1.2/upstream/upstream-LICENSE",
+          "sha256": "9fa73cb72fb654d029c9214f0e3eec32c301a0c23be71b50fe3910e61553fa34",
+          "source": "https://raw.githubusercontent.com/dotnet/SqlClient/b1dd9db72cd9e6eb9fc83ca308558e73b57dd449/LICENSE"
+        },
+        {
+          "file": "packages/microsoft.data.sqlclient.extensions.abstractions/7.1.2/upstream/upstream-NOTICE.txt",
+          "sha256": "db4e07b72af7b58c5a6cd39762fe757e7db7f9af4e67e8d6ecc05731dd7ff66c",
+          "source": "https://raw.githubusercontent.com/dotnet/SqlClient/b1dd9db72cd9e6eb9fc83ca308558e73b57dd449/NOTICE.txt"
+        },
+        {
+          "file": "packages/microsoft.data.sqlclient.extensions.abstractions/7.1.2/ATTRIBUTION.txt",
+          "sha256": "d3646aa0371edf2bba11a9fdc817131734474bca159cedcaea68d339251e7c8f",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "Microsoft.Data.SqlClient.Internal.Logging/7.1.2",
+      "packagePath": "microsoft.data.sqlclient.internal.logging/7.1.2",
+      "nugetSha512": "sha512-Ed+xxBVIUJPJNQGg6EnmIOsULBMl/xBXFouVGzc23/PpJx2EGuZtVu00pTOoaPXJB/J9pNnVOshpjKn63Xnvgw==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/Microsoft.Data.SqlClient.Internal.Logging.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://aka.ms/sqlclientproject",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/dotnet/SqlClient",
+        "commit": "b1dd9db72cd9e6eb9fc83ca308558e73b57dd449"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "b1dd9db72cd9e6eb9fc83ca308558e73b57dd449",
+      "notices": [
+        {
+          "file": "packages/microsoft.data.sqlclient.internal.logging/7.1.2/package-metadata/microsoft.data.sqlclient.internal.logging.nuspec",
+          "sha256": "b29adb9eafecfe36d060d1aaa068390eac7285703e32cc98a90cb0b3ed5bd0ad",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/microsoft.data.sqlclient.internal.logging/7.1.2/upstream/upstream-LICENSE",
+          "sha256": "9fa73cb72fb654d029c9214f0e3eec32c301a0c23be71b50fe3910e61553fa34",
+          "source": "https://raw.githubusercontent.com/dotnet/SqlClient/b1dd9db72cd9e6eb9fc83ca308558e73b57dd449/LICENSE"
+        },
+        {
+          "file": "packages/microsoft.data.sqlclient.internal.logging/7.1.2/upstream/upstream-NOTICE.txt",
+          "sha256": "db4e07b72af7b58c5a6cd39762fe757e7db7f9af4e67e8d6ecc05731dd7ff66c",
+          "source": "https://raw.githubusercontent.com/dotnet/SqlClient/b1dd9db72cd9e6eb9fc83ca308558e73b57dd449/NOTICE.txt"
+        },
+        {
+          "file": "packages/microsoft.data.sqlclient.internal.logging/7.1.2/ATTRIBUTION.txt",
+          "sha256": "fc3ec8de7fc3d76406e0a539c65d39d05956e047376a1aaeeac1f65a901f8f0d",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "Microsoft.Data.SqlClient/7.1.2",
+      "packagePath": "microsoft.data.sqlclient/7.1.2",
+      "nugetSha512": "sha512-guqzpThPuZhyrNAKLyNRB0NtuR87gw5iZbF5QniyKZXtESAP3kcPEN9bwJ0ZVYXjfXbSCIv15S0kRh9YTrz0sQ==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/Microsoft.Data.SqlClient.dll",
+        "web/cs/Microsoft.Data.SqlClient.resources.dll",
+        "web/de/Microsoft.Data.SqlClient.resources.dll",
+        "web/es/Microsoft.Data.SqlClient.resources.dll",
+        "web/fr/Microsoft.Data.SqlClient.resources.dll",
+        "web/it/Microsoft.Data.SqlClient.resources.dll",
+        "web/ja/Microsoft.Data.SqlClient.resources.dll",
+        "web/ko/Microsoft.Data.SqlClient.resources.dll",
+        "web/pl/Microsoft.Data.SqlClient.resources.dll",
+        "web/pt-BR/Microsoft.Data.SqlClient.resources.dll",
+        "web/ru/Microsoft.Data.SqlClient.resources.dll",
+        "web/tr/Microsoft.Data.SqlClient.resources.dll",
+        "web/zh-Hans/Microsoft.Data.SqlClient.resources.dll",
+        "web/zh-Hant/Microsoft.Data.SqlClient.resources.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://aka.ms/sqlclientproject",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/dotnet/sqlclient",
+        "commit": "b1dd9db72cd9e6eb9fc83ca308558e73b57dd449"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "b1dd9db72cd9e6eb9fc83ca308558e73b57dd449",
+      "notices": [
+        {
+          "file": "packages/microsoft.data.sqlclient/7.1.2/package-metadata/microsoft.data.sqlclient.nuspec",
+          "sha256": "91b830928aa0ac1ee934c7594f7f62835bf3d0f9f160c5196ae79b17e238ff3c",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/microsoft.data.sqlclient/7.1.2/upstream/upstream-LICENSE",
+          "sha256": "9fa73cb72fb654d029c9214f0e3eec32c301a0c23be71b50fe3910e61553fa34",
+          "source": "https://raw.githubusercontent.com/dotnet/SqlClient/b1dd9db72cd9e6eb9fc83ca308558e73b57dd449/LICENSE"
+        },
+        {
+          "file": "packages/microsoft.data.sqlclient/7.1.2/upstream/upstream-NOTICE.txt",
+          "sha256": "db4e07b72af7b58c5a6cd39762fe757e7db7f9af4e67e8d6ecc05731dd7ff66c",
+          "source": "https://raw.githubusercontent.com/dotnet/SqlClient/b1dd9db72cd9e6eb9fc83ca308558e73b57dd449/NOTICE.txt"
+        },
+        {
+          "file": "packages/microsoft.data.sqlclient/7.1.2/ATTRIBUTION.txt",
+          "sha256": "3e683884c0ed04aa77190a1bc4785763ad237051395861ab46c8e57ffbcd6b5b",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "Microsoft.Data.Sqlite.Core/10.0.16",
+      "packagePath": "microsoft.data.sqlite.core/10.0.16",
+      "nugetSha512": "sha512-urQtOA8DwfmcgTXWWyXznvk1UkVkYDz8it3AT/6G6EZ5CREjBnPUFnX0OTB43qVeLRYau5ns1CZy5xsi9VA5zw==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/Microsoft.Data.Sqlite.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://docs.microsoft.com/dotnet/standard/data/sqlite/",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/dotnet/dotnet",
+        "commit": "70751fcf866e05a69b085a8d9e233b5da81aef80"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "notices": [
+        {
+          "file": "packages/microsoft.data.sqlite.core/10.0.16/package-metadata/microsoft.data.sqlite.core.nuspec",
+          "sha256": "c68dfe66c132478a4267dff6584ac51bdbbdc21dc58bcb6dbba3f494919e02dd",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/microsoft.data.sqlite.core/10.0.16/upstream/upstream-LICENSE.TXT",
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b",
+          "source": "https://raw.githubusercontent.com/dotnet/dotnet/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT"
+        },
+        {
+          "file": "packages/microsoft.data.sqlite.core/10.0.16/upstream/upstream-THIRD-PARTY-NOTICES.txt",
+          "sha256": "aa50d5f812efc707aacf96f001e7d1daff85abf9e01608fd3eabb052e04eee2f",
+          "source": "https://raw.githubusercontent.com/dotnet/dotnet/70751fcf866e05a69b085a8d9e233b5da81aef80/THIRD-PARTY-NOTICES.txt"
+        },
+        {
+          "file": "packages/microsoft.data.sqlite.core/10.0.16/ATTRIBUTION.txt",
+          "sha256": "e1bbc3873f4de74a23d18fea5c97fb82272e8efbf043612f870064ef5f4abbbe",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "Microsoft.Data.Sqlite/10.0.16",
+      "packagePath": "microsoft.data.sqlite/10.0.16",
+      "nugetSha512": "sha512-98azstUy8QV2x7su+vY6fTRiEDBny1kBd+v+TzXbI0gIt7PfTHoSFh/jrPKKsWCqWSNNm91d0LxK5A5gUcLWmQ==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://docs.microsoft.com/dotnet/standard/data/sqlite/",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/dotnet/dotnet",
+        "commit": "70751fcf866e05a69b085a8d9e233b5da81aef80"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "notices": [
+        {
+          "file": "packages/microsoft.data.sqlite/10.0.16/package-metadata/microsoft.data.sqlite.nuspec",
+          "sha256": "b466491ad9eedc309265e499a00a8cb6417277f368f3096b19dccf8f703c32fe",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/microsoft.data.sqlite/10.0.16/upstream/upstream-LICENSE.TXT",
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b",
+          "source": "https://raw.githubusercontent.com/dotnet/dotnet/70751fcf866e05a69b085a8d9e233b5da81aef80/LICENSE.TXT"
+        },
+        {
+          "file": "packages/microsoft.data.sqlite/10.0.16/upstream/upstream-THIRD-PARTY-NOTICES.txt",
+          "sha256": "aa50d5f812efc707aacf96f001e7d1daff85abf9e01608fd3eabb052e04eee2f",
+          "source": "https://raw.githubusercontent.com/dotnet/dotnet/70751fcf866e05a69b085a8d9e233b5da81aef80/THIRD-PARTY-NOTICES.txt"
+        },
+        {
+          "file": "packages/microsoft.data.sqlite/10.0.16/ATTRIBUTION.txt",
+          "sha256": "a3b76c586798f7ecae9cfb0acae77f2721c58ec84ce5b4c47c49bf4f7d830b7a",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "Microsoft.IdentityModel.Abstractions/8.16.0",
+      "packagePath": "microsoft.identitymodel.abstractions/8.16.0",
+      "nugetSha512": "sha512-gSxKLWRZzBpIsEoeUPkxfywNCCvRvl7hkq146XHPk5vOQc9izSf1I+uL1vh4y2U19QPxd9Z8K/8AdWyxYz2lSg==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/Microsoft.IdentityModel.Abstractions.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+        "commit": "f8172402e711c043a59bef81bba2609cf1fb9f46"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "f8172402e711c043a59bef81bba2609cf1fb9f46",
+      "notices": [
+        {
+          "file": "packages/microsoft.identitymodel.abstractions/8.16.0/package-metadata/microsoft.identitymodel.abstractions.nuspec",
+          "sha256": "e4547c1410a16cb88686db74433dfe90aa8d5f3bda6add30340a70d1630e59e5",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.abstractions/8.16.0/upstream/upstream-LICENSE.txt",
+          "sha256": "cba03f5387b05405e56b688376421acae396136af4b5116738dc6e5160f87ddd",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/LICENSE.txt"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.abstractions/8.16.0/upstream/upstream-NOTICE.html.txt",
+          "sha256": "d9f0289a2c38b4eedf5f22a045b6b37212d0989afb5f416a5f9ace59958136f7",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/NOTICE.html"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.abstractions/8.16.0/upstream/upstream-ThirdPartyNotice.txt",
+          "sha256": "8d53e3a82ef34420b78b856dc5199ebed5ad854fc586014526ac17224fbbbc5e",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/ThirdPartyNotice.txt"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.abstractions/8.16.0/ATTRIBUTION.txt",
+          "sha256": "b97c9d68e1cc509e3baf5031c0bedd57bc8b6cc0cddd3495e62da7d6e71974c2",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "Microsoft.IdentityModel.JsonWebTokens/8.16.0",
+      "packagePath": "microsoft.identitymodel.jsonwebtokens/8.16.0",
+      "nugetSha512": "sha512-prBU72cIP4V8E9fhN+o/YdskTsLeIcnKPbhZf0X6mD7fdxoZqnS/NdEkSr+9Zp+2q7OZBOMfNBKGbTbhXODO4w==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/Microsoft.IdentityModel.JsonWebTokens.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+        "commit": "f8172402e711c043a59bef81bba2609cf1fb9f46"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "f8172402e711c043a59bef81bba2609cf1fb9f46",
+      "notices": [
+        {
+          "file": "packages/microsoft.identitymodel.jsonwebtokens/8.16.0/package-metadata/microsoft.identitymodel.jsonwebtokens.nuspec",
+          "sha256": "86437872036be2a6c3a864c7214c0d69870fd2b42304323448845d87948f1849",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.jsonwebtokens/8.16.0/upstream/upstream-LICENSE.txt",
+          "sha256": "cba03f5387b05405e56b688376421acae396136af4b5116738dc6e5160f87ddd",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/LICENSE.txt"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.jsonwebtokens/8.16.0/upstream/upstream-NOTICE.html.txt",
+          "sha256": "d9f0289a2c38b4eedf5f22a045b6b37212d0989afb5f416a5f9ace59958136f7",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/NOTICE.html"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.jsonwebtokens/8.16.0/upstream/upstream-ThirdPartyNotice.txt",
+          "sha256": "8d53e3a82ef34420b78b856dc5199ebed5ad854fc586014526ac17224fbbbc5e",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/ThirdPartyNotice.txt"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.jsonwebtokens/8.16.0/ATTRIBUTION.txt",
+          "sha256": "d0631c70d81dcb3f14e1daa1a88a5f8db6014656f155ee6b8f2288d664694869",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "Microsoft.IdentityModel.Logging/8.16.0",
+      "packagePath": "microsoft.identitymodel.logging/8.16.0",
+      "nugetSha512": "sha512-MTzXmETkNQPACR7/XCXM1OGM6oU9RkyibqeJRtO9Ndew2LnGjMf9Atqj2VSf4XC27X0FQycUAlzxxEgQMWn2xQ==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/Microsoft.IdentityModel.Logging.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+        "commit": "f8172402e711c043a59bef81bba2609cf1fb9f46"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "f8172402e711c043a59bef81bba2609cf1fb9f46",
+      "notices": [
+        {
+          "file": "packages/microsoft.identitymodel.logging/8.16.0/package-metadata/microsoft.identitymodel.logging.nuspec",
+          "sha256": "2ee47996d612bd9eb11ec502bee5f70b0590a268fbbcf8c861c746f10c7b7520",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.logging/8.16.0/upstream/upstream-LICENSE.txt",
+          "sha256": "cba03f5387b05405e56b688376421acae396136af4b5116738dc6e5160f87ddd",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/LICENSE.txt"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.logging/8.16.0/upstream/upstream-NOTICE.html.txt",
+          "sha256": "d9f0289a2c38b4eedf5f22a045b6b37212d0989afb5f416a5f9ace59958136f7",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/NOTICE.html"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.logging/8.16.0/upstream/upstream-ThirdPartyNotice.txt",
+          "sha256": "8d53e3a82ef34420b78b856dc5199ebed5ad854fc586014526ac17224fbbbc5e",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/ThirdPartyNotice.txt"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.logging/8.16.0/ATTRIBUTION.txt",
+          "sha256": "7da0a97394d835ef9c9a905f2c5aecb989d34a10bb5d203d2a6aa2c63a8a0e8d",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "Microsoft.IdentityModel.Protocols.OpenIdConnect/8.16.0",
+      "packagePath": "microsoft.identitymodel.protocols.openidconnect/8.16.0",
+      "nugetSha512": "sha512-h4yVXyJsEBBX5lg2G5ftMsi5JzcNEGAzrNphA6DQ6eOd8P0s+cDCOyPwVTYLePZvJL5unbPvYIvzrbTXzFjXnQ==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/Microsoft.IdentityModel.Protocols.OpenIdConnect.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+        "commit": "f8172402e711c043a59bef81bba2609cf1fb9f46"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "f8172402e711c043a59bef81bba2609cf1fb9f46",
+      "notices": [
+        {
+          "file": "packages/microsoft.identitymodel.protocols.openidconnect/8.16.0/package-metadata/microsoft.identitymodel.protocols.openidconnect.nuspec",
+          "sha256": "c098153a08776ae2881d2597d6e2cd3d53a9b33bc6b0ea4b30318534b79deada",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.protocols.openidconnect/8.16.0/upstream/upstream-LICENSE.txt",
+          "sha256": "cba03f5387b05405e56b688376421acae396136af4b5116738dc6e5160f87ddd",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/LICENSE.txt"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.protocols.openidconnect/8.16.0/upstream/upstream-NOTICE.html.txt",
+          "sha256": "d9f0289a2c38b4eedf5f22a045b6b37212d0989afb5f416a5f9ace59958136f7",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/NOTICE.html"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.protocols.openidconnect/8.16.0/upstream/upstream-ThirdPartyNotice.txt",
+          "sha256": "8d53e3a82ef34420b78b856dc5199ebed5ad854fc586014526ac17224fbbbc5e",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/ThirdPartyNotice.txt"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.protocols.openidconnect/8.16.0/ATTRIBUTION.txt",
+          "sha256": "e4726108776def088a8d87b507d3ace238857050ba7cee72616e8fbff517c981",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "Microsoft.IdentityModel.Protocols/8.16.0",
+      "packagePath": "microsoft.identitymodel.protocols/8.16.0",
+      "nugetSha512": "sha512-UFrU7d46UTsPQTa2HIEIpB9H1uJe1BW9FLw5uhEJ2ZuKdur8bcUA/bO5caq5dlBt5gNJeRIB3QQXYNs5fCQCZA==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/Microsoft.IdentityModel.Protocols.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+        "commit": "f8172402e711c043a59bef81bba2609cf1fb9f46"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "f8172402e711c043a59bef81bba2609cf1fb9f46",
+      "notices": [
+        {
+          "file": "packages/microsoft.identitymodel.protocols/8.16.0/package-metadata/microsoft.identitymodel.protocols.nuspec",
+          "sha256": "2291771c6906d02cbc548e85863e887660b7079bc130b4899c823a21678b60cf",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.protocols/8.16.0/upstream/upstream-LICENSE.txt",
+          "sha256": "cba03f5387b05405e56b688376421acae396136af4b5116738dc6e5160f87ddd",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/LICENSE.txt"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.protocols/8.16.0/upstream/upstream-NOTICE.html.txt",
+          "sha256": "d9f0289a2c38b4eedf5f22a045b6b37212d0989afb5f416a5f9ace59958136f7",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/NOTICE.html"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.protocols/8.16.0/upstream/upstream-ThirdPartyNotice.txt",
+          "sha256": "8d53e3a82ef34420b78b856dc5199ebed5ad854fc586014526ac17224fbbbc5e",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/ThirdPartyNotice.txt"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.protocols/8.16.0/ATTRIBUTION.txt",
+          "sha256": "084b451dc26a57ec003696b059a2ace5e1779c0ff47713930de027e0e478b9c1",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "Microsoft.IdentityModel.Tokens/8.16.0",
+      "packagePath": "microsoft.identitymodel.tokens/8.16.0",
+      "nugetSha512": "sha512-rtViGJcGsN7WcfUNErwNeQgjuU5cJNl6FDQsfi9TncwO+Epzn0FTfBsg3YuFW1Q0Ch/KPxaVdjLw3/+5Z5ceFQ==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/Microsoft.IdentityModel.Tokens.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+        "commit": "f8172402e711c043a59bef81bba2609cf1fb9f46"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "f8172402e711c043a59bef81bba2609cf1fb9f46",
+      "notices": [
+        {
+          "file": "packages/microsoft.identitymodel.tokens/8.16.0/package-metadata/microsoft.identitymodel.tokens.nuspec",
+          "sha256": "4ffc02b171b5ce7eb91b785f3654c1ae97e566fed247fa5f46f2f9535d98e6b2",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.tokens/8.16.0/upstream/upstream-LICENSE.txt",
+          "sha256": "cba03f5387b05405e56b688376421acae396136af4b5116738dc6e5160f87ddd",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/LICENSE.txt"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.tokens/8.16.0/upstream/upstream-NOTICE.html.txt",
+          "sha256": "d9f0289a2c38b4eedf5f22a045b6b37212d0989afb5f416a5f9ace59958136f7",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/NOTICE.html"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.tokens/8.16.0/upstream/upstream-ThirdPartyNotice.txt",
+          "sha256": "8d53e3a82ef34420b78b856dc5199ebed5ad854fc586014526ac17224fbbbc5e",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/ThirdPartyNotice.txt"
+        },
+        {
+          "file": "packages/microsoft.identitymodel.tokens/8.16.0/ATTRIBUTION.txt",
+          "sha256": "f58e5dad411fab3680f12775a38898d9ae37a0bb65fc9e0df29d153a0a2033c2",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "Microsoft.SqlServer.Server/1.0.0",
+      "packagePath": "microsoft.sqlserver.server/1.0.0",
+      "nugetSha512": "sha512-N4KeF3cpcm1PUHym1RmakkzfkEv3GRMyofVv40uXsQhCQeglr2OHNcUk2WOG51AKpGO8ynGpo9M/kFXSzghwug==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/Microsoft.SqlServer.Server.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://aka.ms/sqlclientproject",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/dotnet/sqlclient"
+      },
+      "upstreamSourceScope": "SPDX expression with package copyright",
+      "upstreamTree": null,
+      "notices": [
+        {
+          "file": "packages/microsoft.sqlserver.server/1.0.0/package-metadata/microsoft.sqlserver.server.nuspec",
+          "sha256": "915859887900d955b91355efbd7c33d5cd40973a2bc9ba8019580fd44c5a7ec6",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/microsoft.sqlserver.server/1.0.0/upstream/SPDX-MIT.txt",
+          "sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5",
+          "source": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/MIT.txt"
+        },
+        {
+          "file": "packages/microsoft.sqlserver.server/1.0.0/ATTRIBUTION.txt",
+          "sha256": "3f779622fdfe5bbb2da25efab43567de21d859190476691ceec6996e726c4038",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": true
+    },
+    {
+      "package": "Microsoft.SqlServer.TransactSql.ScriptDom/180.154.0",
+      "packagePath": "microsoft.sqlserver.transactsql.scriptdom/180.154.0",
+      "nugetSha512": "sha512-epYZJ+0ZSx/u1KZwF8e8wfqPO3KS67EijVJi+EgveLuQaU3a4GRNP5R6kOUrGBv8K+kDpAtCcGBjn5c9NwWW6A==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/Microsoft.SqlServer.TransactSql.ScriptDom.dll",
+        "web/cs/Microsoft.SqlServer.TransactSql.ScriptDom.resources.dll",
+        "web/de/Microsoft.SqlServer.TransactSql.ScriptDom.resources.dll",
+        "web/es/Microsoft.SqlServer.TransactSql.ScriptDom.resources.dll",
+        "web/fr/Microsoft.SqlServer.TransactSql.ScriptDom.resources.dll",
+        "web/it/Microsoft.SqlServer.TransactSql.ScriptDom.resources.dll",
+        "web/ja/Microsoft.SqlServer.TransactSql.ScriptDom.resources.dll",
+        "web/ko/Microsoft.SqlServer.TransactSql.ScriptDom.resources.dll",
+        "web/pl/Microsoft.SqlServer.TransactSql.ScriptDom.resources.dll",
+        "web/pt-BR/Microsoft.SqlServer.TransactSql.ScriptDom.resources.dll",
+        "web/ru/Microsoft.SqlServer.TransactSql.ScriptDom.resources.dll",
+        "web/tr/Microsoft.SqlServer.TransactSql.ScriptDom.resources.dll",
+        "web/zh-Hans/Microsoft.SqlServer.TransactSql.ScriptDom.resources.dll",
+        "web/zh-Hant/Microsoft.SqlServer.TransactSql.ScriptDom.resources.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://github.com/microsoft/SqlScriptDOM",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/microsoft/SqlScriptDOM",
+        "commit": "bbfdd03c3aea61c40d339aaffe2553cec7db4b63"
+      },
+      "upstreamSourceScope": "SPDX expression with package copyright",
+      "upstreamTree": null,
+      "notices": [
+        {
+          "file": "packages/microsoft.sqlserver.transactsql.scriptdom/180.154.0/package-metadata/microsoft.sqlserver.transactsql.scriptdom.nuspec",
+          "sha256": "11b3ac6630b76b55b80df5bb68ab098e8ad651e51f2ea91ca61e210b37243b9c",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/microsoft.sqlserver.transactsql.scriptdom/180.154.0/upstream/SPDX-MIT.txt",
+          "sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5",
+          "source": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/MIT.txt"
+        },
+        {
+          "file": "packages/microsoft.sqlserver.transactsql.scriptdom/180.154.0/ATTRIBUTION.txt",
+          "sha256": "c389fd8b875a85e00521a43b78b568831ef714bdf991dc0e33e92377c6cc3afb",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": true
+    },
+    {
+      "package": "Npgsql/10.0.4",
+      "packagePath": "npgsql/10.0.4",
+      "nugetSha512": "sha512-m2VCpcU9MKD8lLxTn+YaNIRWd+Gz3y/9wIaM+2ifDF24xZ2Kvvjx4CDB2BIgobr1Gj6a/gsdmfz1sQ+kmd7liw==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/Npgsql.dll"
+      ],
+      "licenseType": "expression",
+      "license": "PostgreSQL",
+      "licenseUrl": "https://licenses.nuget.org/PostgreSQL",
+      "copyright": "Copyright 2025 © The Npgsql Development Team",
+      "authors": "Shay Rojansky,Nikita Kazmin,Brar Piening,Nino Floris,Yoh Deadfall,Austin Drenski,Emil Lenngren,Francisco Figueiredo Jr.,Kenji Uno",
+      "projectUrl": "https://github.com/npgsql/npgsql",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/npgsql/npgsql",
+        "commit": "a445c040bf90b22e8921c4a079549c6ce154c9e3"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "a445c040bf90b22e8921c4a079549c6ce154c9e3",
+      "notices": [
+        {
+          "file": "packages/npgsql/10.0.4/package-metadata/npgsql.nuspec",
+          "sha256": "0d5b804ea00b9261bfbaaaae4a4fd929325b2a09a6e9e1fbfdaf56a31ff54f8f",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/npgsql/10.0.4/upstream/upstream-LICENSE",
+          "sha256": "2e1d9cc6ed4eb7fe6fa82091846c06b4f58571a2c3b54777db6baeca10dd2d74",
+          "source": "https://raw.githubusercontent.com/npgsql/npgsql/a445c040bf90b22e8921c4a079549c6ce154c9e3/LICENSE"
+        },
+        {
+          "file": "packages/npgsql/10.0.4/ATTRIBUTION.txt",
+          "sha256": "42562684786c29659aa0707e88e63503463514e8aab5d9473cb156ece1b4edec",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "SQLitePCLRaw.bundle_e_sqlite3/2.1.14",
+      "packagePath": "sqlitepclraw.bundle_e_sqlite3/2.1.14",
+      "nugetSha512": "sha512-Y6K7m+7ODFmGwAC/ApJY3c68Rq4WPgoIj4GOceagaTow5tLzaJwD9invSWzU8bSMTcKOR101a1ZaU0LQ5SoX/Q==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/SQLitePCLRaw.batteries_v2.dll"
+      ],
+      "licenseType": "expression",
+      "license": "Apache-2.0",
+      "licenseUrl": "https://licenses.nuget.org/Apache-2.0",
+      "copyright": "Copyright 2014-2024 SourceGear, LLC",
+      "authors": "Eric Sink",
+      "projectUrl": null,
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/ericsink/SQLitePCL.raw"
+      },
+      "upstreamSourceScope": "SPDX expression with package copyright",
+      "upstreamTree": null,
+      "notices": [
+        {
+          "file": "packages/sqlitepclraw.bundle_e_sqlite3/2.1.14/package-metadata/sqlitepclraw.bundle_e_sqlite3.nuspec",
+          "sha256": "3c5ba0a870e25cc979e43506eef88ab4953366a3e3cc29f63b5374c4fb6428d0",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/sqlitepclraw.bundle_e_sqlite3/2.1.14/upstream/SPDX-Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+          "source": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
+        },
+        {
+          "file": "packages/sqlitepclraw.bundle_e_sqlite3/2.1.14/ATTRIBUTION.txt",
+          "sha256": "b50760f2bd21595624f3fb782f0cbc6114e0b4b49105867311c18735aad4076d",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": true
+    },
+    {
+      "package": "SQLitePCLRaw.core/2.1.14",
+      "packagePath": "sqlitepclraw.core/2.1.14",
+      "nugetSha512": "sha512-LqyPmc38sTnZGivatrJ918DhnohR4SUg+I+9ps+nYrh3VC1sRakjpbJfiRLHRstRT7O9l+BOP/zser8vw+qPPw==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/SQLitePCLRaw.core.dll"
+      ],
+      "licenseType": "expression",
+      "license": "Apache-2.0",
+      "licenseUrl": "https://licenses.nuget.org/Apache-2.0",
+      "copyright": "Copyright 2014-2024 SourceGear, LLC",
+      "authors": "Eric Sink",
+      "projectUrl": null,
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/ericsink/SQLitePCL.raw"
+      },
+      "upstreamSourceScope": "SPDX expression with package copyright",
+      "upstreamTree": null,
+      "notices": [
+        {
+          "file": "packages/sqlitepclraw.core/2.1.14/package-metadata/sqlitepclraw.core.nuspec",
+          "sha256": "5f9d58e094bce12af35dcb6a2607519abd8f062533eb1624232fb73f5af6f07f",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/sqlitepclraw.core/2.1.14/upstream/SPDX-Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+          "source": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
+        },
+        {
+          "file": "packages/sqlitepclraw.core/2.1.14/ATTRIBUTION.txt",
+          "sha256": "23f3f560422500ca815ddf6b58f88a4e3a8ea7a28024f2d0933504e73a309877",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": true
+    },
+    {
+      "package": "SQLitePCLRaw.lib.e_sqlite3/2.1.14",
+      "packagePath": "sqlitepclraw.lib.e_sqlite3/2.1.14",
+      "nugetSha512": "sha512-h32f78UhMGzr3l2kO8t1+qp7ItqfbmyAFTLjBHqL13/kNeKOR6K6FhOQe/gOzlHnUSFAYNUt3JoVPAEjFRIB9g==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/libe_sqlite3.so"
+      ],
+      "licenseType": "expression",
+      "license": "Apache-2.0",
+      "licenseUrl": "https://licenses.nuget.org/Apache-2.0",
+      "copyright": "Copyright 2014-2024 SourceGear, LLC",
+      "authors": "Eric Sink",
+      "projectUrl": null,
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/ericsink/SQLitePCL.raw"
+      },
+      "upstreamSourceScope": "SPDX expression with package copyright",
+      "upstreamTree": null,
+      "notices": [
+        {
+          "file": "packages/sqlitepclraw.lib.e_sqlite3/2.1.14/package-metadata/sqlitepclraw.lib.e_sqlite3.nuspec",
+          "sha256": "add3ac54e9de2712168cf2f35819c383b4c371c53888830e188581ab1a62fbde",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/sqlitepclraw.lib.e_sqlite3/2.1.14/upstream/SPDX-Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+          "source": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
+        },
+        {
+          "file": "packages/sqlitepclraw.lib.e_sqlite3/2.1.14/upstream/SQLite-public-domain-copyright.html.txt",
+          "sha256": "44ca9f793055c8e32fc65f65a4f5bcf813a33f5bdaaa084067dd617a4ed3cc70",
+          "source": "https://www.sqlite.org/copyright.html"
+        },
+        {
+          "file": "packages/sqlitepclraw.lib.e_sqlite3/2.1.14/ATTRIBUTION.txt",
+          "sha256": "2a1989f94fd560e209682f026770928bc3e4fd9d5e8593f655c1eae4faf1f05c",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": true
+    },
+    {
+      "package": "SQLitePCLRaw.provider.e_sqlite3/2.1.14",
+      "packagePath": "sqlitepclraw.provider.e_sqlite3/2.1.14",
+      "nugetSha512": "sha512-53lrHTKoz5jCmwUjiiYD/mZUr34XCAk+Cd2T5fBrCGs7zI956cBSouWoX5owO67QA45YlzsWKSUJE/Ajc5h1bQ==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/SQLitePCLRaw.provider.e_sqlite3.dll"
+      ],
+      "licenseType": "expression",
+      "license": "Apache-2.0",
+      "licenseUrl": "https://licenses.nuget.org/Apache-2.0",
+      "copyright": "Copyright 2014-2024 SourceGear, LLC",
+      "authors": "Eric Sink",
+      "projectUrl": null,
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/ericsink/SQLitePCL.raw"
+      },
+      "upstreamSourceScope": "SPDX expression with package copyright",
+      "upstreamTree": null,
+      "notices": [
+        {
+          "file": "packages/sqlitepclraw.provider.e_sqlite3/2.1.14/package-metadata/sqlitepclraw.provider.e_sqlite3.nuspec",
+          "sha256": "5325f63b1a50e28398eccf895be6527f7e6efd249966c68a5ad74cb4f0b9218c",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/sqlitepclraw.provider.e_sqlite3/2.1.14/upstream/SPDX-Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+          "source": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
+        },
+        {
+          "file": "packages/sqlitepclraw.provider.e_sqlite3/2.1.14/ATTRIBUTION.txt",
+          "sha256": "73713f6526be266feeeea9318740427c172ecaa26ecc01d2780bcc11f455bb1c",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": true
+    },
+    {
+      "package": "System.Configuration.ConfigurationManager/9.0.21",
+      "packagePath": "system.configuration.configurationmanager/9.0.21",
+      "nugetSha512": "sha512-q9yXPb2WrT/TtIXdIjM2OBCQIQO2lc1NmgWKdRlZZGHYNED5GKkk3UlGbcYFaqLRGw8Y2glC0A3//hvvnAE1ag==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/System.Configuration.ConfigurationManager.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://dot.net/",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/dotnet/runtime",
+        "commit": "d280e4fb388c6deed22d480daada060b6b456008"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "d280e4fb388c6deed22d480daada060b6b456008",
+      "notices": [
+        {
+          "file": "packages/system.configuration.configurationmanager/9.0.21/package-metadata/system.configuration.configurationmanager.nuspec",
+          "sha256": "2609db93ac7be419313762a9fbe236ff1ea4d3838a7566611c99636cc925fad9",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/system.configuration.configurationmanager/9.0.21/package/LICENSE.TXT",
+          "sha256": "d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b",
+          "source": "locked NuGet package unchanged"
+        },
+        {
+          "file": "packages/system.configuration.configurationmanager/9.0.21/package/THIRD-PARTY-NOTICES.TXT",
+          "sha256": "40686c6447a7d5b5d3693068e4571b5f483d7ed335aeee773ef662440de4c5d5",
+          "source": "locked NuGet package unchanged"
+        },
+        {
+          "file": "packages/system.configuration.configurationmanager/9.0.21/upstream/upstream-LICENSE.TXT",
+          "sha256": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310",
+          "source": "https://raw.githubusercontent.com/dotnet/runtime/d280e4fb388c6deed22d480daada060b6b456008/LICENSE.TXT"
+        },
+        {
+          "file": "packages/system.configuration.configurationmanager/9.0.21/upstream/upstream-THIRD-PARTY-NOTICES.TXT",
+          "sha256": "fa3e9d0a2c52476f04fe798d7dc4f6e7edb7b68a3d2f4d5f59a39bce957eedc8",
+          "source": "https://raw.githubusercontent.com/dotnet/runtime/d280e4fb388c6deed22d480daada060b6b456008/THIRD-PARTY-NOTICES.TXT"
+        },
+        {
+          "file": "packages/system.configuration.configurationmanager/9.0.21/ATTRIBUTION.txt",
+          "sha256": "b98d708a23fae9e53c66bc5aeccd490920a02d8fe0ffa198d4175dc392153d20",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "System.IdentityModel.Tokens.Jwt/8.16.0",
+      "packagePath": "system.identitymodel.tokens.jwt/8.16.0",
+      "nugetSha512": "sha512-rrs2u7DRMXQG2yh0oVyF/vLwosfRv20Ld2iEpYcKwQWXHjfV+gFXNQsQ9p008kR9Ou4pxBs68Q6/9zC8Gi1wjg==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/System.IdentityModel.Tokens.Jwt.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet",
+        "commit": "f8172402e711c043a59bef81bba2609cf1fb9f46"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "f8172402e711c043a59bef81bba2609cf1fb9f46",
+      "notices": [
+        {
+          "file": "packages/system.identitymodel.tokens.jwt/8.16.0/package-metadata/system.identitymodel.tokens.jwt.nuspec",
+          "sha256": "b3b4769273fba1a411954685d1c566da19e902b31fe9117d17622f83eb4c09b7",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/system.identitymodel.tokens.jwt/8.16.0/upstream/upstream-LICENSE.txt",
+          "sha256": "cba03f5387b05405e56b688376421acae396136af4b5116738dc6e5160f87ddd",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/LICENSE.txt"
+        },
+        {
+          "file": "packages/system.identitymodel.tokens.jwt/8.16.0/upstream/upstream-NOTICE.html.txt",
+          "sha256": "d9f0289a2c38b4eedf5f22a045b6b37212d0989afb5f416a5f9ace59958136f7",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/NOTICE.html"
+        },
+        {
+          "file": "packages/system.identitymodel.tokens.jwt/8.16.0/upstream/upstream-ThirdPartyNotice.txt",
+          "sha256": "8d53e3a82ef34420b78b856dc5199ebed5ad854fc586014526ac17224fbbbc5e",
+          "source": "https://raw.githubusercontent.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet/f8172402e711c043a59bef81bba2609cf1fb9f46/ThirdPartyNotice.txt"
+        },
+        {
+          "file": "packages/system.identitymodel.tokens.jwt/8.16.0/ATTRIBUTION.txt",
+          "sha256": "4c04b0a42d75e06e98354b4731dd06d07602e59454e6a6bf3b803eb190682556",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    },
+    {
+      "package": "System.Security.Cryptography.ProtectedData/9.0.21",
+      "packagePath": "system.security.cryptography.protecteddata/9.0.21",
+      "nugetSha512": "sha512-zyXIA630BG8DQnWzzS6WATjnnzXdelvJaW9U/qajt+09JV7Xvu8YuvQdwLldmPF4W5jYS76811eGcDdXxGYmfw==",
+      "components": [
+        "web"
+      ],
+      "publishedAssets": [
+        "web/System.Security.Cryptography.ProtectedData.dll"
+      ],
+      "licenseType": "expression",
+      "license": "MIT",
+      "licenseUrl": "https://licenses.nuget.org/MIT",
+      "copyright": "© Microsoft Corporation. All rights reserved.",
+      "authors": "Microsoft",
+      "projectUrl": "https://dot.net/",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/dotnet/runtime",
+        "commit": "d280e4fb388c6deed22d480daada060b6b456008"
+      },
+      "upstreamSourceScope": "declared revision",
+      "upstreamTree": "d280e4fb388c6deed22d480daada060b6b456008",
+      "notices": [
+        {
+          "file": "packages/system.security.cryptography.protecteddata/9.0.21/package-metadata/system.security.cryptography.protecteddata.nuspec",
+          "sha256": "526591e8f04fdd3034fa756d08a092abcb91f4219b23a897f0023151add437f5",
+          "source": "locked NuGet .nuspec unchanged"
+        },
+        {
+          "file": "packages/system.security.cryptography.protecteddata/9.0.21/package/LICENSE.TXT",
+          "sha256": "d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b",
+          "source": "locked NuGet package unchanged"
+        },
+        {
+          "file": "packages/system.security.cryptography.protecteddata/9.0.21/package/THIRD-PARTY-NOTICES.TXT",
+          "sha256": "40686c6447a7d5b5d3693068e4571b5f483d7ed335aeee773ef662440de4c5d5",
+          "source": "locked NuGet package unchanged"
+        },
+        {
+          "file": "packages/system.security.cryptography.protecteddata/9.0.21/upstream/upstream-LICENSE.TXT",
+          "sha256": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310",
+          "source": "https://raw.githubusercontent.com/dotnet/runtime/d280e4fb388c6deed22d480daada060b6b456008/LICENSE.TXT"
+        },
+        {
+          "file": "packages/system.security.cryptography.protecteddata/9.0.21/upstream/upstream-THIRD-PARTY-NOTICES.TXT",
+          "sha256": "fa3e9d0a2c52476f04fe798d7dc4f6e7edb7b68a3d2f4d5f59a39bce957eedc8",
+          "source": "https://raw.githubusercontent.com/dotnet/runtime/d280e4fb388c6deed22d480daada060b6b456008/THIRD-PARTY-NOTICES.TXT"
+        },
+        {
+          "file": "packages/system.security.cryptography.protecteddata/9.0.21/ATTRIBUTION.txt",
+          "sha256": "4b1bce9a0f0f7ac8d64ab75f2fce1411d9f6f63c3ddd0c09d2451e49bcf99ff0",
+          "source": "generated attribution from locked NuGet metadata"
+        }
+      ],
+      "licenseTextPresent": true,
+      "redistributionStatus": "Inventory only: confirm applicable conditions before distribution",
+      "reviewRequired": false
+    }
+  ],
+  "sdkRuntimePrerequisiteNotices": [],
+  "redistributionHold": [],
+  "rights": "Technical inventory only; Bluegate original code 0BSD; remaining third-party/base conditions and external distribution authorization pending."
+}

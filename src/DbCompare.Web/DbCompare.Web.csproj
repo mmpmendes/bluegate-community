@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- The supported distributable MVP is framework-dependent Linux x64.
+       A generic build remains possible for local tests, not distribution. -->
+  <PropertyGroup>
+    <RuntimeIdentifiers>linux-x64</RuntimeIdentifiers>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../DbCompare.Core/DbCompare.Core.csproj" />
+    <ProjectReference Include="../DbCompare.Data/DbCompare.Data.csproj" />
+    <ProjectReference Include="../DbCompare.SqlServer/DbCompare.SqlServer.csproj" />
+    <ProjectReference Include="../DbCompare.PostgreSql/DbCompare.PostgreSql.csproj" />
+  </ItemGroup>
+</Project>

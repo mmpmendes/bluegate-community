@@ -1,0 +1,7 @@
+Package: SQLitePCLRaw.bundle_e_sqlite3/2.1.14
+NuGet integrity: sha512-Y6K7m+7ODFmGwAC/ApJY3c68Rq4WPgoIj4GOceagaTow5tLzaJwD9invSWzU8bSMTcKOR101a1ZaU0LQ5SoX/Q==
+Declared license: expression Apache-2.0
+Copyright (package metadata): Copyright 2014-2024 SourceGear, LLC
+Authors (package metadata): Eric Sink
+Upstream evidence scope: SPDX expression with package copyright
+Original package and upstream license/notice files are preserved separately; this attribution is not a new license grant.

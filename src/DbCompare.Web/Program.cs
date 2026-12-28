@@ -1,0 +1,246 @@
+using System.Collections.Immutable;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using DbCompare.Core;
+using Endpoint = DbCompare.Core.Endpoint;
+using DbCompare.Data;
+using DbCompare.PostgreSql;
+using DbCompare.SqlServer;
+using Microsoft.Data.SqlClient;
+using Npgsql;
+
+// Single trusted operator. Native listens only on loopback; Docker binds its
+// isolated container interface and requires the Docker bridge gateway as peer.
+// Host/origin and per-session token remain mandatory in both modes.
+// Published portable packages may be started from a shortcut or any working
+// directory. Development dotnet run still uses the project/static assets.
+var publishedRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions {
+    Args = args, ContentRootPath = Directory.Exists(publishedRoot) ? AppContext.BaseDirectory : null
+});
+var port = int.TryParse(Environment.GetEnvironmentVariable("DBCOMPARE_WEB_PORT"), out var p) && p is > 0 and <= 65535 ? p : 5097;
+var containerMode = Environment.GetEnvironmentVariable("DBCOMPARE_WEB_CONTAINER") == "1";
+var gateway = containerMode ? ContainerNetwork.DefaultGateway() : null;
+builder.WebHost.ConfigureKestrel(o => { o.Configure(new ConfigurationBuilder().Build(), reloadOnChange:false); o.Listen(containerMode ? IPAddress.Any : IPAddress.Loopback, port); o.Limits.MaxRequestBodySize = 4 * 1024 * 1024; });
+builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromMinutes(3));
+builder.Logging.ClearProviders();
+builder.Logging.AddSimpleConsole();
+builder.Logging.SetMinimumLevel(LogLevel.Warning);
+builder.Services.ConfigureHttpJsonOptions(o => { foreach (var c in ModelJson.Options.Converters) o.SerializerOptions.Converters.Add(c); });
+var app = builder.Build();
+using var workRoot = new EphemeralRoot(Environment.GetEnvironmentVariable("DBCOMPARE_WEB_WORK") ??
+    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DbCompare", "web-ephemeral"));
+var idleSeconds = int.TryParse(Environment.GetEnvironmentVariable("DBCOMPARE_IDLE_SECONDS"), out var t) && t is >= 1 and <= 86400 ? t : 1800;
+var reviewSeconds = int.TryParse(Environment.GetEnvironmentVariable("DBCOMPARE_REVIEW_SECONDS"), out var reviewTtl) && reviewTtl is >= 1 and <= 600 ? reviewTtl : 600;
+var labEnabled = Environment.GetEnvironmentVariable("DBCOMPARE_WEB_LOCAL_LAB") == "1";
+var buildVersion = System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(System.Reflection.Assembly.GetExecutingAssembly())?.InformationalVersion ?? "unavailable";
+var sessions = new SessionRegistry(workRoot.Runtime, TimeSpan.FromSeconds(idleSeconds), TimeSpan.FromSeconds(reviewSeconds), labEnabled, containerMode);
+var host = $"127.0.0.1:{port}";
+var origin = "http://" + host;
+app.Use(async (ctx, next) => {
+    ctx.Response.Headers.CacheControl = "no-store";
+    ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    ctx.Response.Headers["X-Frame-Options"] = "DENY";
+    ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
+    ctx.Response.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+    var remote = ctx.Connection.RemoteIpAddress ?? IPAddress.None;
+    if (!IPAddress.IsLoopback(remote) && (!containerMode || !remote.Equals(gateway)) || ctx.Request.Host.Value != host || (ctx.Request.Headers.Origin.Count != 0 && ctx.Request.Headers.Origin.ToString() != origin)) { ctx.Response.StatusCode = 403; return; }
+    Workspace? lease = null;
+    if (ctx.Request.Path.StartsWithSegments("/api") && ctx.Request.Path != "/api/session") {
+        if (!ctx.Request.Cookies.TryGetValue("dbcmp-session", out var sid) ||
+            !sessions.TryEnter(sid, ctx.Request.Headers["X-DbCompare-Token"].ToString(), ctx.Request.Path != "/api/status", out lease)) { ctx.Response.StatusCode = 403; return; }
+        ctx.Items["workspace"] = lease;
+    }
+    try { await next(); }
+    catch (PlanBlockedException ex) { if (!ctx.Response.HasStarted) { ctx.Response.StatusCode = 409; await ctx.Response.WriteAsJsonAsync(new { code = ex.Code, message = ex.Message }); } }
+    catch (OperationCanceledException) { if (!ctx.Response.HasStarted) ctx.Response.StatusCode = 499; }
+    catch (Exception ex) { if (!ctx.Response.HasStarted) { ctx.Response.StatusCode = 500; await ctx.Response.WriteAsJsonAsync(new { code = "failed", message = "Operation failed (" + ex.GetType().Name + "). No SQL executed." }); } }
+    finally { lease?.ExitRequest(); }
+});
+app.UseDefaultFiles(); app.UseStaticFiles();
+app.MapGet("/api/session", (HttpContext ctx) => {
+    if (ctx.Request.Headers["X-DbCompare-Client"] != "web-v1") return Results.StatusCode(403);
+    ctx.Request.Cookies.TryGetValue("dbcmp-session", out var cookie);
+    if (!sessions.Open(cookie, out var sid, out var ws)) return Results.Conflict(new { code = "session_busy", message = "Another session is open. Close it or wait for idle expiry." });
+    if (cookie != sid) ctx.Response.Cookies.Append("dbcmp-session", sid, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Strict, IsEssential = true, Path = "/" });
+    return Results.Json(new { token = ws!.Token, localLab = labEnabled, executionEnabled = true, idleSeconds, ephemeral = true, buildVersion });
+});
+Workspace W(HttpContext ctx) => (Workspace)ctx.Items["workspace"]!;
+app.MapPost("/api/connect", (HttpContext c, ConnectRequest r) => W(c).ConnectAsync(r,c.RequestAborted));
+app.MapPost("/api/disconnect", (HttpContext c) => W(c).Disconnect());
+app.MapPost("/api/ddl/compare", (HttpContext c) => W(c).StartDdl());
+app.MapPost("/api/data/compare", (HttpContext c, DataRequest r) => W(c).StartData(r));
+app.MapGet("/api/status", (HttpContext c) => W(c).Status());
+app.MapPost("/api/cancel", (HttpContext c) => W(c).Cancel());
+app.MapGet("/api/ddl/page", (HttpContext c, AlignmentFilter filter, int offset, int limit, string? search, string? objectKind) => W(c).DdlPage(filter, offset, limit, search, objectKind));
+app.MapGet("/api/data/page", (HttpContext c, AlignmentFilter filter, long after, int limit) => W(c).DataPage(filter, after, limit));
+app.MapPost("/api/preview", (HttpContext c, PreviewRequest r) => W(c).StartPreview(r));
+app.MapPost("/api/invalidate", (HttpContext c) => W(c).Invalidate());
+app.MapGet("/api/preview", (HttpContext c) => W(c).Preview());
+app.MapGet("/api/review", (HttpContext c) => W(c).Review());
+app.MapPost("/api/apply", (HttpContext c, ApplyRequest r) => W(c).StartApply(r));
+app.MapGet("/api/export/sql", (HttpContext c) => W(c).Export(false,c.Request.Query["hash"].ToString()));
+app.MapGet("/api/export/plan", (HttpContext c) => W(c).Export(true,c.Request.Query["hash"].ToString()));
+app.MapGet("/api/history", (HttpContext c) => W(c).History());
+app.MapPost("/api/close", (HttpContext c) => {
+    sessions.Close(c.Request.Cookies["dbcmp-session"]!, W(c));
+    c.Response.Cookies.Delete("dbcmp-session", new CookieOptions { Path = "/" });
+    return Results.Ok();
+});
+app.Lifetime.ApplicationStarted.Register(() => Console.WriteLine($"Bluegate local: {origin} (Ctrl+C para terminar)"));
+using var sweepCancel = new CancellationTokenSource();
+var sweep = sessions.SweepAsync(sweepCancel.Token);
+app.Lifetime.ApplicationStopping.Register(() => { sweepCancel.Cancel(); sessions.BeginShutdown(); });
+try { await app.RunAsync(); } finally { sweepCancel.Cancel(); await sweep; await sessions.DisposeAsync(); }
+
+record ConnectRequest(Engine Engine, string Source, string Target, bool LocalLab = false);
+record DataRequest(string Schema, string Table, string[]? Key, bool AllowLockingRead = false, int MaxSpoolMiB = 2048);
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+record ApplyRequest(string RevisionId,string ReviewHash,string PlanHash,string Confirmation,string? DestructiveConfirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,string Writer);
+record ExecutionReview(string RevisionId,string ReviewHash,string PlanHash,string Mode,PhysicalDatabase? Source,PhysicalDatabase? Target,DateTimeOffset ExpiresUtc,bool Eligible,string? Reason,bool Destructive,string Confirmation,string? DestructiveConfirmation,DdlExecutionSpec? Ddl,ImmutableArray<DataOperation> Data);
+record PreviewRequest(string Mode, string[] Selected, bool IncludeDependencies = false, bool AllowDestructive = false, bool AllowIdentity = false);
+
+sealed class Workspace
+{
+    readonly object gate = new(); readonly string path; readonly bool lab, containerMode; readonly TimeSpan reviewTtl; readonly SessionHistory history = new();
+    Endpoint? source, target; IDdlAdapter? adapter; ComparisonReport? ddl; ImmutableArray<AlignedRow> ddlRows = [];
+    DataManifest? manifest; string? job; bool lockingRead; Task? active; CancellationTokenSource? cts; string state = "idle", message = "", kind = "";
+    object? preview; string? script, plan, previewHash; ExecutionReview? review; ApplyOutcome? outcome; bool closed, connecting; long rowsProcessed; int requests; long touched = Environment.TickCount64; CancellationTokenSource? connectCts; TaskCompletionSource? connectFinished;
+    public string Token { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    public Workspace(string path, TimeSpan reviewTtl, bool lab, bool containerMode) { this.path = path; this.reviewTtl=reviewTtl; this.lab = lab; this.containerMode = containerMode; Directory.CreateDirectory(path); if(!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute); }
+    void Touch() => touched = Environment.TickCount64;
+    bool Running => connecting || active is { IsCompleted: false };
+    public bool TryEnterRequest(string token, bool touch) { lock(gate) {
+        if (closed || !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(Token), Encoding.UTF8.GetBytes(token))) return false;
+        requests++; if(touch)Touch(); return true;
+    } }
+    public void ExitRequest() { lock(gate) requests--; }
+    public bool TryExpire(TimeSpan ttl) { lock(gate) {
+        if (closed || Running || requests != 0 || Environment.TickCount64 - touched < ttl.TotalMilliseconds) return false;
+        closed=true; return true;
+    } }
+    public bool TryEnd() { lock(gate) {
+        if (closed || Running || requests != 1) return false;
+        closed=true; return true;
+    } }
+    public bool ResumeSession() { lock(gate) { if(closed)return false;Touch();return true; } }
+    public bool CanErase { get { lock(gate) return closed&&!Running&&requests==0; } }
+    void Idle() { if (closed) throw new PlanBlockedException("closed", "Session closed"); if (connecting || active is { IsCompleted: false }) throw new PlanBlockedException("busy", "Wait or cancel current operation"); }
+    void Connected() { if(source is null || target is null || adapter is null) throw new PlanBlockedException("connect", "Configure connections first"); }
+    void ClearPreview() { preview = null; script = null; plan = null; previewHash=null; review=null; }
+    void ClearData() { if(job is not null && Directory.Exists(job)) Directory.Delete(job,true); job=null; manifest=null; }
+    Endpoint SafeEndpoint(Engine engine,string raw,bool insecureLab)
+    {
+        try {
+            if(engine==Engine.SqlServer) {
+                var b=new SqlConnectionStringBuilder(raw);
+                var local=insecureLab&&b.DataSource.StartsWith("127.0.0.1,",StringComparison.Ordinal)&&b.InitialCatalog=="dbcmp";
+                if(string.IsNullOrWhiteSpace(b.DataSource)||string.IsNullOrWhiteSpace(b.InitialCatalog)||!string.IsNullOrEmpty(b.AttachDBFilename)||b.UserInstance)throw new PlanBlockedException("connection","Explicit server/database required; attach-file and user-instance are forbidden");
+                if(b.Authentication is not (SqlAuthenticationMethod.NotSpecified or SqlAuthenticationMethod.SqlPassword))throw new PlanBlockedException("authentication_unsupported","This SQL Server pilot supports named SQL authentication (or native integrated read authentication); Microsoft Entra extension is not included");
+                if(containerMode) ContainerNetwork.CheckSql(b,local);
+                if(insecureLab&&!local||!local&&(b.TrustServerCertificate||b.Encrypt==SqlConnectionEncryptOption.Optional))throw new PlanBlockedException("tls_required","SQL Server TLS validation is required");
+                b.Pooling=false;b.PersistSecurityInfo=false;b.ConnectTimeout=Math.Clamp(b.ConnectTimeout,1,30);return new(engine,b.ConnectionString,insecureLab);
+            }
+            var p=new NpgsqlConnectionStringBuilder(raw);var localPg=insecureLab&&p.Host=="127.0.0.1"&&p.Database=="dbcmp";
+            if(string.IsNullOrWhiteSpace(p.Host)||string.IsNullOrWhiteSpace(p.Database)||!string.IsNullOrEmpty(p.Options))throw new PlanBlockedException("connection","Explicit host/database required; startup Options forbidden");
+            if(containerMode) ContainerNetwork.CheckPg(p,localPg);
+            if(insecureLab&&!localPg||!localPg&&p.SslMode!=SslMode.VerifyFull)throw new PlanBlockedException("tls_required","PostgreSQL TLS VerifyFull is required");
+            p.Pooling=false;p.PersistSecurityInfo=false;p.IncludeErrorDetail=false;p.LogParameters=false;p.Timeout=Math.Clamp(p.Timeout,1,30);return new(engine,p.ConnectionString,insecureLab);
+        }catch(ArgumentException){throw new PlanBlockedException("connection","Invalid connection options for selected engine");}
+    }
+    static async Task TestRead(Endpoint endpoint,CancellationToken token)
+    {
+        await using System.Data.Common.DbConnection c=endpoint.Engine==Engine.SqlServer?new SqlConnection(endpoint.GetConnectionString()):new NpgsqlConnection(endpoint.GetConnectionString());
+        await c.OpenAsync(token);await using var cmd=c.CreateCommand();cmd.CommandText="SELECT 1";cmd.CommandTimeout=10;await cmd.ExecuteScalarAsync(token);
+    }
+    void ResetConnection(){ClearData();ClearPreview();ddl=null;ddlRows=[];source=null;target=null;adapter=null;outcome=null;state="idle";message="Connections cleared; configure again.";}
+    public IResult Disconnect(){lock(gate){Idle();ResetConnection();return Results.Ok();}}
+    public async Task<IResult> ConnectAsync(ConnectRequest r,CancellationToken token)
+    {
+        Endpoint a,b;
+        lock(gate){Idle();ResetConnection();if(r.Engine is not (Engine.SqlServer or Engine.PostgreSql)||string.IsNullOrWhiteSpace(r.Source)||string.IsNullOrWhiteSpace(r.Target)||r.Source.Length>8192||r.Target.Length>8192||r.LocalLab&&!lab)throw new PlanBlockedException("connection","Invalid connections or local lab disabled");
+            a=SafeEndpoint(r.Engine,r.Source,r.LocalLab);b=SafeEndpoint(r.Engine,r.Target,r.LocalLab);connecting=true;connectCts=CancellationTokenSource.CreateLinkedTokenSource(token);connectFinished=new(TaskCreationOptions.RunContinuationsAsynchronously);token=connectCts.Token;}
+        try{await Task.WhenAll(TestRead(a,token),TestRead(b,token));lock(gate){if(closed)throw new PlanBlockedException("closed","Session closed");ClearData();ClearPreview();ddl=null;ddlRows=[];source=a;target=b;adapter=r.Engine==Engine.SqlServer?new SqlServerAdapter():new PostgreSqlAdapter();state="idle";message="Both read-only connection tests passed.";return Results.Ok(new{engine=r.Engine});}}
+        finally{lock(gate){connecting=false;connectCts?.Dispose();connectCts=null;connectFinished?.TrySetResult();connectFinished=null;Touch();}}
+    }
+    IResult Start(string operation, Func<CancellationToken,Task> run) { Idle(); Connected(); ClearPreview(); cts?.Dispose(); cts=new(); var token=cts.Token; state="running"; kind=operation; message=""; rowsProcessed=0; outcome=null;
+        active=Task.Run(async()=> { try { await run(token); lock(gate) { state="complete"; message=outcome?.Message??"Completed; nothing executed."; } } catch (OperationCanceledException) { lock(gate){state="cancelled";message="Cancelled; nothing executed.";} } catch(PlanBlockedException e) { lock(gate){state="blocked";message=e.Code+": "+e.Message;} } catch(Exception e) { lock(gate){state="failed";if(operation=="apply"){outcome??=new("unknown",0,"execution_unconfirmed","Execution could not be confirmed. Do not retry; recompare and inspect destination.");message=outcome.Message;}else message="Operation failed ("+e.GetType().Name+"); no SQL executed.";} } finally { lock(gate) Touch(); } }); return Results.Accepted(); }
+    public IResult StartDdl() { lock(gate) { Idle(); Connected(); ddl=null;ddlRows=[];return Start("ddl",async token=>{ var result=await adapter!.CompareAsync(source!,target!,token); var rows=result.Rows; token.ThrowIfCancellationRequested(); lock(gate){ddl=result;ddlRows=rows;AddHistory("DDL comparison",result.SourceEndpoint,result.TargetEndpoint,rows.Length,null);} }); } }
+    public IResult StartData(DataRequest r) { lock(gate) { Idle(); Connected(); if(string.IsNullOrWhiteSpace(r.Schema)||string.IsNullOrWhiteSpace(r.Table)||r.MaxSpoolMiB is <1 or >2048|| (r.Key?.Length??0)>32)throw new PlanBlockedException("input","Specify schema/table and quota 1–2048 MiB");ClearData();lockingRead=r.AllowLockingRead;var dest=Path.Combine(path,"job-"+Guid.NewGuid().ToString("N"));return Start("data",async token=>{var result=await new DataComparison().CompareAsync(source!,target!,new(r.Schema,r.Table),(r.Key??[]).ToImmutableArray(),dest,lockingRead,token,(long)r.MaxSpoolMiB*1024*1024,count=>Interlocked.Exchange(ref rowsProcessed,count));lock(gate){job=dest;manifest=result;AddHistory("Data comparison",result.SourceEndpoint,result.TargetEndpoint,result.Counts.Total,null);} }); } }
+    public IResult Status(){lock(gate){return Results.Json(new{state,kind,message,rowsProcessed=Interlocked.Read(ref rowsProcessed),ddl=ddl is null?null:new { source=ddl.SourceEndpoint,target=ddl.TargetEndpoint,total=ddlRows.Length,equal=ddlRows.Count(r=>r.State==AlignmentState.Equal),different=ddlRows.Count(r=>r.State!=AlignmentState.Equal),coverage=ddl.CoverageLimits },data=manifest,hasPreview=preview is not null,applyOutcome=outcome},ModelJson.Options);}}
+    public IResult Cancel(){lock(gate){cts?.Cancel();connectCts?.Cancel();return Results.Ok();}}
+    public IResult DdlPage(AlignmentFilter filter,int offset,int limit,string? search,string? objectKind){lock(gate){if(ddl is null||offset<0||limit is <1 or >100||!Enum.IsDefined(filter))throw new PlanBlockedException("page","No DDL report or invalid page");var filtered=ddlRows.Where(r=>(filter==AlignmentFilter.All|| (filter==AlignmentFilter.Equal?r.State==AlignmentState.Equal:r.State!=AlignmentState.Equal))&&(string.IsNullOrWhiteSpace(search)||r.Key.DisplayName.Contains(search,StringComparison.OrdinalIgnoreCase))&&(string.IsNullOrWhiteSpace(objectKind)||r.Key.Kind.ToString()==objectKind));var rows=filtered.Skip(offset).Take(limit).Select(r=>new{row=r,detail=r.DifferenceId is null?null:ddl.Differences.FirstOrDefault(d=>d.Id==r.DifferenceId)}).ToArray();return Results.Json(new{rows,total=filtered.Count(),offset,limit},ModelJson.Options);}}
+    public IResult DataPage(AlignmentFilter filter,long after,int limit){lock(gate){if(job is null||manifest is null||after<0||limit is <1 or >100||!Enum.IsDefined(filter))throw new PlanBlockedException("page","No data job or invalid page");return Results.Json(DataComparison.Page(job,filter,after,limit),ModelJson.Options);}}
+    public IResult StartPreview(PreviewRequest r){lock(gate){Idle(); Connected();if(r.Selected is null||r.Selected.Length is <1 or >100000)throw new PlanBlockedException("selection","Select one or more differences");var ids=r.Selected.Distinct(StringComparer.Ordinal).ToImmutableArray();if(r.Mode=="ddl"&&ddl is not null){var report=ddl;return Start("preview",async token=>{var result=await adapter!.ExportAsync(source!,target!,new(report.SourceFingerprint,report.TargetFingerprint,ids,r.IncludeDependencies,r.AllowDestructive,report.SourceEndpoint,report.TargetEndpoint),token);var execution=await BuildReview(result,report,token);lock(gate){review=execution;preview=result;script=result.Script;plan=ModelJson.Serialize(result);previewHash=result.PlanSha256;AddHistory("DDL preview",result.SourceEndpoint,result.TargetEndpoint,result.Included.Length,result.PlanSha256);} });}if(r.Mode=="data"&&job is not null){var currentJob=job;return Start("preview",async token=>{var result=await new DataPlanning().ExportAsync(source!,target!,currentJob,ids,r.AllowDestructive,r.AllowIdentity,lockingRead,token);var execution=await BuildReview(result,manifest!,token);lock(gate){review=execution;preview=result;script=result.Script;plan=ModelJson.Serialize(result);previewHash=result.PlanSha256;AddHistory("Data preview",result.SourceEndpoint,result.TargetEndpoint,result.Operations.Length,result.PlanSha256);} });}throw new PlanBlockedException("comparison","Compare before preview");}}
+    async Task<ExecutionReview> BuildReview(object planValue,object report,CancellationToken token)
+    {
+        string? reason;DdlExecutionSpec? ddlSpec=null;ImmutableArray<DataOperation> operations=[];string hash,mode,db;bool destructive;
+        if(planValue is ExportPlan dd){hash=dd.PlanSha256;mode="ddl";db=dd.TargetEndpoint!.Database;destructive=dd.Changes.Any(c=>c.Risks.Contains(Risk.PossibleDataLoss));try{ddlSpec=DdlApply.Prepare(dd,(ComparisonReport)report);}catch{ddlSpec=null;}reason=ddlSpec is null?"This DDL is export-only. Automatic apply supports proven simple table/PK/unique creation, independent nullable-column additions and restricted SQL Server source-only direct projection views only.":null;}
+        else{var d=(DataExportPlan)planValue;hash=d.PlanSha256;mode="data";db=d.TargetEndpoint.Database;destructive=d.Operations.Any(o=>o.Action==ChangeAction.Remove);operations=d.Operations;reason=DataApply.BlockReason(d,(DataManifest)report);}
+        PhysicalDatabase? a=null,b=null;
+        if(reason is null)try{
+            a=await DatabaseGuard.Read(source!,token);b=await DatabaseGuard.Read(target!,token);DatabaseGuard.Check(a,b,b);
+            await using var read=await DataSession.Open(target!,true,token);
+            if(await read.ActualIdentity(token)!=b)throw new PlanBlockedException("endpoint_changed","Actual destination changed during review");
+            if(mode=="ddl")await read.CheckDdlTriggerSafety(token);
+            else await DataApply.CheckDependencySafety(read,((DataManifest)report).Target,operations,token);
+        }catch(PlanBlockedException e){reason=e.Message;}catch(OperationCanceledException){throw;}catch{reason="Actual destination identity could not be established; export only.";}
+        var id=Guid.NewGuid().ToString("N");var expires=DateTimeOffset.UtcNow.Add(reviewTtl);var confirm="APLICAR "+db;var extra=destructive?"DESTRUTIVO "+db:null;
+        var reviewHash=ModelJson.Hash(ModelJson.Serialize(new{id,hash,mode,a,b,expires,destructive,ddlSpec,operations,confirm,extra}));
+        return new(id,reviewHash,hash,mode,a,b,expires,reason is null,reason,destructive,confirm,extra,ddlSpec,operations);
+    }
+    public IResult Review(){lock(gate){if(review is null)return Results.NotFound();FreshExportReview();return Results.Json(review,ModelJson.Options);}}
+    public IResult StartApply(ApplyRequest r)
+    {
+        lock(gate){Idle();Connected();var approval=review;var p=preview;
+            if(approval is null||p is null||!approval.Eligible||approval.ExpiresUtc<=DateTimeOffset.UtcNow||approval.RevisionId!=r.RevisionId||approval.ReviewHash!=r.ReviewHash||approval.PlanHash!=r.PlanHash)throw new PlanBlockedException("approval_invalid","Review expired, changed, export-only, or already consumed. Generate a new comparison and preview.");
+            if(!r.Reviewed||!r.BackupConfirmed||r.Confirmation!=approval.Confirmation||approval.Destructive&&r.DestructiveConfirmation!=approval.DestructiveConfirmation||approval.Mode=="ddl"&&!r.MaintenanceConfirmed)throw new PlanBlockedException("confirmation_required","Confirm exact plan, destination and verified backup; destructive plans require additional confirmation.");
+            if(string.IsNullOrWhiteSpace(r.Writer)||r.Writer.Length>8192)throw new PlanBlockedException("writer_required","Enter separate destination write credentials");
+            var writer=SafeEndpoint(target!.Engine,r.Writer,target.AllowInsecureLocalLab);
+            EndpointIdentity Config(Endpoint e){if(e.Engine==Engine.SqlServer){var b=new SqlConnectionStringBuilder(e.GetConnectionString());return new(b.DataSource,b.InitialCatalog);}var pg=new NpgsqlConnectionStringBuilder(e.GetConnectionString());return new(pg.Host+":"+pg.Port,pg.Database!);}
+            var approvedTarget=p is ExportPlan dp?dp.TargetEndpoint:((DataExportPlan)p).TargetEndpoint;var approvedSource=p is ExportPlan sp?sp.SourceEndpoint:((DataExportPlan)p).SourceEndpoint;
+            if(Config(writer)!=approvedTarget||Config(writer)==approvedSource)throw new PlanBlockedException("destination_identity","Writing connection must specify the reviewed destination, not the source; no writing connection opened");
+            string User(Endpoint e)=>e.Engine==Engine.SqlServer?new SqlConnectionStringBuilder(e.GetConnectionString()).UserID:new NpgsqlConnectionStringBuilder(e.GetConnectionString()).Username??"";
+            if(writer.Engine==Engine.SqlServer&&new SqlConnectionStringBuilder(writer.GetConnectionString()).IntegratedSecurity||string.IsNullOrWhiteSpace(User(writer))||string.Equals(User(writer),User(target),StringComparison.OrdinalIgnoreCase)||string.Equals(User(writer),User(source!),StringComparison.OrdinalIgnoreCase))throw new PlanBlockedException("separate_writer","Separate named write credentials are required; do not reuse either read account");
+            var currentJob=job;var oldSource=source!;var oldTarget=target;var oldAdapter=adapter!;var readLock=lockingRead;
+            history.Add(new(DateTimeOffset.UtcNow,"Apply started — reconcile if no terminal result",p is ExportPlan ep?ep.SourceEndpoint:((DataExportPlan)p).SourceEndpoint,p is ExportPlan tp?tp.TargetEndpoint:((DataExportPlan)p).TargetEndpoint,0,approval.ReviewHash));
+            // Consumed before dispatch; no retry on cancellation, failure, or ambiguous commit.
+            return Start("apply",async token=>{using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromMinutes(2));token=deadline.Token;ApplyOutcome result;
+                try{if(p is ExportPlan dd)result=await DdlApply.Execute(oldSource,oldTarget,writer,oldAdapter,dd,approval.Ddl!,approval.Source!,approval.Target!,token);
+                else result=await new DataApply().ExecuteAsync(oldSource,oldTarget,writer,(DataExportPlan)p,currentJob!,readLock,approval.Source!,approval.Target!,token);}
+                catch(PlanBlockedException e){result=new("rejected",0,e.Code,e.Message);}
+                catch(OperationCanceledException){result=new("rejected",0,"cancelled","Cancelled before mutation. Recompare.");}
+                catch{result=new("unknown",0,"execution_unconfirmed","Execution could not be confirmed. Do not retry; recompare and inspect destination.");}
+                lock(gate){outcome=result;AddHistory("Apply "+result.State,approval.Mode=="ddl"?((ExportPlan)p).SourceEndpoint:((DataExportPlan)p).SourceEndpoint,approval.Mode=="ddl"?((ExportPlan)p).TargetEndpoint:((DataExportPlan)p).TargetEndpoint,result.Changes,approval.ReviewHash);ddl=null;ddlRows=[];ClearData();}
+            });
+        }
+    }
+    public IResult Invalidate(){lock(gate){Idle();ClearPreview();return Results.Ok();}}
+    public IResult Preview(){lock(gate){if(preview is null)return Results.NotFound();FreshExportReview();return Results.Json(preview,ModelJson.Options);}}
+    void FreshExportReview(){if(review is null||review.ExpiresUtc<=DateTimeOffset.UtcNow)throw new PlanBlockedException("approval_expired","Review expired; generate a new preview before export");}
+    public IResult Export(bool json,string expectedHash){lock(gate){if(preview is null||script is null||plan is null)return Results.NotFound();FreshExportReview();if(previewHash!=expectedHash)throw new PlanBlockedException("preview_changed","Preview changed; review and export it again");return Results.File(Encoding.UTF8.GetBytes(json?plan:script),json?"application/json":"application/sql",json?"dbcompare-plan.json":"dbcompare.sql");}}
+    void AddHistory(string action,EndpointIdentity? a,EndpointIdentity? b,long count,string? hash){history.Add(new(DateTimeOffset.UtcNow,action,a,b,count,hash));}
+    public IResult History(){lock(gate){return Results.Json(history.Read(),ModelJson.Options);}}
+    public void BeginShutdown(){lock(gate){closed=true;cts?.Cancel();connectCts?.Cancel();} }
+    public void Erase() { lock(gate) {
+        if (Running) throw new InvalidOperationException("Cannot erase an active workspace");
+        source=null;target=null;adapter=null;ddl=null;ddlRows=[];manifest=null;job=null;outcome=null;ClearPreview();history.Clear();cts?.Dispose();cts=null;active=null;connectFinished=null;connectCts=null;
+        if(Directory.Exists(path))Directory.Delete(path,true);
+    } }
+    public async Task DrainAndEraseAsync(){
+        BeginShutdown();Task? a,c;lock(gate){a=active;c=connectFinished?.Task;}
+        if(a is not null)await a;if(c is not null)await c;
+        Erase();
+    }
+}
+
+record HistoryEntry(DateTimeOffset Utc,string Action,EndpointIdentity? Source,EndpointIdentity? Target,long Count,string? PlanSha256);
+sealed class SessionHistory
+{
+    readonly List<HistoryEntry> items=[];
+    public HistoryEntry[] Read()=>items.ToArray();
+    public void Add(HistoryEntry item){items.Add(item);if(items.Count>100)items.RemoveAt(0);}
+    public void Clear()=>items.Clear();
+}

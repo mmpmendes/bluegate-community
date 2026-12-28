@@ -1,0 +1,7 @@
+Package: Microsoft.IdentityModel.JsonWebTokens/8.16.0
+NuGet integrity: sha512-prBU72cIP4V8E9fhN+o/YdskTsLeIcnKPbhZf0X6mD7fdxoZqnS/NdEkSr+9Zp+2q7OZBOMfNBKGbTbhXODO4w==
+Declared license: expression MIT
+Copyright (package metadata): © Microsoft Corporation. All rights reserved.
+Authors (package metadata): Microsoft
+Upstream evidence scope: declared revision
+Original package and upstream license/notice files are preserved separately; this attribution is not a new license grant.

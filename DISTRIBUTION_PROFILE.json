@@ -1,0 +1,11 @@
+{
+  "profile": "docker-linux-x64-catalog-only",
+  "engine": "Docker/Linux amd64",
+  "runtimeIdentifier": "linux-x64",
+  "frameworkDependent": true,
+  "portableZip": false,
+  "redistributionClearance": "pending-third-party-and-base-conditions",
+  "externalRelease": false,
+  "ownCodeLicense": "0BSD",
+  "publicSource": true
+}

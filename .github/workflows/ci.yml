@@ -1,0 +1,32 @@
+name: Build and unit tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bluegate-community-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-tests:
+    name: build-and-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore DbCompare.slnx --locked-mode
+      - run: dotnet build DbCompare.slnx --configuration Release --no-restore
+      - run: dotnet run --project tests/DbCompare.Core.Tests --configuration Release --no-build --no-restore
+      - run: dotnet run --project tests/DbCompare.Data.Tests --configuration Release --no-build --no-restore
+      - run: dotnet run --project tests/DbCompare.SqlServer.Tests --configuration Release --no-build --no-restore

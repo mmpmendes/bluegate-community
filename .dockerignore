@@ -1,0 +1,13 @@
+.git
+**/bin
+**/obj
+**/TestResults
+**/*.user
+**/*.log
+**/*.sql
+docs
+tests
+spikes
+packaging
+**/.env*
+**/appsettings.*.json

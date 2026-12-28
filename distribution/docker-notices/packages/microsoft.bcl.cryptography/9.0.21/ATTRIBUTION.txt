@@ -1,0 +1,7 @@
+Package: Microsoft.Bcl.Cryptography/9.0.21
+NuGet integrity: sha512-IhLL+yg+vSw/m8IJIPP0oWZ6Nzwvun7Dm9UNnJ13cDH+0hK2C5Ut7kr0hXLPOusAz6YugPcQbsSXImTNgil2ew==
+Declared license: expression MIT
+Copyright (package metadata): © Microsoft Corporation. All rights reserved.
+Authors (package metadata): Microsoft
+Upstream evidence scope: declared revision
+Original package and upstream license/notice files are preserved separately; this attribution is not a new license grant.

@@ -1,0 +1,7 @@
+Package: Microsoft.SqlServer.TransactSql.ScriptDom/180.154.0
+NuGet integrity: sha512-epYZJ+0ZSx/u1KZwF8e8wfqPO3KS67EijVJi+EgveLuQaU3a4GRNP5R6kOUrGBv8K+kDpAtCcGBjn5c9NwWW6A==
+Declared license: expression MIT
+Copyright (package metadata): © Microsoft Corporation. All rights reserved.
+Authors (package metadata): Microsoft
+Upstream evidence scope: SPDX expression with package copyright
+Original package and upstream license/notice files are preserved separately; this attribution is not a new license grant.

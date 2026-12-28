@@ -1,0 +1,26 @@
+services:
+  dbcompare:
+    platform: linux/amd64
+    build:
+      context: .
+      args:
+        BLUEGATE_SOURCE_REVISION: "${BLUEGATE_SOURCE_REVISION:-}"
+    ports:
+      - "127.0.0.1:${DBCOMPARE_WEB_PORT:-5097}:${DBCOMPARE_WEB_PORT:-5097}"
+    environment:
+      DBCOMPARE_WEB_PORT: "${DBCOMPARE_WEB_PORT:-5097}"
+      DBCOMPARE_IDLE_SECONDS: "${DBCOMPARE_IDLE_SECONDS:-1800}"
+      DBCOMPARE_REVIEW_SECONDS: "${DBCOMPARE_REVIEW_SECONDS:-600}"
+      DBCOMPARE_WEB_LOCAL_LAB: "0"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    read_only: true
+    tmpfs:
+      - /work:rw,noexec,nosuid,nodev,size=${DBCOMPARE_WORK_TMPFS:-5g},mode=0700,uid=1654,gid=1654
+      - /tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: "${DBCOMPARE_MEMORY:-7g}"
+    stop_grace_period: 3m30s
+    restart: "no"

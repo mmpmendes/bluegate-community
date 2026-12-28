@@ -1,0 +1,363 @@
+using System.Collections.Immutable;
+using System.Data;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using DbCompare.Core;
+using Microsoft.Data.SqlClient;
+
+namespace DbCompare.SqlServer;
+
+public sealed class SqlServerAdapter : IDdlAdapter
+{
+    public Engine Engine => Engine.SqlServer;
+    private static readonly string[] Limits =
+    [
+        "SQL Server catalog-only: typed safe simple table and independent nullable-column additions; no native DacFx atomic groups, schema/sequence synchronization, or arbitrary complex table alterations.",
+        "Restricted catalog-verified module/index exports are manual review only except proven source-only direct projection view creation; permissions, principals, specialized features and unproven modules remain inventory-only. No global equality is certified.",
+        "Restricted catalog scripts are not a universal rollback guarantee; review warnings and target environment. SQL Server 2022/2025 catalog families only for typed exports; other versions are inventory-only if their catalogs can be read."
+    ];
+    private static string ConnectionString(Endpoint endpoint)
+    {
+        if (endpoint.Engine != Engine.SqlServer) throw new PlanBlockedException("cross_engine","SQL Server adapter received non-SQL endpoint");
+        SqlConnectionStringBuilder builder;
+        try { builder = new(endpoint.GetConnectionString()); }
+        catch (ArgumentException) { throw new PlanBlockedException("invalid_connection","Invalid SQL Server connection options"); }
+        if (string.IsNullOrWhiteSpace(builder.DataSource) || string.IsNullOrWhiteSpace(builder.InitialCatalog))
+            throw new PlanBlockedException("explicit_database_required","Explicit server and database are required");
+        var local = endpoint.AllowInsecureLocalLab && builder.DataSource.StartsWith("127.0.0.1,", StringComparison.Ordinal) && builder.InitialCatalog == "dbcmp";
+        if (endpoint.AllowInsecureLocalLab && !local) throw new PlanBlockedException("invalid_lab_endpoint","Insecure lab exception requires loopback and dbcmp");
+        if (!local && (builder.TrustServerCertificate || builder.Encrypt == SqlConnectionEncryptOption.Optional))
+            throw new PlanBlockedException("tls_required","SQL Server TLS validation is required");
+        return builder.ConnectionString;
+    }
+    private static ObjectKind Kind(string name) => name.ToLowerInvariant() switch
+    {
+        "table" or "u" => ObjectKind.Table, "view" or "v" => ObjectKind.View, "schema" => ObjectKind.Schema,
+        "sequence" or "sequenceobject" or "so" => ObjectKind.Sequence,
+        "column" => ObjectKind.Column, "index" or "tableindex" => ObjectKind.Index,
+        "foreignkeyconstraint" or "primarykeyconstraint" or "uniqueconstraint" or "checkconstraint" or "defaultconstraint"=>ObjectKind.Constraint,
+        "procedure" or "p" or "pc" => ObjectKind.Procedure,
+        "function" or "scalarfunction" or "tablevaluedfunction" or "fn" or "if" or "tf" or "fs" or "ft" => ObjectKind.Function,
+        "trigger" or "tr" or "ta" => ObjectKind.Trigger,
+        "permission" => ObjectKind.Permission, "principal" or "user" or "role" => ObjectKind.Principal,
+        "type" or "usertype" or "userdefineddatatype" or "userdefinedtabletype" => ObjectKind.Type,
+        _ => ObjectKind.Other
+    };
+    private static bool Supported(ObjectKind kind) => kind is ObjectKind.Schema or ObjectKind.Table or ObjectKind.View or ObjectKind.Sequence;
+    private static string Q(string value)=>"["+value.Replace("]","]]")+"]";
+    private static string SqlLiteral(string value)=>"N'"+value.Replace("'","''")+"'";
+    private static string Qualified(ObjectKey key)=>Q(key.Schema)+"."+Q(key.Name);
+    private static async Task<CatalogSnapshot> Catalog(string conn, CancellationToken token)
+    {
+        await using var db = new SqlConnection(conn);
+        await db.OpenAsync(token);
+        await using var transaction = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
+        var result=await CatalogInTransaction(db,(SqlTransaction)transaction,token);
+        await transaction.CommitAsync(token);return result;
+    }
+    public static async Task<CatalogSnapshot> CatalogInTransaction(SqlConnection db,SqlTransaction transaction,CancellationToken token)
+    {
+        var objects = new List<CatalogObject>();
+        // Full visibility is a precondition for detecting missing definitions.
+        await using(var visibility=db.CreateCommand()) {
+            visibility.Transaction=(SqlTransaction)transaction;
+            visibility.CommandText=SqlServerCatalogVisibility.CompleteMetadataQuery;
+            if(Convert.ToInt32(await visibility.ExecuteScalarAsync(token)) != 1)
+                throw new PlanBlockedException("catalog_visibility","SQL Server comparison requires complete metadata visibility (database VIEW DEFINITION without an effective metadata DENY)");
+        }
+        int major;
+        await using(var version=db.CreateCommand()){
+            version.Transaction=transaction;version.CommandText="SELECT CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))";
+            major=Convert.ToInt32(await version.ExecuteScalarAsync(token));
+        }
+        var ledgerGuard=major>=16?" OR t.ledger_type<>0 OR t.is_dropped_ledger_table=1":"";
+        async Task Read(string query)
+        {
+            await using var cmd=db.CreateCommand();
+            cmd.Transaction=(SqlTransaction)transaction; cmd.CommandTimeout=45;cmd.CommandText=query;
+            await using var r=await cmd.ExecuteReaderAsync(token);
+            while(await r.ReadAsync(token))
+            {
+                var raw=r.GetString(0); var kind=Kind(raw); var schema=r.GetString(1);var name=r.GetString(2);var parent=r.IsDBNull(3)?null:r.GetString(3);
+                var key = kind==ObjectKind.Other?new ObjectKey(kind,schema,name,parent is null?raw:raw+":"+parent):new ObjectKey(kind,schema,name,parent);
+                var supported=(major is 16 or 17) && Supported(kind) && r.GetBoolean(5);
+                objects.Add(new(key,SqlServerModuleExport.NormalizeCatalog(key,r.GetString(4)),supported,supported?null:"Inventory-only or unsupported SQL Server object/feature",[]));
+            }
+        }
+        await Read("""
+SELECT 'Schema',s.name,s.name,NULL,
+ (SELECT USER_NAME(s.principal_id) AS owner FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER),CAST(1 AS bit)
+FROM sys.schemas s WHERE s.name NOT IN ('sys','INFORMATION_SCHEMA','guest','db_owner','db_accessadmin','db_securityadmin','db_ddladmin','db_backupoperator','db_datareader','db_datawriter','db_denydatareader','db_denydatawriter')
+ORDER BY s.name;
+""");
+        await Read($"""
+SELECT RTRIM(o.type),s.name,o.name,
+ CASE WHEN o.parent_object_id<>0 THEN OBJECT_NAME(o.parent_object_id) END,
+ (SELECT o.type_desc AS objectType,USER_NAME(o.principal_id) AS explicitOwner,CAST(CASE WHEN o.principal_id IS NULL THEN 0 ELSE 1 END AS bit) AS has_explicit_owner,CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.security_predicates sp WHERE sp.target_object_id=o.object_id) THEN 1 ELSE 0 END AS bit) AS has_security_policy,TRIM(NCHAR(13)+NCHAR(10)+NCHAR(9)+N' ' FROM OBJECT_DEFINITION(o.object_id)) AS module,
+    JSON_QUERY((SELECT m.uses_ansi_nulls,m.uses_quoted_identifier,m.is_schema_bound,m.uses_database_collation,m.is_recompiled,m.null_on_null_input,m.execute_as_principal_id,m.uses_native_compilation,
+      CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.crypt_properties cp WHERE cp.class=1 AND cp.major_id=o.object_id) THEN 1 ELSE 0 END AS bit) AS is_signed,
+      CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.sql_expression_dependencies dep WHERE dep.referenced_id=o.object_id AND dep.is_schema_bound_reference=1) THEN 1 ELSE 0 END AS bit) AS has_bound_dependents,
+      (SELECT tr.is_disabled FROM sys.triggers tr WHERE tr.object_id=o.object_id) AS trigger_disabled,
+      (SELECT tr.is_not_for_replication FROM sys.triggers tr WHERE tr.object_id=o.object_id) AS trigger_not_for_replication,
+      (SELECT tr.is_instead_of_trigger FROM sys.triggers tr WHERE tr.object_id=o.object_id) AS trigger_instead_of,
+      CONVERT(bit,OBJECTPROPERTYEX(o.object_id,'ExecIsFirstInsertTrigger')) AS trigger_order_FirstInsert,
+      CONVERT(bit,OBJECTPROPERTYEX(o.object_id,'ExecIsLastInsertTrigger')) AS trigger_order_LastInsert,
+      CONVERT(bit,OBJECTPROPERTYEX(o.object_id,'ExecIsFirstUpdateTrigger')) AS trigger_order_FirstUpdate,
+      CONVERT(bit,OBJECTPROPERTYEX(o.object_id,'ExecIsLastUpdateTrigger')) AS trigger_order_LastUpdate,
+      CONVERT(bit,OBJECTPROPERTYEX(o.object_id,'ExecIsFirstDeleteTrigger')) AS trigger_order_FirstDelete,
+      CONVERT(bit,OBJECTPROPERTYEX(o.object_id,'ExecIsLastDeleteTrigger')) AS trigger_order_LastDelete,
+      JSON_QUERY((SELECT ev.type_desc,ev.is_first,ev.is_last FROM sys.trigger_events ev WHERE ev.object_id=o.object_id ORDER BY ev.type_desc FOR JSON PATH,INCLUDE_NULL_VALUES)) AS trigger_events,
+      JSON_QUERY((SELECT dep.referenced_class,dep.referenced_server_name,dep.referenced_database_name,
+        COALESCE(OBJECT_SCHEMA_NAME(dep.referenced_id),dep.referenced_schema_name) AS refSchema,
+        COALESCE(OBJECT_NAME(dep.referenced_id),dep.referenced_entity_name) AS refName,
+        RTRIM(ref.type) AS refType,COL_NAME(dep.referenced_id,dep.referenced_minor_id) AS refColumn,
+        dep.is_caller_dependent,dep.is_ambiguous,dep.is_schema_bound_reference
+        FROM sys.sql_expression_dependencies dep LEFT JOIN sys.objects ref ON ref.object_id=dep.referenced_id
+        WHERE dep.referencing_id=o.object_id
+        ORDER BY dep.referenced_class,dep.referenced_server_name,dep.referenced_database_name,refSchema,refName,refType,refColumn,dep.is_caller_dependent,dep.is_ambiguous,dep.is_schema_bound_reference
+        FOR JSON PATH,INCLUDE_NULL_VALUES)) AS refs,
+      JSON_QUERY((SELECT p.parameter_id,p.name,TYPE_NAME(p.user_type_id) AS typeName,SCHEMA_NAME(ty.schema_id) AS typeSchema,p.max_length,p.precision,p.scale,p.is_output,p.is_readonly,p.is_cursor_ref,p.has_default_value
+        FROM sys.parameters p JOIN sys.types ty ON ty.user_type_id=p.user_type_id WHERE p.object_id=o.object_id ORDER BY p.parameter_id FOR JSON PATH,INCLUDE_NULL_VALUES)) AS parameters
+      FROM sys.sql_modules m WHERE m.object_id=o.object_id FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER)) AS moduleMeta,
+    JSON_QUERY((SELECT c.column_id AS ordinal,c.name,(SELECT SCHEMA_NAME(t2.schema_id) FROM sys.types t2 WHERE t2.user_type_id=c.user_type_id) AS typeSchema,TYPE_NAME(c.user_type_id) AS typeName,c.max_length,c.precision,c.scale,c.is_nullable,c.is_identity,c.is_computed,c.collation_name,c.is_sparse,c.generated_always_type,c.is_hidden,c.is_rowguidcol,c.is_filestream,c.is_column_set,c.encryption_type,c.xml_collection_id,
+      CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.masked_columns mc WHERE mc.object_id=c.object_id AND mc.column_id=c.column_id AND mc.is_masked=1) THEN 1 ELSE 0 END AS bit) AS is_masked,
+      CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.sensitivity_classifications sc WHERE sc.major_id=c.object_id AND sc.minor_id=c.column_id) THEN 1 ELSE 0 END AS bit) AS is_sensitive,
+      dc.definition AS defaultDefinition, cc.definition AS computedDefinition,cc.is_persisted,
+      CONVERT(nvarchar(128),ic.seed_value) AS identitySeed,CONVERT(nvarchar(128),ic.increment_value) AS identityIncrement
+      FROM sys.columns c LEFT JOIN sys.default_constraints dc ON dc.object_id=c.default_object_id
+      LEFT JOIN sys.computed_columns cc ON cc.object_id=c.object_id AND cc.column_id=c.column_id
+      LEFT JOIN sys.identity_columns ic ON ic.object_id=c.object_id AND ic.column_id=c.column_id
+      WHERE c.object_id=o.object_id ORDER BY c.column_id FOR JSON PATH,INCLUDE_NULL_VALUES)) AS columns,
+    JSON_QUERY((SELECT CASE WHEN kc.is_system_named=1 THEN CONCAT('<system-generated:',kc.type_desc,'>') COLLATE DATABASE_DEFAULT ELSE i.name COLLATE DATABASE_DEFAULT END AS name,i.type_desc,i.is_unique,i.is_primary_key,i.is_unique_constraint,i.is_disabled,i.has_filter,i.filter_definition,
+      i.is_hypothetical,i.is_padded,i.fill_factor,(SELECT CONVERT(int,c.value_in_use) FROM sys.configurations c WHERE c.name=N'fill factor (%)') AS serverDefaultFillFactor,i.ignore_dup_key,i.allow_row_locks,i.allow_page_locks,i.optimize_for_sequential_key,
+      (SELECT st.no_recompute FROM sys.stats st WHERE st.object_id=i.object_id AND st.stats_id=i.index_id) AS stats_no_recompute,
+      (SELECT st.is_incremental FROM sys.stats st WHERE st.object_id=i.object_id AND st.stats_id=i.index_id) AS stats_incremental,
+      (SELECT fg.name FROM sys.filegroups fg WHERE fg.data_space_id=i.data_space_id AND fg.is_default=1) AS defaultFilegroup,
+      (SELECT COUNT(*) FROM sys.partitions p WHERE p.object_id=i.object_id AND p.index_id=i.index_id) AS partitionCount,
+      CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.partitions p WHERE p.object_id=i.object_id AND p.index_id=i.index_id AND p.data_compression<>0) THEN 1 ELSE 0 END AS bit) AS compressed,
+      JSON_QUERY((SELECT COL_NAME(ix.object_id,ix.column_id) AS name,ix.key_ordinal,ix.is_descending_key,ix.is_included_column,ix.partition_ordinal
+      FROM sys.index_columns ix WHERE ix.object_id=i.object_id AND ix.index_id=i.index_id ORDER BY ix.index_column_id FOR JSON PATH,INCLUDE_NULL_VALUES)) AS columns
+      FROM sys.indexes i LEFT JOIN sys.key_constraints kc ON kc.parent_object_id=i.object_id AND kc.unique_index_id=i.index_id WHERE i.object_id=o.object_id AND i.index_id>0 ORDER BY name,i.type_desc,i.is_unique FOR JSON PATH,INCLUDE_NULL_VALUES)) AS indexes,
+    JSON_QUERY((SELECT CASE WHEN COALESCE(kc2.is_system_named,dc2.is_system_named,cc2.is_system_named,fk.is_system_named,0)=1 THEN CONCAT('<system-generated:',child.type_desc,'>') COLLATE DATABASE_DEFAULT ELSE child.name COLLATE DATABASE_DEFAULT END AS name,child.type_desc,OBJECT_DEFINITION(child.object_id) AS definition,(SELECT m.uses_quoted_identifier FROM sys.sql_modules m WHERE m.object_id=child.object_id) AS moduleUsesQuotedIdentifier,COL_NAME(child.parent_object_id,COALESCE(dc2.parent_column_id,cc2.parent_column_id)) AS constraintColumn,
+      fk.delete_referential_action_desc,fk.update_referential_action_desc,fk.is_disabled,fk.is_not_trusted,
+      OBJECT_SCHEMA_NAME(fk.referenced_object_id) AS referenceSchema,OBJECT_NAME(fk.referenced_object_id) AS referenceTable,
+      JSON_QUERY((SELECT COL_NAME(fc.parent_object_id,fc.parent_column_id) AS parentColumn,COL_NAME(fc.referenced_object_id,fc.referenced_column_id) AS referenceColumn
+      FROM sys.foreign_key_columns fc WHERE fc.constraint_object_id=fk.object_id ORDER BY fc.constraint_column_id FOR JSON PATH,INCLUDE_NULL_VALUES)) AS fkColumns
+      FROM sys.objects child LEFT JOIN sys.foreign_keys fk ON fk.object_id=child.object_id
+      LEFT JOIN sys.key_constraints kc2 ON kc2.object_id=child.object_id LEFT JOIN sys.default_constraints dc2 ON dc2.object_id=child.object_id LEFT JOIN sys.check_constraints cc2 ON cc2.object_id=child.object_id
+      WHERE child.parent_object_id=o.object_id ORDER BY name,child.type_desc,definition FOR JSON PATH,INCLUDE_NULL_VALUES)) AS children,
+    JSON_QUERY((SELECT TYPE_NAME(q.user_type_id) AS typeName,CONVERT(nvarchar(128),q.start_value) AS startValue,CONVERT(nvarchar(128),q.increment) AS incrementValue,CONVERT(nvarchar(128),q.minimum_value) AS minValue,CONVERT(nvarchar(128),q.maximum_value) AS maxValue,q.is_cycling,q.is_cached,q.cache_size FROM sys.sequences q WHERE q.object_id=o.object_id FOR JSON PATH,INCLUDE_NULL_VALUES)) AS sequence,
+    t.temporal_type,t.is_memory_optimized,t.is_filetable,t.is_external,t.is_node,t.is_edge
+  FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER),
+ CAST(CASE WHEN t.object_id IS NOT NULL AND (t.temporal_type<>0 OR t.is_memory_optimized=1 OR t.is_filetable=1 OR t.is_external=1 OR t.is_node=1 OR t.is_edge=1{ledgerGuard}) THEN 0
+ WHEN EXISTS(SELECT 1 FROM sys.columns c JOIN sys.types ty ON c.user_type_id=ty.user_type_id WHERE c.object_id=o.object_id AND ty.is_user_defined=1) THEN 0
+ WHEN EXISTS(SELECT 1 FROM sys.objects x WHERE x.parent_object_id=o.object_id AND x.type IN ('TR','TA')) THEN 0
+ WHEN EXISTS(SELECT 1 FROM sys.indexes ix WHERE ix.object_id=o.object_id AND ix.type NOT IN (0,1,2)) THEN 0
+ WHEN t.object_id IS NOT NULL AND EXISTS(SELECT 1 FROM sys.indexes ix JOIN sys.data_spaces ds ON ds.data_space_id=ix.data_space_id LEFT JOIN sys.filegroups fg ON fg.data_space_id=ix.data_space_id WHERE ix.object_id=t.object_id AND (ds.type='PS' OR (fg.data_space_id IS NOT NULL AND fg.is_default=0))) THEN 0
+ WHEN t.object_id IS NOT NULL AND EXISTS(SELECT 1 FROM sys.partitions p WHERE p.object_id=t.object_id AND p.data_compression<>0) THEN 0
+ ELSE 1 END AS bit)
+FROM sys.objects o JOIN sys.schemas s ON o.schema_id=s.schema_id
+LEFT JOIN sys.tables t ON t.object_id=o.object_id
+WHERE o.is_ms_shipped=0 AND s.name NOT IN ('sys','INFORMATION_SCHEMA') AND (o.parent_object_id=0 OR o.type IN ('TR','TA'))
+ORDER BY s.name,o.name,o.type;
+""");
+        await Read("""
+SELECT 'Type',SCHEMA_NAME(t.schema_id),t.name,NULL,
+ (SELECT t.is_table_type,t.is_assembly_type,t.max_length,t.precision,t.scale,t.is_nullable,t.collation_name,TYPE_NAME(t.system_type_id) AS baseType FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER),CAST(0 AS bit)
+FROM sys.types t WHERE t.is_user_defined=1 ORDER BY SCHEMA_NAME(t.schema_id),t.name;
+""");
+        await Read("""
+SELECT 'Permission','dbo','database_permissions',NULL,
+ (SELECT dp.class_desc,CASE WHEN dp.class=1 THEN OBJECT_SCHEMA_NAME(dp.major_id) END AS objectSchema,CASE WHEN dp.class=1 THEN OBJECT_NAME(dp.major_id) WHEN dp.class=3 THEN SCHEMA_NAME(dp.major_id) END AS objectName,CASE WHEN dp.class=1 AND dp.minor_id>0 THEN COL_NAME(dp.major_id,dp.minor_id) END AS columnName,
+ USER_NAME(dp.grantee_principal_id) AS grantee,USER_NAME(dp.grantor_principal_id) AS grantor,dp.permission_name,dp.state_desc
+ FROM sys.database_permissions dp ORDER BY dp.class_desc,objectSchema,objectName,columnName,grantee,grantor,dp.permission_name,dp.state_desc FOR JSON PATH,INCLUDE_NULL_VALUES),CAST(0 AS bit);
+""");
+        await Read("""
+SELECT 'Principal','dbo','database_principals',NULL,
+ (SELECT p.name,p.type_desc,p.authentication_type_desc,p.default_schema_name,p.is_fixed_role,
+ JSON_QUERY((SELECT USER_NAME(r.role_principal_id) AS roleName FROM sys.database_role_members r WHERE r.member_principal_id=p.principal_id ORDER BY roleName FOR JSON PATH,INCLUDE_NULL_VALUES)) AS roles
+ FROM sys.database_principals p WHERE p.principal_id>0 ORDER BY p.name FOR JSON PATH,INCLUDE_NULL_VALUES),CAST(0 AS bit);
+""");
+        // Child inventory provides aligned column/constraint/index panels even when
+        // the typed table creator groups new table columns and constraints atomically.
+        var parents=objects.Where(o=>o.Key.Kind is ObjectKind.Table or ObjectKind.View).ToArray();
+        var objectIds=objects.Select(o=>o.Id).ToHashSet(StringComparer.Ordinal);
+        foreach(var parent in parents)
+        {
+            using var json=JsonDocument.Parse(parent.Definition);
+            foreach(var (field,kind) in new[]{("columns",ObjectKind.Column),("indexes",ObjectKind.Index),("children",ObjectKind.Constraint)})
+            {
+                if(!json.RootElement.TryGetProperty(field,out var nodes)||nodes.ValueKind!=JsonValueKind.Array)continue;
+                foreach(var node in nodes.EnumerateArray())
+                {
+                    if(!node.TryGetProperty("name",out var name)||name.ValueKind!=JsonValueKind.String)continue;
+                    var value=name.GetString()!;
+                    if(kind==ObjectKind.Constraint&&node.TryGetProperty("type_desc",out var type)&&type.GetString() is "SQL_TRIGGER" or "CLR_TRIGGER")continue;
+                    var canonical=JsonNode.Parse(node.GetRawText())!.ToJsonString();
+                    if(value.StartsWith("<system-generated:",StringComparison.Ordinal)) value+=":"+ModelJson.Hash(canonical)[..12];
+                    var key=new ObjectKey(kind,parent.Key.Schema,value,parent.Key.Name);
+                    // Duplicate normalized system names can occur; certify neither
+                    // identity nor safe selection for an ambiguous object.
+                    var ambiguous=false;var i=1;
+                    while(!objectIds.Add(key.Id)){ambiguous=true;key=new(kind,parent.Key.Schema,value+"#occurrence"+(++i),parent.Key.Name);}
+                    objects.Add(new(key,canonical,parent.Supported&&!ambiguous,ambiguous?"Ambiguous normalized child identity":parent.Supported?null:parent.UnsupportedReason,[parent.Id]));
+                }
+            }
+        }
+        return CatalogSnapshot.Create(Engine.SqlServer,objects,Limits.Append("SQL Server catalog major version: "+major));
+    }
+    internal sealed record State(ComparisonReport Report,Dictionary<string,string> TypedColumnSql,Dictionary<string,ModuleExport> ModuleSql);
+    private static int ColumnOrdinal(CatalogObject column){using var json=JsonDocument.Parse(column.Definition);return json.RootElement.GetProperty("ordinal").GetInt32();}
+    private static string? SafeNullableColumnSql(CatalogObject? column)
+    {var definition=SafeColumnDefinition(column,true);return definition is null?null:"ALTER TABLE "+Q(column!.Key.Schema)+"."+Q(column.Key.Parent!)+" ADD "+definition+";";}
+    private static string? SafeColumnDefinition(CatalogObject? column,bool nullableOnly)
+    {
+        if(column is null||!column.Supported||column.Key.Kind!=ObjectKind.Column)return null;
+        using var json=JsonDocument.Parse(column.Definition);var p=json.RootElement;
+        bool Flag(string n)=>p.TryGetProperty(n,out var v)&&v.ValueKind==JsonValueKind.True;
+        bool Null(string n)=>!p.TryGetProperty(n,out var v)||v.ValueKind==JsonValueKind.Null;
+        if(nullableOnly&&!Flag("is_nullable")||Flag("is_identity")||Flag("is_computed")||Flag("is_sparse")||Flag("is_hidden")||Flag("is_rowguidcol")||Flag("is_filestream")||Flag("is_column_set")||Flag("is_masked")||Flag("is_sensitive")||
+            p.GetProperty("generated_always_type").GetInt32()!=0||p.GetProperty("xml_collection_id").GetInt32()!=0||!Null("encryption_type")||!Null("defaultDefinition")||p.GetProperty("typeSchema").GetString()!="sys")return null;
+        var n=p.GetProperty("typeName").GetString()!.ToLowerInvariant();var length=p.GetProperty("max_length").GetInt32();var precision=p.GetProperty("precision").GetInt32();var scale=p.GetProperty("scale").GetInt32();
+        var type=n switch {
+            "nvarchar" or "nchar"=>n+"("+(length==-1?"max":(length/2).ToString(System.Globalization.CultureInfo.InvariantCulture))+")",
+            "varchar" or "char" or "varbinary" or "binary"=>n+"("+(length==-1?"max":length.ToString(System.Globalization.CultureInfo.InvariantCulture))+")",
+            "decimal" or "numeric"=>$"{n}({precision},{scale})",
+            "datetime2" or "datetimeoffset" or "time"=>$"{n}({scale})",
+            "float"=>$"{n}({precision})",
+            "int" or "bigint" or "smallint" or "tinyint" or "bit" or "money" or "smallmoney" or "real" or "datetime" or "smalldatetime" or "date" or "uniqueidentifier"=>n,
+            _=>null
+        };
+        if(type is null)return null;
+        if(!Null("collation_name"))
+        {
+            var c=p.GetProperty("collation_name").GetString()!;
+            if(!Regex.IsMatch(c,@"^[A-Za-z0-9_]+$"))return null;
+            type+=" COLLATE "+c;
+        }
+        return Q(column.Key.Name)+" "+type+(Flag("is_nullable")?" NULL":" NOT NULL");
+    }
+    private static string? SafeSimpleCreateTable(CatalogSnapshot source,CatalogSnapshot target,CatalogObject? table)
+    {
+        if(table is null||!table.Supported||table.Key.Kind!=ObjectKind.Table||target.Objects.Any(o=>o.Id==table.Id)||!target.Objects.Any(o=>o.Key.Kind==ObjectKind.Schema&&o.Key.Schema==table.Key.Schema&&o.Supported))return null;
+        using var json=JsonDocument.Parse(table.Definition);var d=json.RootElement;
+        if(d.GetProperty("objectType").GetString()!="USER_TABLE"||d.GetProperty("has_explicit_owner").GetBoolean()||d.GetProperty("has_security_policy").GetBoolean())return null;
+        var cols=source.Objects.Where(o=>o.Key.Kind==ObjectKind.Column&&o.Key.Schema==table.Key.Schema&&o.Key.Parent==table.Key.Name).OrderBy(ColumnOrdinal).ToArray();
+        if(cols.Length==0)return null;var definitions=cols.Select(c=>SafeColumnDefinition(c,false)).ToList();if(definitions.Any(x=>x is null))return null;
+        var children=d.GetProperty("children").EnumerateArray().ToArray();var indexes=d.GetProperty("indexes").EnumerateArray().ToArray();
+        // Only ordinary PK/unique constraints, no other indexes, FK/check/default/trigger or special features.
+        if(children.Any(c=>c.GetProperty("type_desc").GetString() is not ("PRIMARY_KEY_CONSTRAINT" or "UNIQUE_CONSTRAINT"))||children.Length!=indexes.Length)return null;
+        foreach(var i in indexes)
+        {
+            bool Flag(string n)=>i.GetProperty(n).GetBoolean();
+            if(!Flag("is_unique")||Flag("is_disabled")||Flag("has_filter")||!Flag("is_primary_key")&&!Flag("is_unique_constraint")||!SqlServerIndexExport.DefaultOptions(i))return null;
+            var kind=i.GetProperty("type_desc").GetString();if(kind is not ("CLUSTERED" or "NONCLUSTERED"))return null;
+            var name=i.GetProperty("name").GetString()!;var pk=Flag("is_primary_key");
+            if(!children.Any(c=>c.GetProperty("name").GetString()==name&&c.GetProperty("type_desc").GetString()==(pk?"PRIMARY_KEY_CONSTRAINT":"UNIQUE_CONSTRAINT")))return null;
+            var ixcols=i.GetProperty("columns").EnumerateArray().ToArray();if(ixcols.Length==0||ixcols.Any(c=>c.GetProperty("is_included_column").GetBoolean()||c.GetProperty("key_ordinal").GetInt32()<1||!cols.Any(o=>o.Key.Name==c.GetProperty("name").GetString())))return null;
+            var ordered=ixcols.OrderBy(c=>c.GetProperty("key_ordinal").GetInt32()).Select(c=>Q(c.GetProperty("name").GetString()!)+(c.GetProperty("is_descending_key").GetBoolean()?" DESC":" ASC"));
+            definitions.Add((name.StartsWith("<system-generated:",StringComparison.Ordinal)?"":"CONSTRAINT "+Q(name)+" ")+(pk?"PRIMARY KEY ":"UNIQUE ")+kind+" ("+string.Join(", ",ordered)+")");
+        }
+        return "CREATE TABLE "+Q(table.Key.Schema)+"."+Q(table.Key.Name)+" (\n  "+string.Join(",\n  ",definitions)+"\n);";
+    }
+    private static ImmutableArray<NativeComponent> TableComponents(CatalogSnapshot source,ObjectKey key)=>source.Objects.Where(o=>o.Key.Schema==key.Schema&&o.Key.Parent==key.Name&&o.Key.Kind is ObjectKind.Column or ObjectKind.Constraint or ObjectKind.Index).Select(o=>new NativeComponent(o.Key.Kind.ToString(),o.Key.DisplayName,"Add",false,1)).ToImmutableArray();
+    private static bool TableDiffOnlySafeAdditions(CatalogObject source,CatalogObject target,IReadOnlyCollection<string> addedNames)
+    {
+        if(!source.Supported||!target.Supported||addedNames.Count==0)return false;
+        var a=JsonNode.Parse(source.Definition)?.AsObject();var b=JsonNode.Parse(target.Definition)?.AsObject();
+        if(a is null||b is null||a["columns"] is not JsonArray ca||b["columns"] is not JsonArray cb)return false;
+        var remaining=new JsonArray(ca.Where(x=>!addedNames.Contains(x?["name"]?.GetValue<string>()??"",StringComparer.Ordinal)).Select(x=>x?.DeepClone()).ToArray());
+        if(!JsonNode.DeepEquals(remaining,cb))return false;
+        a.Remove("columns");b.Remove("columns");
+        return JsonNode.DeepEquals(a,b);
+    }
+    internal static State CatalogOnly(CatalogSnapshot ac,CatalogSnapshot bc,string sourceConnection,string targetConnection)
+    {
+        var am=ac.Objects.ToDictionary(x=>x.Id);var bm=bc.Objects.ToDictionary(x=>x.Id);
+        var typed=new Dictionary<string,string>(StringComparer.Ordinal);
+        var explained=new HashSet<string>(StringComparer.Ordinal);
+        // The same narrow typed rules formerly used by the fallback are now
+        // the entire export engine. Never infer native DDL for an inventory delta.
+        bool ProvenVersion(CatalogSnapshot c)=>c.CoverageLimits.Any(x=>x is "SQL Server catalog major version: 16" or "SQL Server catalog major version: 17");
+        var proven=ProvenVersion(ac)&&ProvenVersion(bc);
+        foreach(var table in am.Values.Where(o=>proven&&o.Key.Kind==ObjectKind.Table&&bm.ContainsKey(o.Id)))
+        {
+            var cols=am.Values.Where(o=>o.Key.Kind==ObjectKind.Column&&o.Key.Schema==table.Key.Schema&&o.Key.Parent==table.Key.Name&&!bm.ContainsKey(o.Id)).ToArray();
+            if(cols.Length==0||cols.Any(c=>SafeNullableColumnSql(c) is null)||!TableDiffOnlySafeAdditions(table,bm[table.Id],cols.Select(c=>c.Key.Name).ToArray()))continue;
+            explained.Add(table.Id);
+            foreach(var col in cols)typed.Add(col.Id,SafeNullableColumnSql(col)!);
+        }
+        foreach(var table in am.Values.Where(o=>proven&&o.Key.Kind==ObjectKind.Table&&!bm.ContainsKey(o.Id)))if(SafeSimpleCreateTable(ac,bc,table) is { } sql){typed.Add(table.Id,sql);foreach(var child in am.Values.Where(o=>o.Key.Schema==table.Key.Schema&&o.Key.Parent==table.Key.Name&&o.Key.Kind is ObjectKind.Column or ObjectKind.Constraint or ObjectKind.Index))explained.Add(child.Id);}
+        var modules=proven?SqlServerModuleExport.Build(ac,bc):new Dictionary<string,ModuleExport>(StringComparer.Ordinal);
+        if(proven)foreach(var pair in SqlServerIndexExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
+        var diffs=new List<Difference>();
+        foreach(var id in am.Keys.Union(bm.Keys,StringComparer.Ordinal).Where(id=>!explained.Contains(id)))
+        {
+            am.TryGetValue(id,out var a);bm.TryGetValue(id,out var b);
+            if(a?.Definition==b?.Definition)continue;
+            var key=(a??b!).Key;var action=a is null?ChangeAction.Remove:b is null?ChangeAction.Add:ChangeAction.Change;
+            if(modules.TryGetValue(id,out var module))
+            {
+                diffs.Add(new(id,key,action,module.Sql,b?.Definition,true,null,module.Dependencies,
+                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":"Catalog-verified module export only (manual review)"));
+                continue;
+            }
+            var exportable=typed.TryGetValue(id,out var sql);
+            diffs.Add(new(id,key,action,sql??a?.Definition,b?.Definition,exportable,exportable?null:"Catalog-only coverage: unsupported or unproven catalog details prevent export",[],
+                exportable?[Risk.Locking]:[Risk.Unsupported,Risk.Unknown],exportable&&key.Kind==ObjectKind.Table?TableComponents(ac,key):null,exportable?(key.Kind==ObjectKind.Table?"Independent typed simple table creation (atomic columns and PK/unique)":"Independent typed nullable-column addition"):null));
+        }
+        var unknown=new ObjectKey(ObjectKind.Other,"(engine)","Native schema comparison not included");
+        diffs.Add(new(unknown.Id,unknown,ChangeAction.Change,"Native differences indeterminate","Native differences indeterminate",false,
+            "Native schema comparison is not included; catalog-only coverage cannot certify global equality or unsupported DDL changes",[],[Risk.Unknown,Risk.Unsupported]));
+        var sb=new SqlConnectionStringBuilder(sourceConnection);var tb=new SqlConnectionStringBuilder(targetConnection);
+        var report=new ComparisonReport(Engine.SqlServer,ac,bc,diffs.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),
+            Limits.Append(proven?"Native schema comparison not included. Catalog-only typed additions and restricted module/index exports; other observed changes need review.":"Unverified SQL Server catalog version; inventory only, no DDL export or automatic application.").ToImmutableArray(),
+            SourceEndpoint:new(sb.DataSource,sb.InitialCatalog),TargetEndpoint:new(tb.DataSource,tb.InitialCatalog));
+        return new(report,typed,modules);
+    }
+    private async Task<State> BuildState(Endpoint src,Endpoint dst,CancellationToken token)
+    {
+        Planning.ValidateEndpoints(Engine,src,dst);
+        var a=ConnectionString(src);var b=ConnectionString(dst);
+        var ac=await Catalog(a,token);var bc=await Catalog(b,token);
+        var state=CatalogOnly(ac,bc,a,b);
+        Planning.VerifyUnchanged(state.Report,await Catalog(a,token),await Catalog(b,token));
+        return state;
+    }
+    public async Task<ComparisonReport> CompareAsync(Endpoint source,Endpoint target,CancellationToken cancellationToken) =>
+        (await BuildState(source,target,cancellationToken)).Report;
+    public async Task<ExportPlan> ExportAsync(Endpoint source,Endpoint target,SelectionRequest selection,CancellationToken cancellationToken)
+    {
+        var state=await BuildState(source,target,cancellationToken);
+        var plan=PlanCatalog(state,selection);
+        Planning.VerifyUnchanged(state.Report,await Catalog(ConnectionString(source),cancellationToken),await Catalog(ConnectionString(target),cancellationToken));
+        return plan;
+    }
+    internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)
+    {
+        var selected=Planning.CloseSelection(state.Report,selection);
+        string script;
+        string[] warnings;
+        if(selected.Any(id=>state.ModuleSql.ContainsKey(id)))
+        {
+            if(selected.Any(id=>!state.ModuleSql.ContainsKey(id)))throw new PlanBlockedException("mixed_catalog_export","Export module/index changes separately from structural changes; recompare before selecting further changes");
+            var dbName=state.Report.TargetEndpoint!.Database;
+            script=SqlServerModuleExport.Script(dbName,selected,state.ModuleSql);
+            warnings=selected.All(id=>state.ModuleSql[id].AutoViewTable is not null)
+                ?["Only source-only direct projection views over identical ordinary tables; CREATE (never ALTER), reviewed destination, table locks and postcondition required before commit.","DDL can expose data to principals; review permissions, backup and maintenance window. No grants copied."]
+                :["Catalog-derived SQL module/index export only; review dependencies, effects, permissions and backup before manual execution. No automatic execution by DB Compare.","Existing database objects are not dropped; ALTER can change behaviour of callers. Transactions do not validate application semantics."];
+        }
+        else if(selected.All(id=>state.TypedColumnSql.ContainsKey(id)))
+        {
+            var dbName=state.Report.TargetEndpoint!.Database;
+            var hasTables=selected.Any(id=>state.Report.Source.Objects.Single(o=>o.Id==id).Key.Kind==ObjectKind.Table);
+            script=(hasTables?"-- SQL Server reviewed typed table/column export\n":"-- SQL Server reviewed independent nullable-column export\n")+"SET XACT_ABORT ON;\nIF DB_NAME() <> "+SqlLiteral(dbName)+" THROW 50000, 'Review target database', 1;\nBEGIN TRANSACTION;\n"+
+                string.Join("\n",selected.Select(id=>state.Report.Source.Objects.Single(o=>o.Id==id)).OrderBy(o=>o.Key.Schema,StringComparer.Ordinal).ThenBy(o=>o.Key.Parent??o.Key.Name,StringComparer.Ordinal).ThenBy(o=>o.Key.Kind==ObjectKind.Table?0:ColumnOrdinal(o)).Select(o=>state.TypedColumnSql[o.Id]))+"\nCOMMIT;\n";
+            warnings=hasTables?["Typed simple table creation includes all columns and supported PK/unique constraints as one atomic selection; not raw SQLCMD.","SQL Server appends columns: selective order can leave ordinal drift, no table rebuild is attempted.","DDL transaction; review target and locking."]:["Independent nullable-column selection generated from typed catalog, not inferred from an unverified DDL delta.","SQL Server appends columns: selective order can leave ordinal drift, no table rebuild is attempted.","DDL transaction; review target and locking."];
+        }
+        else throw new PlanBlockedException("catalog_export_unsupported","Selected DDL is outside the catalog-only verified export policy");
+        return Planning.CreatePlan(state.Report,selection,selected,script,warnings);
+    }
+}

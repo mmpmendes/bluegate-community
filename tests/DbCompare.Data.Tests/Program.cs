@@ -1,0 +1,162 @@
+using System.Collections.Immutable;
+using System.Data;
+using System.Data.Common;
+using System.Text.Json;
+using DbCompare.Core;
+using DbCompare.Data;
+using Microsoft.Data.SqlClient;
+using Npgsql;
+
+static void Check(bool success,string label){if(!success)throw new Exception(label);Console.WriteLine("PASS "+label);}
+if(args.Length==1&&args[0]=="--audit-identity-lab")
+{
+    var engine=Enum.Parse<Engine>(Environment.GetEnvironmentVariable("DB_SECURITY_ENGINE")??"");
+    Endpoint Get(string name){
+        var raw=Environment.GetEnvironmentVariable(name)??throw new InvalidOperationException("Fixture connection missing");
+        if(engine==Engine.SqlServer){var b=new SqlConnectionStringBuilder(raw);if(!b.DataSource.StartsWith("127.0.0.1,")||b.InitialCatalog!="dbcmp"||b.UserID!="dbcmp_reader")throw new InvalidOperationException("Local disposable fixture only");}
+        else{var b=new NpgsqlConnectionStringBuilder(raw);if(b.Host!="127.0.0.1"||b.Database!="dbcmp"||b.Username!="dbcmp_reader")throw new InvalidOperationException("Local disposable fixture only");}
+        return new(engine,raw,true);
+    }
+    var first=await DatabaseGuard.Read(Get("DB_SECURITY_FIRST"),CancellationToken.None);
+    var second=await DatabaseGuard.Read(Get("DB_SECURITY_SECOND"),CancellationToken.None);
+    Check(first.Address!=second.Address&&first.DatabaseId==second.DatabaseId&&first.Database==second.Database,"Same real database across two observed interfaces");
+    var expected=Environment.GetEnvironmentVariable("DB_SECURITY_EXPECT")=="identity_indeterminate"?"identity_indeterminate":"same_database";
+    if(engine==Engine.PostgreSql)
+    {
+        if(expected=="identity_indeterminate")Check(first.ClusterId==""&&second.ClusterId=="","Unprivileged PG login cannot read cluster identity");
+        else Check(first.ClusterId!=""&&first.ClusterId==second.ClusterId,"Actual PG cluster identifier stable across interfaces");
+    }
+    try{DatabaseGuard.Check(first,second,second);throw new InvalidOperationException("Aliased same database was allowed");}
+    catch(PlanBlockedException e){Check(e.Code==expected,"Real aliased same database rejected ("+expected+")");}
+    return 0;
+}
+if(args.Length>0&&args[0]=="--apply-parameters-in-lab")
+{
+    // Test harness only. There is deliberately no apply command in DbCompare.Cli.
+    // Requires generated disposable lab environment and explicit fixture-only table.
+    var plan=JsonSerializer.Deserialize<DataExportPlan>(File.ReadAllText(args[1]),ModelJson.Options)??throw new InvalidOperationException();
+    if(!plan.Table.Table.StartsWith("m2",StringComparison.Ordinal)||plan.TargetEndpoint.Database!="dbcmp"||!plan.TargetEndpoint.Server.StartsWith("127.0.0.1",StringComparison.Ordinal))throw new InvalidOperationException("Fixture only");
+    DbConnection db;
+    if(plan.Engine==Engine.SqlServer)
+    {
+        var b=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("DB_M0_SQL_DST_ADMIN")??"");
+        if(b.InitialCatalog!="dbcmp"||b.DataSource!=plan.TargetEndpoint.Server||b.UserID!="sa")throw new InvalidOperationException("Fixture only");
+        db=new SqlConnection(b.ConnectionString);
+    }
+    else
+    {
+        var b=new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("DB_M0_PG_DST_ADMIN")??"");
+        if(b.Host!="127.0.0.1"||b.Database!="dbcmp"||b.Host+":"+b.Port!=plan.TargetEndpoint.Server||b.Username!="postgres")throw new InvalidOperationException("Fixture only");
+        db=new NpgsqlConnection(b.ConnectionString);
+    }
+    await using(db)
+    {
+        await db.OpenAsync();
+        await using var tx=await db.BeginTransactionAsync(IsolationLevel.Serializable);
+        try
+        {
+            foreach(var op in plan.Operations)
+            {
+                // SQL is emitted by the reviewed fixture planner and hash-linked to the
+                // exact plan; test harness verifies affected rows, never applies to real DB.
+                await using var cmd=db.CreateCommand();cmd.Transaction=tx;cmd.CommandText=op.SqlTemplate;
+                foreach(var value in op.Parameters)
+                {
+                    var p=cmd.CreateParameter();p.ParameterName=value.Name;
+                    p.DbType=value.Kind switch{DataKind.Binary=>DbType.Binary,DataKind.Boolean=>DbType.Boolean,_=>DbType.String};
+                    p.Value=value.Value is null?DBNull.Value:value.Kind switch{DataKind.Binary=>Convert.FromBase64String(value.Value),DataKind.Boolean=>value.Value=="true",_=>value.Value};
+                    cmd.Parameters.Add(p);
+                }
+                var count=await cmd.ExecuteNonQueryAsync();
+                if(count!=op.ExpectedAffectedRows)throw new InvalidOperationException("Expected affected rows mismatch");
+            }
+            await tx.CommitAsync();
+        }
+        catch{await tx.RollbackAsync();Console.Error.WriteLine("BLOCKED parameter_apply_conflict; transaction rolled back");return 2;}
+    }
+    Console.WriteLine("PASS fixture parameterized plan applied with exact row-count checks");
+    return 0;
+}
+var t=new TableRef("a.b","quoted table");
+DbCompare.Data.DataColumn Col(string n,DataKind k)=>new(n,1,k,k.ToString(),false,false,false,null,true,null);
+var cols=ImmutableArray.Create(Col("id",DataKind.Integer),Col("name",DataKind.Text));
+var shape=new TableShape(t,cols,[new("pk",["id"],true,true,true)],[],false,false);
+var a=new DbCompare.Data.DataRow([new(DataKind.Integer,"1")],[new(DataKind.Integer,"1"),new(DataKind.Text,null)]);
+var otherRow=new DbCompare.Data.DataRow([new(DataKind.Integer,"1")],[new(DataKind.Integer,"1"),new(DataKind.Text,"")]);
+var diff=DataRules.Align(shape,1,a,otherRow);
+Check(diff.State==AlignmentState.Different&&diff.Changes.Single().Column=="name","NULL distinct from empty string");
+Check(diff.Id==DataRules.RowId(t,a.Key),"Stable row identity");
+Check(diff.Changes.Single().Id==DataRules.ColumnId(diff.Id,"name"),"Stable cell identity");
+Check(DataRules.DecimalCanonical("0001234567890123456789012345678.1234567890")=="1234567890123456789012345678.123456789","38-digit decimal exact canonical");
+Check(DataRules.DecimalCanonical("-000.000")=="0","Numeric negative zero canonical");
+Check(DataRules.CompareKey(Engine.PostgreSql,[new(DataKind.Decimal,"-100000000000000000000")],[new(DataKind.Decimal,"-9.9")])<0,"Wide decimal order negative");
+Check(DataRules.CompareKey(Engine.PostgreSql,[new(DataKind.Decimal,"999.99")],[new(DataKind.Decimal,"1000")])<0,"Wide decimal order positive");
+Check(DataRules.CompareKey(Engine.PostgreSql,[new(DataKind.Decimal,"Infinity")],[new(DataKind.Decimal,"NaN")])<0,"PG special numeric ordering");
+Check(DataRules.CompareKey(Engine.SqlServer,[new(DataKind.Integer,"1"),new(DataKind.Text,"A")],[new(DataKind.Integer,"1"),new(DataKind.Text,"a")])<0,"SQL byte-exact composite key ordering");
+Check(DataRules.ChooseKey(shape,shape,[]).SequenceEqual(["id"]),"Enforced non-null PK auto-selected");
+Check(DataRules.ChooseKey(shape with{Keys=[]},shape with{Keys=[]},[]).IsEmpty,"No key no arbitrary matching");
+Check(DataRules.ChooseKey(shape with{Keys=[]},shape with{Keys=[]},["id"]).SequenceEqual(["id"]),"Explicit mapping candidate (provider validates)");
+Check(DataRules.Align(shape,2,a,null).State==AlignmentState.SourceOnly&&DataRules.Align(shape,3,null,otherRow).State==AlignmentState.TargetOnly,"Exclusive aligned row sides");
+Check(!DataRules.Align(shape with{HasTriggers=true},1,a,otherRow).Changes.Single().Selectable,"Trigger-protected cell not selectable");
+var id1=new PhysicalDatabase(Engine.SqlServer,"server","a","1","127.0.0.1","1433");var id2=id1 with{Database="b",DatabaseId="2"};
+void BlockIdentity(Action action,string expected){try{action();throw new InvalidOperationException("Guard did not block");}catch(PlanBlockedException e){Check(e.Code==expected,"Physical identity: "+expected);}}
+BlockIdentity(()=>DatabaseGuard.Check(id1,id1,id1),"same_database");BlockIdentity(()=>DatabaseGuard.Check(id1,id2,id1),"same_database");BlockIdentity(()=>DatabaseGuard.Check(id1,id2,id2 with{Address="127.0.0.2"}),"destination_identity");BlockIdentity(()=>DatabaseGuard.Check(id1,id2 with{Address=""},id2 with{Address=""}),"identity_unavailable");DatabaseGuard.Check(id1,id2,id2);Check(true,"Distinct actual destination accepted");
+BlockIdentity(()=>DatabaseGuard.Check(id1,id1 with{Address="127.0.0.2",Port="51433"},id1 with{Address="127.0.0.2",Port="51433"}),"same_database");
+BlockIdentity(()=>DatabaseGuard.Check(id1,id1 with{Server="SERVER",Address="127.0.0.2"},id1 with{Server="SERVER",Address="127.0.0.2"}),"same_database");
+DatabaseGuard.Check(id1,id2 with{Port="51433"},id2 with{Port="51433"});Check(true,"Distinct SQL database on high port accepted");
+var pgA=new PhysicalDatabase(Engine.PostgreSql,"dbcmp","dbcmp","42","192.0.2.1","5432","1234");var pgB=pgA with{Address="192.0.2.2"};
+BlockIdentity(()=>DatabaseGuard.Check(pgA,pgB,pgB),"same_database");
+BlockIdentity(()=>DatabaseGuard.Check(pgA,pgB with{ClusterId=""},pgB with{ClusterId=""}),"identity_indeterminate");
+BlockIdentity(()=>DatabaseGuard.Check(pgA with{ClusterId=""},pgB with{ClusterId=""},pgB with{ClusterId=""}),"identity_indeterminate");
+BlockIdentity(()=>DatabaseGuard.Check(pgA,pgB with{ClusterId="9999"},pgB with{ClusterId="",Address="192.0.2.1"}),"same_database");
+DatabaseGuard.Check(pgA,pgB with{ClusterId="9999"},pgB with{ClusterId="9999"});Check(true,"Independent PG cluster with same name/OID accepted");
+DatabaseGuard.Check(pgA with{ClusterId=""},pgB with{ClusterId="",DatabaseId="43"},pgB with{ClusterId="",DatabaseId="43"});Check(true,"PG distinct OID fallback accepted");
+Check(DataSession.SimplePgCheck("{OPEXPR :args ({VAR :varno 1} {CONST :consttype 23})}"),"Simple PG CHECK allowed");
+Check(!DataSession.SimplePgCheck("{OPEXPR :args ({VAR :varno 1} {FUNCEXPR :funcid 1574})}"),"PG volatile CHECK function rejected");
+Check(!DataSession.SimplePgCheck("{NEXTVALUEEXPR :seqid 123}"),"PG sequence CHECK rejected");
+var numericCasts=new HashSet<(long Function,long Result)>{(1740,1700)};
+var numericCheck="{OPEXPR :args ({VAR :varno 1} {FUNCEXPR :funcid 1740 :funcresulttype 1700 :funcretset false :funcvariadic false :funcformat 2 :args ({CONST :consttype 23})})}";
+Check(DataSession.SimplePgCheck(numericCheck,numericCasts),"PG verified implicit integer-to-numeric cast allowed");
+Check(DataSession.SimplePgCheck(numericCheck.Replace(":funcformat 2",":funcformat 1"),numericCasts),"PG verified explicit numeric cast allowed");
+Check(!DataSession.SimplePgCheck(numericCheck),"PG numeric cast absent catalog proof rejected");
+Check(!DataSession.SimplePgCheck(numericCheck.Replace(":funcid 1740",":funcid 1574"),numericCasts),"PG unverified/volatile function rejected even with allowlist");
+Check(!DataSession.SimplePgCheck(numericCheck.Replace(":funcresulttype 1700",":funcresulttype 23"),numericCasts),"PG wrong cast result type rejected");
+Check(!DataSession.SimplePgCheck(numericCheck.Replace(":funcformat 2",":funcformat 0"),numericCasts),"PG ordinary function invocation still rejected");
+Check(!DataSession.SimplePgCheck(numericCheck.Replace("{CONST :consttype 23}","{FUNCEXPR :funcid 1574 :funcresulttype 23 :funcretset false :funcvariadic false :funcformat 2}"),numericCasts),"PG nested unverified function rejected");
+Check(!DataSession.SimplePgCheck(numericCheck.Replace("{CONST :consttype 23}","{NEXTVALUEEXPR :seqid 123}"),numericCasts),"PG nested sequence node rejected");
+var orderTable=new TableRef("sales","orders");var parentTable=new TableRef("sales","customers");var childTable=new TableRef("sales","order_lines");
+var fkShape=new TableShape(orderTable,[Col("id",DataKind.Integer),Col("customer_id",DataKind.Integer),Col("status",DataKind.Text),Col("external_ref",DataKind.Guid)],
+    [new("pk",["id"],true,true,true),new("unique_external",["external_ref"],false,true,true)],
+    [new("parent",parentTable,["customer_id"],["id"],false,"NO ACTION"),new("child",childTable,["id"],["order_id"],true,"CASCADE")],false,false,CompleteDependencyMetadata:true);
+DataOperation Op(ChangeAction action,params string[] fields)=>new("fixture-row",action,fields.Select(c=>DataRules.ColumnId("fixture-row",c)).ToImmutableArray(),"",[],"",1,[]);
+Check(DataApply.RequiredLockTables(fkShape,[Op(ChangeAction.Change,"status")]).SequenceEqual([orderTable]),"Non-FK cell update locks only target");
+Check(DataApply.RequiredLockTables(fkShape,[Op(ChangeAction.Change,"customer_id")]).Length==3,"FK update retains full related locks");
+Check(DataApply.RequiredLockTables(fkShape,[Op(ChangeAction.Change,"id")]).Length==3,"Referenced key update retains child locks");
+Check(DataApply.RequiredLockTables(fkShape,[Op(ChangeAction.Remove)]).Length==3,"Delete retains full related locks");
+Check(DataApply.RequiredLockTables(fkShape,[Op(ChangeAction.Add)]).Length==3,"Insert retains full related locks");
+Check(DataApply.RequiredLockTables(fkShape,[Op(ChangeAction.Change)]).Length==3,"Unknown update selection retains full related locks");
+Check(DataApply.RequiredLockTables(fkShape,[Op(ChangeAction.Change,"status"),Op(ChangeAction.Remove)]).Length==3,"Mixed plan retains full related locks");
+Check(DataApply.RequiredLockTables(fkShape,[Op(ChangeAction.Change,"external_ref")]).Length==3,"Unique key change retains full related locks");
+Check(DataApply.RequiredLockTables(fkShape with{CompleteDependencyMetadata=false},[Op(ChangeAction.Change,"status")]).Length==3,"Incomplete metadata cannot reduce locks");
+Check(DataApply.RequiredLockTables(fkShape with{HasTriggers=true},[Op(ChangeAction.Change,"status")]).Length==3,"Active trigger cannot reduce locks");
+Check(DataApply.RequiredLockTables(fkShape with{WriteRestricted=true},[Op(ChangeAction.Change,"status")]).Length==3,"Unproven dependency cannot reduce locks");
+Check(DataApply.RequiredLockTables(fkShape with{SpecialTable=true},[Op(ChangeAction.Change,"status")]).Length==3,"Special table cannot reduce locks");
+Check(DataApply.RequiredLockTables(fkShape with{Keys=[new("filtered_unique",["status"],false,true,false)]},[Op(ChangeAction.Change,"status")]).Length==3,"Unproven unique index cannot reduce locks");
+
+
+
+
+Check(DataApply.CascadeBlockReason(fkShape,[Op(ChangeAction.Remove)]) is not null,"Cascade delete blocked even if no visible children");
+Check(DataApply.CascadeBlockReason(fkShape,[Op(ChangeAction.Change,"id")]) is not null,"Unknown inbound update action blocked");
+Check(DataApply.CascadeBlockReason(fkShape,[Op(ChangeAction.Change,"status")]) is null,"Unrelated cell update unaffected by cascade");
+var restrictFk=fkShape with{ForeignKeys=[new("child",childTable,["id"],["order_id"],true,"NO_ACTION","RESTRICT")]};
+Check(DataApply.CascadeBlockReason(restrictFk,[Op(ChangeAction.Remove),Op(ChangeAction.Change,"id")]) is null,"Restrictive FK actions allowed subject to visibility");
+var setNull=restrictFk with{ForeignKeys=[restrictFk.ForeignKeys[0] with{UpdateAction="SET_NULL"}]};
+Check(DataApply.CascadeBlockReason(setNull,[Op(ChangeAction.Change,"id")]) is not null,"ON UPDATE SET NULL blocked");
+Check(restrictFk.Fingerprint!=setNull.Fingerprint,"Update referential action included in schema fingerprint");
+Check(DataApply.CascadeBlockReason(setNull,[Op(ChangeAction.Remove)]) is null,"Restrictive delete distinct from cascading update");
+Check(!DataApply.RelatedShapeSafe(fkShape with{SpecialTable=true}),"Related table RLS/special blocked");
+Check(!DataApply.RelatedShapeSafe(fkShape with{CompleteDependencyMetadata=false}),"Incomplete related metadata blocked");
+Check(!DataApply.RelatedShapeSafe(fkShape with{WriteRestricted=true}),"Related unproven semantics blocked");
+Check(DataApply.RelatedShapeSafe(fkShape),"Ordinary related table allowed");
+return 0;
