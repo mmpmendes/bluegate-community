@@ -14,7 +14,7 @@ public sealed class SqlServerAdapter : IDdlAdapter
     public Engine Engine => Engine.SqlServer;
     private static readonly string[] Limits =
     [
-        "SQL Server catalog-only: typed safe simple table and independent nullable-column additions; source-only dbo-owned schemas and independent integer sequences for manual export; no native DacFx atomic groups or arbitrary complex table alterations.",
+        "SQL Server catalog-only: typed safe simple table and independent nullable-column additions; source-only dbo-owned schemas and independent integer sequences for manual export; verified independent named literal DEFAULT and trusted CHECK additions may be eligible for reviewed application; no native DacFx atomic groups or arbitrary complex table alterations.",
         "Restricted catalog-verified module/index exports are manual review only except proven source-only direct projection view creation; permissions, principals, specialized features and unproven modules remain inventory-only. No global equality is certified.",
         "Restricted catalog scripts are not a universal rollback guarantee; review warnings and target environment. SQL Server 2022/2025 catalog families only for typed exports; other versions are inventory-only if their catalogs can be read."
     ];
