@@ -124,6 +124,7 @@ SELECT RTRIM(o.type),s.name,o.name,
     JSON_QUERY((SELECT c.column_id AS ordinal,c.name,(SELECT SCHEMA_NAME(t2.schema_id) FROM sys.types t2 WHERE t2.user_type_id=c.user_type_id) AS typeSchema,TYPE_NAME(c.user_type_id) AS typeName,c.max_length,c.precision,c.scale,c.is_nullable,c.is_identity,c.is_computed,c.collation_name,c.is_sparse,c.generated_always_type,c.is_hidden,c.is_rowguidcol,c.is_filestream,c.is_column_set,c.encryption_type,c.xml_collection_id,
       CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.masked_columns mc WHERE mc.object_id=c.object_id AND mc.column_id=c.column_id AND mc.is_masked=1) THEN 1 ELSE 0 END AS bit) AS is_masked,
       CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.sensitivity_classifications sc WHERE sc.major_id=c.object_id AND sc.minor_id=c.column_id) THEN 1 ELSE 0 END AS bit) AS is_sensitive,
+      CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.stats_columns sc JOIN sys.stats st ON st.object_id=sc.object_id AND st.stats_id=sc.stats_id WHERE sc.object_id=c.object_id AND sc.column_id=c.column_id AND st.user_created=1) THEN 1 ELSE 0 END AS bit) AS has_user_statistics,
       dc.definition AS defaultDefinition, cc.definition AS computedDefinition,cc.is_persisted,
       CONVERT(nvarchar(128),ic.seed_value) AS identitySeed,CONVERT(nvarchar(128),ic.increment_value) AS identityIncrement
       FROM sys.columns c LEFT JOIN sys.default_constraints dc ON dc.object_id=c.default_object_id
@@ -141,9 +142,10 @@ SELECT RTRIM(o.type),s.name,o.name,
       FROM sys.index_columns ix WHERE ix.object_id=i.object_id AND ix.index_id=i.index_id ORDER BY ix.index_column_id FOR JSON PATH,INCLUDE_NULL_VALUES)) AS columns
       FROM sys.indexes i LEFT JOIN sys.key_constraints kc ON kc.parent_object_id=i.object_id AND kc.unique_index_id=i.index_id WHERE i.object_id=o.object_id AND i.index_id>0 ORDER BY name,i.type_desc,i.is_unique FOR JSON PATH,INCLUDE_NULL_VALUES)) AS indexes,
     JSON_QUERY((SELECT CASE WHEN COALESCE(kc2.is_system_named,dc2.is_system_named,cc2.is_system_named,fk.is_system_named,0)=1 THEN CONCAT('<system-generated:',child.type_desc,'>') COLLATE DATABASE_DEFAULT ELSE child.name COLLATE DATABASE_DEFAULT END AS name,child.type_desc,OBJECT_DEFINITION(child.object_id) AS definition,(SELECT m.uses_quoted_identifier FROM sys.sql_modules m WHERE m.object_id=child.object_id) AS moduleUsesQuotedIdentifier,COL_NAME(child.parent_object_id,COALESCE(dc2.parent_column_id,cc2.parent_column_id)) AS constraintColumn,
-      fk.delete_referential_action_desc,fk.update_referential_action_desc,fk.is_disabled,fk.is_not_trusted,
+      fk.delete_referential_action_desc,fk.update_referential_action_desc,fk.is_disabled,fk.is_not_trusted,fk.is_not_for_replication AS fk_not_for_replication,
       cc2.is_disabled AS check_disabled,cc2.is_not_trusted AS check_not_trusted,cc2.is_not_for_replication AS check_not_for_replication,cc2.uses_database_collation AS check_uses_database_collation,
       OBJECT_SCHEMA_NAME(fk.referenced_object_id) AS referenceSchema,OBJECT_NAME(fk.referenced_object_id) AS referenceTable,
+      (SELECT CASE WHEN rkc.is_system_named=1 THEN CONCAT('<system-generated:',rkc.type_desc,'>') COLLATE DATABASE_DEFAULT ELSE ri.name COLLATE DATABASE_DEFAULT END FROM sys.indexes ri LEFT JOIN sys.key_constraints rkc ON rkc.parent_object_id=ri.object_id AND rkc.unique_index_id=ri.index_id WHERE ri.object_id=fk.referenced_object_id AND ri.index_id=fk.key_index_id) AS referenceIndex,
       JSON_QUERY((SELECT COL_NAME(fc.parent_object_id,fc.parent_column_id) AS parentColumn,COL_NAME(fc.referenced_object_id,fc.referenced_column_id) AS referenceColumn
       FROM sys.foreign_key_columns fc WHERE fc.constraint_object_id=fk.object_id ORDER BY fc.constraint_column_id FOR JSON PATH,INCLUDE_NULL_VALUES)) AS fkColumns
       FROM sys.objects child LEFT JOIN sys.foreign_keys fk ON fk.object_id=child.object_id
@@ -153,6 +155,8 @@ SELECT RTRIM(o.type),s.name,o.name,
       CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.types sty WHERE sty.user_type_id=q.user_type_id AND sty.is_user_defined=1) THEN 1 ELSE 0 END AS bit) AS is_user_defined,
       CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.sql_expression_dependencies dep WHERE dep.referenced_id=q.object_id) THEN 1 ELSE 0 END AS bit) AS has_catalog_dependents FROM sys.sequences q WHERE q.object_id=o.object_id FOR JSON PATH,INCLUDE_NULL_VALUES)) AS sequence,
     CASE WHEN t.object_id IS NOT NULL THEN CONVERT(nvarchar(128),DATABASEPROPERTYEX(DB_NAME(),'Collation')) END AS databaseCollation,
+    (SELECT TOP(1) fg.name FROM sys.indexes hi JOIN sys.filegroups fg ON fg.data_space_id=hi.data_space_id AND fg.is_default=1 WHERE hi.object_id=t.object_id AND hi.index_id IN (0,1) ORDER BY hi.index_id) AS defaultTableFilegroup,
+    CASE WHEN t.object_id IS NOT NULL THEN (SELECT CONVERT(int,c.value_in_use) FROM sys.configurations c WHERE c.name=N'fill factor (%)') END AS serverDefaultFillFactor,
     t.temporal_type,t.is_memory_optimized,t.is_filetable,t.is_external,t.is_node,t.is_edge
   FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER),
  CAST(CASE WHEN t.object_id IS NOT NULL AND (t.temporal_type<>0 OR t.is_memory_optimized=1 OR t.is_filetable=1 OR t.is_external=1 OR t.is_node=1 OR t.is_edge=1{ledgerGuard}) THEN 0
@@ -222,7 +226,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
         using var json=JsonDocument.Parse(column.Definition);var p=json.RootElement;
         bool Flag(string n)=>p.TryGetProperty(n,out var v)&&v.ValueKind==JsonValueKind.True;
         bool Null(string n)=>!p.TryGetProperty(n,out var v)||v.ValueKind==JsonValueKind.Null;
-        if(nullableOnly&&!Flag("is_nullable")||Flag("is_identity")||Flag("is_computed")||Flag("is_sparse")||Flag("is_hidden")||Flag("is_rowguidcol")||Flag("is_filestream")||Flag("is_column_set")||Flag("is_masked")||Flag("is_sensitive")||
+        if(nullableOnly&&!Flag("is_nullable")||Flag("is_identity")||Flag("is_computed")||Flag("is_sparse")||Flag("is_hidden")||Flag("is_rowguidcol")||Flag("is_filestream")||Flag("is_column_set")||Flag("is_masked")||Flag("is_sensitive")||Flag("has_user_statistics")||
             p.GetProperty("generated_always_type").GetInt32()!=0||p.GetProperty("xml_collection_id").GetInt32()!=0||!Null("encryption_type")||!Null("defaultDefinition")||p.GetProperty("typeSchema").GetString()!="sys")return null;
         var n=p.GetProperty("typeName").GetString()!.ToLowerInvariant();var length=p.GetProperty("max_length").GetInt32();var precision=p.GetProperty("precision").GetInt32();var scale=p.GetProperty("scale").GetInt32();
         var type=n switch {
@@ -250,7 +254,8 @@ SELECT 'Principal','dbo','database_principals',NULL,
         if(d.GetProperty("objectType").GetString()!="USER_TABLE"||d.GetProperty("has_explicit_owner").GetBoolean()||d.GetProperty("has_security_policy").GetBoolean())return null;
         var cols=source.Objects.Where(o=>o.Key.Kind==ObjectKind.Column&&o.Key.Schema==table.Key.Schema&&o.Key.Parent==table.Key.Name).OrderBy(ColumnOrdinal).ToArray();
         if(cols.Length==0)return null;var definitions=cols.Select(c=>SafeColumnDefinition(c,false)).ToList();if(definitions.Any(x=>x is null))return null;
-        var children=d.GetProperty("children").EnumerateArray().ToArray();var indexes=d.GetProperty("indexes").EnumerateArray().ToArray();
+        JsonElement[]? Known(string property)=>!d.TryGetProperty(property,out var value)?null:value.ValueKind==JsonValueKind.Null?[]:value.ValueKind==JsonValueKind.Array?value.EnumerateArray().ToArray():null;
+        var children=Known("children");var indexes=Known("indexes");if(children is null||indexes is null)return null;
         // Only ordinary PK/unique constraints, no other indexes, FK/check/default/trigger or special features.
         if(children.Any(c=>c.GetProperty("type_desc").GetString() is not ("PRIMARY_KEY_CONSTRAINT" or "UNIQUE_CONSTRAINT"))||children.Length!=indexes.Length)return null;
         foreach(var i in indexes)
@@ -298,6 +303,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
         if(proven)foreach(var pair in SqlServerIndexExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
         if(proven)foreach(var pair in SqlServerStructuralExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
         if(proven)foreach(var pair in SqlServerConstraintExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
+        if(proven)foreach(var pair in SqlServerWideningExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
         var diffs=new List<Difference>();
         foreach(var id in am.Keys.Union(bm.Keys,StringComparer.Ordinal).Where(id=>!explained.Contains(id)))
         {
@@ -307,7 +313,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
             if(modules.TryGetValue(id,out var module))
             {
                 diffs.Add(new(id,key,action,module.Sql,b?.Definition,true,null,module.Dependencies,
-                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence CREATE export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review)":"Catalog-verified module export only (manual review)"));
+                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence CREATE export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?"Catalog-verified finite variable-width widening export only (manual review)":"Catalog-verified module export only (manual review)"));
                 continue;
             }
             var exportable=typed.TryGetValue(id,out var sql);
@@ -353,7 +359,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
             script=SqlServerModuleExport.Script(dbName,selected,state.ModuleSql);
             warnings=selected.All(id=>state.ModuleSql[id].AutoViewTable is not null)
                 ?["Only source-only direct projection views over identical ordinary tables; CREATE (never ALTER), reviewed destination, table locks and postcondition required before commit.","DDL can expose data to principals; review permissions, backup and maintenance window. No grants copied."]
-                :["Catalog-derived SQL structural/module/index export only; review dependencies, effects, permissions and backup before manual execution. No automatic execution by Bluegate.","Existing database objects are not dropped; ALTER can change behaviour of callers. Transactions do not validate application semantics. New sequences start at the configured START WITH, not the live source counter. No grants or owners are copied."];
+                :["Catalog-derived SQL structural/module/index export only; review dependencies, effects, permissions and backup before manual execution. No automatic execution by Bluegate.","Existing database objects are not dropped; ALTER can change behaviour of callers. Transactions do not validate application semantics. New sequences start at the configured START WITH, not the live source counter. Key constraints include their backing index and trusted constraints validate existing rows. Widening can still lock or depend on application callers. No grants or owners are copied."];
         }
         else if(selected.All(id=>state.TypedColumnSql.ContainsKey(id)))
         {
