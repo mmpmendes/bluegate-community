@@ -7,7 +7,7 @@ namespace DbCompare.SqlServer;
 
 // Only source-only, explicitly named constraints with exact ordinary parent
 // metadata. SQL is typed and parser verified, never inferred from arbitrary SQL.
-internal static class SqlServerConstraintExport
+internal static partial class SqlServerConstraintExport
 {
     private static string Q(string s)=>"["+s.Replace("]","]]",StringComparison.Ordinal)+"]";
     private static string Qualified(ObjectKey k)=>Q(k.Schema)+"."+Q(k.Parent??k.Name);
@@ -118,7 +118,7 @@ internal static class SqlServerConstraintExport
             var tid=new ObjectKey(ObjectKind.Table,o.Key.Schema,o.Key.Parent!).Id;
             var sid=new ObjectKey(ObjectKind.Schema,o.Key.Schema,o.Key.Schema).Id;
             if(!a.TryGetValue(tid,out var src)||!b.TryGetValue(tid,out var dst)||!a.TryGetValue(sid,out var ss)||!b.TryGetValue(sid,out var ts)||ss.Definition!=ts.Definition||!ss.Supported||!ts.Supported)continue;
-            try { if(Candidate(o,src,dst) is { } sql)output.Add(o.Id,new(sql,[])); }
+            try { if((Candidate(o,src,dst)??KeyOrForeign(o,src,dst,source,target)) is { } sql)output.Add(o.Id,new(sql,[])); }
             catch(Exception e) when(e is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { /* Unknown metadata: no script. */ }
         }
         return output;

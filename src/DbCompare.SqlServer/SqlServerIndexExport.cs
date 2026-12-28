@@ -23,22 +23,25 @@ internal static class SqlServerIndexExport
         {
             var parentId=new ObjectKey(ObjectKind.Table,o.Key.Schema,o.Key.Parent!).Id;
             if(!a.TryGetValue(parentId,out var parent)||!b.TryGetValue(parentId,out var dest)||!parent.Supported||!dest.Supported)continue;
-            var ap=JsonNode.Parse(parent.Definition)?.AsObject();var bp=JsonNode.Parse(dest.Definition)?.AsObject();if(ap is null||bp is null)continue;
+            var ap=JsonNode.Parse(parent.Definition)?.AsObject();var bp=JsonNode.Parse(dest.Definition)?.AsObject();if(ap is null||bp is null||ap["objectType"]?.GetValue<string>()!="USER_TABLE"||bp["objectType"]?.GetValue<string>()!="USER_TABLE"||ap["has_security_policy"]?.GetValue<bool>()!=false||bp["has_security_policy"]?.GetValue<bool>()!=false||ap["has_explicit_owner"]?.GetValue<bool>()!=false||bp["has_explicit_owner"]?.GetValue<bool>()!=false)continue;
             // All non-index schema must be exactly the same and a matching
             // target index proves the same default filegroup is available.
-            if(bp["indexes"] is not JsonArray existing)continue;
+            if(!bp.ContainsKey("indexes")||bp["indexes"] is not (null or JsonArray))continue;
+            var existing=bp["indexes"] as JsonArray??new JsonArray();
+            if(existing.Any(x=>string.Equals(x?["name"]?.GetValue<string>(),o.Key.Name,StringComparison.OrdinalIgnoreCase)))continue;
+            var tableFilegroup=bp["defaultTableFilegroup"]?.GetValue<string>();var defaultFill=bp["serverDefaultFillFactor"]?.GetValue<int>();
             ap.Remove("indexes");bp.Remove("indexes");if(!JsonNode.DeepEquals(ap,bp))continue;
             using var j=JsonDocument.Parse(o.Definition);var i=j.RootElement;
-            if(i.GetProperty("type_desc").GetString()!="NONCLUSTERED"||i.GetProperty("is_unique").GetBoolean()||i.GetProperty("is_primary_key").GetBoolean()||
+            if(i.GetProperty("type_desc").GetString()!="NONCLUSTERED"||i.GetProperty("is_primary_key").GetBoolean()||
                 i.GetProperty("is_unique_constraint").GetBoolean()||i.GetProperty("is_disabled").GetBoolean()||!DefaultOptions(i))continue;
             var filegroup=i.GetProperty("defaultFilegroup").GetString()!;
-            if(!existing.Any(x=>x?["defaultFilegroup"]?.GetValue<string>()==filegroup&&x?["serverDefaultFillFactor"]?.GetValue<int>()==0))continue;
+            if(!i.TryGetProperty("serverDefaultFillFactor",out var sourceFill)||sourceFill.ValueKind!=JsonValueKind.Number||sourceFill.GetInt32()!=0||!(tableFilegroup==filegroup&&defaultFill==0)&&!existing.Any(x=>x?["defaultFilegroup"]?.GetValue<string>()==filegroup&&x?["serverDefaultFillFactor"]?.GetValue<int>()==0))continue;
             var columns=i.GetProperty("columns").EnumerateArray().ToArray();
             if(columns.Length==0||columns.Any(c=>c.GetProperty("name").ValueKind!=JsonValueKind.String||c.GetProperty("partition_ordinal").GetInt32()!=0))continue;
             var keys=columns.Where(c=>!c.GetProperty("is_included_column").GetBoolean()).OrderBy(c=>c.GetProperty("key_ordinal").GetInt32()).ToArray();
             var include=columns.Where(c=>c.GetProperty("is_included_column").GetBoolean()).ToArray();
             if(keys.Length==0||keys.Where((c,n)=>c.GetProperty("key_ordinal").GetInt32()!=n+1).Any()||include.Any(c=>c.GetProperty("key_ordinal").GetInt32()!=0))continue;
-            var statement="CREATE NONCLUSTERED INDEX "+Q(o.Key.Name)+" ON "+Q(o.Key.Schema)+"."+Q(o.Key.Parent!)+" ("+
+            var statement="CREATE "+(i.GetProperty("is_unique").GetBoolean()?"UNIQUE ":"")+"NONCLUSTERED INDEX "+Q(o.Key.Name)+" ON "+Q(o.Key.Schema)+"."+Q(o.Key.Parent!)+" ("+
                 string.Join(", ",keys.Select(c=>Q(c.GetProperty("name").GetString()!)+(c.GetProperty("is_descending_key").GetBoolean()?" DESC":" ASC")))+")";
             if(include.Length!=0)statement+=" INCLUDE ("+string.Join(", ",include.Select(c=>Q(c.GetProperty("name").GetString()!)))+")";
             if(i.GetProperty("has_filter").GetBoolean())

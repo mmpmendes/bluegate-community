@@ -24,7 +24,7 @@ internal static class SqlServerStructuralExport
         try
         {
             using var j=JsonDocument.Parse(permission.Definition);
-            return j.RootElement.ValueKind==JsonValueKind.Array&&!j.RootElement.EnumerateArray().Any(x=>x.GetProperty("class_desc").GetString()=="SCHEMA"&&x.GetProperty("objectName").GetString()==schema);
+            return j.RootElement.ValueKind==JsonValueKind.Array&&!j.RootElement.EnumerateArray().Any(x=>x.GetProperty("class_desc").GetString()=="SCHEMA"&&string.Equals(x.GetProperty("objectName").GetString(),schema,StringComparison.OrdinalIgnoreCase));
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or KeyNotFoundException){return false;}
     }
@@ -68,10 +68,11 @@ internal static class SqlServerStructuralExport
         var b=target.Objects.ToDictionary(x=>x.Id,StringComparer.Ordinal);
         var output=new Dictionary<string,ModuleExport>(StringComparer.Ordinal);
         foreach(var s in a.Values.Where(x=>x.Key.Kind==ObjectKind.Schema&&!b.ContainsKey(x.Id)))
-            if(s.Key.Schema==s.Key.Name&&DboSchema(s)&&NoSchemaPermissions(source,s.Key.Name)&&NoSchemaPermissions(target,s.Key.Name))
+            if(s.Key.Schema==s.Key.Name&&!b.Values.Any(x=>x.Key.Kind==ObjectKind.Schema&&x.Key.Name.Equals(s.Key.Name,StringComparison.OrdinalIgnoreCase))&&DboSchema(s)&&NoSchemaPermissions(source,s.Key.Name)&&NoSchemaPermissions(target,s.Key.Name))
                 output.Add(s.Id,new("CREATE SCHEMA "+Q(s.Key.Name)+" AUTHORIZATION [dbo];",[]));
         foreach(var s in a.Values.Where(x=>x.Key.Kind==ObjectKind.Sequence&&!b.ContainsKey(x.Id)))
         {
+            if(b.Values.Any(x=>x.Key.Parent is null&&x.Key.Kind is not (ObjectKind.Schema or ObjectKind.Permission or ObjectKind.Principal)&&x.Key.Schema.Equals(s.Key.Schema,StringComparison.OrdinalIgnoreCase)&&x.Key.Name.Equals(s.Key.Name,StringComparison.OrdinalIgnoreCase)))continue;
             var sid=new ObjectKey(ObjectKind.Schema,s.Key.Schema,s.Key.Schema).Id;
             if(!a.TryGetValue(sid,out var sourceSchema)||!DboSchema(sourceSchema)||!NoSchemaPermissions(source,s.Key.Schema)||!NoSchemaPermissions(target,s.Key.Schema))continue;
             ImmutableArray<string> deps=[];

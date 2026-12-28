@@ -116,7 +116,7 @@ static JsonObject TypedColumn(string name,int ordinal,bool nullable=true,string 
     ["ordinal"]=ordinal,["name"]=name,["typeSchema"]="sys",["typeName"]=type,["max_length"]=4,["precision"]=10,["scale"]=0,
     ["is_nullable"]=nullable,["is_identity"]=false,["is_computed"]=false,["is_sparse"]=false,["is_hidden"]=false,
     ["is_rowguidcol"]=false,["is_filestream"]=false,["is_column_set"]=false,["is_masked"]=false,["is_sensitive"]=false,
-    ["generated_always_type"]=0,["xml_collection_id"]=0,["encryption_type"]=null,["defaultDefinition"]=defaultSql,["collation_name"]=null
+    ["generated_always_type"]=0,["xml_collection_id"]=0,["encryption_type"]=null,["has_user_statistics"]=false,["defaultDefinition"]=defaultSql,["collation_name"]=null
 };
 static CatalogObject[] TypedTable(string name,params JsonObject[] cols)
 {
@@ -221,3 +221,79 @@ Check(!State(VersionSnap(16,NullEmptyArrays(dsrc)),VersionSnap(16,missingIndexes
 
 var altCollation=checkDst.ToArray();var altRoot=JsonNode.Parse(altCollation[0].Definition)!.AsObject();altRoot["databaseCollation"]="Latin1_General_100_CI_AS";altCollation[0]=altCollation[0] with { Definition=altRoot.ToJsonString() };
 Check(!State(VersionSnap(16,checkSrc),VersionSnap(16,altCollation)).Report.Differences.Any(x=>x.ExportSupported),"P1 different database collation blocks CHECK");
+static JsonObject KeyIndexP1(string name,string col,bool pk=false,bool uniqueConstraint=false,bool unique=true,string type="NONCLUSTERED")=>new()
+{
+ ["name"]=name,["type_desc"]=type,["is_unique"]=unique,["is_primary_key"]=pk,["is_unique_constraint"]=uniqueConstraint,["is_disabled"]=false,["has_filter"]=false,["filter_definition"]=null,
+ ["is_hypothetical"]=false,["is_padded"]=false,["fill_factor"]=0,["serverDefaultFillFactor"]=0,["ignore_dup_key"]=false,["allow_row_locks"]=true,["allow_page_locks"]=true,["optimize_for_sequential_key"]=false,
+ ["stats_no_recompute"]=false,["stats_incremental"]=false,["defaultFilegroup"]="PRIMARY",["partitionCount"]=1,["compressed"]=false,
+ ["columns"]=new JsonArray(new JsonObject{["name"]=col,["key_ordinal"]=1,["is_descending_key"]=false,["is_included_column"]=false,["partition_ordinal"]=0})
+};
+static JsonObject KeyP1(string name,bool pk)=>new(){["name"]=name,["type_desc"]=pk?"PRIMARY_KEY_CONSTRAINT":"UNIQUE_CONSTRAINT",["definition"]=null};
+static JsonObject ForeignP1(string name,string referTable="key_parent",bool cascade=false,bool untrusted=false)=>new()
+{
+ ["name"]=name,["type_desc"]="FOREIGN_KEY_CONSTRAINT",["definition"]=null,["is_disabled"]=false,["is_not_trusted"]=untrusted,["fk_not_for_replication"]=false,
+ ["delete_referential_action_desc"]=cascade?"CASCADE":"NO_ACTION",["update_referential_action_desc"]="NO_ACTION",["referenceSchema"]="dbo",["referenceTable"]=referTable,["referenceIndex"]="PK_parent",
+ ["fkColumns"]=new JsonArray(new JsonObject{["parentColumn"]="rid",["referenceColumn"]="id"})
+};
+static CatalogObject[] PhysicalTableP1(string name,JsonObject[] columns,JsonObject[] indexes,params JsonObject[] constraints)
+{
+ var set=ConstraintTable(name,columns,constraints);var root=JsonNode.Parse(set[0].Definition)!.AsObject();
+ root["indexes"]=indexes.Length==0?null:new JsonArray(indexes.Select(i=>(JsonNode?)i.DeepClone()).ToArray());
+ if(constraints.Length==0)root["children"]=null;root["defaultTableFilegroup"]="PRIMARY";root["serverDefaultFillFactor"]=0;
+ set[0]=set[0] with{Definition=root.ToJsonString()};
+ return [..set,..indexes.Select(i=>new CatalogObject(new(ObjectKind.Index,"dbo",i["name"]!.GetValue<string>(),name),i.ToJsonString(),true,null,[set[0].Id]))];
+}
+var keyCols=new[]{TypedColumn("id",1,false),TypedColumn("code",2,false)};
+var keySrc=PhysicalTableP1("keys",keyCols,[KeyIndexP1("PK_keys","id",pk:true),KeyIndexP1("UQ_keys","code",uniqueConstraint:true)],KeyP1("PK_keys",true),KeyP1("UQ_keys",false));
+var keyDst=PhysicalTableP1("keys",keyCols,[]);
+var keyState=State(VersionSnap(16,keySrc),VersionSnap(16,keyDst));
+var pkDiff=keySrc.Single(x=>x.Key.Kind==ObjectKind.Constraint&&x.Key.Name=="PK_keys");
+var uqDiff=keySrc.Single(x=>x.Key.Kind==ObjectKind.Constraint&&x.Key.Name=="UQ_keys");
+Check(keyState.Report.Differences.Single(x=>x.Id==pkDiff.Id).ExportSupported&&keyState.Report.Differences.Single(x=>x.Id==uqDiff.Id).ExportSupported,"P1 independent named PK/UNIQUE on proven ordinary heap");
+var keySql=SqlServerAdapter.PlanCatalog(keyState,Selection(keyState.Report,uqDiff.Id)).Script;
+Check(keySql.Contains("UNIQUE NONCLUSTERED ([code] ASC)")&&!keySql.Contains("[PK_keys]"),"P1 chosen unique key only, includes backing index definition");
+Check(!keyState.Report.Differences.Where(x=>x.Key.Kind==ObjectKind.Index).Any(x=>x.ExportSupported),"P1 backing indexes not independently selected as duplicate key creation");
+var cluster=PhysicalTableP1("keys",keyCols,[KeyIndexP1("PK_keys","id",pk:true,type:"CLUSTERED")],KeyP1("PK_keys",true));
+Check(!State(VersionSnap(16,cluster),VersionSnap(16,keyDst)).Report.Differences.Any(x=>x.ExportSupported),"P1 clustered PK rebuild remains blocked");
+var parentKey=PhysicalTableP1("key_parent",[TypedColumn("id",1,false)],[KeyIndexP1("PK_parent","id",pk:true)],KeyP1("PK_parent",true));
+var fkSrc=PhysicalTableP1("key_child",[TypedColumn("rid",1)],[],ForeignP1("FK_child"));
+var fkDst=PhysicalTableP1("key_child",[TypedColumn("rid",1)],[]);
+var fkState=State(VersionSnap(16,[..parentKey,..fkSrc]),VersionSnap(16,[..parentKey,..fkDst]));
+var fk=fkSrc.Single(x=>x.Key.Kind==ObjectKind.Constraint);
+Check(fkState.Report.Differences.Single(x=>x.Id==fk.Id).ExportSupported,"P1 trusted NO ACTION FK to equivalent proven unique key");
+Check(SqlServerAdapter.PlanCatalog(fkState,Selection(fkState.Report,fk.Id)).Script.Contains("WITH CHECK ADD CONSTRAINT [FK_child] FOREIGN KEY ([rid]) REFERENCES [dbo].[key_parent] ([id]) ON DELETE NO ACTION ON UPDATE NO ACTION"),"P1 exact FK actions and referenced columns");
+foreach(var fkc in new[]{ForeignP1("FK_child",cascade:true),ForeignP1("FK_child",untrusted:true),ForeignP1("FK_child",referTable:"missing")})
+{
+ var fset=PhysicalTableP1("key_child",[TypedColumn("rid",1)],[],fkc);
+ Check(!State(VersionSnap(16,[..parentKey,..fset]),VersionSnap(16,[..parentKey,..fkDst])).Report.Differences.Any(x=>x.ExportSupported),"P1 cascade, untrusted or unresolved FK rejected");
+}
+var noParent=PhysicalTableP1("key_parent",[TypedColumn("id",1,false)],[]);
+Check(!State(VersionSnap(16,[..parentKey,..fkSrc]),VersionSnap(16,[..noParent,..fkDst])).Report.Differences.Single(x=>x.Id==fk.Id).ExportSupported,"P1 FK awaits equivalent referenced key");
+var standaloneIndex=PhysicalTableP1("standalone",[TypedColumn("n",1,false)],[KeyIndexP1("IX_unique","n")]);
+var standaloneHeap=PhysicalTableP1("standalone",[TypedColumn("n",1,false)],[]);
+var standaloneState=State(VersionSnap(16,standaloneIndex),VersionSnap(16,standaloneHeap));
+var idx=standaloneIndex.Single(x=>x.Key.Kind==ObjectKind.Index);
+Check(standaloneState.Report.Differences.Single(x=>x.Id==idx.Id).ExportSupported&&SqlServerAdapter.PlanCatalog(standaloneState,Selection(standaloneState.Report,idx.Id)).Script.Contains("CREATE UNIQUE NONCLUSTERED INDEX"),"P1 standalone unique index on verified target heap");
+static JsonObject WideP1(int bytes)
+{
+ var c=TypedColumn("label",1,true,"nvarchar");c["max_length"]=bytes;c["collation_name"]="SQL_Latin1_General_CP1_CI_AS";return c;
+}
+var wideSrc=PhysicalTableP1("wide",[WideP1(80)],[]);var wideDst=PhysicalTableP1("wide",[WideP1(20)],[]);
+var wideState=State(VersionSnap(16,wideSrc),VersionSnap(16,wideDst));var wideCol=wideSrc.Single(x=>x.Key.Kind==ObjectKind.Column);
+Check(wideState.Report.Differences.Single(x=>x.Id==wideCol.Id).ExportSupported,"P1 independent finite nvarchar widening selectable");
+Check(SqlServerAdapter.PlanCatalog(wideState,Selection(wideState.Report,wideCol.Id)).Script.Contains("ALTER COLUMN [label] nvarchar(40) COLLATE SQL_Latin1_General_CP1_CI_AS NULL"),"P1 exact widening preserves collation and nullability");
+Check(!State(VersionSnap(16,wideDst),VersionSnap(16,wideSrc)).Report.Differences.Any(x=>x.ExportSupported),"P1 narrowing blocked");
+var indexedWide=PhysicalTableP1("wide",[WideP1(80)],[KeyIndexP1("IX_wide","label",unique:false)]);
+var indexedNarrow=PhysicalTableP1("wide",[WideP1(20)],[KeyIndexP1("IX_wide","label",unique:false)]);
+Check(!State(VersionSnap(16,indexedWide),VersionSnap(16,indexedNarrow)).Report.Differences.Any(x=>x.ExportSupported),"P1 widening indexed column blocked");
+var heapOnly=PhysicalTableP1("simple_heap",[TypedColumn("n",1)],[]);
+var heapState=State(VersionSnap(16,heapOnly),VersionSnap(16));
+Check(heapState.Report.Differences.Single(x=>x.Id==heapOnly[0].Id).ExportSupported&&SqlServerAdapter.PlanCatalog(heapState,Selection(heapState.Report,heapOnly[0].Id)).Script.Contains("CREATE TABLE [dbo].[simple_heap]"),"P1 actual null metadata supports new simple heap table");
+
+var statsWide=WideP1(80);statsWide["has_user_statistics"]=true;var statsNarrow=WideP1(20);statsNarrow["has_user_statistics"]=true;
+Check(!State(VersionSnap(16,PhysicalTableP1("wide",[statsWide],[])),VersionSnap(16,PhysicalTableP1("wide",[statsNarrow],[]))).Report.Differences.Any(x=>x.ExportSupported),"P1 widening with explicit stats blocked");
+var filtered=KeyIndexP1("IX_filtered","id",unique:false);filtered["has_filter"]=true;filtered["filter_definition"]="([label] IS NOT NULL)";
+var flWide=WideP1(80);flWide["ordinal"]=2;var flNarrow=WideP1(20);flNarrow["ordinal"]=2;
+Check(!State(VersionSnap(16,PhysicalTableP1("wide",[TypedColumn("id",1),flWide],[filtered])),VersionSnap(16,PhysicalTableP1("wide",[TypedColumn("id",1),flNarrow],[filtered]))).Report.Differences.Any(x=>x.ExportSupported),"P1 widening with filtered index dependencies blocked");
+
+Check(!State(VersionSnap(16,SchemaP1("Collision"),PermissionsP1()),VersionSnap(16,SchemaP1("collision"),PermissionsP1())).Report.Differences.Any(x=>x.ExportSupported),"P1 potential schema collation name collision blocked");
