@@ -19,7 +19,20 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),cryp
    const stream=await (await pending).createReadStream();const chunks=[];for await(const c of stream)chunks.push(c);
    const exact=Buffer.concat(chunks);assert(exact.equals(Buffer.from(shown,'utf8')));
    assert.equal(crypto.createHash('sha256').update(exact).digest('hex'),crypto.createHash('sha256').update(shown).digest('hex'));
+   // Exercise the actual UI approval path for a separate trusted CHECK.
+   const cmp=page.waitForResponse(r=>r.url().endsWith('/api/ddl/compare')&&r.request().method()==='POST');
+   await page.locator('#ddl').click();assert.equal((await cmp).status(),202);await page.waitForFunction(()=>document.querySelector('#progress').hidden,{},{timeout:90000});
+   await page.locator('#results:not([hidden])').waitFor({timeout:90000});
+   await page.locator('#search').fill('CK_p1_ui');await page.locator('#rows input[aria-label*="CK_p1_ui"]:not(:disabled)').check();
+   await page.locator('#preview').click();await page.locator('#approvalFields:not([hidden])').waitFor({timeout:90000});
+   assert((await page.locator('#sql').textContent()).includes('WITH CHECK ADD CONSTRAINT [CK_p1_ui]'));
+   await page.locator('#planCommandsTab').click();assert((await page.locator('#executionSql').textContent()).includes('CK_p1_ui'));
+   await page.locator('#reviewed').check();await page.locator('#backup').check();await page.locator('#maintenance').check();
+   await page.locator('#confirm').fill(await page.locator('#confirmInstruction').textContent());
+   await page.locator('#writer').fill(process.env.DB_SECURITY_WRITER);await page.locator('#apply').click();
+   await page.waitForFunction(()=>document.querySelector('#applyState').classList.contains('committed'),{},{timeout:90000});
+   assert.equal(await page.locator('#writer').inputValue(),'','writer cleared after commit');
    await page.locator('#close').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('encerrada'));
-   console.log('PASS P1 real UI selected schema/sequence, exact download, hidden apply and closed session');
+   console.log('PASS P1 real UI selected schema/sequence, exact download, hidden apply for unproven classes, trusted CHECK approval/commit and closed session');
  }finally{await browser.close();}
-})().catch(e=>{let msg=String(e.message);for(const secret of [process.env.DB_SECURITY_SOURCE,process.env.DB_SECURITY_TARGET])if(secret)msg=msg.replaceAll(secret,'[redacted]');console.error('FAIL P1 UI fixture:',msg);process.exit(1);});
+})().catch(e=>{let msg=String(e.message);for(const secret of [process.env.DB_SECURITY_SOURCE,process.env.DB_SECURITY_TARGET,process.env.DB_SECURITY_WRITER])if(secret)msg=msg.replaceAll(secret,'[redacted]');console.error('FAIL P1 UI fixture:',msg);process.exit(1);});
