@@ -93,9 +93,10 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection,
     check(sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.objects WHERE schema_id=SCHEMA_ID(N'p0_schema_one');",query=True)=="0","schema selected created empty")
     # dbo remains manual for ordinary writers: review uses observed owner and
     # execution rejects owner mismatch, even when CREATE SCHEMA is granted.
-    compare();r,_=review("p0_schema_dbo")
-    denied=api.apply(r,writer_connection,"rejected")
-    check("schema_owner" in denied["code"] and count("p0_schema_dbo")=="0","schema dbo not automatically assigned by ordinary writer")
+    compare();row=lookup("p0_schema_dbo");check(row["selectable"],"schema existing dbo manual export preserved")
+    r=api.review("ddl",[row["differenceId"]]);check(not r["eligible"],"schema dbo stays manual; no elevated owner assignment")
+    api.apply(r,writer_connection,"export-only")
+    check(count("p0_schema_dbo")=="0","schema dbo never assigned automatically")
     compare();r,_=review("p0_schema_stale")
     sql(src,"CREATE TYPE p0_schema_stale.late_code FROM int;")
     rejected=api.apply(r,writer_connection,"rejected")

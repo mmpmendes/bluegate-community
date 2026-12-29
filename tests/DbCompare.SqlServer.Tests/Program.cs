@@ -594,3 +594,7 @@ Check(!State(greenSource,principalMismatch).Report.Differences.Single(x=>x.Id==g
 var reservedPrincipal=changedPrincipal with {Definition=changedPrincipal.Definition.Replace("\"default_schema_name\":\"dbo\"","\"default_schema_name\":\"auto]schema\"",StringComparison.Ordinal)};
 var reservedTarget=CatalogSnapshot.Create(Engine.SqlServer,greenTarget.Objects.Where(o=>o.Id!=changedPrincipal.Id).Append(reservedPrincipal),greenTarget.CoverageLimits);
 Check(!State(greenSource,reservedTarget).Report.Differences.Single(x=>x.Id==greenOne.Id).ExportSupported,"Schema destination default namespace reservation blocks automatic creation");
+
+var dboManual=SchemaP1("dbo_owned_manual");
+var dboState=State(GreenPrincipals(EmptyEvidence(DropSnap(dboManual),dboManual)),greenTarget);
+Check(dboState.Report.Differences.Single(x=>x.Id==dboManual.Id).ExportSupported&&SqlServerEmptySchemaApply.Prepare(SqlServerAdapter.PlanCatalog(dboState,Selection(dboState.Report,dboManual.Id)),dboState.Report) is null,"Schema existing dbo export stays manual");

@@ -25,7 +25,7 @@ public static class SqlServerEmptySchemaApply
         try
         {
             var owner=JsonNode.Parse(schema.Definition)?["owner"]?.GetValue<string>();
-            if(string.IsNullOrWhiteSpace(owner)||owner.Length>128)return null;
+            if(string.IsNullOrWhiteSpace(owner)||owner.Length>128||owner.Equals("dbo",StringComparison.OrdinalIgnoreCase)||owner.Equals("guest",StringComparison.OrdinalIgnoreCase))return null;
             JsonNode? Principal(CatalogSnapshot snapshot)
             {
                 var item=snapshot.Objects.SingleOrDefault(o=>o.Key.Kind==ObjectKind.Principal&&o.Key.Name=="database_principals");
