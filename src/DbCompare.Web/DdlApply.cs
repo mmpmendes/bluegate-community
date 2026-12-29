@@ -11,18 +11,21 @@ using Endpoint=DbCompare.Core.Endpoint;
 
 // A deliberately narrow DDL execution policy. The wider M1 catalogue remains exportable.
 sealed record ExpectedDefinition(string Id,string Definition,bool IgnoreOrdinal=false,[property:System.Text.Json.Serialization.JsonIgnore] bool CompareJson=false);
-sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,string? RequiredDatabasePrincipal=null,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedRemovedCoverage=default,[property:System.Text.Json.Serialization.JsonIgnore] bool UniqueConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireCoverageUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] bool ForeignKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool StandaloneUniqueIndex=false);
+sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,string? RequiredDatabasePrincipal=null,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedRemovedCoverage=default,[property:System.Text.Json.Serialization.JsonIgnore] bool UniqueConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireCoverageUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] bool ForeignKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool StandaloneUniqueIndex=false,[property:System.Text.Json.Serialization.JsonIgnore] bool RelaxNullability=false);
 static class DdlApply
 {
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report)
     {
-        // Only this independently reconstructed column modification can
-        // pass the original add-only policy. No other change is admitted.
+        // A column change is eligible only through its independently verified policy.
         if(plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Column&&plan.Changes[0].Action==ChangeAction.Change)
         {
             var spec=PostgreSqlAdapter.PrepareDefaultApply(plan,report);
-            if(spec is null)return null;
-            return new(spec.Sql,[new TableRef(spec.Table.Schema,spec.Table.Name)],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:spec.ExpectedCoverage,RequiredDatabasePrincipal:spec.RequiredOwner);
+            if(spec is not null)
+                return new(spec.Sql,[new TableRef(spec.Table.Schema,spec.Table.Name)],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:spec.ExpectedCoverage,RequiredDatabasePrincipal:spec.RequiredOwner);
+            var relax=PostgreSqlAdapter.PrepareRelaxNullabilityApply(plan,report);
+            return relax is null?null:new(relax.Sql,[new TableRef(relax.Table.Schema,relax.Table.Name)],
+                [new ExpectedDefinition(relax.Expected.Id,relax.Expected.Definition)],RequireUnselectedCatalogUnchanged:true,
+                RequiredDatabasePrincipal:relax.RequiredOwner,RequireCoverageUnchanged:true,RelaxNullability:true);
         }
         if(plan.Changes.Length==0||plan.Changes.Any(c=>c.Action!=ChangeAction.Add||c.Risks.Contains(Risk.PossibleDataLoss)))return null;
         if(plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.Key.Kind==ObjectKind.View))
@@ -168,7 +171,7 @@ static class DdlApply
             // require the PostgreSQL session login to equal its effective
             // owner. Neither path switches roles or grants privileges.
             if(spec.RequiredDatabasePrincipal is { } owner&&(await session.ActualDatabasePrincipal(token)!=owner||session.Engine==Engine.PostgreSql&&principal!=owner))
-                throw new PlanBlockedException(session.Engine==Engine.PostgreSql?(plan.Changes.All(c=>c.Key.Kind==ObjectKind.Index)?"index_owner":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Schema)?"schema_owner":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?(spec.UniqueConstraint?"unique_owner":spec.ForeignKeyConstraint?"fk_owner":"check_owner"):plan.Changes.All(c=>c.Key.Kind==ObjectKind.Column)?"default_owner":plan.Changes.Any(c=>c.Key.Kind==ObjectKind.View)?"view_owner":"enum_owner"):"schema_owner",session.Engine==Engine.PostgreSql?"The distinct destination writer and effective principal must be the reviewed object owner":"Existing writer must already be the observed schema owner");
+                throw new PlanBlockedException(session.Engine==Engine.PostgreSql?(plan.Changes.All(c=>c.Key.Kind==ObjectKind.Index)?"index_owner":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Schema)?"schema_owner":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?(spec.UniqueConstraint?"unique_owner":spec.ForeignKeyConstraint?"fk_owner":"check_owner"):plan.Changes.All(c=>c.Key.Kind==ObjectKind.Column)?(spec.RelaxNullability?"nullability_owner":"default_owner"):plan.Changes.Any(c=>c.Key.Kind==ObjectKind.View)?"view_owner":"enum_owner"):"schema_owner",session.Engine==Engine.PostgreSql?"The distinct destination writer and effective principal must be the reviewed object owner":"Existing writer must already be the observed schema owner");
             foreach(var t in spec.Tables)await session.LockTable(t,token);
             if(spec.Tables.Length!=0)
             {
@@ -191,7 +194,8 @@ static class DdlApply
                     throw new PlanBlockedException("unselected_postcondition","Unselected catalog object changed during reviewed DDL");
             }
             if(spec.RequireCoverageUnchanged&&!current.CoverageLimits.ToHashSet(StringComparer.Ordinal).SetEquals(after.CoverageLimits))
-                throw new PlanBlockedException("index_postcondition","Reviewed independent index dependency evidence or unselected catalog coverage changed");
+                throw new PlanBlockedException(spec.RelaxNullability?"nullability_postcondition":"index_postcondition",
+                    spec.RelaxNullability?"Reviewed column dependencies or unselected catalog coverage changed":"Reviewed independent index dependency evidence or unselected catalog coverage changed");
             if(!spec.ExpectedAddedCoverage.IsDefaultOrEmpty||!spec.ExpectedRemovedCoverage.IsDefaultOrEmpty)
             {
                 var removed=spec.ExpectedRemovedCoverage.IsDefaultOrEmpty?ImmutableArray<string>.Empty:spec.ExpectedRemovedCoverage;

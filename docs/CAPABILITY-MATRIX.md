@@ -65,7 +65,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Reduzir tamanho de coluna com prova de valores e dependências | 👁 Inventário | 👁 Inventário | F2 |
 | Converter tipo de coluna com estratégia de conversão revista | 👁 Inventário | 👁 Inventário | F2 |
 | Alterar collation com validação de valores e dependências | 👁 Inventário | 👁 Inventário | F2 |
-| Relaxar NOT NULL → NULL sem converter tipo | 🟡 Manual | 🟡 Manual | F1 |
+| Relaxar NOT NULL → NULL sem converter tipo | 🟡 Manual | ✅ Auto | F1 |
 | Apertar NULL → NOT NULL em coluna existente | 👁 Inventário | 👁 Inventário | F1 |
 | Usar tipos de coluna nativos ordinários em DDL tipado | ✅ Sim | ✅ Sim | F1 |
 
