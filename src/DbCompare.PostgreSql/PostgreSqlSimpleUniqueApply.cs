@@ -110,7 +110,7 @@ public sealed partial class PostgreSqlAdapter
     }
     public static bool IsUniqueScope(ExportPlan plan,ComparisonReport report)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&IsUniqueChange(plan.Changes[0],report);
     public static string? ExplainConstraintApply(ExportPlan plan,ComparisonReport report)=>plan.Changes.Any(c=>IsUniqueChange(c,report))?
-        ExplainUniqueApply(plan,report):ExplainCheckApply(plan,report);
+        ExplainUniqueApply(plan,report):plan.Changes.Any(c=>IsForeignKeyChange(c,report))?ExplainForeignKeyApply(plan,report):ExplainCheckApply(plan,report);
     public static string? ExplainUniqueApply(ExportPlan plan,ComparisonReport report)
     {
         if(PrepareUniqueApply(plan,report) is not null)return null;

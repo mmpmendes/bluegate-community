@@ -440,3 +440,53 @@ foreach(var uqCase in new[]{
 })
     Check(PostgreSqlAdapter.PrepareUniqueApply(PostgreSqlAdapter.Plan(uqCase,Select(uqCase,false,puKey.Id)),uqCase) is null,"PG UNIQUE missing/ambiguous proof, namespace/index/role/nullability or extra constraint stays manual");
 Check(PostgreSqlAdapter.ExplainConstraintApply(puPlan,puReport) is null,"PG UNIQUE eligible no manual-only reason");
+
+var pfParent=new ObjectKey(ObjectKind.Table,"vtest","parent");
+var pfParentId=WithDefault(PgIndexColumn(pfParent,"id",1),null,false);
+var pfUnique=new ObjectKey(ObjectKind.Constraint,"vtest","uq_parent","parent");
+var pfUniqueObj=Obj(pfUnique,new{Type="u",Sql="UNIQUE (id)",Valid=true},true,pfParent.Id,pfParentId.Id);
+var pfUniqueSql="CREATE UNIQUE INDEX uq_parent ON vtest.parent USING btree (id)";
+var pfUniqueProof=PostgreSqlAdapter.UniqueEvidence(pfUnique,"id","uq_parent","UNIQUE (id)",pfUniqueSql)!;
+var pfKey=new ObjectKey(ObjectKind.Constraint,"vtest","fk_heap","heap");
+var pfSql="FOREIGN KEY (id) REFERENCES vtest.parent(id)";
+var pfEvidence=PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",pfSql,"UNIQUE (id)",pfUniqueSql);
+Check(pfEvidence is not null,"PG FK canonical native constraint and referenced UNIQUE index proof");
+foreach(var bad in new[]{pfSql+" ON DELETE CASCADE",pfSql+" DEFERRABLE",pfSql+" NOT VALID","FOREIGN KEY (code) REFERENCES vtest.parent(id)","FOREIGN KEY (id) REFERENCES vtest.other(id)"})
+    Check(PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",bad,"UNIQUE (id)",pfUniqueSql) is null,"PG FK altered semantics rejected");
+Check(PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","heap","id","uq_parent","FOREIGN KEY (id) REFERENCES vtest.heap(id)","UNIQUE (id)",pfUniqueSql) is null,"PG FK self-reference rejected");
+Check(PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",pfSql,"PRIMARY KEY (id)",pfUniqueSql) is null,"PG FK PK is not yet a verified reference");
+Check(PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",pfSql,"UNIQUE (id)",pfUniqueSql+" WHERE id>0") is null,"PG FK noncanonical backing index rejected");
+var pfObj=Obj(pfKey,new{Type="f",Sql=pfSql,Valid=true,RiTriggers="OOOO"},true,pvTable.Id,puCol.Id,pfParent.Id,pfParentId.Id,pfUnique.Id);
+var pfIndex=PgIndexEvidence(true,true,("vtest","parent","uq_parent","dbcmp_writer",new[]{"id"},false));
+var pfRel=PgRelationNames(true,("vtest","heap","r"),("vtest","parent","r"),("vtest","uq_parent","i"));
+CatalogObject[] pfBase=[..puBase,PgIndexTable(pfParent),PgIndexPermission(pfParent),pfParentId,pfUniqueObj,pfIndex,pfRel];
+CatalogObject[] pfS=[..pfBase,pfObj];
+string[] pfContext=[..puContext,PostgreSqlAdapter.ForeignKeyEnvironmentEvidence,"PostgreSQL direct view base type context: "+pfParent.Id,"PostgreSQL UNIQUE table outbound context: "+pfParent.Id];
+string[] pfRemoved=[..puRemoved,pfUniqueProof];
+var pfReport=PvReport(pfS,pfBase,[..pfContext,pfEvidence!],[..pfContext,..pfRemoved]);
+var pfPlan=PostgreSqlAdapter.Plan(pfReport,Select(pfReport,false,pfKey.Id));
+var pfSpec=PostgreSqlAdapter.PrepareForeignKeyApply(pfPlan,pfReport);
+Check(pfSpec is not null&&pfSpec.RequiredOwner=="dbcmp_writer"&&pfSpec.Tables.SequenceEqual([pvTable,pfParent])&&pfSpec.Expected.Length==1&&pfSpec.Expected[0].Id==pfKey.Id&&
+    pfSpec.ExpectedCoverage.SequenceEqual([pfEvidence!])&&pfSpec.RemovedCoverage.ToHashSet().SetEquals(pfRemoved)&&
+    pfSpec.Sql=="ALTER TABLE \"vtest\".\"heap\" ADD CONSTRAINT \"fk_heap\" FOREIGN KEY (\"id\") REFERENCES \"vtest\".\"parent\" (\"id\") ON UPDATE NO ACTION ON DELETE NO ACTION;",
+    "PG FK exact SQL, deterministic two relation locks, owner and exact RI coverage changes");
+Check(PostgreSqlAdapter.PrepareForeignKeyApply(pfPlan with{Script=pfPlan.Script.Replace("ON DELETE NO ACTION","ON DELETE CASCADE")},pfReport) is null,"PG FK altered SQL fails closed");
+Check(PostgreSqlAdapter.PrepareForeignKeyApply(pfPlan with{TargetFingerprint="other"},pfReport) is null,"PG FK stale fingerprint fails closed");
+foreach(var fkCase in new[]{
+    PvReport(pfS,pfBase,pfContext,[..pfContext,..pfRemoved]),
+    PvReport(pfS,pfBase,[..pfContext,pfEvidence!,pfEvidence!],[..pfContext,..pfRemoved]),
+    PvReport(pfS,pfBase,[..pfContext,pfEvidence!],[..pfContext,..puRemoved]),
+    PvReport(pfS,pfBase,[..pfContext,pfEvidence!,pfUniqueProof],[..pfContext,..pfRemoved]),
+    PvReport(pfS,pfBase,[..pfContext,pfEvidence!],[..pfContext.Where(x=>x!=PostgreSqlAdapter.ForeignKeyEnvironmentEvidence),..pfRemoved]),
+    PvReport(pfS,pfBase,[..pfContext,pfEvidence!],[..pfContext,pfUniqueProof,puRemoved[0]]),
+    PvReport(pfS,pfBase.Select(o=>o.Id==Roles().Id?Roles(createDb:true):o).ToArray(),[..pfContext,pfEvidence!],[..pfContext,..pfRemoved]),
+    PvReport(pfS.Select(o=>o.Id==pfIndex.Id?PgIndexEvidence(true,true,("vtest","parent","uq_parent","dbcmp_writer",new[]{"id"},true)):o).ToArray(),pfBase,[..pfContext,pfEvidence!],[..pfContext,..pfRemoved]),
+    PvReport(pfS.Select(o=>o.Id==pfIndex.Id?PgIndexEvidence(true,true,("vtest","parent","uq_parent","other",new[]{"id"},false)):o).ToArray(),pfBase,[..pfContext,pfEvidence!],[..pfContext,..pfRemoved]),
+    PvReport(pfS.Select(o=>o.Id==puCol.Id?pvId:o).ToArray(),pfBase.Select(o=>o.Id==puCol.Id?pvId:o).ToArray(),[..pfContext,pfEvidence!],[..pfContext,..pfRemoved]),
+    PvReport(pfS.Select(o=>o.Id==pfParentId.Id?PgIndexColumn(pfParent,"id",1):o).ToArray(),pfBase.Select(o=>o.Id==pfParentId.Id?PgIndexColumn(pfParent,"id",1):o).ToArray(),[..pfContext,pfEvidence!],[..pfContext,..pfRemoved]),
+    PvReport([..pfS,PgCheck(pfParent,"other_check")],pfBase,[..pfContext,pfEvidence!],[..pfContext,..pfRemoved]),
+    PvReport(pfS.Select(o=>o.Id==pfObj.Id?o with{Dependencies=o.Dependencies.Remove(pfParentId.Id)}:o).ToArray(),pfBase,[..pfContext,pfEvidence!],[..pfContext,..pfRemoved]),
+    PvReport(pfS.Select(o=>o.Id==pfObj.Id?Obj(pfKey,new{Type="f",Sql=pfSql,Valid=true,RiTriggers="DDOO"},true,pvTable.Id,puCol.Id,pfParent.Id,pfParentId.Id,pfUnique.Id):o).ToArray(),pfBase,[..pfContext,pfEvidence!],[..pfContext,..pfRemoved])
+})
+    Check(PostgreSqlAdapter.PrepareForeignKeyApply(PostgreSqlAdapter.Plan(fkCase,Select(fkCase,false,pfKey.Id)),fkCase) is null,"PG FK missing/ambiguous proof, reference key, owner, namespace, nullability or closure stays manual");
+Check(PostgreSqlAdapter.ExplainConstraintApply(pfPlan,pfReport) is null,"PG FK eligible no manual-only reason");

@@ -20,7 +20,7 @@ public sealed partial class PostgreSqlAdapter : IDdlAdapter
     ];
     private sealed record TableDef(string Kind,string Persistence,bool Partition,bool Rls,bool ForceRls,string? Options,string? PartitionKey,string? PartitionBound,string? AccessMethod,string? Tablespace,string ReplicaIdentity,bool Inheritance);
     private sealed record ColumnDef(int Position,string Type,string TypeSchema,bool NotNull,string? Default,string Identity,string Generated,string? CollationSchema,string? Collation,bool OwnedSequence,string Storage,string TypeStorage,string Compression,int StatisticsTarget,string? Options,bool IsLocal,int InheritanceCount);
-    private sealed record ConstraintDef(string Type,string Sql,bool Valid);
+    private sealed record ConstraintDef(string Type,string Sql,bool Valid,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RiTriggers=null);
     private sealed record IndexDef(string Sql,bool Valid,string Method,bool Clustered,bool ReplicaIdentity);
     private sealed record ViewDef(string Sql,string? Options,string Kind);
     private sealed record SequenceDef(string Type,long Start,long Increment,long Min,long Max,long Cache,bool Cycle,bool Owned);
@@ -336,15 +336,21 @@ AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attrelid,a.attnum
         });
         var fkReferences=new List<(ObjectKey Key,long Referenced,long Index)>();
         await Query("""
-SELECT c.oid::bigint,c.conrelid::bigint,c.conname,c.contype::text,pg_get_constraintdef(c.oid,true),c.convalidated,c.confrelid::bigint,c.conindid::bigint
+SELECT c.oid::bigint,c.conrelid::bigint,c.conname,c.contype::text,pg_get_constraintdef(c.oid,true),c.convalidated,c.confrelid::bigint,c.conindid::bigint,
+ CASE WHEN c.contype='f' THEN COALESCE((SELECT string_agg(CASE WHEN g.tgisinternal THEN g.tgenabled::text ELSE '?' END, '' ORDER BY g.tgfoid,g.tgtype,g.tgenabled) FROM pg_trigger g WHERE g.tgconstraint=c.oid),'unobserved') END
 FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace
 WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
 ORDER BY c.conrelid,c.conname
 """,r=>{
             if(!relationKeys.TryGetValue(r.GetInt64(1),out var parent))return;
-            var k=new ObjectKey(ObjectKind.Constraint,parent.Schema,r.GetString(2),parent.Name);var d=new ConstraintDef(r.GetString(3),r.GetString(4),r.GetBoolean(5));
+            var k=new ObjectKey(ObjectKind.Constraint,parent.Schema,r.GetString(2),parent.Name);var d=new ConstraintDef(r.GetString(3),r.GetString(4),r.GetBoolean(5),S(r,8));
             constraints.Add(r.GetInt64(0),k);
-            Add(k,d,objects[parent.Id].Supported && d.Valid && d.Type is "p" or "u" or "f" or "c","Unsupported/nonvalidated constraint",parent.Id);
+            // Disabled or missing internal RI is a relevant observed delta,
+            // not equality with an enforcing FK. The generic manual create
+            // cannot recreate non-origin trigger modes, so inventory only.
+            var riEnabled=d.Type!="f"||d.RiTriggers=="OOOO";
+            Add(k,d,objects[parent.Id].Supported && d.Valid && riEnabled && d.Type is "p" or "u" or "f" or "c",
+                riEnabled?"Unsupported/nonvalidated constraint":"Foreign key internal RI triggers absent, disabled or nonstandard; inventory-only",parent.Id);
             if(d.Type=="f")fkReferences.Add((k,r.GetInt64(6),r.GetInt64(7)));
             else if(r.GetInt64(7)>0)constraintIndexes[r.GetInt64(7)]=k;
         });
@@ -734,7 +740,21 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
                     uniqueCoverage.Add(proof);
             });
         }
-        return CatalogSnapshot.Create(Engine.PostgreSql,objects.Values,Limits.Concat(schemaCoverage).Concat(checkCoverage).Concat(viewCoverage).Concat(uniqueCoverage));
+        var fkCoverage=new List<string>();
+        if(uniqueCoverage.Contains(UniqueEnvironmentEvidence,StringComparer.Ordinal))
+        {
+            bool fkObserved=false;
+            await Query("SELECT current_setting('session_replication_role')='origin' AND has_table_privilege('pg_catalog.pg_trigger','SELECT') AND has_table_privilege('pg_catalog.pg_proc','SELECT')",r=>fkObserved=r.GetBoolean(0));
+            if(fkObserved)
+            {
+                fkCoverage.Add(ForeignKeyEnvironmentEvidence);
+                await Query(ForeignKeyObservationSql,r=>{
+                    if(constraints.TryGetValue(r.GetInt64(0),out var key)&&ForeignKeyEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5),r.GetString(6),r.GetString(7)) is { } proof)
+                        fkCoverage.Add(proof);
+                });
+            }
+        }
+        return CatalogSnapshot.Create(Engine.PostgreSql,objects.Values,Limits.Concat(schemaCoverage).Concat(checkCoverage).Concat(viewCoverage).Concat(uniqueCoverage).Concat(fkCoverage));
     }
     private static string[]? EnumLabels(TypeDef d)
     {
@@ -1084,7 +1104,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
                 case ObjectKind.Column:
                     if(!addedTables.Contains(parent)&&!addedViews.Contains(parent))text.AppendLine("ALTER TABLE "+Parent(k)+" ADD COLUMN "+ColumnSql(k,Parse<ColumnDef>(definition))+";");break;
                 case ObjectKind.Constraint:
-                    text.AppendLine(TrySimpleCheck(report,k)?.Sql??TrySimpleUnique(report,k)?.Sql??("ALTER TABLE "+Parent(k)+" ADD CONSTRAINT "+Q(k.Name)+" "+Parse<ConstraintDef>(definition).Sql+";"));break;
+                    text.AppendLine(TrySimpleCheck(report,k)?.Sql??TrySimpleUnique(report,k)?.Sql??TrySimpleForeignKey(report,k)?.Sql??("ALTER TABLE "+Parent(k)+" ADD CONSTRAINT "+Q(k.Name)+" "+Parse<ConstraintDef>(definition).Sql+";"));break;
                 case ObjectKind.Index:
                     text.AppendLine(TryOrdinaryIndex(report,k)?.Sql??(Parse<IndexDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
                 case ObjectKind.View:text.AppendLine(TryDirectView(report,k)?.Sql??("CREATE VIEW "+Name(k)+" AS "+Parse<ViewDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
