@@ -168,7 +168,7 @@ function addFullText(parent,label,value,kind){
  if(value===null){box.append(el('pre',kind==='missing'?'Ausente':'NULL'));parent.append(box);return;}
  if(value===''){box.append(el('pre',kind==='binary'?'Base64 vazia · 0 bytes':'"" (vazio)'));parent.append(box);return;}
  const pre=el('pre',value.length>4096?value.slice(0,4096)+'…':value);pre.tabIndex=0;box.append(pre);
- if(value.length>4096){const b=el('button','Mostrar valor integral ('+value.length+' caracteres)');b.onclick=()=>{pre.textContent=value;b.remove();};box.append(b);}
+ if(value.length>4096){const b=el('button','Mostrar valor integral ('+value.length+' caracteres)');b.onclick=()=>{pre.textContent=value;b.remove();pre.focus();};box.append(b);}
  parent.append(box);
 }
 function renderDetail(){
@@ -213,7 +213,7 @@ function renderDetail(){
 }
 function renderDiagnostic(panel,value){
  panel.append(el('p','Resposta de diagnóstico completa, sem transformar o plano SQL.','muted'));
- const b=el('button','Mostrar JSON integral'),pre=el('pre');pre.hidden=true;pre.tabIndex=0;b.onclick=()=>{pre.textContent=JSON.stringify(value,null,2);pre.hidden=false;b.remove();};panel.append(b,pre);
+ const b=el('button','Mostrar JSON integral'),pre=el('pre');pre.hidden=true;pre.tabIndex=0;b.onclick=()=>{pre.textContent=JSON.stringify(value,null,2);pre.hidden=false;b.remove();pre.focus();};panel.append(b,pre);
 }
 function displayKey(r){
  const key=(r.source||r.target)?.key||[];
@@ -305,6 +305,18 @@ async function loadPage(){
  pageCanNext=nextCursor!==null;selectionSummary();
  }catch(e){if(rev===revision)throw e;}
  finally{if(rev===revision){pageLoading=false;updateButtons();}}
+}
+function showPagePlaceholder(message,label){
+ closeDetail(false);dataGridPage=null;visibleIds.clear();$('dataGridHint').textContent='';
+ $('rows').replaceChildren(el('p',message,'empty-state'));$('page').textContent=label;selectionSummary();
+}
+async function reloadFilteredPage(){
+ if(!statusData)return;
+ resetPage();const rev=revision+1;
+ // The previous result does not belong to the new filter. Keep selected IDs
+ // and any reviewed plan, but never present the old rows as matching it.
+ showPagePlaceholder('A carregar resultados…','A carregar…');
+ try{await loadPage();}catch(e){if(revision===rev){showPagePlaceholder('Não foi possível carregar os resultados. Volta a escolher o filtro ou altera a pesquisa para tentar novamente.','Resultados indisponíveis');if(!busy&&!applyPending)info(e.message,true,!!e.remote);updateButtons();}}
 }
 async function navigatePage(forward){
  if(!statusData||pageLoading||busy||invalidating||applyPending||!(forward?pageCanNext:pageCanPrev))return;
@@ -401,7 +413,7 @@ $('connectionCard').ontoggle=updateIdentity;
 $('selectionJump').onclick=()=>{$('review').scrollIntoView({block:'start'});$('clear').focus({preventScroll:true});};
 $('previewJump').onclick=()=>{if(reviewHash&&executionReview&&Date.parse(executionReview.expiresUtc)>Date.now()){$('plan').scrollIntoView({block:'start'});$('planTitle').focus({preventScroll:true});}else if(!$('preview').disabled)$('preview').click();};
 $('moreSelection').onclick=()=>{selectionLimit+=100;updateSelection();};
-for(const id of ['schema','table','key','quota','locking'])$(id).oninput=()=>{tableDirty();syncCatalogSelection();};$('ddl').onclick=()=>guard(()=>start('ddl'));$('data').onclick=()=>guard(()=>start('data',{schema:$('schema').value,table:$('table').value,key:$('key').value.split('\n').map(s=>s.trim()).filter(Boolean),allowLockingRead:$('locking').checked,maxSpoolMiB:Number($('quota').value)}));$('cancel').onclick=()=>guard(()=>api('cancel',{}));$('clear').onclick=()=>guard(async()=>{if(!confirmDiscard('Limpar a seleção'))return;resetSelection();await invalidate();await loadPage();});for(const id of ['deps','destructive','identity'])$(id).onchange=()=>guard(invalidate);$('preview').onclick=()=>guard(async()=>{if($('preview').disabled)return;await pendingReset;invalidateLocal();busy=true;updateButtons();await api('preview',{mode,selected:[...selection.keys()],includeDependencies:$('deps').checked,allowDestructive:$('destructive').checked,allowIdentity:$('identity').checked});await poll();});$('exportSql').onclick=()=>guard(()=>download('export/sql','dbcompare.sql'));$('exportPlan').onclick=()=>guard(()=>download('export/plan','dbcompare-plan.json'));$('history').onclick=()=>guard(history);document.querySelectorAll('.filters button').forEach(b=>b.onclick=()=>guard(async()=>{filter=b.dataset.filter;document.querySelectorAll('.filters button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));resetPage();await loadPage();}));$('prev').onclick=()=>guard(()=>navigatePage(false));$('next').onclick=()=>guard(()=>navigatePage(true));$('search').oninput=()=>guard(async()=>{resetPage();await loadPage();});$('objectKind').onchange=()=>guard(async()=>{resetPage();await loadPage();});$('limit').onchange=()=>guard(async()=>{resetPage();await loadPage();});async function openSession(){const s=await json('session');token=s.token;const build=s.buildVersion||'indisponível';$('buildVersion').textContent='Build '+build;$('buildVersion').title=build;$('labLabel').hidden=!s.localLab;$('sessionPolicy').textContent='Uma única sessão temporária. Expira após '+s.idleSeconds+' segundos de inatividade. Exporta o que precisares antes de fechar.';await history();updateButtons();}
+for(const id of ['schema','table','key','quota','locking'])$(id).oninput=()=>{tableDirty();syncCatalogSelection();};$('ddl').onclick=()=>guard(()=>start('ddl'));$('data').onclick=()=>guard(()=>start('data',{schema:$('schema').value,table:$('table').value,key:$('key').value.split('\n').map(s=>s.trim()).filter(Boolean),allowLockingRead:$('locking').checked,maxSpoolMiB:Number($('quota').value)}));$('cancel').onclick=()=>guard(()=>api('cancel',{}));$('clear').onclick=()=>guard(async()=>{if(!confirmDiscard('Limpar a seleção'))return;resetSelection();await invalidate();await loadPage();});for(const id of ['deps','destructive','identity'])$(id).onchange=()=>guard(invalidate);$('preview').onclick=()=>guard(async()=>{if($('preview').disabled)return;await pendingReset;invalidateLocal();busy=true;updateButtons();await api('preview',{mode,selected:[...selection.keys()],includeDependencies:$('deps').checked,allowDestructive:$('destructive').checked,allowIdentity:$('identity').checked});await poll();});$('exportSql').onclick=()=>guard(()=>download('export/sql','dbcompare.sql'));$('exportPlan').onclick=()=>guard(()=>download('export/plan','dbcompare-plan.json'));$('history').onclick=()=>guard(history);document.querySelectorAll('.filters button').forEach(b=>b.onclick=()=>guard(async()=>{filter=b.dataset.filter;document.querySelectorAll('.filters button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));await reloadFilteredPage();}));$('prev').onclick=()=>guard(()=>navigatePage(false));$('next').onclick=()=>guard(()=>navigatePage(true));$('search').oninput=()=>guard(reloadFilteredPage);$('objectKind').onchange=()=>guard(reloadFilteredPage);$('limit').onchange=()=>guard(reloadFilteredPage);async function openSession(){const s=await json('session');token=s.token;const build=s.buildVersion||'indisponível';$('buildVersion').textContent='Build '+build;$('buildVersion').title=build;$('labLabel').hidden=!s.localLab;$('sessionPolicy').textContent='Uma única sessão temporária. Expira após '+s.idleSeconds+' segundos de inatividade. Exporta o que precisares antes de fechar.';await history();updateButtons();}
 $('exportHistory').onclick=()=>guard(async()=>{const h=await json('history');const blob=new Blob([JSON.stringify(h,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='dbcompare-session.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);});
 async function checkSession(){if(!token||busy||connecting||invalidating||applyPending)return;if(executionReview&&Date.parse(executionReview.expiresUtc)<=Date.now()){invalidateLocal();info('Revisão expirada: gera uma nova pré-visualização.',true);}updateApply();selectionSummary();try{await api('status');}catch(e){if(token)eraseLocal('Ligação perdida. Sessão local limpa; volta a configurar as ligações.');}}
 setInterval(checkSession,2000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkSession();});
