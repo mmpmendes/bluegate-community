@@ -74,6 +74,18 @@ public sealed class SqlServerAdapter : IDdlAdapter
             version.Transaction=transaction;version.CommandText="SELECT CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))";
             major=Convert.ToInt32(await version.ExecuteScalarAsync(token));
         }
+        string ddlContext;
+        await using(var context=db.CreateCommand()){
+            context.Transaction=transaction;
+            context.CommandText="""
+SELECT CONVERT(nvarchar(128),DATABASEPROPERTYEX(DB_NAME(),'Collation')) AS databaseCollation,
+ (SELECT name FROM sys.filegroups WHERE is_default=1 AND type='FG') AS defaultTableFilegroup,
+ (SELECT CONVERT(int,value_in_use) FROM sys.configurations WHERE name=N'fill factor (%)') AS serverDefaultFillFactor,
+ (SELECT compatibility_level FROM sys.databases WHERE database_id=DB_ID()) AS compatibilityLevel
+FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER;
+""";
+            ddlContext=(await context.ExecuteScalarAsync(token)) as string??"{}";
+        }
         var ledgerGuard=major>=16?" OR t.ledger_type<>0 OR t.is_dropped_ledger_table=1":"";
         var ledgerMetadata=major>=16?"t.ledger_type,t.is_dropped_ledger_table":"CAST(NULL AS tinyint) AS ledger_type,CAST(NULL AS bit) AS is_dropped_ledger_table";
         async Task Read(string query)
@@ -124,12 +136,14 @@ SELECT RTRIM(o.type),s.name,o.name,
       JSON_QUERY((SELECT p.parameter_id,p.name,TYPE_NAME(p.user_type_id) AS typeName,SCHEMA_NAME(ty.schema_id) AS typeSchema,p.max_length,p.precision,p.scale,p.is_output,p.is_readonly,p.is_cursor_ref,p.has_default_value
         FROM sys.parameters p JOIN sys.types ty ON ty.user_type_id=p.user_type_id WHERE p.object_id=o.object_id ORDER BY p.parameter_id FOR JSON PATH,INCLUDE_NULL_VALUES)) AS parameters
       FROM sys.sql_modules m WHERE m.object_id=o.object_id FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER)) AS moduleMeta,
-    JSON_QUERY((SELECT c.column_id AS ordinal,c.name,(SELECT SCHEMA_NAME(t2.schema_id) FROM sys.types t2 WHERE t2.user_type_id=c.user_type_id) AS typeSchema,TYPE_NAME(c.user_type_id) AS typeName,c.max_length,c.precision,c.scale,c.is_nullable,c.is_identity,c.is_computed,c.collation_name,c.is_sparse,c.generated_always_type,c.is_hidden,c.is_rowguidcol,c.is_filestream,c.is_column_set,c.encryption_type,c.xml_collection_id,
+    JSON_QUERY((SELECT c.column_id AS ordinal,c.name,(SELECT SCHEMA_NAME(t2.schema_id) FROM sys.types t2 WHERE t2.user_type_id=c.user_type_id) AS typeSchema,TYPE_NAME(c.user_type_id) AS typeName,c.max_length,c.precision,c.scale,c.is_nullable,c.is_identity,c.is_computed,c.collation_name,c.is_sparse,c.generated_always_type,c.is_hidden,c.is_rowguidcol,c.is_filestream,c.is_column_set,c.is_ansi_padded,c.encryption_type,c.xml_collection_id,
       CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.masked_columns mc WHERE mc.object_id=c.object_id AND mc.column_id=c.column_id AND mc.is_masked=1) THEN 1 ELSE 0 END AS bit) AS is_masked,
       CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.sensitivity_classifications sc WHERE sc.major_id=c.object_id AND sc.minor_id=c.column_id) THEN 1 ELSE 0 END AS bit) AS is_sensitive,
       CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.stats_columns sc JOIN sys.stats st ON st.object_id=sc.object_id AND st.stats_id=sc.stats_id WHERE sc.object_id=c.object_id AND sc.column_id=c.column_id AND st.user_created=1) THEN 1 ELSE 0 END AS bit) AS has_user_statistics,
       dc.definition AS defaultDefinition, cc.definition AS computedDefinition,cc.is_persisted,
-      CONVERT(nvarchar(128),ic.seed_value) AS identitySeed,CONVERT(nvarchar(128),ic.increment_value) AS identityIncrement
+      CAST(CASE WHEN c.default_object_id<>0 AND dc.object_id IS NULL THEN 1 ELSE 0 END AS bit) AS has_legacy_default,
+      CAST(CASE WHEN c.rule_object_id<>0 THEN 1 ELSE 0 END AS bit) AS has_bound_rule,
+      CONVERT(nvarchar(128),ic.seed_value) AS identitySeed,CONVERT(nvarchar(128),ic.increment_value) AS identityIncrement,ic.is_not_for_replication AS identityNotForReplication
       FROM sys.columns c LEFT JOIN sys.default_constraints dc ON dc.object_id=c.default_object_id
       LEFT JOIN sys.computed_columns cc ON cc.object_id=c.object_id AND cc.column_id=c.column_id
       LEFT JOIN sys.identity_columns ic ON ic.object_id=c.object_id AND ic.column_id=c.column_id
@@ -160,7 +174,10 @@ SELECT RTRIM(o.type),s.name,o.name,
     CASE WHEN t.object_id IS NOT NULL THEN CONVERT(nvarchar(128),DATABASEPROPERTYEX(DB_NAME(),'Collation')) END AS databaseCollation,
     (SELECT TOP(1) fg.name FROM sys.indexes hi JOIN sys.filegroups fg ON fg.data_space_id=hi.data_space_id AND fg.is_default=1 WHERE hi.object_id=t.object_id AND hi.index_id IN (0,1) ORDER BY hi.index_id) AS defaultTableFilegroup,
     CASE WHEN t.object_id IS NOT NULL THEN (SELECT CONVERT(int,c.value_in_use) FROM sys.configurations c WHERE c.name=N'fill factor (%)') END AS serverDefaultFillFactor,
-    t.temporal_type,t.is_memory_optimized,t.is_filetable,t.is_external,t.is_node,t.is_edge,{ledgerMetadata}
+    t.temporal_type,t.is_memory_optimized,t.is_filetable,t.is_external,t.is_node,t.is_edge,t.is_replicated,t.is_merge_published,t.is_sync_tran_subscribed,t.has_replication_filter,t.is_tracked_by_cdc,t.uses_ansi_nulls,t.lock_escalation_desc,t.large_value_types_out_of_row,t.text_in_row_limit,t.durability,t.is_remote_data_archive_enabled,{ledgerMetadata},
+    CASE WHEN t.object_id IS NOT NULL THEN CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.change_tracking_tables ct WHERE ct.object_id=t.object_id) THEN 1 ELSE 0 END AS bit) END AS has_change_tracking,
+    CASE WHEN t.object_id IS NOT NULL THEN CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.fulltext_indexes ft WHERE ft.object_id=t.object_id) THEN 1 ELSE 0 END AS bit) END AS has_fulltext_index,
+    CASE WHEN t.object_id IS NOT NULL THEN CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.extended_properties ep WHERE ep.class IN (1,7) AND (ep.major_id=t.object_id OR EXISTS(SELECT 1 FROM sys.objects child WHERE child.parent_object_id=t.object_id AND child.object_id=ep.major_id))) THEN 1 ELSE 0 END AS bit) END AS has_extended_properties
   FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER),
  CAST(CASE WHEN t.object_id IS NOT NULL AND (t.temporal_type<>0 OR t.is_memory_optimized=1 OR t.is_filetable=1 OR t.is_external=1 OR t.is_node=1 OR t.is_edge=1{ledgerGuard}) THEN 0
  WHEN EXISTS(SELECT 1 FROM sys.columns c JOIN sys.types ty ON c.user_type_id=ty.user_type_id WHERE c.object_id=o.object_id AND ty.is_user_defined=1) THEN 0
@@ -217,7 +234,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
                 }
             }
         }
-        return CatalogSnapshot.Create(Engine.SqlServer,objects,Limits.Append("SQL Server catalog major version: "+major));
+        return CatalogSnapshot.Create(Engine.SqlServer,objects,Limits.Append("SQL Server catalog major version: "+major).Append(SqlServerExtendedTableExport.ContextPrefix+ddlContext));
     }
     internal sealed record State(ComparisonReport Report,Dictionary<string,string> TypedColumnSql,Dictionary<string,ModuleExport> ModuleSql,Dictionary<string,DropCandidate> DropSql,DropObservation? SourceDrop,DropObservation? TargetDrop);
     private static int ColumnOrdinal(CatalogObject column){using var json=JsonDocument.Parse(column.Definition);return json.RootElement.GetProperty("ordinal").GetInt32();}
@@ -229,7 +246,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
         using var json=JsonDocument.Parse(column.Definition);var p=json.RootElement;
         bool Flag(string n)=>p.TryGetProperty(n,out var v)&&v.ValueKind==JsonValueKind.True;
         bool Null(string n)=>!p.TryGetProperty(n,out var v)||v.ValueKind==JsonValueKind.Null;
-        if(nullableOnly&&!Flag("is_nullable")||Flag("is_identity")||Flag("is_computed")||Flag("is_sparse")||Flag("is_hidden")||Flag("is_rowguidcol")||Flag("is_filestream")||Flag("is_column_set")||Flag("is_masked")||Flag("is_sensitive")||Flag("has_user_statistics")||
+        if(nullableOnly&&!Flag("is_nullable")||Flag("is_identity")||Flag("is_computed")||Flag("is_sparse")||Flag("is_hidden")||Flag("is_rowguidcol")||Flag("is_filestream")||Flag("is_column_set")||Flag("is_masked")||Flag("is_sensitive")||Flag("has_user_statistics")||Flag("has_legacy_default")||Flag("has_bound_rule")||
             p.GetProperty("generated_always_type").GetInt32()!=0||p.GetProperty("xml_collection_id").GetInt32()!=0||!Null("encryption_type")||!Null("defaultDefinition")||p.GetProperty("typeSchema").GetString()!="sys")return null;
         var n=p.GetProperty("typeName").GetString()!.ToLowerInvariant();var length=p.GetProperty("max_length").GetInt32();var precision=p.GetProperty("precision").GetInt32();var scale=p.GetProperty("scale").GetInt32();
         var type=n switch {
@@ -254,7 +271,8 @@ SELECT 'Principal','dbo','database_principals',NULL,
     {
         if(table is null||!table.Supported||table.Key.Kind!=ObjectKind.Table||target.Objects.Any(o=>o.Id==table.Id)||!target.Objects.Any(o=>o.Key.Kind==ObjectKind.Schema&&o.Key.Schema==table.Key.Schema&&o.Supported))return null;
         using var json=JsonDocument.Parse(table.Definition);var d=json.RootElement;
-        if(d.GetProperty("objectType").GetString()!="USER_TABLE"||d.GetProperty("has_explicit_owner").GetBoolean()||d.GetProperty("has_security_policy").GetBoolean())return null;
+        if(d.GetProperty("objectType").GetString()!="USER_TABLE"||d.GetProperty("has_explicit_owner").GetBoolean()||d.GetProperty("has_security_policy").GetBoolean()||
+            new[]{"has_change_tracking","has_fulltext_index","has_extended_properties","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled"}.Any(n=>d.TryGetProperty(n,out var v)&&v.ValueKind==JsonValueKind.True))return null;
         var cols=source.Objects.Where(o=>o.Key.Kind==ObjectKind.Column&&o.Key.Schema==table.Key.Schema&&o.Key.Parent==table.Key.Name).OrderBy(ColumnOrdinal).ToArray();
         if(cols.Length==0)return null;var definitions=cols.Select(c=>SafeColumnDefinition(c,false)).ToList();if(definitions.Any(x=>x is null))return null;
         JsonElement[]? Known(string property)=>!d.TryGetProperty(property,out var value)?null:value.ValueKind==JsonValueKind.Null?[]:value.ValueKind==JsonValueKind.Array?value.EnumerateArray().ToArray():null;
@@ -307,6 +325,13 @@ SELECT 'Principal','dbo','database_principals',NULL,
         if(proven)foreach(var pair in SqlServerStructuralExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
         if(proven)foreach(var pair in SqlServerConstraintExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
         if(proven)foreach(var pair in SqlServerWideningExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
+        var extended=proven?SqlServerExtendedTableExport.Build(ac,bc,typed.Keys.ToHashSet(StringComparer.Ordinal)):new Dictionary<string,ModuleExport>(StringComparer.Ordinal);
+        foreach(var pair in extended)
+        {
+            modules.Add(pair.Key,pair.Value);
+            var key=am[pair.Key].Key;
+            foreach(var child in am.Values.Where(o=>o.Key.Schema==key.Schema&&o.Key.Parent==key.Name&&o.Key.Kind is ObjectKind.Column or ObjectKind.Constraint or ObjectKind.Index))explained.Add(child.Id);
+        }
         var drops=proven?SqlServerDropExport.Build(ac,bc,sourceDrop,targetDrop):new Dictionary<string,DropCandidate>(StringComparer.Ordinal);
         var diffs=new List<Difference>();
         foreach(var id in am.Keys.Union(bm.Keys,StringComparer.Ordinal).Where(id=>!explained.Contains(id)))
@@ -314,6 +339,11 @@ SELECT 'Principal','dbo','database_principals',NULL,
             am.TryGetValue(id,out var a);bm.TryGetValue(id,out var b);
             if(a?.Definition==b?.Definition)continue;
             var key=(a??b!).Key;var action=a is null?ChangeAction.Remove:b is null?ChangeAction.Add:ChangeAction.Change;
+            if(extended.TryGetValue(id,out var grouped))
+            {
+                diffs.Add(new(id,key,action,grouped.Sql,b?.Definition,true,null,grouped.Dependencies,[Risk.Locking,Risk.Dependency,Risk.Security],TableComponents(ac,key),"Catalog-verified extended table creation (atomic columns, defaults, checks, identity configuration and keys; manual review only)"));
+                continue;
+            }
             if(drops.ContainsKey(id))
             {
                 diffs.Add(new(id,key,action,null,b?.Definition,true,null,[],[Risk.Locking,Risk.Dependency,Risk.Security,Risk.PossibleDataLoss],null,"Verified independent DESTRUCTIVE drop export only (manual review)"));
@@ -383,7 +413,9 @@ SELECT 'Principal','dbo','database_principals',NULL,
             if(selected.Any(id=>!state.ModuleSql.ContainsKey(id)))throw new PlanBlockedException("mixed_catalog_export","Export module/index changes separately from structural changes; recompare before selecting further changes");
             var dbName=state.Report.TargetEndpoint!.Database;
             script=SqlServerModuleExport.Script(dbName,selected,state.ModuleSql);
-            warnings=selected.All(id=>state.ModuleSql[id].AutoViewTable is not null)
+            warnings=selected.Any(id=>state.Report.Differences.Any(d=>d.Id==id&&d.SelectionGranularity?.StartsWith("Catalog-verified extended table creation",StringComparison.Ordinal)==true))
+                ?["Manual extended table creation is atomic: all shown columns and proven named literal DEFAULT/CHECK/PK/UNIQUE constraints and identity seed/increment configuration are created together. No data or live identity allocator state is copied.","Recheck SQL, backup and exclusive maintenance window. Script checks target DB context, schema ownership/permissions, metadata visibility and absence of enabled DDL triggers. Never automatically applied. No grants copied."]
+                :selected.All(id=>state.ModuleSql[id].AutoViewTable is not null)
                 ?["Only source-only direct projection views over identical ordinary tables; CREATE (never ALTER), reviewed destination, table locks and postcondition required before commit.","DDL can expose data to principals; review permissions, backup and maintenance window. No grants copied."]
                 :selected.All(id=>state.ModuleSql[id].AutoConstraintTable is not null)
                     ?["Only reviewed independent named DEFAULT literal, trusted CHECK, exact nonclustered key or trusted NO ACTION FK creation on ordinary existing tables. Existing rows are not backfilled; key/FK/CHECK validate current rows. Nonclustered key includes its backing index; FK referenced table is locked.", "Destination table locks, complete metadata, writer identity, trigger checks and exact selected/unselected catalogue postconditions required; review backup and locking."]
