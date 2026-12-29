@@ -106,6 +106,8 @@ public sealed class DataSession : IAsyncDisposable
     }
     public async Task<string> ActualPrincipal(CancellationToken token)
     {await using var q=Command(Engine==Engine.SqlServer?"SELECT ORIGINAL_LOGIN()":"SELECT session_user");return Convert.ToString(await q.ExecuteScalarAsync(token),CultureInfo.InvariantCulture)??throw new PlanBlockedException("principal_unavailable","Cannot establish actual login identity");}
+    public async Task<string> ActualDatabasePrincipal(CancellationToken token)
+    {await using var q=Command(Engine==Engine.SqlServer?"SELECT USER_NAME()":"SELECT current_user");return Convert.ToString(await q.ExecuteScalarAsync(token),CultureInfo.InvariantCulture)??throw new PlanBlockedException("principal_unavailable","Cannot establish actual database principal");}
     public async Task CheckDdlTriggerSafety(CancellationToken token)
     {
         if(Engine==Engine.SqlServer)

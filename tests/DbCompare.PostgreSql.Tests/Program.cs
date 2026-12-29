@@ -100,3 +100,41 @@ var mixed=Report([..baseline,type,Table(otherTable)],[..baseline,previous]);
 Block(()=>PostgreSqlAdapter.Plan(mixed,Select(mixed,true,type.Id,otherTable.Id)),"enum_alter_separate_plan","PG additive enum cannot mix any other DDL in one transaction");
 var additiveColumn=Report([..baseline,type,Table(table),column],[..baseline,previous,Table(table)]);
 Check(!Delta(additiveColumn,column.Id).ExportSupported,"PG enum column must wait until enum alteration commits and recompare");
+
+// A source-only independent enum becomes eligible only with proven canonical
+// array/namespace and exact owner; manual export remains separate otherwise.
+static CatalogObject Namespace(params (string Schema,string Name)[] names)=>Obj(new(ObjectKind.Permission,"(engine)","PostgreSQL type namespaces"),
+    new{Names=names.OrderBy(x=>x.Schema,StringComparer.Ordinal).ThenBy(x=>x.Name,StringComparer.Ordinal).Select(x=>new{Schema=x.Schema,Name=x.Name}).ToArray()},false);
+static CatalogObject AutoEnum(ObjectKey key,string[] labels,string? arrayName=null,string? arrayOwner="dbcmp_writer",bool ordinary=true,string? arrayAcl=null)=>
+    Obj(key,new{Kind="e",Base=(string?)null,Enum=ModelJson.Serialize(labels),NotNull=false,Default=(string?)null,Owner="dbcmp_writer",Acl=(string?)null,ExtensionOwned=false,HasOtherDependencies=false,
+        ArrayName=arrayName??"_"+key.Name,ArrayOwner=arrayOwner,ArrayAcl=arrayAcl,ArrayOrdinary=ordinary},true,Schema(key.Schema).Id);
+var autoKey=new ObjectKey(ObjectKind.Type,schema.Schema,"auto_kind");var autoType=AutoEnum(autoKey,labels);
+var sourceNamespace=Namespace((schema.Schema,"auto_kind"),(schema.Schema,"_auto_kind"),(schema.Schema,"unrelated"));
+var targetNamespace=Namespace((schema.Schema,"unrelated"));
+var autoReport=Report([..baseline,sourceNamespace,autoType],[..baseline,targetNamespace]);
+var autoPlan=PostgreSqlAdapter.Plan(autoReport,Select(autoReport,false,autoType.Id));
+var autoSpec=PostgreSqlAdapter.PrepareEnumApply(autoPlan,autoReport);
+Check(autoSpec is not null&&autoSpec.RequiredOwner=="dbcmp_writer"&&autoSpec.Sql.StartsWith("CREATE TYPE ",StringComparison.Ordinal),"PG auto enum exact typed creation and required writer owner");
+Check(autoSpec!.Expected.Single(x=>x.Id==autoType.Id).Definition==autoType.Definition&&autoSpec.Expected.Single(x=>x.Id==targetNamespace.Id).Definition==sourceNamespace.Definition,"PG auto enum checks exact owner/ACL/array plus complete namespace postcondition");
+Check(PostgreSqlAdapter.PrepareEnumApply(autoPlan with {Script=autoPlan.Script.Replace("COMMIT;","DROP TABLE victim; COMMIT;")},autoReport) is null,"PG auto enum tampered SQL fails exact reconstruction");
+Check(PostgreSqlAdapter.PrepareEnumApply(autoPlan with {TargetFingerprint="wrong"},autoReport) is null,"PG auto enum forged target fingerprint blocked");
+foreach(var bad in new[]{AutoEnum(autoKey,labels,arrayName:"__auto_kind"),AutoEnum(autoKey,labels,arrayOwner:"other"),AutoEnum(autoKey,labels,ordinary:false),AutoEnum(autoKey,labels,arrayAcl:"{dbcmp_writer=U/dbcmp_writer}"),Enum(autoKey,labels)})
+{
+    var r=Report([..baseline,sourceNamespace,bad],[..baseline,targetNamespace]);
+    var p=PostgreSqlAdapter.Plan(r,Select(r,false,bad.Id));
+    Check(PostgreSqlAdapter.PrepareEnumApply(p,r) is null,"PG unproven implicit array or owner leaves enum manual");
+}
+var noNamespace=Report([..baseline,autoType],baseline);
+Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(noNamespace,Select(noNamespace,false,autoType.Id)),noNamespace) is null,"PG missing namespace evidence blocks auto enum");
+foreach(var hiddenCollision in new[]{Namespace((schema.Schema,"auto_kind")),Namespace((schema.Schema,"_auto_kind"))})
+    Check(!Delta(Report([..baseline,sourceNamespace,autoType],[..baseline,hiddenCollision]),autoType.Id).ExportSupported,"PG hidden namespace collision blocks creation before Apply");
+var used=Report([..baseline,sourceNamespace,autoType,Table(table),Column(table,autoKey)],[..baseline,targetNamespace]);
+Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(used,Select(used,false,autoType.Id)),used) is null,"PG enum used by another source object is not independent auto apply");
+var autoNewSchema=Report([..baseline,sourceNamespace,autoType],[Defaults(),targetNamespace]);
+Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(autoNewSchema,Select(autoNewSchema,true,autoType.Id)),autoNewSchema) is null,"PG mixed schema/enum remains manual");
+var autoAlter=Report([..baseline,sourceNamespace,autoType],[..baseline,sourceNamespace,AutoEnum(autoKey,["queued"])]);
+Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(autoAlter,Select(autoAlter,false,autoType.Id)),autoAlter) is null,"PG additive enum remains manual");
+var autoOtherKey=new ObjectKey(ObjectKind.Type,schema.Schema,"other_kind");var autoOther=AutoEnum(autoOtherKey,["a"]);
+var bothSource=Namespace((schema.Schema,"auto_kind"),(schema.Schema,"_auto_kind"),(schema.Schema,"other_kind"),(schema.Schema,"_other_kind"),(schema.Schema,"unrelated"));
+var twoTypes=Report([..baseline,bothSource,autoType,autoOther],[..baseline,targetNamespace]);
+Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(twoTypes,Select(twoTypes,false,autoType.Id,autoOther.Id)),twoTypes) is null,"PG multi-type selection remains manual until grouped execution is proven");
