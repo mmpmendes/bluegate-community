@@ -20,8 +20,7 @@ public sealed partial class PostgreSqlAdapter
             number.ToString(CultureInfo.InvariantCulture)!=expression)return null;
         return DefaultProofPrefix+ModelJson.Serialize(new DefaultProof(k.Id,number));
     }
-    private static bool OrdinaryDefaultColumn(ColumnDef c)=>c.TypeSchema=="pg_catalog"&&c.Type=="integer"&&c.Identity==""&&c.Generated==""&&!c.OwnedSequence&&
-        c.Collation is null&&c.CollationSchema is null&&c.Options is null&&c.StatisticsTarget==-1&&c.IsLocal&&c.InheritanceCount==0&&c.Storage==c.TypeStorage&&c.Compression=="";
+    private static bool OrdinaryDefaultColumn(ColumnDef c)=>c.Type=="integer"&&OrdinaryIntegerIndexColumn(c);
     private sealed record IndependentColumnChange(ObjectKey Table,string Owner,CatalogObject Source,CatalogObject Target,ColumnDef SourceColumn,ColumnDef TargetColumn);
     private static IndependentColumnChange? ObserveIndependentColumnChange(ComparisonReport report,ObjectKey k)
     {
