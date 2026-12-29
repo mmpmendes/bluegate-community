@@ -32,16 +32,20 @@ internal static partial class SqlServerConstraintExport
             var pk=kind=="PRIMARY_KEY_CONSTRAINT";
             if(bi.Any(i=>Text(i,"name")?.Equals(o.Key.Name,StringComparison.OrdinalIgnoreCase)==true||pk&&True(i,"is_primary_key")))return null;
             var index=ai.OfType<JsonObject>().SingleOrDefault(i=>Text(i,"name")==o.Key.Name);
-            if(index is null||Text(index,"type_desc")!="NONCLUSTERED"||!True(index,"is_unique")||
+            if(index is null||Text(index,"type_desc") is not ("CLUSTERED" or "NONCLUSTERED")||!True(index,"is_unique")||
                 (pk?!(True(index,"is_primary_key")&&False(index,"is_unique_constraint")):!(False(index,"is_primary_key")&&True(index,"is_unique_constraint")))||
                 !False(index,"is_disabled")||!False(index,"has_filter")||index["filter_definition"] is not null||!IntIs(index,"serverDefaultFillFactor",0)||!IntIs(b,"serverDefaultFillFactor",0))return null;
+            var clustered=Text(index,"type_desc")=="CLUSTERED";
+            // Creating a clustered key changes heap storage. Never infer a
+            // replacement/rebuild with existing indexes or move filegroups.
+            if(clustered&&bi.Count!=0)return null;
             using var raw=JsonDocument.Parse(index.ToJsonString());if(!SqlServerIndexExport.DefaultOptions(raw.RootElement))return null;
             var fg=Text(index,"defaultFilegroup");if(fg is null||fg!=Text(a,"defaultTableFilegroup")||fg!=Text(b,"defaultTableFilegroup"))return null;
             var keys=OrderedKeys(index);if(keys is null||keys.Any(k=>!cols.ContainsKey(Text(k,"name")!)||pk&&!False(cols[Text(k,"name")!],"is_nullable")))return null;
-            var sql="ALTER TABLE "+Qualified(o.Key)+" ADD CONSTRAINT "+Q(o.Key.Name)+" "+(pk?"PRIMARY KEY":"UNIQUE")+" NONCLUSTERED ("+
+            var sql="ALTER TABLE "+Qualified(o.Key)+" ADD CONSTRAINT "+Q(o.Key.Name)+" "+(pk?"PRIMARY KEY":"UNIQUE")+(clustered?" CLUSTERED (":" NONCLUSTERED (")+
                 string.Join(", ",keys.Select(k=>Q(Text(k,"name")!)+(True(k,"is_descending_key")?" DESC":" ASC")))+") "+
                 "WITH (PAD_INDEX=OFF, IGNORE_DUP_KEY=OFF, STATISTICS_NORECOMPUTE=OFF, ALLOW_ROW_LOCKS=ON, ALLOW_PAGE_LOCKS=ON, OPTIMIZE_FOR_SEQUENTIAL_KEY=OFF) ON "+Q(fg)+";";
-            return ParseConstraint(sql,o.Key.Name) is UniqueConstraintDefinition u&&u.IsPrimaryKey==pk?sql:null;
+            return ParseConstraint(sql,o.Key.Name) is UniqueConstraintDefinition u&&u.IsPrimaryKey==pk&&u.Clustered==clustered?sql:null;
         }
         if(kind!="FOREIGN_KEY_CONSTRAINT"||!False(c,"is_disabled")||!False(c,"is_not_trusted")||!False(c,"fk_not_for_replication")||
             Text(c,"delete_referential_action_desc")!="NO_ACTION"||Text(c,"update_referential_action_desc")!="NO_ACTION")return null;
