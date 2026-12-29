@@ -62,6 +62,7 @@ internal static class SqlServerStructuralExport
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or KeyNotFoundException or FormatException){return null;}
     }
+    internal static bool IndependentSequence(CatalogObject o)=>Sequence(o) is not null;
     private static bool SameOtherMetadata(CatalogObject a,CatalogObject b)
     {
         try

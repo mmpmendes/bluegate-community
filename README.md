@@ -30,7 +30,7 @@ O âmbito desta edição **não inclui DacFx** nem a geração nativa de altera�
 | Índices ordinários, widening/alterações de coluna | 🟡 Índices e widening manual | 🟡 Índices e DEFAULT/relaxar NOT NULL manual |
 | Views e outros módulos | ✅ View simples; 🟡 módulos, EXEC estático e trigger AFTER restritos | 🟡 Views ordinárias; 👁 outros módulos |
 | Enum e outros tipos custom | 👁 Inventário | 🟡 Enum novo manual; 👁 demais tipos |
-| Remoções DDL e estruturas complexas | 👁 Inventário | 🟡 DROP RESTRICT suportado manual; 👁 restantes |
+| Remoções DDL e estruturas complexas | 🟡 DROP manual de schema vazio, sequência ou view independente; 👁 restantes | 🟡 DROP RESTRICT suportado manual; 👁 restantes |
 | INSERT / UPDATE / DELETE seletivos | ✅ Aplicação elegível | ✅ Aplicação elegível |
 | Sem chave estável, tipos/efeitos especiais não comprovados | 👁 Relatório ou bloqueio | 👁 Relatório ou bloqueio |
 | Revisão SQL, guardas de segurança e Docker local | ✅ | ✅ |
