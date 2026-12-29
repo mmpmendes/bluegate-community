@@ -120,6 +120,7 @@ var roleEvidence=Roles();var sourceInbound=Inbound(true,(schema.Schema,"auto_kin
 var autoReport=Report([..baseline,sourceNamespace,roleEvidence,sourceInbound,autoType],[..baseline,targetNamespace,roleEvidence,targetInbound]);
 var autoPlan=PostgreSqlAdapter.Plan(autoReport,Select(autoReport,false,autoType.Id));
 var autoSpec=PostgreSqlAdapter.PrepareEnumApply(autoPlan,autoReport);
+Check(autoPlan.Script.StartsWith(PostgreSqlAdapter.DdlExportHeader,StringComparison.Ordinal)&&autoPlan.Script.Contains("separate approval required for Apply",StringComparison.Ordinal)&&!autoPlan.Script.Contains("no execution by DbCompare",StringComparison.Ordinal),"PG reviewed export header accurately describes separate application approval");
 Check(autoSpec is not null&&autoSpec.RequiredOwner=="dbcmp_writer"&&autoSpec.Sql.StartsWith("CREATE TYPE ",StringComparison.Ordinal),"PG auto enum exact typed creation and required ordinary writer owner");
 Check(autoSpec!.Expected.Single(x=>x.Id==autoType.Id).Definition==autoType.Definition&&autoSpec.Expected.Single(x=>x.Id==targetNamespace.Id).Definition==sourceNamespace.Definition&&autoSpec.Expected.Single(x=>x.Id==targetInbound.Id).Definition==sourceInbound.Definition,"PG auto enum checks exact owner/ACL/array plus complete namespace and inbound postconditions");
 Check(PostgreSqlAdapter.PrepareEnumApply(autoPlan with {Script=autoPlan.Script.Replace("COMMIT;","DROP TABLE victim; COMMIT;")},autoReport) is null,"PG auto enum tampered SQL fails exact reconstruction");

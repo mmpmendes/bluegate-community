@@ -11,6 +11,7 @@ namespace DbCompare.PostgreSql;
 public sealed partial class PostgreSqlAdapter : IDdlAdapter
 {
     public Engine Engine => Engine.PostgreSql;
+    public const string DdlExportHeader="-- PostgreSQL reviewed DDL export (not executed by export; separate approval required for Apply)\nBEGIN;\nSET LOCAL search_path TO pg_catalog;\nSET LOCAL lock_timeout='3s';\n";
     private static readonly string[] Limits =
     [
         "PostgreSQL: export subset is ordinary permanent tables, selected safe columns, PK/FK/unique/check constraints, valid ordinary indexes, ordinary views, schemas, independent sequences and standalone enum creation, verified additive enum labels and verified direct enum columns. Only proven source-only independent enums may qualify for automatic application; additive labels and enum columns remain manual.",
@@ -614,7 +615,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         var removedTables=changes.Where(x=>x.Key.Kind==ObjectKind.Table&&x.Action==ChangeAction.Remove).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
         var addedViews=changes.Where(x=>x.Key.Kind==ObjectKind.View&&x.Action==ChangeAction.Add).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
         var removedViews=changes.Where(x=>x.Key.Kind==ObjectKind.View&&x.Action==ChangeAction.Remove).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
-        var text=new StringBuilder("-- PostgreSQL reviewed DDL export (no execution by DbCompare)\nBEGIN;\nSET LOCAL search_path TO pg_catalog;\nSET LOCAL lock_timeout='3s';\n");
+        var text=new StringBuilder(DdlExportHeader);
         foreach(var d in Order(changes))
         {
             var k=d.Key;var parent=(k.Schema,k.Parent??"");

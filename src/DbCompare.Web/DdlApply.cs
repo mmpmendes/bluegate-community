@@ -75,7 +75,7 @@ static class DdlApply
                     default:return null;
                 }
             }
-            prefix="-- PostgreSQL reviewed DDL export (no execution by DbCompare)\nBEGIN;\nSET LOCAL search_path TO pg_catalog;\nSET LOCAL lock_timeout='3s';\n";
+            prefix=PostgreSqlAdapter.DdlExportHeader;
         }
         const string suffix="COMMIT;\n";
         if(!plan.Script.StartsWith(prefix,StringComparison.Ordinal)||!plan.Script.EndsWith(suffix,StringComparison.Ordinal))return null;

@@ -97,7 +97,7 @@ public sealed partial class PostgreSqlAdapter
             var name=new TypeNamespaceName(k.Schema,k.Name);var arrayName=new TypeNamespaceName(k.Schema,d.ArrayName);
             if(sourceNames is null||targetNames is null||!sourceNames.Names.Contains(name)||!sourceNames.Names.Contains(arrayName)||targetNames.Names.Contains(name)||targetNames.Names.Contains(arrayName))return (null,"pg_enum_namespace: Complete type namespace evidence and absence of hidden type-name collisions are required.");
             var sql=EnumSql(k,d);
-            var reconstructed=new StringBuilder("-- PostgreSQL reviewed DDL export (no execution by DbCompare)\nBEGIN;\nSET LOCAL search_path TO pg_catalog;\nSET LOCAL lock_timeout='3s';\n").AppendLine(sql).AppendLine("COMMIT;").ToString();
+            var reconstructed=new StringBuilder(DdlExportHeader).AppendLine(sql).AppendLine("COMMIT;").ToString();
             if(plan.Script!=reconstructed)return (null,"pg_enum_sql: The reviewed SQL differs from the exact typed reconstruction.");
             var targetNamespace=report.Target.Objects.Single(x=>x.Id==TypeNamespaceKey.Id);
             var expectedNamespace=targetNamespace with {Definition=ModelJson.Serialize(new TypeNamespaceDef(OrderNamespace(targetNames.Names.Add(name).Add(arrayName))))};
