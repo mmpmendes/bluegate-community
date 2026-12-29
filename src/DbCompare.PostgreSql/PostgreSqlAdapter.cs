@@ -348,6 +348,64 @@ ORDER BY c.conrelid,c.conname
             if(d.Type=="f")fkReferences.Add((k,r.GetInt64(6),r.GetInt64(7)));
             else if(r.GetInt64(7)>0)constraintIndexes[r.GetInt64(7)]=k;
         });
+        // A narrow PostgreSQL 17 CHECK proof. Non-pinned dependencies must
+        // point only to the same table/column. Deparse under pg_catalog and
+        // accept only the literal int4 >= grammar, never replay arbitrary SQL.
+        var checkCoverage=new List<string>();bool checkObserved=false;
+        if(typeEnvironment?.ServerVersionNum is >=170000 and <180000)
+        {
+            await Query("""
+SELECT has_table_privilege('pg_catalog.pg_constraint','SELECT') AND has_table_privilege('pg_catalog.pg_class','SELECT') AND
+ has_table_privilege('pg_catalog.pg_namespace','SELECT') AND has_table_privilege('pg_catalog.pg_attribute','SELECT') AND
+ has_table_privilege('pg_catalog.pg_depend','SELECT') AND has_table_privilege('pg_catalog.pg_inherits','SELECT') AND
+ has_table_privilege('pg_catalog.pg_description','SELECT') AND has_table_privilege('pg_catalog.pg_seclabel','SELECT') AND
+ has_table_privilege('pg_catalog.pg_trigger','SELECT') AND has_table_privilege('pg_catalog.pg_policy','SELECT') AND
+ has_table_privilege('pg_catalog.pg_index','SELECT') AND has_table_privilege('pg_catalog.pg_rewrite','SELECT') AND has_table_privilege('pg_catalog.pg_operator','SELECT') AND
+ has_table_privilege('pg_catalog.pg_publication','SELECT') AND NOT EXISTS(SELECT 1 FROM pg_publication)
+""",r=>checkObserved=r.GetBoolean(0));
+            if(checkObserved)
+            {
+                checkCoverage.Add(CheckEnvironmentEvidence);
+                await Query("""
+SELECT t.oid::bigint FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_' AND t.relkind='r' AND t.relpersistence='p'
+AND NOT t.relispartition AND NOT t.relrowsecurity AND NOT t.relforcerowsecurity AND NOT t.relhasrules AND NOT t.relhastriggers
+AND NOT EXISTS(SELECT 1 FROM pg_inherits i WHERE i.inhrelid=t.oid OR i.inhparent=t.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_trigger g WHERE g.tgrelid=t.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_policy p WHERE p.polrelid=t.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_rewrite w WHERE w.ev_class=t.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_index i WHERE i.indrelid=t.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_constraint c WHERE (c.conrelid=t.oid AND c.contype<>'c') OR c.confrelid=t.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=t.oid AND a.attnum>0 AND (a.attisdropped OR a.attacl IS NOT NULL))
+AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclass AND d.objoid=t.oid)
+ OR (d.classoid='pg_namespace'::regclass AND d.objoid=n.oid))
+
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_extension'::regclass
+ AND ((d.classid='pg_class'::regclass AND d.objid=t.oid) OR (d.classid='pg_namespace'::regclass AND d.objid=n.oid)))
+""",r=>{if(relationKeys.TryGetValue(r.GetInt64(0),out var tableKey))checkCoverage.Add(CheckTableEvidence(tableKey));});
+                await Query("""
+SELECT c.oid::bigint,a.attname,quote_ident(a.attname),pg_get_expr(c.conbin,c.conrelid,true),pg_get_constraintdef(c.oid,true)
+FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace
+JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=c.conkey[1]
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_'
+AND c.contype='c' AND c.convalidated AND c.conislocal AND c.coninhcount=0 AND c.conparentid=0
+AND NOT c.connoinherit AND NOT c.condeferrable AND NOT c.condeferred AND c.connamespace=t.relnamespace
+AND cardinality(c.conkey)=1 AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid='int4'::regtype AND a.atttypmod=-1
+-- Require the actual pinned operator and precisely two primitive nodes.
+-- A pretty-printed expression alone can hide coercions.
+AND EXISTS(SELECT 1 FROM pg_operator o WHERE o.oid='pg_catalog.>=(integer,integer)'::regoperator
+ AND strpos(c.conbin::text,'{OPEXPR :opno '||o.oid||' :opfuncid '||o.oprcode::oid||' :opresulttype 16 ')=1)
+AND length(c.conbin::text)-length(replace(c.conbin::text,'{',''))=3
+AND strpos(c.conbin::text,'{VAR :varno 1 :varattno '||a.attnum||' :vartype 23 :vartypmod -1 :varcollid 0 ' )>0
+AND strpos(c.conbin::text,'{CONST :consttype 23 :consttypmod -1 :constcollid 0 :constlen 4 :constbyval true :constisnull false ' )>0
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_constraint'::regclass AND d.refobjid=c.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_constraint'::regclass AND d.objid=c.oid
+ AND NOT (d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid IN (0,a.attnum) AND d.deptype IN ('a','n')))
+AND NOT EXISTS(SELECT 1 FROM pg_description d WHERE d.classoid='pg_constraint'::regclass AND d.objoid=c.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE d.classoid='pg_constraint'::regclass AND d.objoid=c.oid)
+""",r=>{if(constraints.TryGetValue(r.GetInt64(0),out var key)&&CheckEvidence(key,r.GetString(1),r.GetString(2),S(r,3),r.GetString(4)) is { } proof)checkCoverage.Add(proof);});
+            }
+        }
         // Separate PostgreSQL 17 proof for automatic ordinary index creation;
         // manual index definitions remain unchanged on other versions.
         var indexProofs=new List<OrdinaryIndexProof>();var relationNames=new List<RelationNamespaceName>();
@@ -462,7 +520,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
 """,r=>{if(relationKeys.TryGetValue(r.GetInt64(0),out var parent)){var k=new ObjectKey(ObjectKind.Policy,parent.Schema,r.GetString(1),parent.Name);Add(k,new{Command=r.GetString(2),Permissive=r.GetBoolean(3),Roles=r.GetString(4),Using=S(r,5),Check=S(r,6)},false,"RLS policy inventory only",parent.Id);}});
         await Query("SELECT n.nspname,e.extname,e.extversion FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace ORDER BY n.nspname,e.extname",r=>
             Add(new(ObjectKind.Extension,r.GetString(0),r.GetString(1)),new{Version=r.GetString(2)},false,"Extension inventory-only"));
-        return CatalogSnapshot.Create(Engine.PostgreSql,objects.Values,Limits.Concat(schemaCoverage));
+        return CatalogSnapshot.Create(Engine.PostgreSql,objects.Values,Limits.Concat(schemaCoverage).Concat(checkCoverage));
     }
     private static string[]? EnumLabels(TypeDef d)
     {
@@ -812,7 +870,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
                 case ObjectKind.Column:
                     if(!addedTables.Contains(parent)&&!addedViews.Contains(parent))text.AppendLine("ALTER TABLE "+Parent(k)+" ADD COLUMN "+ColumnSql(k,Parse<ColumnDef>(definition))+";");break;
                 case ObjectKind.Constraint:
-                    text.AppendLine("ALTER TABLE "+Parent(k)+" ADD CONSTRAINT "+Q(k.Name)+" "+Parse<ConstraintDef>(definition).Sql+";");break;
+                    text.AppendLine(TrySimpleCheck(report,k)?.Sql??("ALTER TABLE "+Parent(k)+" ADD CONSTRAINT "+Q(k.Name)+" "+Parse<ConstraintDef>(definition).Sql+";"));break;
                 case ObjectKind.Index:
                     text.AppendLine(TryOrdinaryIndex(report,k)?.Sql??(Parse<IndexDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
                 case ObjectKind.View:text.AppendLine("CREATE VIEW "+Name(k)+" AS "+Parse<ViewDef>(definition).Sql.TrimEnd().TrimEnd(';')+";");break;
@@ -828,6 +886,8 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Index))
             warnings.Add("Only a single proven ordinary independent PostgreSQL btree index may qualify for automatic application. Exclusive table lock, owner, exact typed SQL, verified backup, namespace and catalogue postconditions are required. Index creation may change storage and query plans; special indexes stay manual.");
 
+        if(changes.Any(x=>x.Key.Kind==ObjectKind.Constraint&&x.Action==ChangeAction.Add&&x.SourceDefinition is not null&&Parse<ConstraintDef>(x.SourceDefinition).Type=="c"))
+            warnings.Add("Only explicitly selected proven independent PostgreSQL 17 CHECK additions comparing an ordinary integer column >= a nonnegative integer literal may qualify for automatic application. Existing rows are validated under exclusive table locks; a violation rolls back all changes. Verify backup, exact writer owner and maintenance window. Other CHECKs remain manual.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Function))warnings.Add("SQL-standard function creation is manual only; definitions may have effects when called. Review complete definitions, verified target identity, backup, owner/default execute privileges, and exclusive maintenance window. No function is executed by Bluegate.");
         return Planning.CreatePlan(report,selection,included,text.ToString(),warnings);
     }

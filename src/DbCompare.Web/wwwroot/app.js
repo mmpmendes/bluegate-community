@@ -30,6 +30,7 @@ function safetyTranslation(text='',code=''){
  if(text.startsWith('pg_schema_scope:'))return 'A aplicação automática suporta apenas um schema novo, vazio e independente numa seleção isolada. As restantes seleções continuam em exportação manual.';
  if(text.startsWith('pg_schema_proof:'))return 'Não estão comprovados o namespace vazio, proprietário ordinário, privilégios predefinidos e segurança de resolução de nomes (search_path). Apenas exportação manual.';
  if(text.startsWith('pg_schema_sql:'))return 'Não foi possível reconstruir a revisão exata do schema. Apenas exportação manual.';
+ if(text.startsWith('pg_check_proof:'))return 'Aplicação automática apenas para CHECK validado e independente (coluna integer >= literal inteiro não negativo), em tabelas ordinárias equivalentes, com proprietário e dependências comprovados. Outros CHECK permanecem em exportação manual.';
  if(text.startsWith('pg_index_scope:'))return 'A aplicação automática suporta apenas um índice novo, simples e independente numa seleção isolada. As restantes seleções continuam em exportação manual.';
  if(text.startsWith('pg_index_proof:'))return 'Não estão comprovados todos os requisitos do índice btree simples, tabela e proprietário equivalentes, namespace, dependências e tablespace padrão. Apenas exportação manual.';
  if(text.startsWith('pg_index_sql:'))return 'Não foi possível reconstruir a revisão exata do índice. Apenas exportação manual.';
