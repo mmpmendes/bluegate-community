@@ -12,7 +12,7 @@ INSERT dbo.p0_index_roll_a VALUES(10),(10);
 INSERT dbo.p0_index_roll_b VALUES(20),(20);
 CREATE TABLE dbo.p0_index_stale(id int NOT NULL);
 CREATE TABLE dbo.p0_index_trigger(id int NOT NULL);
-CREATE TABLE dbo.p0_index_unique(id int NULL); -- nullable UNIQUE remains manual
+CREATE TABLE dbo.p0_index_unique(id int NULL); -- nullable UNIQUE has its own single-selection gate
 CREATE TABLE dbo.p0_index_filtered(id int NOT NULL);
 CREATE TABLE dbo.p0_index_included(id int NOT NULL,code int NULL);
 GO
@@ -53,7 +53,11 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
         check(exact==plan["script"].encode() and hashlib.sha256(exact).hexdigest()==plan["scriptSha256"],"index exact reviewed/download SQL")
         return r,plan
     compare()
-    for n in ("IX_p0_unique","IX_p0_filtered","IX_p0_included"):
+    r,p=review("IX_p0_unique")
+    check("IGNORE_DUP_KEY=OFF" in p["script"] and "at most one NULL" in p["script"],"nullable UNIQUE isolated preview has native NULL semantics")
+    r,_=review("IX_p0_unique","IX_p0_one",auto=False);api.apply(r,writer_connection,"export-only")
+    check(count("IX_p0_unique")=="0" and count("IX_p0_one")=="0","nullable UNIQUE never executes mixed with nonunique")
+    for n in ("IX_p0_filtered","IX_p0_included"):
         r,_=review(n,auto=False);api.apply(r,writer_connection,"export-only")
     r,plan=review("IX_p0_one")
     check("CREATE NONCLUSTERED INDEX [IX_p0_one]" in plan["script"] and "IX_p0_other" not in plan["script"],"index individual nonunique selection")

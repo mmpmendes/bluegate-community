@@ -1,14 +1,22 @@
 """Disposable SQL Server 2022 standalone UNIQUE index, duplicate and identity rollback proof."""
 import hashlib, urllib.parse, urllib.request, threading, time
-TABLES=('one','other','ui','denied','duplicate','stale','source_stale','late','event','locked','identity','nullable','multi','desc','included','filtered','fillfactor','ignoredup','stats','indexed','checked','fkref','incoming','viewdep','synonym','colacl','owner','wrongtype','otherbig','existing','late_acl','late_view')
+TABLES=('one','other','ui','denied','duplicate','stale','source_stale','late','event','locked','identity','nullable','multi','desc','included','filtered','fillfactor','ignoredup','stats','indexed','checked','fkref','incoming','viewdep','synonym','colacl','owner','wrongtype','otherbig','existing','late_acl','late_view',
+        'nullable_other','nullable_duplicate','nullable_zero','nullable_ui','nullable_late','nullable_denied','nullable_source_stale',
+        'nullable_default','nullable_include','nullable_filter','nullable_multi')
 COMMON="""
 SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF;
 """
 for t in TABLES:
     typ='bigint' if t=='wrongtype' else 'int'
     code_type='bigint' if t=='otherbig' else 'int'
-    nullability='NULL' if t=='nullable' else 'NOT NULL'
-    COMMON+=f"CREATE TABLE dbo.uq_ix_{t}(id {typ} {nullability},code {code_type} NULL); INSERT dbo.uq_ix_{t} VALUES(1,10),(2,NULL);\n"
+    nullability='NULL' if t.startswith('nullable') else 'NOT NULL'
+    default=' DEFAULT 7' if t=='nullable_default' else ''
+    COMMON+=f"CREATE TABLE dbo.uq_ix_{t}(id {typ} {nullability}{default},code {code_type} NULL); INSERT dbo.uq_ix_{t} VALUES(1,10),(2,NULL);\n"
+# Both endpoints have a single NULL except the separate empty-of-NULL and
+# late-nullability-drift cases. A second NULL is inserted only in the target.
+for t in ('nullable','nullable_other','nullable_duplicate','nullable_ui','nullable_denied','nullable_source_stale',
+          'nullable_default','nullable_include','nullable_filter','nullable_multi'):
+    COMMON+=f"INSERT dbo.uq_ix_{t} VALUES(NULL,41);\n"
 COMMON+="""
 CREATE NONCLUSTERED INDEX IX_uq_extra ON dbo.uq_ix_indexed(code ASC);
 ALTER TABLE dbo.uq_ix_checked ADD CONSTRAINT CK_uq_index_base CHECK(id>=0);
@@ -32,8 +40,9 @@ GO
 """
 SOURCE=""
 for t in TABLES:
-    key={'multi':'id ASC,code ASC','desc':'id DESC'}.get(t,'id ASC')
-    extra={'included':' INCLUDE(code)','filtered':' WHERE code IS NOT NULL','fillfactor':' WITH(FILLFACTOR=90)','ignoredup':' WITH(IGNORE_DUP_KEY=ON)','stats':' WITH(STATISTICS_NORECOMPUTE=ON)'}.get(t,'')
+    key={'multi':'id ASC,code ASC','desc':'id DESC','nullable_multi':'id ASC,code ASC'}.get(t,'id ASC')
+    extra={'included':' INCLUDE(code)','filtered':' WHERE code IS NOT NULL','fillfactor':' WITH(FILLFACTOR=90)','ignoredup':' WITH(IGNORE_DUP_KEY=ON)','stats':' WITH(STATISTICS_NORECOMPUTE=ON)',
+           'nullable_include':' INCLUDE(code)','nullable_filter':' WHERE id IS NOT NULL'}.get(t,'')
     SOURCE+=f"CREATE UNIQUE NONCLUSTERED INDEX IX_uq_{t} ON dbo.uq_ix_{t}({key}){extra};\n"
 SOURCE+="""
 ALTER TABLE dbo.uq_ix_child ADD CONSTRAINT FK_uq_incoming FOREIGN KEY(id) REFERENCES dbo.uq_ix_incoming(id);
@@ -42,17 +51,39 @@ GO
 """
 DEST="""
 INSERT dbo.uq_ix_duplicate VALUES(1,30);
+INSERT dbo.uq_ix_nullable_duplicate VALUES(NULL,42);
 CREATE NONCLUSTERED INDEX IX_uq_existing ON dbo.uq_ix_existing(id);
 GO
 """
-DEST+="\n".join(f"GRANT ALTER ON dbo.uq_ix_{t} TO dbcmp_writer;" for t in TABLES if t!='denied')+"\nGO\n"
+DEST+="\n".join(f"GRANT ALTER ON dbo.uq_ix_{t} TO dbcmp_writer;" for t in TABLES if t not in ('denied','nullable_denied'))+"\nGO\n"
 def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_connection,source_writer_connection,low_writer_connection,dbcmd,check,browser):
     engine="SqlServer"
     def sql(name,text,query=False,database="dbcmp"):return dbcmd(engine,name,text,query=query,database=database)
     def count(t,target=dst,database="dbcmp"):
         return sql(target,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.indexes WHERE name=N'IX_uq_"+t+"';",query=True,database=database)
     def rows(t,target=dst,database="dbcmp"):
-        return sql(target,"SET NOCOUNT ON; SELECT CONCAT(id,':',COALESCE(CONVERT(varchar(20),code),'NULL')) FROM dbo.uq_ix_"+t+" ORDER BY id,code;",query=True,database=database)
+        return sql(target,"SET NOCOUNT ON; SELECT CONCAT(COALESCE(CONVERT(varchar(20),id),'NULL'),':',COALESCE(CONVERT(varchar(20),code),'NULL')) FROM dbo.uq_ix_"+t+" ORDER BY id,code;",query=True,database=database)
+    def heap_state(t,target=dst,database="dbcmp"):
+        return sql(target,f"""
+SET NOCOUNT ON;
+SELECT CONCAT(t.object_id,'|',t.schema_id,'|',COALESCE(CONVERT(varchar(20),t.principal_id),'NULL'),'|',USER_NAME(s.principal_id),
+'|',c.column_id,'|',c.is_nullable,'|',TYPE_NAME(c.user_type_id),'|',
+(SELECT COUNT(*) FROM sys.key_constraints k WHERE k.parent_object_id=t.object_id),'|',
+(SELECT COUNT(*) FROM sys.indexes i WHERE i.object_id=t.object_id AND i.index_id=0))
+FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id JOIN sys.columns c ON c.object_id=t.object_id AND c.name=N'id'
+WHERE t.object_id=OBJECT_ID(N'dbo.uq_ix_{t}');
+""",query=True,database=database)
+    def nullable_index_state(t,target=dst):
+        return sql(target,f"""
+SET NOCOUNT ON;
+SELECT CONCAT(i.object_id,'|',i.index_id,'|',i.type_desc,'|',i.is_unique,'|',i.is_primary_key,'|',i.is_unique_constraint,
+'|',i.has_filter,'|',i.ignore_dup_key,'|',i.is_disabled,'|',ic.is_descending_key,'|',ic.key_ordinal,'|',
+ic.is_included_column,'|',c.is_nullable,'|',TYPE_NAME(c.user_type_id),'|',USER_NAME(s.principal_id),'|',COUNT(*) OVER())
+FROM sys.indexes i JOIN sys.tables t ON t.object_id=i.object_id JOIN sys.schemas s ON s.schema_id=t.schema_id
+JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id
+JOIN sys.columns c ON c.object_id=ic.object_id AND c.column_id=ic.column_id
+WHERE i.object_id=OBJECT_ID(N'dbo.uq_ix_{t}') AND i.name=N'IX_uq_{t}';
+""",query=True)
     sql(src,COMMON+SOURCE);sql(dst,COMMON+DEST)
     api=api_type(api_url);api.connect(engine,source_connection,target_connection)
     def compare():api.compare("ddl")
@@ -74,8 +105,13 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
             check(r["ddl"]["tables"]==[{"schema":"dbo","table":"uq_ix_"+names[0]}],"SQL UNIQUE exact locked table")
         return r,p
     compare()
-    for t in ("nullable","multi","desc","included","filtered","indexed","checked","fkref","incoming","viewdep","synonym","colacl","wrongtype","otherbig","owned"):
+    for t in ("multi","desc","included","filtered","indexed","checked","fkref","incoming","viewdep","synonym","colacl","wrongtype","otherbig","owned",
+              "nullable_include","nullable_filter","nullable_multi"):
         r,_=review(t,auto=False);api.apply(r,writer_connection,"export-only")
+    if lookup("nullable_default")["selectable"]:
+        r,_=review("nullable_default",auto=False);api.apply(r,writer_connection,"export-only")
+    else:check(not lookup("nullable_default")["selectable"],"SQL UNIQUE nullable default-bearing heap blocked")
+    check(count("nullable_default")=="0","SQL UNIQUE nullable default-bearing heap unchanged")
     for t in ("fillfactor","ignoredup","stats","owner","existing"):
         check(not lookup(t)["selectable"],"SQL UNIQUE special options/owner/replacement blocked")
     r,_=review("one","other",auto=False);api.apply(r,writer_connection,"export-only")
@@ -93,6 +129,55 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
     check(native=="NONCLUSTERED|1|0|0|0|0|0|0|dbo|1","SQL UNIQUE exact independent index flags, inherited dbo owner and NOT NULL")
     future=sql(dst,"SET NOCOUNT ON; BEGIN TRY INSERT dbo.uq_ix_one VALUES(1,99); SELECT 'unexpected'; END TRY BEGIN CATCH SELECT ERROR_NUMBER(); END CATCH;",query=True)
     check(future in ("2601","2627") and rows("one")==before,"SQL UNIQUE later duplicate INSERT also rejected; original rows unchanged")
+    # Native SQL Server unfiltered single-column UNIQUE permits one NULL,
+    # never multiple NULLs. The key stays nullable; no cleanup by the product.
+    compare();r,p=review("nullable")
+    check("CREATE UNIQUE NONCLUSTERED INDEX [IX_uq_nullable] ON [dbo].[uq_ix_nullable] ([id] ASC)" in p["script"]
+          and "at most one NULL" in p["script"] and "IX_uq_nullable_other" not in p["script"] and "ALTER COLUMN" not in p["script"],
+          "SQL UNIQUE nullable exact reviewed SQL and explicit native NULL policy")
+    status,_=api.req("apply",{"revisionId":r["revisionId"],"reviewHash":r["reviewHash"],"planHash":r["planHash"],"confirmation":r["confirmation"],"reviewed":True,
+                              "backupConfirmed":True,"maintenanceConfirmed":True,"writer":source_writer_connection})
+    check(status==409 and count("nullable")=="0","SQL UNIQUE nullable source writer rejected before mutation")
+    compare();r,_=review("nullable");low=api.apply(r,low_writer_connection,"rejected")
+    check("ddl_trigger_visibility" in low["code"] and count("nullable")=="0","SQL UNIQUE nullable writer missing metadata rejected")
+    nullable_rows=rows("nullable");nullable_heap=heap_state("nullable");nullable_src_heap=heap_state("nullable",src);nullable_src_index=nullable_index_state("nullable",src)
+    check(nullable_rows=="NULL:41\n1:10\n2:NULL" and rows("nullable",src)==nullable_rows and nullable_heap.endswith("|1|int|0|1"),
+          "SQL UNIQUE nullable native int column, heap identity and one NULL initially")
+    compare();r,_=review("nullable");api.apply(r,writer_connection,"committed");compare()
+    expected_native="NONCLUSTERED|1|0|0|0|0|0|0|1|0|1|int|dbo|1"
+    check(nullable_index_state("nullable").split("|",2)[2]==nullable_src_index.split("|",2)[2]==expected_native and
+          lookup("nullable")["state"]=="Equal" and lookup("nullable_other")["state"]=="SourceOnly" and count("nullable_other")=="0" and
+          rows("nullable")==rows("nullable",src)==nullable_rows and heap_state("nullable")==nullable_heap and heap_state("nullable",src)==nullable_src_heap and
+          nullable_index_state("nullable",src)==nullable_src_index,"SQL UNIQUE nullable native definition, source/unselected, table/index identity, metadata and data preserved")
+    future=sql(dst,"SET NOCOUNT ON; BEGIN TRY INSERT dbo.uq_ix_nullable VALUES(NULL,99); SELECT 'unexpected'; END TRY BEGIN CATCH SELECT ERROR_NUMBER(); END CATCH;",query=True)
+    check(future in ("2601","2627") and rows("nullable")==nullable_rows and heap_state("nullable")==nullable_heap,
+          "SQL UNIQUE nullable second NULL rejected natively, rows unchanged")
+    dup_rows=rows("nullable_duplicate");dup_heap=heap_state("nullable_duplicate");dup_src_rows=rows("nullable_duplicate",src);dup_src_heap=heap_state("nullable_duplicate",src);dup_src_index=nullable_index_state("nullable_duplicate",src)
+    compare();r,_=review("nullable_duplicate");rolled=api.apply(r,writer_connection,"rolled_back")
+    check("ddl_body:sql_1505" in rolled["code"] and count("nullable_duplicate")=="0" and rows("nullable_duplicate")==dup_rows and heap_state("nullable_duplicate")==dup_heap
+          and rows("nullable_duplicate",src)==dup_src_rows and heap_state("nullable_duplicate",src)==dup_src_heap and nullable_index_state("nullable_duplicate",src)==dup_src_index,
+          "SQL UNIQUE nullable duplicate existing NULLs SQL1505 rolls back with all rows and native metadata unchanged")
+    sql(dst,"DELETE dbo.uq_ix_nullable_duplicate WHERE id IS NULL AND code=42;")
+    compare();r,_=review("nullable_duplicate");api.apply(r,writer_connection,"committed");compare()
+    check(lookup("nullable_duplicate")["state"]=="Equal" and rows("nullable_duplicate")==dup_src_rows and heap_state("nullable_duplicate")==dup_heap
+          and nullable_index_state("nullable_duplicate").split("|",2)[2]==expected_native,"SQL UNIQUE nullable fresh review only after explicit fixture repair")
+    zero_rows=rows("nullable_zero");zero_heap=heap_state("nullable_zero");compare();r,_=review("nullable_zero");api.apply(r,writer_connection,"committed")
+    first_null=sql(dst,"SET NOCOUNT ON; BEGIN TRAN; INSERT dbo.uq_ix_nullable_zero VALUES(NULL,41); SELECT COUNT(*) FROM dbo.uq_ix_nullable_zero WHERE id IS NULL; ROLLBACK;",query=True)
+    check(first_null=="1" and rows("nullable_zero")==zero_rows and heap_state("nullable_zero")==zero_heap,
+          "SQL UNIQUE nullable first NULL allowed natively and disposable test transaction rolled back")
+    denied_rows=rows("nullable_denied");denied_heap=heap_state("nullable_denied")
+    compare();r,_=review("nullable_denied");denied=api.apply(r,writer_connection,"rolled_back")
+    check("ddl_body" in denied["code"] and count("nullable_denied")=="0" and rows("nullable_denied")==denied_rows and heap_state("nullable_denied")==denied_heap,
+          "SQL UNIQUE nullable writer lacking ALTER rolls back")
+    compare();r,_=review("nullable_late");late_rows=rows("nullable_late")
+    sql(dst,"ALTER TABLE dbo.uq_ix_nullable_late ALTER COLUMN id int NOT NULL;")
+    api.apply(r,writer_connection,"rejected")
+    check(count("nullable_late")=="0" and rows("nullable_late")==late_rows and heap_state("nullable_late").endswith("|0|int|0|1"),
+          "SQL UNIQUE nullable late destination NOT NULL drift rejected, not changed by apply")
+    compare();r,_=review("nullable_source_stale");stale_rows=rows("nullable_source_stale")
+    sql(src,"DROP INDEX IX_uq_nullable_source_stale ON dbo.uq_ix_nullable_source_stale; CREATE UNIQUE NONCLUSTERED INDEX IX_uq_nullable_source_stale ON dbo.uq_ix_nullable_source_stale(id DESC);")
+    api.apply(r,writer_connection,"rejected")
+    check(count("nullable_source_stale")=="0" and rows("nullable_source_stale")==stale_rows,"SQL UNIQUE nullable late source sort drift rejected")
     compare();r,_=review("denied");result=api.apply(r,writer_connection,"rolled_back");check(count("denied")=="0" and "ddl_body" in result["code"],"SQL UNIQUE writer without ALTER actual rollback")
     duplicate=rows("duplicate");compare();r,_=review("duplicate");result=api.apply(r,writer_connection,"rolled_back")
     check("ddl_body:sql_1505" in result["code"] and count("duplicate")=="0" and rows("duplicate")==duplicate,"SQL UNIQUE real duplicate violation rollback without row changes")
@@ -131,7 +216,10 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
     try:
         api.apply(r,writer_connection,"rejected");check(count("event")=="0" and sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.audit_probe;",query=True)=="0","SQL UNIQUE late server DDL trigger blocked")
     finally:sql(dst,"DROP TRIGGER uq_index_spy ON ALL SERVER;",database="master")
-    api.close();browser()
+    api.close();nullable_ui_heap=heap_state("nullable_ui");nullable_ui_src=nullable_index_state("nullable_ui",src);browser()
+    check(count("nullable_ui")=="1" and rows("nullable_ui")==rows("nullable_ui",src)==nullable_rows and heap_state("nullable_ui")==nullable_ui_heap
+          and nullable_index_state("nullable_ui").split("|",2)[2]==expected_native and nullable_index_state("nullable_ui",src)==nullable_ui_src
+          and count("nullable_other")=="0","SQL UNIQUE nullable Chrome exact commit, preserved NULL and metadata, unselected remains absent")
     check(count("ui")=="1" and rows("ui")==rows("ui",src)=="1:10\n2:NULL","SQL UNIQUE Chrome commit and unchanged rows")
     # Last: replace only the disposable target database with an exact backup
     # clone on the same SQL Server endpoint, retaining original database id.

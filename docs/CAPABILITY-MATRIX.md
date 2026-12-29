@@ -114,6 +114,8 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Criar índices especiais fora das classes ordinárias | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Alterar/substituir índice existente com plano revisto | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 
+> O recorte SQL Server de uma chave int já nullable numa heap independente está em validação: o UNIQUE não filtrado permite no máximo um NULL e não altera a coluna. Mantém-se Manual na matriz até prova real do motor e CI.
+
 ### Views, funções, procedures e triggers
 
 | Operação esperada | SQL Server | PostgreSQL | Alvo |
