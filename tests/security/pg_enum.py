@@ -25,6 +25,7 @@ CREATE TYPE public.pg_enum_mismatch AS ENUM ('one','two');
 CREATE TABLE public.pg_enum_mismatch_table(id integer PRIMARY KEY, state public.pg_enum_mismatch);
 CREATE TYPE public.pg_enum_collision AS ENUM ('a');
 CREATE TYPE public.pg_enum_future AS ENUM ('a','b');
+CREATE TYPE public.pg_enum_add_future AS ENUM ('a','b');
 CREATE TYPE public.pg_enum_add AS ENUM ('first','low', 'O''Reilly', 'high', E'x''); DROP TABLE public.pg_enum_victim;--','last');
 CREATE TABLE public.pg_enum_add_table(id int PRIMARY KEY,state public.pg_enum_add);
 INSERT INTO public.pg_enum_add_table VALUES(1,'low'),(2,'high');
@@ -43,6 +44,7 @@ CREATE TABLE public.pg_enum_change_col(id integer PRIMARY KEY, priority public.p
 CREATE TYPE public.pg_enum_mismatch AS ENUM ('unrelated');
 CREATE TABLE public.pg_enum_mismatch_table(id integer PRIMARY KEY);
 CREATE TYPE public.pg_enum_remove AS ENUM ('a');
+CREATE TYPE public.pg_enum_add_future AS ENUM ('a');
 CREATE TYPE public.pg_enum_add AS ENUM ('low','high');
 CREATE TABLE public.pg_enum_add_table(id int PRIMARY KEY,state public.pg_enum_add);
 INSERT INTO public.pg_enum_add_table VALUES(1,'low'),(2,'high');
@@ -104,6 +106,13 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
     check(pick("priority","Column","pg_enum_existing")["state"]=="Equal","PG added enum column recompare equal")
     for name in (src,dst):
         check(sql(name,"SELECT count(*) FROM public.pg_enum_existing WHERE id=1 AND priority IS NULL;",query=True)=="1","PG existing rows preserved")
+    # Mixing an additive ALTER with a new type is rejected as a plan, even if
+    # both differences are individually selectable.
+    mix=[pick("pg_enum_add","Type")["differenceId"],pick("pg_enum_future","Type")["differenceId"]]
+    status,_=api.req("preview",{"mode":"ddl","selected":mix,"includeDependencies":True,"allowDestructive":False})
+    if status==202:check(api.wait()["state"]=="blocked","PG additive ALTER must be reviewed separately from other DDL")
+    else:check(status==409,"PG additive ALTER must be reviewed separately from other DDL")
+    compare()
     plan=preview([pick("pg_enum_add","Type")])
     check("ADD VALUE E'first' BEFORE E'low'" in plan["script"] and "ADD VALUE E'O''Reilly' BEFORE E'high'" in plan["script"] and "DO LANGUAGE plpgsql" in plan["script"],"PG enum ALTER exact old anchors and guarded manual script")
     # A stale saved export must fail before changing labels. Test on disposable target.
@@ -123,9 +132,20 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
         check(actual==["first","low","O'Reilly","high","x'); DROP TABLE public.pg_enum_victim;--","last"],"PG enum additive labels exact order and escaping independently verified")
         check(sql(side,"SELECT count(*) FROM public.pg_enum_add_table WHERE (id=1 AND state='low') OR (id=2 AND state='high');",query=True)=="2","PG existing enum data preserved")
         check(sql(side,"SELECT count(*) FROM public.pg_enum_victim WHERE id=1;",query=True)=="1","PG injection-like label does not affect unrelated data")
+    event_plan=preview([pick("pg_enum_add_future","Type")])
+    sql(dst,"CREATE TABLE public.pg_enum_trigger_spy(id int); CREATE FUNCTION public.pg_enum_trigger_fn() RETURNS event_trigger LANGUAGE plpgsql AS $$BEGIN INSERT INTO public.pg_enum_trigger_spy VALUES(1); END$$; CREATE EVENT TRIGGER pg_enum_late_event ON ddl_command_start WHEN TAG IN ('ALTER TYPE') EXECUTE FUNCTION public.pg_enum_trigger_fn();")
+    try:
+        error=""
+        try:sql(dst,event_plan["script"])
+        except RuntimeError as exc:error=str(exc)
+        check("Reviewed enum pre/postcondition not met" in error,"PG newly active event trigger invalidates manual SQL")
+        check(sql(dst,"SELECT count(*) FROM public.pg_enum_trigger_spy;",query=True)=="0","PG rejected enum ALTER does not invoke event trigger")
+        compare();check(not pick("pg_enum_add_future","Type")["selectable"],"PG active event trigger makes additive delta unselectable")
+    finally:sql(dst,"DROP EVENT TRIGGER pg_enum_late_event; DROP FUNCTION public.pg_enum_trigger_fn(); DROP TABLE public.pg_enum_trigger_spy;")
+    compare()
     check(pick("pg_enum_future","Type")["selectable"],"PG later enum initially selectable")
     sql(dst,"ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT USAGE ON TYPES TO dbcmp_reader;")
     compare()
-    check(not pick("pg_enum_future","Type")["selectable"],"PG custom destination type defaults fail closed")
+    check(not pick("pg_enum_future","Type")["selectable"] and not pick("pg_enum_add_future","Type")["selectable"],"PG custom destination type defaults block both creation and alteration")
     check(sql(dst,"SELECT count(*) FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public' AND t.typname='pg_enum_future';",query=True)=="0","PG blocked type remains absent")
     api.close()
