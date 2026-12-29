@@ -93,6 +93,11 @@ AND quote_ident(n.nspname)=n.nspname::text AND quote_ident(t.relname)=t.relname:
 AND t.relkind='r' AND t.relpersistence='p' AND NOT t.relispartition AND NOT t.relrowsecurity AND NOT t.relforcerowsecurity AND NOT t.relhasrules AND NOT t.relhastriggers
 AND t.relreplident='d' AND t.reloptions IS NULL AND t.reltablespace=0 AND t.relam=(SELECT oid FROM pg_am WHERE amname='heap' AND oid<16384)
 AND a.atttypid='pg_catalog.uuid'::regtype AND a.atttypid<16384 AND a.atttypmod=-1 AND a.attnotnull AND a.attcollation=0::oid
+-- The destination must already have the pinned B-tree default opclass, not
+-- merely a source index that deparses without an explicit opclass.
+AND EXISTS(SELECT 1 FROM pg_opclass op JOIN pg_namespace ons ON ons.oid=op.opcnamespace JOIN pg_am am ON am.oid=op.opcmethod
+ WHERE op.opcintype=a.atttypid AND op.opcdefault AND op.oid<16384 AND op.opcname='uuid_ops' AND ons.nspname='pg_catalog'
+ AND am.amname='btree' AND am.oid<16384)
 AND NOT EXISTS(SELECT 1 FROM pg_inherits h WHERE h.inhrelid=t.oid OR h.inhparent=t.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_policy p WHERE p.polrelid=t.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_rewrite w WHERE w.ev_class=t.oid)
