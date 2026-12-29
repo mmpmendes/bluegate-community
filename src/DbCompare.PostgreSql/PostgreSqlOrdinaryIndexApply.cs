@@ -34,6 +34,10 @@ public sealed partial class PostgreSqlAdapter
             d.Names.Select(x=>(x.Schema,x.Name)).Distinct().Count()==d.Names.Length&&d.Names.SequenceEqual(OrderRelationNamespace(d.Names))?d:null;
     }
     private static bool EqualIndexProof(OrdinaryIndexProof a,OrdinaryIndexProof b)=>a.Schema==b.Schema&&a.Table==b.Table&&a.Name==b.Name&&a.Owner==b.Owner&&a.Ordinary==b.Ordinary&&a.Keys.SequenceEqual(b.Keys);
+    private static bool OrdinaryIntegerIndexColumn(ColumnDef c)=>
+        c.TypeSchema=="pg_catalog"&&c.Type is ("smallint" or "integer" or "bigint")&&c.Identity==""&&c.Generated==""&&!c.OwnedSequence&&
+        c.Collation is null&&c.CollationSchema is null&&c.Options is null&&c.StatisticsTarget==-1&&c.IsLocal&&c.InheritanceCount==0&&c.Storage==c.TypeStorage&&c.Compression=="";
+
     private static OrdinaryIndexCandidate? TryOrdinaryIndex(ComparisonReport report,ObjectKey k)
     {
         try
@@ -63,8 +67,7 @@ public sealed partial class PostgreSqlAdapter
             foreach(var o in sourceCols.Values)
             {
                 var c=Parse<ColumnDef>(o.Definition);
-                if(c.TypeSchema!="pg_catalog"||c.Type is not ("smallint" or "integer" or "bigint")||c.Default is not null||c.Identity!=""||c.Generated!=""||c.OwnedSequence||
-                    c.Collation is not null||c.CollationSchema is not null||c.Options is not null||c.StatisticsTarget!=-1||!c.IsLocal||c.InheritanceCount!=0||c.Storage!=c.TypeStorage||c.Compression!="")return null;
+                if(!OrdinaryIntegerIndexColumn(c)||c.Default is not null)return null;
             }
             foreach(var snap in new[]{report.Source,report.Target})
                 if(snap.Objects.Any(o=>Child(o)&&o.Key.Kind is ObjectKind.Constraint or ObjectKind.Trigger or ObjectKind.Policy)||

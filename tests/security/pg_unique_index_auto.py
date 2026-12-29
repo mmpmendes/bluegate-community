@@ -2,20 +2,23 @@
 import hashlib, urllib.parse, urllib.request, threading,time
 TABLES=('one','other','ui','duplicate','stale','source_stale','locked','rollback','event','physical','owner','acl','late','tabletrigger',
         'nullable','multi','multi_blocked','desc','nulls','include','filter','expr','fillfactor','cluster','replica','otherindex','checked','pk','colacl',
-        'viewdep','rowdep','commented','wrongtype','defaulted','collision','referenced','existing')
+        'viewdep','rowdep','commented','small_key','wide_key','mixed_key','wrongtype','defaulted','collision','referenced','existing')
 COMMON="""
 CREATE SCHEMA p0_uixspace;
 GRANT USAGE ON SCHEMA p0_uixspace TO dbcmp_reader,dbcmp_writer,dbcmp_otherwriter;
 GRANT CREATE ON SCHEMA p0_uixspace TO dbcmp_writer;
 """
 for t in TABLES:
-    typ='bigint' if t=='wrongtype' else 'int'
+    typ={'small_key':'smallint','wide_key':'bigint','mixed_key':'smallint','wrongtype':'numeric'}.get(t,'int')
     nullability='' if t in ('nullable','nulls','ui') else ' NOT NULL'
-    code='int NOT NULL' if t in ('pk','replica') else 'int'
+    code='int NOT NULL' if t in ('pk','replica') else 'bigint' if t=='mixed_key' else 'int'
     default=' DEFAULT 7' if t=='defaulted' else ''
     second='20' if t in ('pk','replica') else 'NULL'
     COMMON+=f"CREATE TABLE p0_uixspace.{t}(id {typ}{nullability}{default},code {code}); ALTER TABLE p0_uixspace.{t} OWNER TO dbcmp_writer; INSERT INTO p0_uixspace.{t} VALUES(1,10),(2,{second});\n"
 COMMON+="""
+INSERT INTO p0_uixspace.small_key VALUES(-32768,3),(32767,4);
+INSERT INTO p0_uixspace.wide_key VALUES(-9223372036854775808,3),(9223372036854775807,4);
+INSERT INTO p0_uixspace.mixed_key VALUES(32767,9223372036854775807),(-32768,-9223372036854775808);
 INSERT INTO p0_uixspace.multi VALUES(1,20),(2,NULL);
 INSERT INTO p0_uixspace.nullable VALUES(NULL,41),(NULL,42);
 INSERT INTO p0_uixspace.nulls VALUES(NULL,41);
@@ -39,7 +42,7 @@ GRANT SELECT ON ALL TABLES IN SCHEMA p0_uixspace TO dbcmp_reader,dbcmp_otherwrit
 """
 SOURCE=""
 for t in TABLES:
-    body={'multi':'(code,id)','multi_blocked':'(id,code) NULLS NOT DISTINCT','desc':'(id DESC)','nulls':'(id) NULLS NOT DISTINCT','ui':'(code,id) NULLS NOT DISTINCT','include':'(id) INCLUDE(code)','filter':'(id) WHERE id>0',
+    body={'mixed_key':'(code,id)','multi':'(code,id)','multi_blocked':'(id,code) NULLS NOT DISTINCT','desc':'(id DESC)','nulls':'(id) NULLS NOT DISTINCT','ui':'(code,id) NULLS NOT DISTINCT','include':'(id) INCLUDE(code)','filter':'(id) WHERE id>0',
           'expr':'((id+1))','fillfactor':'(id) WITH(fillfactor=90)'}.get(t,'(id)')
     SOURCE+=f"CREATE UNIQUE INDEX ux_pg_{t} ON p0_uixspace.{t} USING btree {body};\n"
 SOURCE+="""
@@ -164,6 +167,21 @@ AND d.refclassid='pg_class'::regclass AND d.refobjid='p0_uixspace.multi'::regcla
     result=api.apply(r,writer_connection,"rolled_back")
     check("ddl_body:pg_23505" in result["code"] and count("multi_blocked")=="0" and rows("multi_blocked")==blocked_rows
         and heap_state("multi_blocked")==blocked_heap,"PG composite NULLS NOT DISTINCT rolls back on duplicated tuple with NULL")
+    for t,opclasses,extreme in (
+        ("small_key","int2_ops","-32768:3,1:10,2:NULL,32767:4"),
+        ("wide_key","int8_ops","-9223372036854775808:3,1:10,2:NULL,9223372036854775807:4"),
+        ("mixed_key","int8_ops,int2_ops","-32768:-9223372036854775808,1:10,2:NULL,32767:9223372036854775807"),
+    ):
+        before=rows(t);heap=heap_state(t);source_index=index_state(t,src)
+        compare();r,_=review(t);api.apply(r,writer_connection,"committed");compare()
+        native=sql(dst,f"""
+SELECT string_agg(o.opcname::text,',' ORDER BY k.ordinal)
+FROM pg_index i CROSS JOIN LATERAL generate_series(0,i.indnkeyatts-1) k(ordinal)
+JOIN pg_opclass o ON o.oid=i.indclass[k.ordinal]
+WHERE i.indexrelid='p0_uixspace.ux_pg_{t}'::regclass;
+""",query=True)
+        check(native==opclasses and lookup(t)["state"]=="Equal" and rows(t)==rows(t,src)==before==extreme
+            and heap_state(t)==heap and index_state(t,src)==source_index,"PG UNIQUE uses exact native integer opclasses and preserves extreme values: "+t)
     duplicate=rows("duplicate");dup_heap=heap_state("duplicate");compare();r,_=review("duplicate");result=api.apply(r,writer_connection,"rolled_back")
     check("ddl_body:pg_23505" in result["code"] and count("duplicate")=="0" and rows("duplicate")==duplicate and heap_state("duplicate")==dup_heap,"PG standalone UNIQUE real duplicate rollback, no index/constraint/row/identity mutation")
     sql(dst,"DELETE FROM p0_uixspace.duplicate WHERE id=1 AND code=30;")
