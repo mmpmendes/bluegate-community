@@ -871,3 +871,47 @@ var uniqueOtherTarget=AutoIndexHeap("second_unique");
 var uniqueMixed=State(UniqueSnap([..standaloneUnique,..uniqueOther]),UniqueSnap([..standaloneUniqueTarget,..uniqueOtherTarget]));
 var mixedUniquePlan=SqlServerAdapter.PlanCatalog(uniqueMixed,Selection(uniqueMixed.Report,standaloneUniqueObj.Id,uniqueOther.Single(o=>o.Key.Kind==ObjectKind.Index).Id));
 Check(SqlServerSimpleIndexApply.Prepare(mixedUniquePlan,uniqueMixed.Report) is null,"SQL UNIQUE multiple selected indexes remain manual");
+
+// A two-column standalone UNIQUE must prove native ordered distinct int keys,
+// both explicitly NOT NULL on both endpoints. No single-column nullable policy
+// is inherited by a compound key.
+static JsonObject CompositeIndex(string name="IX_compound]id",string first="code",string second="id")
+{
+    var result=KeyIndexP1(name,first);
+    result["columns"]!.AsArray().Add(new JsonObject{["name"]=second,["key_ordinal"]=2,["is_descending_key"]=false,["is_included_column"]=false,["partition_ordinal"]=0});
+    return result;
+}
+var compoundUnique=MutateIndexColumn(AutoIndexHeap("compound_heap",CompositeIndex()),"code",c=>c["is_nullable"]=false);
+var compoundTarget=MutateIndexColumn(AutoIndexHeap("compound_heap"),"code",c=>c["is_nullable"]=false);
+var compoundIndex=compoundUnique.Single(o=>o.Key.Kind==ObjectKind.Index);
+var compoundState=State(UniqueSnap(compoundUnique),UniqueSnap(compoundTarget));
+var compoundPlan=SqlServerAdapter.PlanCatalog(compoundState,Selection(compoundState.Report,compoundIndex.Id));
+var compoundSpec=SqlServerSimpleIndexApply.Prepare(compoundPlan,compoundState.Report);
+Check(compoundSpec is not null&&compoundSpec.RequireCoverageUnchanged&&compoundSpec.Tables.SequenceEqual([compoundTarget[0].Key])&&compoundSpec.Expected.Length==2&&
+    compoundSpec.Expected.Single(o=>o.Key.Kind==ObjectKind.Index).Definition==compoundIndex.Definition&&
+    compoundSpec.Sql.Contains("CREATE UNIQUE NONCLUSTERED INDEX [IX_compound]]id] ON [dbo].[compound_heap] ([code] ASC, [id] ASC)")&&
+    compoundSpec.Sql.Contains("IGNORE_DUP_KEY=OFF")&&!compoundSpec.Sql.Contains("ALTER COLUMN")&&
+    compoundPlan.Script.Contains("two-column UNIQUE validates the ordered tuple")&&!compoundPlan.Script.Contains("at most one NULL"),
+    "SQL UNIQUE compound exact reviewed order, owner-independent heap, locks and selected catalogue postconditions");
+Check(compoundSpec is not null&&JsonNode.DeepEquals(JsonNode.Parse(compoundUnique[0].Definition),JsonNode.Parse(compoundSpec.Expected.Single(o=>o.Key.Kind==ObjectKind.Table).Definition)),
+    "SQL UNIQUE compound exact table definition with both nullable flags unchanged");
+Check(SqlServerSimpleIndexApply.Prepare(compoundPlan with{Script=compoundPlan.Script.Replace("[code] ASC, [id] ASC","[id] ASC, [code] ASC")},compoundState.Report) is null&&
+    SqlServerSimpleIndexApply.Prepare(compoundPlan with{Script=compoundPlan.Script.Replace("IGNORE_DUP_KEY=OFF","IGNORE_DUP_KEY=ON")},compoundState.Report) is null&&
+    SqlServerSimpleIndexApply.Prepare(compoundPlan with{TargetFingerprint="different"},compoundState.Report) is null,
+    "SQL UNIQUE compound changed ordered SQL, duplicate semantics or fingerprint blocked");
+bool CompoundAutomatic(CatalogObject[] a,CatalogObject[] b,bool sourceEvidence=true,bool targetEvidence=true)=>
+    SqlServerSimpleIndexApply.IsAutomatic(UniqueSnap(a,sourceEvidence),UniqueSnap(b,targetEvidence),
+        a.Single(o=>o.Key.Kind==ObjectKind.Index),a.Single(o=>o.Key.Kind==ObjectKind.Table),b.Single(o=>o.Key.Kind==ObjectKind.Table));
+Check(!CompoundAutomatic(compoundUnique,compoundTarget,false,true)&&!CompoundAutomatic(compoundUnique,compoundTarget,true,false),"SQL UNIQUE compound both dependency observations required");
+foreach(var change in new Action<JsonObject>[]{c=>c.Remove("is_nullable"),c=>c["is_nullable"]=true,c=>c["is_nullable"]=null,c=>c["is_nullable"]="false",c=>c["typeName"]="bigint",c=>c["defaultDefinition"]="(2)"})
+    Check(!CompoundAutomatic(MutateIndexColumn(compoundUnique,"code",change),MutateIndexColumn(compoundTarget,"code",change)),"SQL UNIQUE compound unknown/nullable/non-int/default key stays manual");
+Check(!CompoundAutomatic(compoundUnique,MutateIndexColumn(compoundTarget,"code",c=>c["is_nullable"]=true)),"SQL UNIQUE compound target nullability drift rejected");
+foreach(var change in new Action<JsonObject>[]{i=>i["columns"]!.AsArray()[1]!["is_descending_key"]=true,i=>i["columns"]!.AsArray()[1]!["key_ordinal"]=3,i=>i["columns"]!.AsArray()[1]!["name"]="code",i=>i["columns"]!.AsArray()[1]!["is_included_column"]=true,i=>i["ignore_dup_key"]=true,i=>i["fill_factor"]=90})
+{
+    var candidate=CompositeIndex();change(candidate);
+    Check(!CompoundAutomatic(MutateIndexColumn(AutoIndexHeap("compound_heap",candidate),"code",c=>c["is_nullable"]=false),compoundTarget),
+        "SQL UNIQUE compound direction, ordinal, duplicate key, INCLUDE or options remain manual");
+}
+var compoundMixed=State(UniqueSnap([..compoundUnique,..standaloneUnique]),UniqueSnap([..compoundTarget,..standaloneUniqueTarget]));
+var compoundMixedPlan=SqlServerAdapter.PlanCatalog(compoundMixed,Selection(compoundMixed.Report,compoundIndex.Id,standaloneUniqueObj.Id));
+Check(SqlServerSimpleIndexApply.Prepare(compoundMixedPlan,compoundMixed.Report) is null,"SQL UNIQUE compound mixed selection remains manual");

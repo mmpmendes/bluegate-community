@@ -6,7 +6,7 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 
 namespace DbCompare.SqlServer;
 
-internal sealed record ModuleExport(string Sql,ImmutableArray<string> Dependencies,ObjectKey? AutoViewTable=null,ObjectKey? AutoConstraintTable=null,bool AutoEmptySchema=false,ObjectKey? AutoIndexTable=null,bool RequiresPhysicalObservation=false,bool AutoUniqueIndex=false,ObjectKey? AutoNullabilityTable=null,bool AutoUniqueIndexNullable=false,bool AutoNullabilityTighten=false);
+internal sealed record ModuleExport(string Sql,ImmutableArray<string> Dependencies,ObjectKey? AutoViewTable=null,ObjectKey? AutoConstraintTable=null,bool AutoEmptySchema=false,ObjectKey? AutoIndexTable=null,bool RequiresPhysicalObservation=false,bool AutoUniqueIndex=false,ObjectKey? AutoNullabilityTable=null,bool AutoUniqueIndexNullable=false,bool AutoNullabilityTighten=false,bool AutoUniqueIndexComposite=false);
 
 internal static class SqlServerModuleExport
 {
@@ -347,7 +347,9 @@ internal static class SqlServerModuleExport
         var header=selected.Length==1&&modules[selected[0]].AutoNullabilityTable is not null?(modules[selected[0]].AutoNullabilityTighten?"-- SQL Server reviewed independent integer NULL to NOT NULL tightening":"-- SQL Server reviewed independent integer NOT NULL to NULL relaxation"):selected.All(id=>modules[id].AutoViewTable is not null)?"-- SQL Server reviewed simple view creation":selected.All(id=>modules[id].AutoConstraintTable is not null)?"-- SQL Server reviewed independent constraint creation":selected.All(id=>modules[id].AutoEmptySchema)?"-- SQL Server reviewed empty schema creation":selected.Length==1&&modules[selected[0]].AutoUniqueIndex?"-- SQL Server reviewed independent UNIQUE index creation":selected.All(id=>modules[id].AutoIndexTable is not null&&!modules[id].AutoUniqueIndex)?"-- SQL Server reviewed independent nonunique index creation":"-- SQL Server catalog structural/module/index export only; review manually";
         var nullableUniqueWarning=selected.Length==1&&modules[selected[0]].AutoUniqueIndexNullable?
             "\n-- SQL Server single-column UNIQUE permits at most one NULL; duplicate values (including NULL) reject CREATE. Existing nullability and rows are not changed.":"";
-        return header+nullableUniqueWarning+"\nSET XACT_ABORT ON;\n"+(selected.Any(id=>modules[id].RequiresPhysicalObservation)?"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;\n":"")+"SET ANSI_NULLS ON;\nSET ANSI_PADDING ON;\nSET ANSI_WARNINGS ON;\nSET ARITHABORT ON;\nSET CONCAT_NULL_YIELDS_NULL ON;\nSET QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\nIF DB_NAME() <> "+Literal(database)+" THROW 50000, 'Review target database', 1;\nBEGIN TRY\nBEGIN TRANSACTION;\n"+
+        var compoundUniqueWarning=selected.Length==1&&modules[selected[0]].AutoUniqueIndexComposite?
+            "\n-- SQL Server two-column UNIQUE validates the ordered tuple; duplicates of the entire tuple reject CREATE. Both keys must already be NOT NULL; existing rows and nullability are not changed.":"";
+        return header+nullableUniqueWarning+compoundUniqueWarning+"\nSET XACT_ABORT ON;\n"+(selected.Any(id=>modules[id].RequiresPhysicalObservation)?"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;\n":"")+"SET ANSI_NULLS ON;\nSET ANSI_PADDING ON;\nSET ANSI_WARNINGS ON;\nSET ARITHABORT ON;\nSET CONCAT_NULL_YIELDS_NULL ON;\nSET QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\nIF DB_NAME() <> "+Literal(database)+" THROW 50000, 'Review target database', 1;\nBEGIN TRY\nBEGIN TRANSACTION;\n"+
             string.Join("\n",ordered.Select(id=>"EXEC sys.sp_executesql "+Literal(modules[id].Sql)+";"))+"\nCOMMIT;\nEND TRY\nBEGIN CATCH\nIF @@TRANCOUNT > 0 ROLLBACK;\nTHROW;\nEND CATCH;\n";
     }
 }

@@ -43,9 +43,9 @@ internal static class SqlServerIndexExport
             if(keys.Length==0||keys.Where((c,n)=>c.GetProperty("key_ordinal").GetInt32()!=n+1).Any()||include.Any(c=>c.GetProperty("key_ordinal").GetInt32()!=0))continue;
             var automatic=SqlServerSimpleIndexApply.IsAutomatic(source,target,o,parent,dest);
             var autoUnique=automatic&&i.GetProperty("is_unique").GetBoolean();
-            // The automatic proof guarantees a single key and exact column
-            // metadata on both endpoints. Surface its native NULL policy in
-            // the reviewed/downloadable plan without changing the execution SQL.
+            // Single-column nullable uses its own native NULL policy.
+            // The compound candidate requires two NOT NULL keys. Surface both
+            // restrictions in the reviewed/downloadable plan without changing the execution SQL.
             var nullableUnique=autoUnique&&keys.Length==1&&ap["columns"] is JsonArray tableColumns&&
                 tableColumns.Any(c=>c?["name"]?.GetValue<string>()==keys[0].GetProperty("name").GetString()&&c?["is_nullable"]?.GetValue<bool>()==true);
             var statement="CREATE "+(i.GetProperty("is_unique").GetBoolean()?"UNIQUE ":"")+"NONCLUSTERED INDEX "+Q(o.Key.Name)+" ON "+Q(o.Key.Schema)+"."+Q(o.Key.Parent!)+" ("+
@@ -60,7 +60,7 @@ internal static class SqlServerIndexExport
             statement+=" WITH (PAD_INDEX=OFF, "+(autoUnique?"IGNORE_DUP_KEY=OFF, ":"")+"STATISTICS_NORECOMPUTE=OFF, ALLOW_ROW_LOCKS=ON, ALLOW_PAGE_LOCKS=ON, OPTIMIZE_FOR_SEQUENTIAL_KEY=OFF) ON "+Q(filegroup)+";";
             using var reader=new StringReader(statement);var parser=new TSql160Parser(true);var parsed=parser.Parse(reader,out var errors);
             if(errors.Count!=0||parsed is not TSqlScript script||script.Batches.Count!=1||script.Batches[0].Statements.Count!=1||script.Batches[0].Statements[0] is not CreateIndexStatement)continue;
-            answers.Add(o.Id,new(statement,[],AutoIndexTable:automatic?parent.Key:null,AutoUniqueIndex:autoUnique,AutoUniqueIndexNullable:nullableUnique));
+            answers.Add(o.Id,new(statement,[],AutoIndexTable:automatic?parent.Key:null,AutoUniqueIndex:autoUnique,AutoUniqueIndexNullable:nullableUnique,AutoUniqueIndexComposite:autoUnique&&keys.Length==2));
         }
         return answers;
     }

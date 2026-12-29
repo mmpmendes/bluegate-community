@@ -121,6 +121,12 @@ Lock exclusivo, definição e pós-condições verificadas; não abrange reconst
 
 Writer autorizado, bloqueio exclusivo, definição e dependências revalidadas; não modifica dados nem nullability. Duplicados causam rollback conforme a política do índice. [Cobertura técnica](DOCKER-CATALOG-SUPPORT.md) · [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
 
+### Índice UNIQUE composto SQL Server em validação
+
+Candidato ainda não validado em motores reais: um único índice UNIQUE nonclustered autónomo novo, exatamente duas colunas `int` nativas distintas já `NOT NULL` nos dois endpoints, ambas ASC e com ordem de chaves exata. Heap ordinária equivalente independente SQL Server 2022, owner dbo herdado, sem outros índices, constraints, ACL de coluna, dependências adicionais, filtro, INCLUDE ou opções especiais. `IGNORE_DUP_KEY=OFF`. Duplicados do tuplo completo provocam rollback; valores repetidos numa única coluna não são, por si sós, duplicados do tuplo. O SQL revisto e descarregado explicita esta semântica e não altera as colunas nem os dados.
+
+Mantêm-se as guardas existentes de identidade física dos endpoints, writer distinto com ALTER legítimo, revisão individual, bloqueios, metadata independente, triggers DDL, pós-condições exatas do índice e heap e catálogo não selecionado. Outros comprimentos de chave, qualquer chave nullable, DESC, outros tipos ou variantes especiais continuam manuais ou bloqueados; não se altera a política nullable simples validada. **Sem promoção da matriz: compilação, fixture real e CI pendentes.**
+
 ## Criar view simples
 
 - **SQL Server:** apenas CREATE de view nova de projeção direta simples, tabela ordinária equivalente existente no mesmo schema, definição/referências comprovadas.
