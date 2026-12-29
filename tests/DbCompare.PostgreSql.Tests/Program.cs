@@ -211,3 +211,29 @@ Check(PostgreSqlAdapter.PrepareIndexApply(PostgreSqlAdapter.Plan(piRoleMismatch,
 Check(PostgreSqlAdapter.ExplainIndexApply(piPlan,piReport) is null,"PG eligible index has no export-only reason");
 Check(PostgreSqlAdapter.ExplainIndexApply(piTwo,piReport)?.StartsWith("pg_index_scope:",StringComparison.Ordinal)==true,"PG grouped index explains manual scope");
 Check(PostgreSqlAdapter.ExplainIndexApply(PostgreSqlAdapter.Plan(piRoleMismatch,Select(piRoleMismatch,false,piOne.Id)),piRoleMismatch)?.StartsWith("pg_index_proof:",StringComparison.Ordinal)==true,"PG index owner proof reason remains safe and non-secret");
+
+static CatalogObject PgEmptySchemaEvidence(bool observed,bool searchPath,bool defaults,params (string Name,string Owner,bool Independent)[] rows)=>Obj(new(ObjectKind.Permission,"(engine)","PostgreSQL empty schema evidence"),new{Observed=observed,StandardSearchPath=searchPath,NoSchemaDefaults=defaults,Schemas=rows.OrderBy(x=>x.Name,StringComparer.Ordinal).Select(x=>new{Name=x.Name,Owner=x.Owner,Independent=x.Independent}).ToArray()},false);
+var psKey=Schema("empty\"writer");var psSchema=Obj(psKey,new{Kind="schema"});var psPermission=SchemaPermission(psKey.Name,"dbcmp_writer");
+var psSourceProof=PgEmptySchemaEvidence(true,true,true,(psKey.Name,"dbcmp_writer",true));
+var psTargetProof=PgEmptySchemaEvidence(true,true,true);
+var psReport=Report([Defaults(),Roles(),psSchema,psPermission,psSourceProof],[Defaults(),Roles(),psTargetProof]);
+var psPlan=PostgreSqlAdapter.Plan(psReport,Select(psReport,false,psSchema.Id));
+var psSpec=PostgreSqlAdapter.PrepareSchemaApply(psPlan,psReport);
+Check(psSpec is not null&&psSpec.RequiredOwner=="dbcmp_writer"&&psSpec.Expected.Length==3&&psSpec.Sql=="CREATE SCHEMA \"empty\"\"writer\" AUTHORIZATION \"dbcmp_writer\";"&&psPlan.Script.Contains(psSpec.Sql),
+    "PG empty schema exact typed owner namespace/proof postconditions");
+Check(psSpec is not null&&psSpec.Expected.Single(o=>o.Id==psPermission.Id).Definition==psPermission.Definition&&psSpec.Expected.Single(o=>o.Id==psTargetProof.Id).Definition==psSourceProof.Definition,"PG schema expected owner ACL and complete proof");
+Check(PostgreSqlAdapter.PrepareSchemaApply(psPlan with{Script=psPlan.Script+"DROP SCHEMA victim;"},psReport) is null,"PG schema altered SQL rejected");
+Check(PostgreSqlAdapter.PrepareSchemaApply(psPlan with{TargetFingerprint="other"},psReport) is null,"PG schema stale fingerprint rejected");
+foreach(var proof in new[]{PgEmptySchemaEvidence(false,true,true),PgEmptySchemaEvidence(true,false,true),PgEmptySchemaEvidence(true,true,false),PgEmptySchemaEvidence(true,true,true,(psKey.Name,"dbcmp_writer",false))})
+{
+ var r=Report([Defaults(),Roles(),psSchema,psPermission,proof],[Defaults(),Roles(),psTargetProof]);
+ Check(PostgreSqlAdapter.PrepareSchemaApply(PostgreSqlAdapter.Plan(r,Select(r,false,psSchema.Id)),r) is null,"PG missing schema/default/search_path proof stays manual");
+}
+var psReserved=Schema("dbcmp_writer");var psReservedObj=Obj(psReserved,new{Kind="schema"});
+var psReservedReport=Report([Defaults(),Roles(),psReservedObj,SchemaPermission(psReserved.Name,"dbcmp_writer"),PgEmptySchemaEvidence(true,true,true,(psReserved.Name,"dbcmp_writer",true))],[Defaults(),Roles(),psTargetProof]);
+Check(PostgreSqlAdapter.PrepareSchemaApply(PostgreSqlAdapter.Plan(psReservedReport,Select(psReservedReport,false,psReservedObj.Id)),psReservedReport) is null,"PG schema equals role name reserved by $user search path");
+var psRole=Report([Defaults(),Roles(),psSchema,psPermission,psSourceProof],[Defaults(),Roles(createDb:true),psTargetProof]);
+Check(PostgreSqlAdapter.PrepareSchemaApply(PostgreSqlAdapter.Plan(psRole,Select(psRole,false,psSchema.Id)),psRole) is null,"PG schema same-name privileged role mismatch stays manual");
+var psContained=Report([Defaults(),Roles(),psSchema,psPermission,psSourceProof,Table(new(ObjectKind.Table,psKey.Name,"inside"))],[Defaults(),Roles(),psTargetProof]);
+Check(PostgreSqlAdapter.PrepareSchemaApply(PostgreSqlAdapter.Plan(psContained,Select(psContained,false,psSchema.Id)),psContained) is null,"PG visible contained object blocks independent schema");
+Check(PostgreSqlAdapter.ExplainSchemaApply(psPlan,psReport) is null&&PostgreSqlAdapter.ExplainSchemaApply(PostgreSqlAdapter.Plan(psRole,Select(psRole,false,psSchema.Id)),psRole)?.StartsWith("pg_schema_proof:",StringComparison.Ordinal)==true,"PG specific schema explanation without owner details");
