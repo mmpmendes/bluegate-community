@@ -43,7 +43,9 @@ public sealed partial class PostgreSqlAdapter
     {
         var result=new HashSet<string>(StringComparer.Ordinal);
         var src=RoutineEnvironmentOf(a);var dst=RoutineEnvironmentOf(b);
-        if(!RoutineEnvironmentSafe(src)||!RoutineEnvironmentSafe(dst))return result;
+        if(!RoutineEnvironmentSafe(src)||!RoutineEnvironmentSafe(dst)||dst!.MaxIdentifierLength<src!.MaxIdentifierLength)return result;
+        var targetNames=bm.Values.Where(x=>x.Key.Kind is ObjectKind.Function or ObjectKind.Procedure)
+            .GroupBy(x=>(x.Key.Schema,x.Key.Name)).ToDictionary(g=>g.Key,g=>g.ToArray());
         var memo=new Dictionary<string,bool>(StringComparer.Ordinal);var visiting=new HashSet<string>(StringComparer.Ordinal);
         bool Verify(CatalogObject x,int depth)
         {
@@ -66,7 +68,7 @@ public sealed partial class PostgreSqlAdapter
                     // PostgreSQL signature identity is argument types, not
                     // parameter names. A function/procedure/aggregate with a
                     // differently named parameter must not evade collision.
-                    if(bm.Values.Any(o=>o.Key.Schema==x.Key.Schema&&o.Key.Name==x.Key.Name&&o.Key.Kind is ObjectKind.Function or ObjectKind.Procedure&&Parse<RoutineDef>(o.Definition).IdentityTypes==d.IdentityTypes))return false;
+                    if(targetNames.TryGetValue((x.Key.Schema,x.Key.Name),out var sameName)&&sameName.Any(o=>Parse<RoutineDef>(o.Definition).IdentityTypes is not { } types||types==d.IdentityTypes))return false;
                 }
                 if(!x.Dependencies.Contains(schema.Id,StringComparer.Ordinal))return false;
                 return x.Dependencies.Where(id=>id!=schema.Id).Distinct(StringComparer.Ordinal).All(id=>am.TryGetValue(id,out var dep)&&Verify(dep,depth+1));
