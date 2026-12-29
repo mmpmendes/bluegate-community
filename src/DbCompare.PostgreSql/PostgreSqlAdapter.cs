@@ -159,6 +159,37 @@ ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)
             typeEnvironment=new(r.GetBoolean(0),r.GetString(1),r.GetInt32(2),r.GetInt32(3),r.GetBoolean(4));
             Add(TypeDefaultsKey,typeEnvironment,false,"Default type privileges/encoding are inventory-only");
         });
+        // Optional PG17 evidence for the narrow automatic enum class. Do not
+        // demand elevated access or read authid/password or config contents;
+        // absent catalogue permissions mean manual export only.
+        var ownerRoles=new List<EnumOwnerRole>();var inboundEnums=new List<EnumInboundName>();
+        bool roleEvidence=false,inboundEvidence=false;
+        if(typeEnvironment?.ServerVersionNum is >=170000 and <180000)
+        {
+            await Query("""
+SELECT has_table_privilege('pg_catalog.pg_roles','SELECT') AND has_table_privilege('pg_catalog.pg_auth_members','SELECT') AND
+       has_table_privilege('pg_catalog.pg_db_role_setting','SELECT') AND has_table_privilege('pg_catalog.pg_database','SELECT'),
+       has_table_privilege('pg_catalog.pg_type','SELECT') AND has_table_privilege('pg_catalog.pg_namespace','SELECT') AND
+       has_table_privilege('pg_catalog.pg_depend','SELECT') AND has_table_privilege('pg_catalog.pg_enum','SELECT')
+""",r=>{roleEvidence=r.GetBoolean(0);inboundEvidence=r.GetBoolean(1);});
+            if(roleEvidence)await Query("""
+SELECT r.rolname,r.rolcanlogin,r.rolinherit,r.rolsuper,r.rolcreaterole,r.rolcreatedb,r.rolreplication,r.rolbypassrls,r.rolconnlimit,r.rolvaliduntil IS NULL,
+ EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid OR m.grantor=r.oid),
+ (COALESCE(cardinality(r.rolconfig)>0,false) OR EXISTS(SELECT 1 FROM pg_db_role_setting s WHERE s.setrole=r.oid OR (s.setrole=0 AND (s.setdatabase=0 OR s.setdatabase=(SELECT d.oid FROM pg_database d WHERE d.datname=current_database()))))),
+ EXISTS(SELECT 1 FROM pg_database d WHERE d.datdba=r.oid)
+FROM pg_roles r WHERE r.rolname !~ '^pg_'
+""",r=>ownerRoles.Add(new(r.GetString(0),r.GetBoolean(1),r.GetBoolean(2),r.GetBoolean(3),r.GetBoolean(4),r.GetBoolean(5),r.GetBoolean(6),r.GetBoolean(7),r.GetInt32(8),r.GetBoolean(9),r.GetBoolean(10),r.GetBoolean(11),r.GetBoolean(12))));
+            if(inboundEvidence)await Query("""
+SELECT n.nspname,t.typname,ar.typname,
+ ar.oid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_type'::regclass AND d.refobjid IN (t.oid,ar.oid)
+ AND NOT (d.classid='pg_type'::regclass AND d.objid=ar.oid AND d.objsubid=0 AND d.refobjid=t.oid AND d.refobjsubid=0 AND d.deptype='i'))
+ AND NOT EXISTS(SELECT 1 FROM pg_enum e JOIN pg_depend d ON d.refclassid='pg_enum'::regclass AND d.refobjid=e.oid WHERE e.enumtypid=t.oid)
+FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace LEFT JOIN pg_type ar ON ar.oid=t.typarray
+WHERE t.typtype='e' AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+""",r=>inboundEnums.Add(new(r.GetString(0),r.GetString(1),S(r,2),r.GetBoolean(3))));
+        }
+        Add(EnumOwnerRolesKey,new EnumOwnerRoleDef(roleEvidence,OrderRoles(ownerRoles)),false,"Non-secret role attributes and presence of memberships/config/DB ownership; inventory-only");
+        Add(EnumInboundKey,new EnumInboundDef(inboundEvidence,OrderInbound(inboundEnums)),false,"Complete enum and implicit-array inbound catalog dependencies; inventory-only");
         // A visible enum owns an implicitly created array type. Observe the
         // complete user type namespace, including hidden array/composite/shell
         // names, to prove no collision or unintended rename during Apply.

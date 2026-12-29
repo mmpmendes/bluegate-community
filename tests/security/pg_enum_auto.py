@@ -5,7 +5,8 @@ import urllib.parse
 import urllib.request
 
 COMMON="""
-GRANT CREATE ON SCHEMA public TO dbcmp_writer,dbcmp_otherwriter;
+CREATE ROLE enum_attr_owner LOGIN;
+GRANT CREATE ON SCHEMA public TO dbcmp_writer,dbcmp_otherwriter,enum_attr_owner;
 CREATE TABLE public.pg_enum_auto_victim(id int);
 INSERT INTO public.pg_enum_auto_victim VALUES(1);
 CREATE SCHEMA enum_auto_locked;
@@ -31,6 +32,14 @@ ALTER TYPE public._pg_enum_auto_hidden OWNER TO dbcmp_writer;
 CREATE TYPE public.pg_enum_auto_used AS ENUM ('a');
 ALTER TYPE public.pg_enum_auto_used OWNER TO dbcmp_writer;
 CREATE TABLE public.pg_enum_auto_used_table(id int,state public.pg_enum_auto_used);
+CREATE TYPE public.pg_enum_auto_array_used AS ENUM ('a');
+ALTER TYPE public.pg_enum_auto_array_used OWNER TO dbcmp_writer;
+CREATE TABLE public.pg_enum_auto_array_consumer(id int,states public.pg_enum_auto_array_used[]);
+CREATE TYPE public.pg_enum_auto_fn_used AS ENUM ('a');
+ALTER TYPE public.pg_enum_auto_fn_used OWNER TO dbcmp_writer;
+CREATE FUNCTION public.pg_enum_auto_fn_consumer(state public.pg_enum_auto_fn_used) RETURNS text LANGUAGE SQL AS $$ SELECT state::text $$;
+CREATE TYPE public.pg_enum_auto_attr_mismatch AS ENUM ('a');
+ALTER TYPE public.pg_enum_auto_attr_mismatch OWNER TO enum_attr_owner;
 CREATE TYPE public.pg_enum_auto_acl AS ENUM ('a');
 ALTER TYPE public.pg_enum_auto_acl OWNER TO dbcmp_writer;
 GRANT USAGE ON TYPE public.pg_enum_auto_acl TO dbcmp_reader;
@@ -41,6 +50,7 @@ ALTER TYPE enum_auto_locked.locked_type OWNER TO dbcmp_writer;
 REVOKE CREATE ON SCHEMA enum_auto_locked FROM dbcmp_writer;
 """
 DST=COMMON+"""
+ALTER ROLE enum_attr_owner CREATEDB;
 CREATE TYPE public._pg_enum_auto_collision AS ENUM ('existing');
 CREATE TYPE public.pg_enum_auto_hidden AS ENUM ('existing');
 CREATE TYPE public.pg_enum_auto_additive AS ENUM ('a');
@@ -82,6 +92,10 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
     # Multi-type, dependent direct enum, and additive ALTER remain manual.
     r,_=preview("pg_enum_auto_selected","pg_enum_auto_unselected",eligible=False);api.apply(r,writer_connection,"export-only")
     r,_=preview("pg_enum_auto_used",eligible=False);api.apply(r,writer_connection,"export-only")
+    for name in ("pg_enum_auto_array_used","pg_enum_auto_fn_used","pg_enum_auto_attr_mismatch"):
+        r,_=preview(name,eligible=False);api.apply(r,writer_connection,"export-only")
+        check(absent(name),"PG hidden inbound or mismatched owner attrs block automatic creation "+name)
+
     r,_=preview("pg_enum_auto_additive",eligible=False);api.apply(r,writer_connection,"export-only")
     r,p=preview("pg_enum_auto_selected")
     check("CREATE TYPE \"public\".\"pg_enum_auto_selected\"" in r["ddl"]["sql"] and "pg_enum_auto_unselected" not in r["ddl"]["sql"],"PG individual selection no unselected type")

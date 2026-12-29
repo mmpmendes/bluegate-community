@@ -102,39 +102,61 @@ var additiveColumn=Report([..baseline,type,Table(table),column],[..baseline,prev
 Check(!Delta(additiveColumn,column.Id).ExportSupported,"PG enum column must wait until enum alteration commits and recompare");
 
 // A source-only independent enum becomes eligible only with proven canonical
-// array/namespace and exact owner; manual export remains separate otherwise.
+// array/namespace, complete inbound catalogue evidence and equivalent ordinary
+// owner roles; manual export remains separate otherwise.
 static CatalogObject Namespace(params (string Schema,string Name)[] names)=>Obj(new(ObjectKind.Permission,"(engine)","PostgreSQL type namespaces"),
     new{Names=names.OrderBy(x=>x.Schema,StringComparer.Ordinal).ThenBy(x=>x.Name,StringComparer.Ordinal).Select(x=>new{Schema=x.Schema,Name=x.Name}).ToArray()},false);
 static CatalogObject AutoEnum(ObjectKey key,string[] labels,string? arrayName=null,string? arrayOwner="dbcmp_writer",bool ordinary=true,string? arrayAcl=null)=>
     Obj(key,new{Kind="e",Base=(string?)null,Enum=ModelJson.Serialize(labels),NotNull=false,Default=(string?)null,Owner="dbcmp_writer",Acl=(string?)null,ExtensionOwned=false,HasOtherDependencies=false,
         ArrayName=arrayName??"_"+key.Name,ArrayOwner=arrayOwner,ArrayAcl=arrayAcl,ArrayOrdinary=ordinary},true,Schema(key.Schema).Id);
+static CatalogObject Roles(bool observed=true,string name="dbcmp_writer",bool login=true,bool inherit=true,bool superuser=false,bool createRole=false,bool createDb=false,bool replication=false,bool bypassRls=false,int connLimit=-1,bool noExpiry=true,bool membership=false,bool config=false,bool dbOwner=false)=>
+    Obj(new(ObjectKind.Permission,"(engine)","PostgreSQL enum owner role evidence"),new{Observed=observed,Roles=new[]{new{Name=name,CanLogin=login,Inherit=inherit,Superuser=superuser,CreateRole=createRole,CreateDb=createDb,Replication=replication,BypassRls=bypassRls,ConnectionLimit=connLimit,NoPasswordExpiry=noExpiry,HasMembership=membership,HasRoleConfig=config,IsDatabaseOwner=dbOwner}}},false);
+static CatalogObject Inbound(bool observed,params (string Schema,string Name,string ArrayName,bool Independent)[] names)=>
+    Obj(new(ObjectKind.Permission,"(engine)","PostgreSQL enum inbound dependency evidence"),new{Observed=observed,Enums=names.OrderBy(x=>x.Schema,StringComparer.Ordinal).ThenBy(x=>x.Name,StringComparer.Ordinal).Select(x=>new{Schema=x.Schema,Name=x.Name,ArrayName=x.ArrayName,Independent=x.Independent}).ToArray()},false);
 var autoKey=new ObjectKey(ObjectKind.Type,schema.Schema,"auto_kind");var autoType=AutoEnum(autoKey,labels);
 var sourceNamespace=Namespace((schema.Schema,"auto_kind"),(schema.Schema,"_auto_kind"),(schema.Schema,"unrelated"));
 var targetNamespace=Namespace((schema.Schema,"unrelated"));
-var autoReport=Report([..baseline,sourceNamespace,autoType],[..baseline,targetNamespace]);
+var roleEvidence=Roles();var sourceInbound=Inbound(true,(schema.Schema,"auto_kind","_auto_kind",true));var targetInbound=Inbound(true);
+var autoReport=Report([..baseline,sourceNamespace,roleEvidence,sourceInbound,autoType],[..baseline,targetNamespace,roleEvidence,targetInbound]);
 var autoPlan=PostgreSqlAdapter.Plan(autoReport,Select(autoReport,false,autoType.Id));
 var autoSpec=PostgreSqlAdapter.PrepareEnumApply(autoPlan,autoReport);
-Check(autoSpec is not null&&autoSpec.RequiredOwner=="dbcmp_writer"&&autoSpec.Sql.StartsWith("CREATE TYPE ",StringComparison.Ordinal),"PG auto enum exact typed creation and required writer owner");
-Check(autoSpec!.Expected.Single(x=>x.Id==autoType.Id).Definition==autoType.Definition&&autoSpec.Expected.Single(x=>x.Id==targetNamespace.Id).Definition==sourceNamespace.Definition,"PG auto enum checks exact owner/ACL/array plus complete namespace postcondition");
+Check(autoSpec is not null&&autoSpec.RequiredOwner=="dbcmp_writer"&&autoSpec.Sql.StartsWith("CREATE TYPE ",StringComparison.Ordinal),"PG auto enum exact typed creation and required ordinary writer owner");
+Check(autoSpec!.Expected.Single(x=>x.Id==autoType.Id).Definition==autoType.Definition&&autoSpec.Expected.Single(x=>x.Id==targetNamespace.Id).Definition==sourceNamespace.Definition&&autoSpec.Expected.Single(x=>x.Id==targetInbound.Id).Definition==sourceInbound.Definition,"PG auto enum checks exact owner/ACL/array plus complete namespace and inbound postconditions");
 Check(PostgreSqlAdapter.PrepareEnumApply(autoPlan with {Script=autoPlan.Script.Replace("COMMIT;","DROP TABLE victim; COMMIT;")},autoReport) is null,"PG auto enum tampered SQL fails exact reconstruction");
 Check(PostgreSqlAdapter.PrepareEnumApply(autoPlan with {TargetFingerprint="wrong"},autoReport) is null,"PG auto enum forged target fingerprint blocked");
 foreach(var bad in new[]{AutoEnum(autoKey,labels,arrayName:"__auto_kind"),AutoEnum(autoKey,labels,arrayOwner:"other"),AutoEnum(autoKey,labels,ordinary:false),AutoEnum(autoKey,labels,arrayAcl:"{dbcmp_writer=U/dbcmp_writer}"),Enum(autoKey,labels)})
 {
-    var r=Report([..baseline,sourceNamespace,bad],[..baseline,targetNamespace]);
+    var r=Report([..baseline,sourceNamespace,roleEvidence,sourceInbound,bad],[..baseline,targetNamespace,roleEvidence,targetInbound]);
     var p=PostgreSqlAdapter.Plan(r,Select(r,false,bad.Id));
     Check(PostgreSqlAdapter.PrepareEnumApply(p,r) is null,"PG unproven implicit array or owner leaves enum manual");
 }
-var noNamespace=Report([..baseline,autoType],baseline);
+var noNamespace=Report([..baseline,roleEvidence,sourceInbound,autoType],[..baseline,roleEvidence,targetInbound]);
 Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(noNamespace,Select(noNamespace,false,autoType.Id)),noNamespace) is null,"PG missing namespace evidence blocks auto enum");
 foreach(var hiddenCollision in new[]{Namespace((schema.Schema,"auto_kind")),Namespace((schema.Schema,"_auto_kind"))})
-    Check(!Delta(Report([..baseline,sourceNamespace,autoType],[..baseline,hiddenCollision]),autoType.Id).ExportSupported,"PG hidden namespace collision blocks creation before Apply");
-var used=Report([..baseline,sourceNamespace,autoType,Table(table),Column(table,autoKey)],[..baseline,targetNamespace]);
-Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(used,Select(used,false,autoType.Id)),used) is null,"PG enum used by another source object is not independent auto apply");
-var autoNewSchema=Report([..baseline,sourceNamespace,autoType],[Defaults(),targetNamespace]);
+    Check(!Delta(Report([..baseline,sourceNamespace,roleEvidence,sourceInbound,autoType],[..baseline,hiddenCollision,roleEvidence,targetInbound]),autoType.Id).ExportSupported,"PG hidden namespace collision blocks creation before Apply");
+var used=Report([..baseline,sourceNamespace,roleEvidence,sourceInbound,autoType,Table(table),Column(table,autoKey)],[..baseline,targetNamespace,roleEvidence,targetInbound]);
+Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(used,Select(used,false,autoType.Id)),used) is null,"PG enum used by another visible source object is not independent auto apply");
+var autoNewSchema=Report([..baseline,sourceNamespace,roleEvidence,sourceInbound,autoType],[Defaults(),targetNamespace,roleEvidence,targetInbound]);
 Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(autoNewSchema,Select(autoNewSchema,true,autoType.Id)),autoNewSchema) is null,"PG mixed schema/enum remains manual");
-var autoAlter=Report([..baseline,sourceNamespace,autoType],[..baseline,sourceNamespace,AutoEnum(autoKey,["queued"])]);
+var autoAlter=Report([..baseline,sourceNamespace,roleEvidence,sourceInbound,autoType],[..baseline,sourceNamespace,roleEvidence,sourceInbound,AutoEnum(autoKey,["queued"])]);
 Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(autoAlter,Select(autoAlter,false,autoType.Id)),autoAlter) is null,"PG additive enum remains manual");
 var autoOtherKey=new ObjectKey(ObjectKind.Type,schema.Schema,"other_kind");var autoOther=AutoEnum(autoOtherKey,["a"]);
 var bothSource=Namespace((schema.Schema,"auto_kind"),(schema.Schema,"_auto_kind"),(schema.Schema,"other_kind"),(schema.Schema,"_other_kind"),(schema.Schema,"unrelated"));
-var twoTypes=Report([..baseline,bothSource,autoType,autoOther],[..baseline,targetNamespace]);
+var twoTypes=Report([..baseline,bothSource,roleEvidence,Inbound(true,(schema.Schema,"auto_kind","_auto_kind",true),(schema.Schema,"other_kind","_other_kind",true)),autoType,autoOther],[..baseline,targetNamespace,roleEvidence,targetInbound]);
 Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(twoTypes,Select(twoTypes,false,autoType.Id,autoOther.Id)),twoTypes) is null,"PG multi-type selection remains manual until grouped execution is proven");
+foreach(var role in new[]{Roles(observed:false),Roles(name:"different"),Roles(login:false),Roles(inherit:false),Roles(superuser:true),Roles(createRole:true),Roles(createDb:true),Roles(replication:true),Roles(bypassRls:true),Roles(connLimit:5),Roles(noExpiry:false),Roles(membership:true),Roles(config:true),Roles(dbOwner:true)})
+{
+    var r=Report([..baseline,sourceNamespace,roleEvidence,sourceInbound,autoType],[..baseline,targetNamespace,role,targetInbound]);
+    Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(r,Select(r,false,autoType.Id)),r) is null,"PG same-name missing, elevated, differently configured or mismatched owner role remains manual");
+}
+var sameElevated=Report([..baseline,sourceNamespace,Roles(superuser:true),sourceInbound,autoType],[..baseline,targetNamespace,Roles(superuser:true),targetInbound]);
+Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(sameElevated,Select(sameElevated,false,autoType.Id)),sameElevated) is null,"PG equal elevated roles do not establish ordinary owner");
+var noRole=Report([..baseline,sourceNamespace,sourceInbound,autoType],[..baseline,targetNamespace,targetInbound]);
+Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(noRole,Select(noRole,false,autoType.Id)),noRole) is null,"PG absent role evidence remains manual");
+foreach(var inbound in new[]{Inbound(false),Inbound(true),Inbound(true,(schema.Schema,"auto_kind","_auto_kind",false)),Inbound(true,(schema.Schema,"auto_kind","wrong_array",true))})
+{
+    var r=Report([..baseline,sourceNamespace,roleEvidence,inbound,autoType],[..baseline,targetNamespace,roleEvidence,targetInbound]);
+    Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(r,Select(r,false,autoType.Id)),r) is null,"PG missing/incomplete/indirect enum or array inbound evidence remains manual");
+}
+var noInbound=Report([..baseline,sourceNamespace,roleEvidence,autoType],[..baseline,targetNamespace,roleEvidence,targetInbound]);
+Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(noInbound,Select(noInbound,false,autoType.Id)),noInbound) is null,"PG absent inbound evidence remains manual");
