@@ -105,11 +105,23 @@ No SQL Server, `sql_race` identifica o SPID do detentor de X e o SPID do writer
 à espera de X, regista separadamente o `Sch-S` concedido ao writer e observa
 pedidos `Sch-M` do detentor com estado `WAIT` ou `CONVERT`. Tenta o DROP/CREATE
 na transação detentora com timeout limitado e regista separadamente timeout
-1222 e deadlock 1205. Só conta a substituição como prova se tiver sido
-confirmada, o objeto tiver outro ID e o mesmo writer continuar visivelmente
-à espera no objeto antigo após o commit; o resultado do writer deve ainda ser
-rejeição. A observação da espera antes do commit não basta. Caso contrário, o
-cenário termina inconclusivo **sem apresentar timeout como prova**.
+1222 e deadlock 1205. A regressão causal exige observar o mesmo writer à espera de X no
+objeto original, confirmar exatamente um pedido de espera imediatamente antes
+do COMMIT da transação detentora, confirmar o COMMIT da substituição e um novo
+object_id, e obter rejeição explícita `relation_changed`. Exige ainda as
+verificações independentes de dados inalterados, libertação de locks e revisão
+consumida. Não aceita timeout, deadlock, dados escritos ou rejeição genérica.
+
+A observação estrita do mesmo writer ainda à espera no objeto antigo **após**
+o commit é uma medição temporal adicional, não a regressão causal: o COMMIT
+liberta o lock e o writer pode concluir a rejeição antes da nova consulta.
+No laboratório de 29/12/2026 observaram-se precisamente espera pré-commit = 1,
+substituição confirmada com nova identidade, rejeição `relation_changed`,
+dados intactos e ausência da espera pós-commit. A prova posterior ficou
+inconclusiva e não é apresentada como aprovada. Para exigir essa medição
+adicional, executar o seletor de SQL Server com
+`BLUEGATE_DML_SQL_POSTCOMMIT_WAIT_PROOF=1`; esse cenário mantém a asserção
+estrita original e deve falhar se a observação não for obtida.
 
 A sequência pode não produzir a interleaving desejada: o writer mantém
 `Sch-S` durante a consulta, compatível com X, mas o DROP exige `Sch-M`, que

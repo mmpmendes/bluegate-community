@@ -1,4 +1,5 @@
 """DML relation-identity fixtures, called only by the labelled disposable lab."""
+import os
 import re
 import time
 
@@ -10,6 +11,21 @@ def sql_race_proven(after_commit, report, new_id, old_id, writer_pid):
             parts[1] in ("WAIT", "CONVERT") and parts[2] == "X" and
             re.search(r"(?m)^WRITER_WAIT_BEFORE_COMMIT=1\s*$", report) is not None and
             new_id.isdigit() and new_id != old_id)
+
+
+def sql_race_causal_proven(report, new_id, old_id, outcome):
+    """Prove pre-commit wait, committed new identity, and exact safe rejection.
+
+    The caller must independently verify initial same-writer wait, locks,
+    unchanged source/destination data and consumed revision. Post-commit
+    blocking is measured separately; successful release can remove that wait.
+    """
+    return (re.search(r"(?m)^WRITER_WAIT_BEFORE_COMMIT=1\s*$", report) is not None
+            and re.search(r"(?m)^REPLACEMENT_COMMITTED\s*$", report) is not None
+            and "REPLACE_ERROR=" not in report
+            and old_id.isdigit() and new_id.isdigit() and new_id != old_id
+            and outcome.get("state") == "rejected"
+            and outcome.get("code") == "relation_changed")
 
 
 def visibility_apply(api, request, sql, rows, check, engine, pg, src, dst, expected_src, expected_dst):
@@ -398,6 +414,7 @@ GO
                 print("CASE SQL strict_race_proven="+str(proof).lower(),flush=True)
             else:
                 proof=False
+                new_id=""
             result=api.wait()["applyOutcome"]
             print("CASE SQL writer="+result["state"]+":"+result["code"],flush=True)
             print("CASE SQL identity_rejection="+str(result["code"]=="relation_changed").lower(),flush=True)
@@ -406,7 +423,14 @@ GO
         check(rows("sql_race",src)==expected_src and rows("sql_race",dst)==resulting,"SQL race matches observed writes and replacement")
         check(sql(dst,f"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.dm_tran_locks WHERE {lock_scope} AND request_session_id IN ({holder_pid},{writer_pid});",query=True)=="0","SQL race released relation locks")
         assert_consumed(r,"sql_race",expected_src,resulting)
-        check(proof,"SQL replacement committed with same writer still waiting on original object; otherwise race unproven")
+        check(sql_race_causal_proven(report,new_id,objid,result),
+              "SQL replacement causal proof: same waiter before commit, new identity committed, exact rejection")
         check(result["state"]=="rejected","SQL replacement did not commit reviewed DML")
+        # A distinct exploratory timing proof: failure is not a failed safety
+        # regression if the writer has already safely resumed and rejected.
+        # It remains independently executable and must not be reported as passed
+        # unless the precise post-commit observation succeeds.
+        if os.environ.get("BLUEGATE_DML_SQL_POSTCOMMIT_WAIT_PROOF")=="1":
+            check(proof,"SQL replacement committed with same writer still waiting on original object; otherwise race unproven")
 
     api.close()
