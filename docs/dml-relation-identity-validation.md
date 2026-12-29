@@ -59,19 +59,49 @@ Após a preparação e build Release do laboratório descritos em [TESTING.md](T
 BLUEGATE_DML_RELATION_IDENTITY_ONLY=1 python3 -u tests/security/run.py
 ```
 
-O seletor executa ambos os motores, em contentores novos e etiquetados pelo
-próprio harness. Espera-se um controlo positivo e rejeições após DROP/CREATE
-de origem e destino antes e depois da revisão; os casos pós-revisão verificam
-dados de ambos os lados e rejeição da reutilização da revisão. Antes da revisão
-não existe uma revisão consumida para reutilizar: verifica-se que a revisão
-não foi emitida e que não houve escrita. Exercita ainda uma reescrita legítima
-um timeout depois de observar o writer efetivamente à espera do lock e a
-perda de visibilidade de catálogo pelo writer depois da revisão. Neste último
-caso a rejeição pode ocorrer antes de uma consulta específica de identidade;
-não demonstra isoladamente a resposta a uma identidade ausente.
+O seletor executa ambos os motores em contentores novos e etiquetados pelo
+próprio harness. Estão previstos **10 cenários por motor**, identificados por
+`CASE START`: `identity_unavailable`, `positive`, `before_source`,
+`before_target`, `after_source`, `after_target`, `source_drift`, `rewrite`,
+`visibility` e `locked`. PostgreSQL tem um **11.º cenário**, `race`. Estas
+contagens são de cenários, não do número de asserções `PASS`.
 
-Este seletor **não cobre ainda** DROP/CREATE intercalado durante a aquisição
-do lock, substituição após a última leitura da origem, consulta de identidade
-isoladamente indisponível ou os casos de colisão/freeze descritos acima. O teste de timeout
-não comprova a segurança dessas corridas. Não foram executados testes reais
-nesta alteração; todos os resultados são expectativas para a bancada isolada.
+Os casos pós-revisão verificam os dados de ambos os lados, um objeto não
+selecionado e a rejeição da reutilização da revisão. Antes da revisão não existe
+uma revisão consumida para reutilizar: verifica-se que nenhuma foi emitida.
+`identity_unavailable` consulta uma tabela existente e um nome inexistente
+com a mesma conta leitora e exige o código exato `relation_identity_unavailable`
+do guard. É uma prova direta do provider e do guard, não de uma aplicação
+Web interrompida com identidade indisponível. `visibility` é um teste separado
+de falta de metadata e pode falhar antes da consulta de identidade.
+
+Em `race`, o detentor de SHARE mantém a transação aberta, observa-se o writer
+real à espera do ACCESS EXCLUSIVE por `pg_locks`/`pg_stat_activity` e tenta-se
+o DROP/CREATE na transação detentora. O resultado regista separadamente a
+substituição, SQLSTATE do concorrente (incluindo `40P01` deadlock e `55P03`
+timeout), rejeição por identidade e resultado do writer. Só se considera a
+corrida demonstrada se a substituição concluir **enquanto o writer ainda está
+à espera**, seguida de rejeição segura. Um timeout, deadlock ou substituição
+tardia deixa a corrida por provar e falha o cenário após verificar os dados e
+a revisão consumida. A API pode reduzir o erro do writer a `database_error`;
+nesse caso não se infere o seu SQLSTATE. A fixture ainda não foi executada:
+as regras de upgrade/fila de locks do motor podem tornar a interleaving
+impossível com esta sequência, e uma falha não é prova de vulnerabilidade.
+
+No SQL Server, `locked` observa o bloqueio com `sys.dm_tran_locks` e
+`sys.dm_exec_sessions`, mas não prova substituição durante a espera. A
+conversão do lock da tabela para `Sch-M` para DROP/CREATE pode competir com o
+writer e com locks de estabilidade de esquema; não foi estabelecida uma
+ordem verificável que garanta que o replacement termina enquanto o writer
+espera. Essa corrida fica pendente, sem introduzir um hook na aplicação.
+
+`source_drift` altera a origem antes de iniciar a aplicação e deve ser
+rejeitado na revalidação. O contrato é aplicar o **snapshot revisto**: a
+origem pode mudar depois da última leitura sem existir transação distribuída
+ou promessa de frescura até ao commit. A alteração exatamente posterior à
+última leitura não está testada: observar a libertação do lock de leitura não
+impede que o writer avance ou faça commit antes da sessão concorrente alterar
+a origem. Falta uma barreira externa comprovável que não altere o produto.
+Continuam também pendentes uma rejeição Web especificamente por identidade
+indisponível e cenários de colisão/freeze. Não foram executados testes reais
+nesta alteração; os resultados acima são expectativas para a bancada isolada.

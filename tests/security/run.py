@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Defensive fixtures only: own randomly named disposable DB containers/networks.
 Never use real databases or existing container names. No secrets in outputs."""
-import http.cookiejar, json, os, pathlib, secrets, signal, socket, subprocess, tempfile, time, urllib.error, urllib.request
+import http.cookiejar, json, os, pathlib, secrets, select, signal, socket, subprocess, tempfile, time, urllib.error, urllib.request
 from contextlib import contextmanager
 if __name__=="__main__" and os.environ.get("BLUEGATE_LAB_TERMS_ACCEPTED")!="1":
     raise SystemExit("Review the local synthetic lab images and their terms first; set BLUEGATE_LAB_TERMS_ACCEPTED=1 only if you accept them for this development/test run.")
@@ -58,6 +58,34 @@ def dbcmd(engine,name,statement,database="dbcmp",query=False,observed_interface=
     args=["docker","exec","-i","-e","SQLCMDPASSWORD",name,"/opt/mssql-tools18/bin/sqlcmd","-S",server,"-U","sa","-C","-b","-d",database]
     if query:args+=["-h","-1","-W"]
     return cmd(args,input=statement,env={**os.environ,"SQLCMDPASSWORD":PASSWORD})
+@contextmanager
+def lab_actor(engine,name):
+    # Interactive administrative session belongs only to our labelled lab.
+    assert_own(name)
+    pg=engine=="PostgreSql"
+    args=(["docker","exec","-i",name,"psql","-X","-q","-t","-A","-U","postgres","-d","dbcmp"] if pg else
+          ["docker","exec","-i","-e","SQLCMDPASSWORD",name,"/opt/mssql-tools18/bin/sqlcmd","-S","127.0.0.1,1433","-U","sa","-C","-b","-d","dbcmp","-h","-1","-W"])
+    p=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,env={**os.environ,"SQLCMDPASSWORD":PASSWORD})
+    class Actor:
+        buffered=b""
+        def send(self,script):
+            p.stdin.write(script.encode());p.stdin.flush()
+        def until(self,marker,seconds=10):
+            marker=marker.encode();deadline=time.monotonic()+seconds
+            while marker not in self.buffered:
+                timeout=deadline-time.monotonic()
+                if timeout<=0 or not select.select([p.stdout],[],[],timeout)[0]:raise RuntimeError("Fixture actor timeout")
+                data=os.read(p.stdout.fileno(),4096)
+                if not data:raise RuntimeError("Fixture actor exited")
+                self.buffered+=data
+            before,_,self.buffered=self.buffered.partition(marker)
+            return before.decode(errors="replace")
+    try:yield Actor()
+    finally:
+        if p.poll() is None:
+            p.terminate()
+            try:p.wait(timeout=5)
+            except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
 def connection(engine,port,user,password):
     if engine=="PostgreSql":return f"Host=127.0.0.1;Port={port};Database=dbcmp;Username={user};Password={password};SSL Mode=Disable;Timeout=5"
     return f"Server=127.0.0.1,{port};Database=dbcmp;User Id={user};Password={password};Encrypt=true;TrustServerCertificate=true;Connect Timeout=5"
@@ -281,7 +309,9 @@ def main():
                                     import dml_relation_identity
                                     dml_relation_identity.run(engine=engine,api_url=api_url,api_type=Api,src=src,dst=dst,
                                         source_connection=connection(engine,sr,"dbcmp_reader",READ),target_connection=connection(engine,dr,"dbcmp_reader",READ),
-                                        writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),dbcmd=dbcmd,check=check)
+                                        writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),dbcmd=dbcmd,check=check,actor=lambda:lab_actor(engine,dst),
+                                        identity_probe=lambda:cmd([str(DOTNET),str(HARNESS),"--relation-identity-unavailable-lab"],
+                                            env={**os.environ,"DB_SECURITY_ENGINE":engine,"DB_SECURITY_FIRST":connection(engine,dr,"dbcmp_reader",READ)}))
                                     continue
                                 if routine_only:
                                     import pg_routines

@@ -8,6 +8,22 @@ using Microsoft.Data.SqlClient;
 using Npgsql;
 
 static void Check(bool success,string label){if(!success)throw new Exception(label);Console.WriteLine("PASS "+label);}
+if(args.Length==1&&args[0]=="--relation-identity-unavailable-lab")
+{
+    var engine=Enum.Parse<Engine>(Environment.GetEnvironmentVariable("DB_SECURITY_ENGINE")??"");
+    var raw=Environment.GetEnvironmentVariable("DB_SECURITY_FIRST")??throw new InvalidOperationException("Fixture connection missing");
+    if(engine==Engine.SqlServer){var b=new SqlConnectionStringBuilder(raw);if(!b.DataSource.StartsWith("127.0.0.1,",StringComparison.Ordinal)||b.InitialCatalog!="dbcmp"||b.UserID!="dbcmp_reader")throw new InvalidOperationException("Local disposable fixture only");}
+    else{var b=new NpgsqlConnectionStringBuilder(raw);if(b.Host!="127.0.0.1"||b.Database!="dbcmp"||b.Username!="dbcmp_reader")throw new InvalidOperationException("Local disposable fixture only");}
+    await using var session=await DataSession.Open(new(engine,raw,true),true,CancellationToken.None);
+    var schema=engine==Engine.PostgreSql?"public":"dbo";
+    var present=await session.ObserveRelation(new(schema,"dml_relation_unavailable"),CancellationToken.None);
+    Check(present is not null,"Visible relation identity available");
+    var missing=await session.ObserveRelation(new(schema,"dml_relation_missing"),CancellationToken.None);
+    Check(missing is null,"Missing relation observation unavailable without permission error");
+    try{RelationIdentityGuard.Check(present,missing);throw new InvalidOperationException("Unavailable identity accepted");}
+    catch(PlanBlockedException e){Check(e.Code=="relation_identity_unavailable","Exact relation_identity_unavailable guard");}
+    return 0;
+}
 if(args.Length==1&&args[0]=="--audit-identity-lab")
 {
     var engine=Enum.Parse<Engine>(Environment.GetEnvironmentVariable("DB_SECURITY_ENGINE")??"");

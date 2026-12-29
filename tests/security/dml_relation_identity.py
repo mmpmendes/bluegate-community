@@ -1,13 +1,12 @@
 """DML relation-identity fixtures, called only by the labelled disposable lab."""
-import threading
 import time
 
 
 def run(*, engine, api_url, api_type, src, dst, source_connection,
-        target_connection, writer_connection, dbcmd, check):
+        target_connection, writer_connection, dbcmd, check, actor, identity_probe):
     pg = engine == "PostgreSql"
     schema = "public" if pg else "dbo"
-    names = ("positive", "before_source", "before_target", "after_source", "after_target", "rewrite", "locked", "visibility")
+    names = ("positive", "before_source", "before_target", "after_source", "after_target", "rewrite", "locked", "visibility", "race", "source_drift", "unavailable", "sentinel")
 
     def sql(side, statement, query=False):
         return dbcmd(engine, side, statement, query=query)
@@ -41,8 +40,17 @@ def run(*, engine, api_url, api_type, src, dst, source_connection,
 
     api = api_type(api_url)
     api.connect(engine, source_connection, target_connection)
+    print("CASE START identity_unavailable",flush=True)
+    check("Exact relation_identity_unavailable guard" in identity_probe(),
+          engine + " visible relation and exact unavailable identity probe")
+    sentinel_src, sentinel_dst = rows("sentinel", src), rows("sentinel", dst)
+
+    def sentinel():
+        check(rows("sentinel", src) == sentinel_src and rows("sentinel", dst) == sentinel_dst,
+              engine + " unselected sentinel unchanged")
 
     def compare(case):
+        print("CASE START " + case,flush=True)
         api.compare("data", {"schema": schema, "table": "dml_relation_" + case,
                              "allowLockingRead": True})
         status, page = api.req("data/page?filter=Different&after=0&limit=100")
@@ -65,6 +73,7 @@ def run(*, engine, api_url, api_type, src, dst, source_connection,
               engine + " consumed revision cannot be replayed")
         check(rows(case, src) == expected_src and rows(case, dst) == expected_dst,
               engine + " replay made no writes")
+        sentinel()
 
     selected = compare("positive")
     r = api.review("data", selected)
@@ -91,6 +100,7 @@ def run(*, engine, api_url, api_type, src, dst, source_connection,
         check(api.req("review")[0] == 404, engine + " no revision issued for rejected preview")
         check(rows(case, src) == expected_src and rows(case, dst) == expected_dst,
               engine + " rejected preview made no writes")
+        sentinel()
 
     for side in ("source", "target"):
         case = "after_" + side
@@ -104,6 +114,17 @@ def run(*, engine, api_url, api_type, src, dst, source_connection,
         check(rows(case, src) == expected_src and rows(case, dst) == expected_dst,
               engine + " rejected apply made no writes")
         assert_consumed(r, case, expected_src, expected_dst)
+
+    # Source drift before the last revalidation must fail. This does not claim
+    # that source remains unchanged after its independent read transaction.
+    r = api.review("data", compare("source_drift"))
+    sql(src, f"UPDATE {name('source_drift')} SET payload=21 WHERE id=1;")
+    expected_src, expected_dst = rows("source_drift", src), rows("source_drift", dst)
+    result = api.apply(r, writer_connection, "rejected")
+    check(result["code"] in ("stale_data", "stale_source", "stale_plan"), engine + " source drift before revalidation rejected")
+    check(rows("source_drift", src) == expected_src and rows("source_drift", dst) == expected_dst,
+          engine + " source drift rejection made no writes")
+    assert_consumed(r, "source_drift", expected_src, expected_dst)
 
     # Real catalogue rewrite: either accept the unchanged logical table or
     # conservatively reject; neither path may change the unselected column.
@@ -136,7 +157,7 @@ def run(*, engine, api_url, api_type, src, dst, source_connection,
         if pg:
             sql(dst, "GRANT SELECT ON pg_catalog.pg_class TO PUBLIC; REVOKE SELECT ON pg_catalog.pg_class FROM dbcmp_reader;")
         else:
-            sql(dst, "REVOKE VIEW DEFINITION TO dbcmp_writer; GRANT VIEW DEFINITION TO dbcmp_writer;")
+            sql(dst, "REVOKE VIEW DEFINITION FROM dbcmp_writer; GRANT VIEW DEFINITION TO dbcmp_writer;")
     check(rows("visibility", src) == expected_src and rows("visibility", dst) == expected_dst,
           engine + " missing visibility made no writes")
     assert_consumed(r, "visibility", expected_src, expected_dst)
@@ -146,27 +167,16 @@ def run(*, engine, api_url, api_type, src, dst, source_connection,
     # sleep-based guess about the application's execution phase.
     r = api.review("data", compare("locked"))
     expected_src, expected_dst = rows("locked", src), rows("locked", dst)
-    errors = []
-    def hold():
-        try:
-            if pg:
-                sql(dst, f"BEGIN; LOCK TABLE {name('locked')} IN SHARE MODE; SELECT pg_sleep(30); ROLLBACK;")
-            else:
-                sql(dst, f"BEGIN TRAN; SELECT COUNT(*) FROM {name('locked')} WITH (TABLOCKX,HOLDLOCK); WAITFOR DELAY '00:00:30'; ROLLBACK;")
-        except Exception as exc:
-            errors.append(str(exc))
-    thread = threading.Thread(target=hold)
-    thread.start()
-    try:
+    with actor() as holder:
         if pg:
+            holder.send(f"BEGIN; LOCK TABLE {name('locked')} IN SHARE MODE;\n\\echo HOLDER_READY\n")
             held = f"SELECT count(*) FROM pg_locks WHERE relation='{name('locked')}'::regclass AND mode='ShareLock' AND granted;"
-            waiting = f"SELECT count(*) FROM pg_locks WHERE relation='{name('locked')}'::regclass AND mode='AccessExclusiveLock' AND NOT granted;"
+            waiting = f"SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE l.relation='{name('locked')}'::regclass AND l.mode='AccessExclusiveLock' AND NOT l.granted AND a.usename='dbcmp_writer';"
         else:
+            holder.send(f"SET NOCOUNT ON; BEGIN TRAN; SELECT COUNT(*) FROM {name('locked')} WITH (TABLOCKX,HOLDLOCK); PRINT 'HOLDER_READY';\nGO\n")
             held = f"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.dm_tran_locks WHERE resource_associated_entity_id=OBJECT_ID('{name('locked')}') AND resource_type='OBJECT' AND request_mode='X' AND request_status='GRANT';"
-            waiting = f"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.dm_tran_locks WHERE resource_associated_entity_id=OBJECT_ID('{name('locked')}') AND resource_type='OBJECT' AND request_status='WAIT';"
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline and sql(dst, held, query=True) == "0":
-            time.sleep(.05)
+            waiting = f"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.dm_tran_locks l JOIN sys.dm_exec_sessions s ON s.session_id=l.request_session_id WHERE l.resource_associated_entity_id=OBJECT_ID('{name('locked')}') AND l.resource_type='OBJECT' AND l.request_status='WAIT' AND s.login_name='dbcmp_writer';"
+        holder.until("HOLDER_READY")
         check(sql(dst, held, query=True) != "0", engine + " fixture lock established")
         check(api.req("apply", request(r))[0] == 202, engine + " lock test dispatched")
         deadline = time.monotonic() + 25
@@ -179,10 +189,90 @@ def run(*, engine, api_url, api_type, src, dst, source_connection,
         check(observed, engine + " actual writer lock wait observed")
         result = api.wait()["applyOutcome"]
         check(result["state"] == "rejected", engine + " lock timeout rejected")
-    finally:
-        thread.join(timeout=40)
-    check(not thread.is_alive() and not errors, engine + " fixture lock released")
+        holder.send("ROLLBACK;\n\\echo HOLDER_RELEASED\n" if pg else "ROLLBACK; PRINT 'HOLDER_RELEASED';\nGO\n")
+        holder.until("HOLDER_RELEASED")
+    check(sql(dst, held, query=True) == "0", engine + " fixture lock released")
     check(rows("locked", src) == expected_src and rows("locked", dst) == expected_dst,
           engine + " lock rejection made no writes")
     assert_consumed(r, "locked", expected_src, expected_dst)
+    if pg:
+        r = api.review("data", compare("race"))
+        expected_src, expected_dst = rows("race", src), rows("race", dst)
+        old_oid = sql(dst, f"SELECT '{name('race')}'::regclass::oid;", query=True)
+        check(old_oid.isdigit(), "PG race reviewed relation OID observed")
+        with actor() as holder:
+            holder.send(f"BEGIN; LOCK TABLE {name('race')} IN SHARE MODE;\n\\echo HOLDER_READY\n")
+            holder.until("HOLDER_READY")
+            granted = f"SELECT count(*) FROM pg_locks WHERE relation={old_oid} AND mode='ShareLock' AND granted;"
+            check(int(sql(dst, granted, query=True)) >= 1, "PG race SHARE lock granted")
+            check(api.req("apply", request(r))[0] == 202, "PG race apply dispatched")
+            waiting = ("SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid "
+                       f"WHERE l.relation={old_oid} AND l.mode='AccessExclusiveLock' AND NOT l.granted "
+                       "AND a.usename='dbcmp_writer' AND a.query LIKE 'LOCK TABLE%';")
+            deadline=time.monotonic()+15
+            saw_wait=False
+            while time.monotonic()<deadline:
+                if int(sql(dst, waiting, query=True))>0:
+                    saw_wait=True
+                    break
+                if api.req("status")[1]["state"]!="running":break
+                time.sleep(.025)  # polling only; lock state, not elapsed time, is the barrier
+            if not saw_wait:
+                holder.send("ROLLBACK;\n\\echo HOLDER_RELEASED\n")
+                holder.until("HOLDER_RELEASED")
+                result=api.wait()["applyOutcome"]
+                resulting = "1:20:100\n2:30:200" if result["state"]=="committed" else expected_dst
+                check(rows("race",src)==expected_src and rows("race",dst)==resulting,"PG no-wait outcome preserved expected rows")
+                check(int(sql(dst, f"SELECT count(*) FROM pg_locks WHERE relation={old_oid};", query=True))==0,"PG no-wait relation locks released")
+                assert_consumed(r,"race",expected_src,resulting)
+                raise AssertionError("PG writer exclusive lock wait not observed; race not exercised: "+str(result))
+            check(saw_wait, "PG race writer observed waiting on exclusive relation lock")
+            # Upgrade can be chosen as a deadlock victim, or the writer can
+            # time out. Check waiters *before* committing the replacement so
+            # a late replacement is never counted as the requested race.
+            holder.send(f"""SET LOCAL lock_timeout='1500ms';
+DROP TABLE {name('race')};
+\\if :ERROR
+\\echo DROP_FAILED :SQLSTATE
+ROLLBACK;
+\\else
+\\set ON_ERROR_STOP on
+CREATE TABLE {name('race')}(id int NOT NULL PRIMARY KEY, payload int NOT NULL, untouched int NOT NULL);
+INSERT INTO {name('race')} VALUES(1,10,100),(2,30,200);
+GRANT SELECT ON {name('race')} TO dbcmp_reader,dbcmp_writer;
+GRANT UPDATE ON {name('race')} TO dbcmp_writer;
+SELECT count(*) AS waiting FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE l.relation={old_oid} AND l.mode='AccessExclusiveLock' AND NOT l.granted AND a.usename='dbcmp_writer' \\gset
+\\echo WRITERS :waiting
+COMMIT;
+\\echo REPLACEMENT_COMMITTED
+\\endif
+\\echo RACE_DONE
+""")
+            report=holder.until("RACE_DONE",seconds=10)
+            result=api.wait()["applyOutcome"]
+            race_confirmed=False
+            if "REPLACEMENT_COMMITTED" in report:
+                race_confirmed="WRITERS 1" in report
+                print("CASE PG replacement="+("committed_while_writer_waited" if race_confirmed else "committed_after_writer_stopped_waiting"),flush=True)
+                print("CASE PG writer="+result["state"]+":"+result["code"],flush=True)
+            else:
+                cause=("deadlock_40P01" if "DROP_FAILED 40P01" in report else
+                       "timeout_55P03" if "DROP_FAILED 55P03" in report else "other_or_unclassified")
+                print("CASE PG replacement_failed="+cause+" "+report.strip().replace("\n"," "),flush=True)
+                print("CASE PG writer="+result["state"]+":"+result["code"],flush=True)
+            if result["code"]=="database_error":
+                print("CASE PG writer_cause=unclassified_database_error",flush=True)
+            print("CASE PG replacement_committed="+str("REPLACEMENT_COMMITTED" in report).lower(),flush=True)
+            print("CASE PG identity_rejection="+str(result["code"]=="relation_changed").lower(),flush=True)
+            print("CASE PG replacement_timeout="+str("DROP_FAILED 55P03" in report).lower(),flush=True)
+            print("CASE PG replacement_deadlock="+str("DROP_FAILED 40P01" in report).lower(),flush=True)
+        resulting = "1:20:100\n2:30:200" if result["state"]=="committed" and "REPLACEMENT_COMMITTED" not in report else expected_dst
+        check(rows("race", src)==expected_src and rows("race", dst)==resulting,
+              "PG replacement race matches observed result")
+        check(int(sql(dst, f"SELECT count(*) FROM pg_locks WHERE relation={old_oid};", query=True))==0,
+              "PG replacement race released relation locks")
+        assert_consumed(r, "race", expected_src, resulting)
+        check(race_confirmed, "PG replacement completed while writer was still waiting; otherwise race unproven")
+        check(result["state"]=="rejected", "PG replacement did not commit reviewed DML")
+
     api.close()
