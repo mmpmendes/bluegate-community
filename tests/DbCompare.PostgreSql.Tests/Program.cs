@@ -737,7 +737,8 @@ foreach(var uuidCase in new[]{
         siUuidTarget.Select(o=>o.Id==siUuidCol.Id?WithDefault(siUuidCol,"gen_random_uuid()"):o).ToArray(),[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
     PvReport(siUuidSource.Select(o=>o.Id==siObj.Id?o with{Dependencies=o.Dependencies.Remove(siUuidCol.Id)}:o).ToArray(),
         siUuidTarget,[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
-    PvReport(siUuidSource,siUuidTarget.Select(o=>o.Id==pvTable.Id?WithReplicaIdentity(o,"f"):o).ToArray(),[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource.Select(o=>o.Id==pvTable.Id?WithReplicaIdentity(o,"f"):o).ToArray(),
+        siUuidTarget.Select(o=>o.Id==pvTable.Id?WithReplicaIdentity(o,"f"):o).ToArray(),[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
     PvReport(siUuidSource.Select(o=>o.Id==pvCode.Id?WithDefault(PgIndexColumn(pvTable,"code",2,"uuid"),null,false):o).ToArray(),
         siUuidTarget.Select(o=>o.Id==pvCode.Id?WithDefault(PgIndexColumn(pvTable,"code",2,"uuid"),null,false):o).ToArray(),[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
     PvReport([..siUuidBase,siCompositeObject,siCompositeIndex,siRel],siUuidTarget,
@@ -753,6 +754,7 @@ Check(uuidDescEvidence is not null&&!UuidEligible(PvReport([..siUuidBase,uuidDes
     [..puContext,uuidDescEvidence!],[..puContext,..siUuidRemoved])),"PG standalone UUID UNIQUE refuses descending order in this recorte");
 
 
+var fkIndexKey=new ObjectKey(ObjectKind.Index,"vtest","uq_parent","parent");
 var fkIndex=Obj(fkIndexKey,new{Sql=pfUniqueSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pfParent.Id,pfParentId.Id);
 var fkIndexProof=PostgreSqlAdapter.StandaloneUniqueIndexEvidence(fkIndexKey,"id",pfUniqueSql)!;
 var fkIndexFkProof=PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",pfSql,null,pfUniqueSql,"i");
