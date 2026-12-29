@@ -575,7 +575,87 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
 """,r=>{if(relationKeys.TryGetValue(r.GetInt64(0),out var parent)){var k=new ObjectKey(ObjectKind.Policy,parent.Schema,r.GetString(1),parent.Name);Add(k,new{Command=r.GetString(2),Permissive=r.GetBoolean(3),Roles=r.GetString(4),Using=S(r,5),Check=S(r,6)},false,"RLS policy inventory only",parent.Id);}});
         await Query("SELECT n.nspname,e.extname,e.extversion FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace ORDER BY n.nspname,e.extname",r=>
             Add(new(ObjectKind.Extension,r.GetString(0),r.GetString(1)),new{Version=r.GetString(2)},false,"Extension inventory-only"));
-        return CatalogSnapshot.Create(Engine.PostgreSql,objects.Values,Limits.Concat(schemaCoverage).Concat(checkCoverage));
+        // A direct view proof requires the complete PG17 rewrite AST,
+        // primitive output shape, owner/ACL, strict dependency closure and
+        // ordinary implicit composite and array type metadata.
+        var viewCoverage=new List<string>();bool viewObserved=false;
+        if(checkObserved&&defaultObserved)
+        {
+            await Query("""
+SELECT has_table_privilege('pg_catalog.pg_default_acl','SELECT') AND has_table_privilege('pg_catalog.pg_rewrite','SELECT') AND
+ has_table_privilege('pg_catalog.pg_type','SELECT') AND NOT EXISTS(SELECT 1 FROM pg_default_acl WHERE defaclobjtype IN ('r','T'))
+""",r=>viewObserved=r.GetBoolean(0));
+            if(viewObserved)
+            {
+                viewCoverage.Add(ViewEnvironmentEvidence);
+                await Query("""
+SELECT t.oid::bigint FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+JOIN pg_type rt ON rt.oid=t.reltype JOIN pg_type ar ON ar.oid=rt.typarray
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_' AND t.relkind='r'
+AND rt.typtype='c' AND rt.typrelid=t.oid AND rt.typname=t.relname AND rt.typnamespace=t.relnamespace AND rt.typowner=t.relowner AND rt.typacl IS NULL
+AND ar.typtype='b' AND ar.typcategory='A' AND ar.typelem=rt.oid AND ar.typrelid=0 AND ar.typarray=0 AND ar.typnamespace=t.relnamespace AND ar.typowner=t.relowner AND ar.typacl IS NULL
+""",r=>{if(relationKeys.TryGetValue(r.GetInt64(0),out var tableKey))viewCoverage.Add(ViewBaseEvidence(tableKey));});
+                await Query("""
+SELECT v.oid::bigint,t.oid::bigint,ar.typname,rw.ev_action::text,pg_get_viewdef(v.oid,true),
+ (SELECT jsonb_agg(jsonb_build_object('name',a.attname::text,'position',a.attnum) ORDER BY a.attnum)::text FROM pg_attribute a WHERE a.attrelid=t.oid AND a.attnum>0 AND NOT a.attisdropped),
+ (SELECT jsonb_agg(jsonb_build_object('name',a.attname::text,'position',a.attnum) ORDER BY va.attnum)::text FROM pg_attribute va JOIN pg_attribute a ON a.attrelid=t.oid AND a.attname=va.attname AND a.attnum>0 AND NOT a.attisdropped WHERE va.attrelid=v.oid AND va.attnum>0 AND NOT va.attisdropped)
+FROM pg_class v JOIN pg_namespace n ON n.oid=v.relnamespace
+JOIN pg_rewrite rw ON rw.ev_class=v.oid AND rw.rulename='_RETURN'
+JOIN LATERAL (SELECT d.refobjid FROM pg_depend d WHERE d.classid='pg_rewrite'::regclass AND d.objid=rw.oid AND d.refclassid='pg_class'::regclass AND d.refobjid<>v.oid GROUP BY d.refobjid) dep ON true
+JOIN pg_class t ON t.oid=dep.refobjid
+JOIN pg_type rt ON rt.oid=v.reltype JOIN pg_type ar ON ar.oid=rt.typarray
+JOIN pg_type bt ON bt.oid=t.reltype JOIN pg_type ba ON ba.oid=bt.typarray
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_' AND v.relkind='v' AND t.relkind='r'
+AND quote_ident(n.nspname)=n.nspname::text AND quote_ident(v.relname)=v.relname::text AND quote_ident(t.relname)=t.relname::text
+AND t.relnamespace=v.relnamespace AND v.relowner=t.relowner AND v.relacl IS NULL AND v.reloptions IS NULL AND v.relpersistence='p'
+AND NOT v.relispartition AND NOT v.relrowsecurity AND NOT v.relforcerowsecurity AND NOT v.relhastriggers AND v.relam=0 AND v.reltablespace=0 AND v.relreplident='n' AND v.relhasrules AND NOT v.relhasindex
+AND rw.ev_type='1' AND rw.ev_enabled='O' AND rw.is_instead AND rw.ev_qual::text='<>' AND (SELECT count(*) FROM pg_rewrite r WHERE r.ev_class=v.oid)=1
+AND NOT EXISTS(SELECT 1 FROM pg_trigger g WHERE g.tgrelid=v.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_policy p WHERE p.polrelid=v.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_inherits i WHERE i.inhrelid=v.oid OR i.inhparent=v.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid IN (v.oid,t.oid) AND a.attnum>0 AND
+ (a.attisdropped OR a.atttypid<>'int4'::regtype OR a.atttypmod<>-1 OR a.attacl IS NOT NULL OR a.attidentity<>'' OR a.attgenerated<>'' OR a.atthasdef OR quote_ident(a.attname)<>a.attname::text))
+AND NOT EXISTS(SELECT 1 FROM pg_attribute va WHERE va.attrelid=v.oid AND va.attnum>0 AND NOT EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=t.oid AND a.attname=va.attname AND a.attnum>0 AND NOT a.attisdropped))
+AND rt.typname=v.relname AND rt.typnamespace=v.relnamespace AND rt.typtype='c' AND rt.typcategory='C' AND rt.typrelid=v.oid AND rt.typowner=v.relowner AND rt.typacl IS NULL AND rt.typisdefined AND rt.typlen=-1 AND rt.typelem=0 AND NOT rt.typnotnull AND rt.typdefault IS NULL
+AND ar.typname='_'||v.relname::text AND ar.typnamespace=v.relnamespace AND ar.typtype='b' AND ar.typcategory='A' AND ar.typelem=rt.oid AND ar.typrelid=0 AND ar.typarray=0 AND ar.typowner=v.relowner AND ar.typacl IS NULL AND ar.typisdefined AND ar.typlen=-1 AND NOT ar.typnotnull AND ar.typdefault IS NULL
+-- Complete outward and inward dependency proof for the view, rewrite and implicit types.
+AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=v.oid AND d.objsubid=0 AND d.refclassid='pg_namespace'::regclass AND d.refobjid=v.relnamespace AND d.refobjsubid=0 AND d.deptype='n')
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=v.oid AND NOT (d.objsubid=0 AND d.refclassid='pg_namespace'::regclass AND d.refobjid=v.relnamespace AND d.refobjsubid=0 AND d.deptype='n'))
+AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_rewrite'::regclass AND d.objid=rw.oid AND d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=v.oid AND d.refobjsubid=0 AND d.deptype='i')
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_rewrite'::regclass AND d.objid=rw.oid AND NOT (d.objsubid=0 AND d.refclassid='pg_class'::regclass AND
+ ((d.refobjid=v.oid AND d.refobjsubid=0 AND d.deptype='i') OR (d.refobjid=t.oid AND d.deptype='n' AND EXISTS(SELECT 1 FROM pg_attribute a JOIN pg_attribute va ON va.attrelid=v.oid AND va.attname=a.attname AND va.attnum>0 WHERE a.attrelid=t.oid AND a.attnum=d.refobjsubid AND a.attnum>0)))))
+AND NOT EXISTS(SELECT 1 FROM pg_attribute va JOIN pg_attribute a ON a.attrelid=t.oid AND a.attname=va.attname AND a.attnum>0 WHERE va.attrelid=v.oid AND va.attnum>0
+ AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_rewrite'::regclass AND d.objid=rw.oid AND d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid=a.attnum AND d.deptype='n'))
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_rewrite'::regclass AND d.refobjid=rw.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_class'::regclass AND d.refobjid=v.oid AND NOT
+ (d.objsubid=0 AND d.refobjsubid=0 AND d.deptype='i' AND ((d.classid='pg_type'::regclass AND d.objid=rt.oid) OR (d.classid='pg_rewrite'::regclass AND d.objid=rw.oid))))
+AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=rt.oid AND d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=v.oid AND d.refobjsubid=0 AND d.deptype='i')
+AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=ar.oid AND d.objsubid=0 AND d.refclassid='pg_type'::regclass AND d.refobjid=rt.oid AND d.refobjsubid=0 AND d.deptype='i')
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid IN (rt.oid,ar.oid) AND NOT
+ (d.objsubid=0 AND d.refobjsubid=0 AND d.deptype='i' AND ((d.objid=rt.oid AND d.refclassid='pg_class'::regclass AND d.refobjid=v.oid) OR (d.objid=ar.oid AND d.refclassid='pg_type'::regclass AND d.refobjid=rt.oid))))
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_type'::regclass AND d.refobjid IN (rt.oid,ar.oid) AND NOT
+ (d.classid='pg_type'::regclass AND d.objid=ar.oid AND d.objsubid=0 AND d.refobjid=rt.oid AND d.refobjsubid=0 AND d.deptype='i'))
+-- The referenced heap has no other external dependent, including
+-- through its implicit row/array types. A local CHECK does not change
+-- the direct rewrite fact; the view planner separately refuses any
+-- constraint. Keep this observation stable for prior CHECK application.
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND NOT
+ (d.objsubid=0 AND ((d.classid='pg_type'::regclass AND d.objid=bt.oid AND d.refobjsubid=0 AND d.deptype='i') OR (d.classid='pg_rewrite'::regclass AND d.objid=rw.oid AND d.deptype='n' AND d.refobjsubid>0)
+ OR (d.classid='pg_constraint'::regclass AND d.deptype IN ('a','n') AND EXISTS(SELECT 1 FROM pg_constraint k WHERE k.oid=d.objid AND k.contype='c' AND k.conrelid=t.oid)))))
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_type'::regclass AND d.refobjid IN (bt.oid,ba.oid) AND NOT
+ (d.classid='pg_type'::regclass AND d.objid=ba.oid AND d.objsubid=0 AND d.refobjid=bt.oid AND d.refobjsubid=0 AND d.deptype='i'))
+AND NOT EXISTS(SELECT 1 FROM pg_description d WHERE (d.classoid='pg_class'::regclass AND d.objoid=v.oid) OR (d.classoid='pg_type'::regclass AND d.objoid IN (rt.oid,ar.oid)) OR (d.classoid='pg_rewrite'::regclass AND d.objoid=rw.oid))
+AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclass AND d.objoid=v.oid) OR (d.classoid='pg_type'::regclass AND d.objoid IN (rt.oid,ar.oid)) OR (d.classoid='pg_rewrite'::regclass AND d.objoid=rw.oid))
+""",r=>{
+                    if(relationKeys.TryGetValue(r.GetInt64(0),out var viewKey)&&relationKeys.TryGetValue(r.GetInt64(1),out var tableKey)&&
+                        S(r,5) is { } baseJson&&S(r,6) is { } selectedJson&&
+                        ViewEvidence(viewKey,tableKey,r.GetInt64(1),r.GetString(2),r.GetString(3),r.GetString(4),
+                            JsonSerializer.Deserialize<ImmutableArray<ViewColumnProof>>(baseJson,ModelJson.Options),JsonSerializer.Deserialize<ImmutableArray<ViewColumnProof>>(selectedJson,ModelJson.Options)) is { } proof)
+                        viewCoverage.Add(proof);
+                });
+            }
+        }
+        return CatalogSnapshot.Create(Engine.PostgreSql,objects.Values,Limits.Concat(schemaCoverage).Concat(checkCoverage).Concat(viewCoverage));
     }
     private static string[]? EnumLabels(TypeDef d)
     {
@@ -928,7 +1008,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
                     text.AppendLine(TrySimpleCheck(report,k)?.Sql??("ALTER TABLE "+Parent(k)+" ADD CONSTRAINT "+Q(k.Name)+" "+Parse<ConstraintDef>(definition).Sql+";"));break;
                 case ObjectKind.Index:
                     text.AppendLine(TryOrdinaryIndex(report,k)?.Sql??(Parse<IndexDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
-                case ObjectKind.View:text.AppendLine("CREATE VIEW "+Name(k)+" AS "+Parse<ViewDef>(definition).Sql.TrimEnd().TrimEnd(';')+";");break;
+                case ObjectKind.View:text.AppendLine(TryDirectView(report,k)?.Sql??("CREATE VIEW "+Name(k)+" AS "+Parse<ViewDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
                 default:throw new PlanBlockedException("unsupported_kind","Unsupported object");
             }
         }
@@ -945,6 +1025,8 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
             warnings.Add("Only explicitly selected proven independent PostgreSQL 17 CHECK additions comparing an ordinary integer column >= a nonnegative integer literal may qualify for automatic application. Existing rows are validated under exclusive table locks; a violation rolls back all changes. Verify backup, exact writer owner and maintenance window. Other CHECKs remain manual.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Column&&x.Action==ChangeAction.Change))
             warnings.Add("Only a single proven independent PostgreSQL 17 nonnegative int4 literal DEFAULT addition to an existing equivalent ordinary column may qualify for automatic application. Existing values are not changed; the default affects future INSERTs which omit the column or specify DEFAULT. Other column modifications remain manual. Verify writer owner, backup and maintenance window.");
+        if(changes.Any(x=>x.Key.Kind==ObjectKind.View&&x.Action==ChangeAction.Add))
+            warnings.Add("Only one proven independent PostgreSQL 17 direct integer projection view on an existing equivalent ordinary heap may qualify for automatic application. The view output columns are included as a dependency closure. No grants/owners are copied, no replacement, expressions or joins. Verify distinct writer owner, backup, maintenance window and exact namespaces.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Function))warnings.Add("SQL-standard function creation is manual only; definitions may have effects when called. Review complete definitions, verified target identity, backup, owner/default execute privileges, and exclusive maintenance window. No function is executed by Bluegate.");
         return Planning.CreatePlan(report,selection,included,text.ToString(),warnings);
     }

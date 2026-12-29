@@ -1,6 +1,6 @@
 """Disposable PostgreSQL typed CHECK auto-apply, real validation and batch rollback."""
 import hashlib, urllib.parse, urllib.request, threading, time
-TABLES = ('heap','ui','stale','locked','event','bad','batch1','batch2','expression','casted','indexed','inherited','notvalid','wrongtype','colacl','commented','fkref','noinherit','source_stale')
+TABLES = ('heap','ui','stale','locked','event','bad','batch1','batch2','expression','casted','indexed','inherited','notvalid','wrongtype','colacl','commented','fkref','noinherit','source_stale','viewbase')
 COMMON = """
 CREATE SCHEMA p0_checkspace;
 GRANT USAGE ON SCHEMA p0_checkspace TO dbcmp_reader,dbcmp_writer,dbcmp_otherwriter;
@@ -17,9 +17,12 @@ ALTER TABLE p0_checkspace.fkref ADD CONSTRAINT fk_ref FOREIGN KEY(id) REFERENCES
 CREATE TABLE p0_checkspace.child() INHERITS(p0_checkspace.inherited);
 CREATE TABLE p0_checkspace.spy(id int);
 GRANT SELECT ON ALL TABLES IN SCHEMA p0_checkspace TO dbcmp_reader,dbcmp_otherwriter;
+CREATE VIEW p0_checkspace.vw_preexisting AS SELECT id,code FROM p0_checkspace.viewbase;
+ALTER VIEW p0_checkspace.vw_preexisting OWNER TO dbcmp_writer;
 """
 SOURCE = """
 ALTER TABLE p0_checkspace.heap ADD CONSTRAINT ck_one CHECK(id>=0);
+ALTER TABLE p0_checkspace.viewbase ADD CONSTRAINT ck_viewbase CHECK(id>=0);
 ALTER TABLE p0_checkspace.heap ADD CONSTRAINT ck_other CHECK(code>=0);
 ALTER TABLE p0_checkspace.ui ADD CONSTRAINT ck_ui CHECK(id>=0);
 ALTER TABLE p0_checkspace.stale ADD CONSTRAINT ck_stale CHECK(id>=0);
@@ -71,6 +74,12 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
     compare();r,_=review("ck_one");api.apply(r,writer_connection,"committed");compare()
     check(lookup("ck_one")["state"]=="Equal" and lookup("ck_other")["state"]=="SourceOnly","PG CHECK selected equal/unselected preserved")
     check(sql(dst,"SELECT convalidated::text||'|'||pg_get_constraintdef(oid,true) FROM pg_constraint WHERE conname='ck_one';",query=True)=="true|CHECK (id >= 0)","PG CHECK verified exact native definition and validated state")
+    # A previously existing ordinary direct view is unchanged by ADD CHECK.
+    # This gate protects earlier automatic CHECK coverage from the new view
+    # observation, while the new-view planner still rejects constrained heaps.
+    view_before=sql(dst,"SELECT pg_get_viewdef('p0_checkspace.vw_preexisting'::regclass,true);",query=True)
+    compare();r,_=review("ck_viewbase");api.apply(r,writer_connection,"committed");compare()
+    check(count("ck_viewbase")=="1" and lookup("ck_viewbase")["state"]=="Equal" and sql(dst,"SELECT pg_get_viewdef('p0_checkspace.vw_preexisting'::regclass,true);",query=True)==view_before,"PG CHECK with preexisting direct view retains eligibility and unchanged view")
     sql(dst,"INSERT INTO p0_checkspace.bad VALUES(-1,0);")
     compare();r,_=review("ck_bad");result=api.apply(r,writer_connection,"rolled_back")
     check("pg_23514" in result["code"] and count("ck_bad")=="0","PG CHECK violating existing data rolls back")
