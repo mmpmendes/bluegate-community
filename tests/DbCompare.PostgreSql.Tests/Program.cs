@@ -345,3 +345,52 @@ foreach(var defCase in new[]{
 })
     Check(PostgreSqlAdapter.PrepareDefaultApply(PostgreSqlAdapter.Plan(defCase,Select(defCase,false,pdCol.Id)),defCase) is null,"PG DEFAULT missing/ambiguous proof, role, previous default or changed nullability/dependency fails closed");
 Check(PostgreSqlAdapter.ExplainDefaultApply(pdPlan,pdReport) is null,"PG DEFAULT eligible no manual-only reason");
+
+// Independent actual PG17 output from a disposable two-column projection.
+var pvAst="({QUERY :commandType 1 :querySource 0 :canSetTag true :utilityStmt <> :resultRelation 0 :hasAggs false :hasWindowFuncs false :hasTargetSRFs false :hasSubLinks false :hasDistinctOn false :hasRecursive false :hasModifyingCTE false :hasForUpdate false :hasRowSecurity false :isReturn false :cteList <> :rtable ({RANGETBLENTRY :alias <> :eref {ALIAS :aliasname heap :colnames (\"id\" \"code\")} :rtekind 0 :relid 16386 :inh true :relkind r :rellockmode 1 :perminfoindex 1 :tablesample <> :lateral false :inFromCl true :securityQuals <>}) :rteperminfos ({RTEPERMISSIONINFO :relid 16386 :inh true :requiredPerms 2 :checkAsUser 0 :selectedCols (b 8 9) :insertedCols (b) :updatedCols (b)}) :jointree {FROMEXPR :fromlist ({RANGETBLREF :rtindex 1}) :quals <>} :mergeActionList <> :mergeTargetRelation 0 :mergeJoinCondition <> :targetList ({TARGETENTRY :expr {VAR :varno 1 :varattno 1 :vartype 23 :vartypmod -1 :varcollid 0 :varnullingrels (b) :varlevelsup 0 :varnosyn 1 :varattnosyn 1 :location -1} :resno 1 :resname id :ressortgroupref 0 :resorigtbl 16386 :resorigcol 1 :resjunk false} {TARGETENTRY :expr {VAR :varno 1 :varattno 2 :vartype 23 :vartypmod -1 :varcollid 0 :varnullingrels (b) :varlevelsup 0 :varnosyn 1 :varattnosyn 2 :location -1} :resno 2 :resname code :ressortgroupref 0 :resorigtbl 16386 :resorigcol 2 :resjunk false}) :override 0 :onConflict <> :returningList <> :groupClause <> :groupDistinct false :groupingSets <> :havingQual <> :windowClause <> :distinctClause <> :sortClause <> :limitOffset <> :limitCount <> :limitOption 0 :rowMarks <> :setOperations <> :constraintDeps <> :withCheckOptions <> :stmt_location -1 :stmt_len -1})";
+var pvSch=Schema("vtest");var pvTable=new ObjectKey(ObjectKind.Table,"vtest","heap");var pvView=new ObjectKey(ObjectKind.View,"vtest","direct");
+var pvCols=ImmutableArray.Create(new PostgreSqlAdapter.ViewColumnProof("id",1),new PostgreSqlAdapter.ViewColumnProof("code",2));
+var pvSql=" SELECT id,\n    code\n   FROM vtest.heap;";
+var pvEvidence=PostgreSqlAdapter.ViewEvidence(pvView,pvTable,16386,"_direct",pvAst,pvSql,pvCols,pvCols);
+Check(pvEvidence is not null,"PG view exact original rewrite tree and canonical projection proven");
+foreach(var badAst in new[]{pvAst.Replace(":hasAggs false",":hasAggs true"),pvAst.Replace(":varattno 2",":varattno 3"),pvAst.Replace(":selectedCols (b 8 9)",":selectedCols (b 8)"),pvAst.Replace(":checkAsUser 0",":checkAsUser 10"),pvAst.Replace(":quals <>",":quals {CONST}"),pvAst.Replace(":resname code",":resname alias"),pvAst.Replace(":vartype 23",":vartype 20"),pvAst.Replace(":alias <>",":alias {ALIAS :aliasname x}")})
+    Check(PostgreSqlAdapter.ViewEvidence(pvView,pvTable,16386,"_direct",badAst,pvSql,pvCols,pvCols) is null,"PG view changed AST field/node fails closed");
+Check(PostgreSqlAdapter.ViewEvidence(pvView,pvTable,16386,"_direct",pvAst,pvSql.Replace("code","code AS alias"),pvCols,pvCols) is null,"PG view changed canonical SQL rejected independently of AST");
+Check(PostgreSqlAdapter.ViewEvidence(pvView,pvTable,16386,"__direct",pvAst,pvSql,pvCols,pvCols) is null,"PG view unexpected implicit array name rejected");
+var pvId=PgIndexColumn(pvTable,"id",1);var pvCode=PgIndexColumn(pvTable,"code",2);
+var pvObj=Obj(pvView,new{Sql=pvSql,Options=(string?)null,Kind="v"},true,pvSch.Id,pvId.Id,pvCode.Id);
+var pvPerm=Obj(new(ObjectKind.Permission,"vtest","View:direct"),new{Kind="View",Owner="dbcmp_writer",Acl=(string?)null},false,pvView.Id);
+var pvOut1=PgIndexColumn(pvView,"id",1) with{Supported=false,UnsupportedReason="fixture view output"};
+var pvOut2=PgIndexColumn(pvView,"code",2) with{Supported=false,UnsupportedReason="fixture view output"};
+var pvBase=new[]{Obj(pvSch,new{Kind="schema"}),SchemaPermission("vtest"),Defaults(),Roles(),PgIndexTable(pvTable),PgIndexPermission(pvTable),pvId,pvCode};
+var pvTypes=Namespace(("vtest","heap"),("vtest","_heap"),("vtest","direct"),("vtest","_direct"));
+var pvTargetTypes=Namespace(("vtest","heap"),("vtest","_heap"));
+var pvRelations=PgRelationNames(true,("vtest","heap","r"),("vtest","direct","v"));var pvTargetRelations=PgRelationNames(true,("vtest","heap","r"));
+CatalogObject[] pvS=[..pvBase,pvObj,pvPerm,pvOut1,pvOut2,pvTypes,pvRelations];
+CatalogObject[] pvT=[..pvBase,pvTargetTypes,pvTargetRelations];
+var pvContext=new[]{PostgreSqlAdapter.ViewEnvironmentEvidence,PostgreSqlAdapter.CheckEnvironmentEvidence,PostgreSqlAdapter.DefaultEnvironmentEvidence,
+    "PostgreSQL independent CHECK table: "+pvTable.Id,"PostgreSQL direct view base type context: "+pvTable.Id};
+var pvRemoved=new[]{"PostgreSQL independent DEFAULT column: "+pvId.Id,"PostgreSQL independent DEFAULT column: "+pvCode.Id};
+ComparisonReport PvReport(CatalogObject[] source,CatalogObject[] target,string[] sourceCoverage,string[] targetCoverage)=>PostgreSqlAdapter.Compare(CatalogSnapshot.Create(Engine.PostgreSql,source,sourceCoverage),CatalogSnapshot.Create(Engine.PostgreSql,target,targetCoverage));
+var pvReport=PvReport(pvS,pvT,[..pvContext,pvEvidence!],[..pvContext,..pvRemoved]);
+Block(()=>PostgreSqlAdapter.Plan(pvReport,Select(pvReport,false,pvView.Id)),"dependencies_required","PG view output closure explicitly required");
+var pvPlan=PostgreSqlAdapter.Plan(pvReport,Select(pvReport,true,pvView.Id));var pvSpec=PostgreSqlAdapter.PrepareViewApply(pvPlan,pvReport);
+Check(pvSpec is not null&&pvSpec.Table==pvTable&&pvSpec.RequiredOwner=="dbcmp_writer"&&pvSpec.Expected.Length==6&&
+    pvSpec.ExpectedCoverage.SequenceEqual([pvEvidence!])&&pvSpec.RemovedCoverage.ToHashSet().SetEquals(pvRemoved)&&pvSpec.Sql=="CREATE VIEW \"vtest\".\"direct\" AS SELECT \"id\", \"code\" FROM \"vtest\".\"heap\";",
+    "PG view exact typed SQL, lock, owner, namespace/permission/output postconditions and precise coverage removal");
+Check(PostgreSqlAdapter.PrepareViewApply(pvPlan with{Script=pvPlan.Script.Replace("SELECT \"id\"","SELECT 1")},pvReport) is null,"PG view modified SQL rejected");
+Check(PostgreSqlAdapter.PrepareViewApply(pvPlan with{TargetFingerprint="other"},pvReport) is null,"PG view stale fingerprint rejected");
+Check(PostgreSqlAdapter.PrepareViewApply(PostgreSqlAdapter.Plan(pvReport,Select(pvReport,true,pvOut1.Id)),pvReport) is null,"PG view output-only selection remains manual");
+foreach(var viewCase in new[]{
+    PvReport(pvS,pvT,pvContext,[..pvContext,..pvRemoved]),
+    PvReport(pvS,pvT,[..pvContext,pvEvidence!,pvEvidence!],[..pvContext,..pvRemoved]),
+    PvReport(pvS,pvT,[..pvContext,pvEvidence!],[..pvContext,pvRemoved[0]]),
+    PvReport(pvS,pvT,[..pvContext,pvEvidence!],[..pvContext,..pvRemoved,pvEvidence!]),
+    PvReport(pvS,pvT,[..pvContext,pvEvidence!,pvRemoved[0]],[..pvContext,..pvRemoved]),
+    PvReport(pvS,[..pvBase,Namespace(("vtest","heap"),("vtest","_heap"),("vtest","_direct")),pvTargetRelations],[..pvContext,pvEvidence!],[..pvContext,..pvRemoved]),
+    PvReport(pvS,[..pvBase,pvTargetTypes,PgRelationNames(true,("vtest","heap","r"),("vtest","direct","S"))],[..pvContext,pvEvidence!],[..pvContext,..pvRemoved]),
+    PvReport(pvS,pvT.Select(o=>o.Id==Roles().Id?Roles(createDb:true):o).ToArray(),[..pvContext,pvEvidence!],[..pvContext,..pvRemoved]),
+    PvReport(pvS.Select(o=>o.Id==pvPerm.Id?Obj(pvPerm.Key,new{Kind="View",Owner="dbcmp_writer",Acl="{reader=r/dbcmp_writer}"},false,pvView.Id):o).ToArray(),pvT,[..pvContext,pvEvidence!],[..pvContext,..pvRemoved])
+})
+    Check(PostgreSqlAdapter.PrepareViewApply(PostgreSqlAdapter.Plan(viewCase,Select(viewCase,true,pvView.Id)),viewCase) is null,"PG view missing/ambiguous proof, collision, role or ACL stays manual");
+Check(PostgreSqlAdapter.ExplainViewApply(pvPlan,pvReport) is null,"PG view eligible no manual-only reason");
