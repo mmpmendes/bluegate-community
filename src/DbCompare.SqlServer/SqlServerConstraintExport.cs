@@ -28,7 +28,7 @@ internal static partial class SqlServerConstraintExport
         var name=Text(clone,"name");
         return name is not null&&SqlServerAdapter.SafeColumnDefinition(new(new(ObjectKind.Column,"probe",name,"probe"),clone.ToJsonString(),true,null,[]),false) is not null;
     }
-    private static bool LiteralOnly(ScalarExpression e)=>e switch
+    internal static bool LiteralOnly(ScalarExpression e)=>e switch
     {
         IntegerLiteral or NumericLiteral or BinaryLiteral or NullLiteral=>true,
         StringLiteral s=>s.IsNational||s.Value.All(c=>c<=127),
@@ -42,7 +42,7 @@ internal static partial class SqlServerConstraintExport
         ParenthesisExpression p=>Scalar(p.Expression,columns),
         _=>LiteralOnly(e)
     };
-    private static bool Predicate(BooleanExpression e,IReadOnlySet<string> columns)=>e switch
+    internal static bool Predicate(BooleanExpression e,IReadOnlySet<string> columns)=>e switch
     {
         BooleanParenthesisExpression p=>Predicate(p.Expression,columns),
         BooleanBinaryExpression b when b.BinaryExpressionType is BooleanBinaryExpressionType.And or BooleanBinaryExpressionType.Or=>Predicate(b.FirstExpression,columns)&&Predicate(b.SecondExpression,columns),

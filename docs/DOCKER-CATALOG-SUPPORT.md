@@ -18,6 +18,7 @@ Prova real SQL Server 2022 (major 16). O código admite catálogo major 17 (SQL 
 |---|---|---|---|---|
 | Adição independente de coluna simples nullable em tabela ordinária compatível | Sim, definição observada | Sim, SQL tipado | Sim | Sim, se elegível |
 | Criação de tabela ordinária simples, todas as colunas comprovadas e PK/unique comuns no mesmo esquema existente | Sim, grupo atómico explícito | Sim, geração integral do grupo | Sim | Sim, se elegível e sem dependências não comprovadas |
+| Tabela ordinária nova com DEFAULT literal nomeado, CHECK trusted restrito e/ou IDENTITY inteiro (seed/increment), PK/UNIQUE nomeados ordinários, contexto e esquema equivalentes | Sim, unidade atómica tabela e filhos | Sim, apenas AST e catálogo comprovados | **Manual**, sem copiar dados ou contador vivo | Não |
 | Criação de view nova de projeção direta simples sobre tabela ordinária idêntica, mesmo esquema | Sim | Sim, CREATE específico | Sim | Sim, somente CREATE elegível |
 | Views, funções e procedimentos com definição/assinatura/dependências verificáveis; trigger de tabela apenas quando comprovado pelo parser/catálogo | Delta observado, ou indeterminado se metadata insuficiente | Apenas classe restrita comprovada | **Manual**, sem aplicação automática (exceto view simples anterior) | Não |
 | Índice novo nonclustered ordinário, inclusive UNIQUE autónomo, em tabela compatível e filegroup predefinido comprovado | Sim, se metadata presente | Apenas índice suportado, opções/colunas/filtro comprovadas | **Manual** | Não |
