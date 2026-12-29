@@ -17,6 +17,12 @@ static class DdlApply
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report)
     {
         if(plan.Changes.Length==0||plan.Changes.Any(c=>c.Action!=ChangeAction.Add||c.Risks.Contains(Risk.PossibleDataLoss)))return null;
+        if(plan.Engine==Engine.PostgreSql&&plan.Changes.All(c=>c.Key.Kind==ObjectKind.Index))
+        {
+            var spec=PostgreSqlAdapter.PrepareIndexApply(plan,report);
+            if(spec is null)return null;
+            return new(spec.Sql,[new TableRef(spec.Table.Schema,spec.Table.Name)],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),RequireUnselectedCatalogUnchanged:true,RequiredDatabasePrincipal:spec.RequiredOwner);
+        }
         if(plan.Engine==Engine.PostgreSql&&plan.Changes.All(c=>c.Key.Kind==ObjectKind.Type))
         {
             var spec=PostgreSqlAdapter.PrepareEnumApply(plan,report);
@@ -109,7 +115,7 @@ static class DdlApply
             // require the PostgreSQL session login to equal its effective
             // owner. Neither path switches roles or grants privileges.
             if(spec.RequiredDatabasePrincipal is { } owner&&(await session.ActualDatabasePrincipal(token)!=owner||session.Engine==Engine.PostgreSql&&principal!=owner))
-                throw new PlanBlockedException(session.Engine==Engine.PostgreSql?"enum_owner":"schema_owner",session.Engine==Engine.PostgreSql?"The distinct destination writer and effective principal must be the reviewed enum owner":"Existing writer must already be the observed schema owner");
+                throw new PlanBlockedException(session.Engine==Engine.PostgreSql?(plan.Changes.All(c=>c.Key.Kind==ObjectKind.Index)?"index_owner":"enum_owner"):"schema_owner",session.Engine==Engine.PostgreSql?"The distinct destination writer and effective principal must be the reviewed object owner":"Existing writer must already be the observed schema owner");
             stage="catalog_pre";var current=await Catalog(session,token);if(current.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","Destination catalog changed inside write transaction");
             stage="source_pre";await using(var read=await DataSession.Open(source,true,token)){if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before apply");}
             stage="ddl_body";token.ThrowIfCancellationRequested();sent=true;await session.ExecuteApproved(spec.Sql,[],token);
