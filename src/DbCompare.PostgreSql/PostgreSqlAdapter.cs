@@ -730,6 +730,8 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         var warnings=new List<string>{"Review the script; no changes have been applied.","Ordinary DDL transaction only. Locking, privileges and preconditions require review.","Selecting appended columns out of source ordinal order can leave ordinal drift; no rebuild is attempted."};
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Type||x.Key.Kind==ObjectKind.Column&&x.SourceDefinition is not null&&Parse<ColumnDef>(x.SourceDefinition).TypeSchema!="pg_catalog"))
             warnings.Add("Independent new enum creation may qualify for approved transactional application only when the exact ordinary type, implicit array and owner can be reproduced by the distinct writer. Other enum creation, additive labels and direct enum columns remain manual. Owners/ACLs are not copied; verify the destination identity/principal and backup, use an exclusive maintenance window, and verify resulting definitions. New labels cannot be used until the ALTER TYPE transaction commits.");
+        if(changes.Any(x=>x.Key.Kind==ObjectKind.Index))
+            warnings.Add("Only a single proven ordinary independent PostgreSQL btree index may qualify for automatic application. Exclusive table lock, owner, exact typed SQL, verified backup, namespace and catalogue postconditions are required. Index creation may change storage and query plans; special indexes stay manual.");
         return Planning.CreatePlan(report,selection,included,text.ToString(),warnings);
     }
 }

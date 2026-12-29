@@ -27,6 +27,9 @@ function safetyTranslation(text='',code=''){
  if(code.includes('ddl_triggers')||text.includes('DDL or event triggers'))return 'Existem triggers DDL/eventos ativos que podem executar alterações não selecionadas. Apenas exportação para revisão manual.';
  if(code.includes('cascade_unproven')||text.includes('Inbound foreign key cascade'))return 'Uma chave estrangeira pode alterar registos não selecionados (cascata, SET NULL, SET DEFAULT ou ação desconhecida). Apenas exportação para revisão manual.';
  if(code.includes('dependency_visibility')||text.includes('Related foreign-key table visibility')||text.includes('Related FK table visibility'))return 'A visibilidade ou segurança das tabelas relacionadas não está comprovada, incluindo políticas RLS. Podem existir registos ocultos ou efeitos não selecionados. Apenas exportação para revisão manual.';
+ if(text.startsWith('pg_index_scope:'))return 'A aplicação automática suporta apenas um índice novo, simples e independente numa seleção isolada. As restantes seleções continuam em exportação manual.';
+ if(text.startsWith('pg_index_proof:'))return 'Não estão comprovados todos os requisitos do índice btree simples, tabela e proprietário equivalentes, namespace, dependências e tablespace padrão. Apenas exportação manual.';
+ if(text.startsWith('pg_index_sql:'))return 'Não foi possível reconstruir a revisão exata do índice. Apenas exportação manual.';
  if(text.startsWith('pg_enum_scope:'))return 'A aplicação automática suporta apenas um enum novo e independente, numa seleção isolada. Alterações aditivas, combinações e restantes casos continuam em exportação manual.';
  if(text.startsWith('pg_enum_environment:'))return 'Não estão comprovados PostgreSQL 17, os privilégios predefinidos do tipo e a codificação/capacidade dos identificadores. Apenas exportação manual.';
  if(text.startsWith('pg_enum_event:'))return 'Não foi comprovada a ausência de triggers de eventos nas duas bases. Apenas exportação manual.';

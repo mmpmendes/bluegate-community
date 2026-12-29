@@ -96,6 +96,15 @@ public sealed partial class PostgreSqlAdapter
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return null;}
     }
+    public static string? ExplainIndexApply(ExportPlan plan,ComparisonReport report)
+    {
+        if(PrepareIndexApply(plan,report) is not null)return null;
+        if(plan.Changes.Length!=1||plan.Changes[0].Key.Kind!=ObjectKind.Index||plan.Changes[0].Action!=ChangeAction.Add||plan.AddedDependencies.Length!=0)
+            return "pg_index_scope: Automatic application requires a single new independent ordinary index.";
+        return TryOrdinaryIndex(report,plan.Changes[0].Key) is null
+            ?"pg_index_proof: Ordinary index, equivalent table and owner, namespace, dependencies or default tablespace are not fully proven."
+            :"pg_index_sql: Exact approved index review could not be reconstructed.";
+    }
     public static PostgreSqlIndexExecution? PrepareIndexApply(ExportPlan plan,ComparisonReport report)
     {
         if(plan.Engine!=Engine.PostgreSql||report.Engine!=Engine.PostgreSql||plan.SourceFingerprint!=report.SourceFingerprint||plan.TargetFingerprint!=report.TargetFingerprint||

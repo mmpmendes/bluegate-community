@@ -62,7 +62,7 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
         return r,p
     compare()
     for n in ("idx_pg_unique","idx_pg_filtered","idx_pg_included","idx_pg_expression"):
-        r,_=review(n,auto=False);api.apply(r,writer_connection,"export-only")
+        r,_=review(n,auto=False);check(r["reason"].startswith("pg_index_proof:"),"PG index explicit manual proof explanation");api.apply(r,writer_connection,"export-only")
     r,_=review("idx_pg_one","idx_pg_other",auto=False);api.apply(r,writer_connection,"export-only")
     r,p=review("idx_pg_one")
     check("CREATE INDEX \"idx_pg_one\"" in p["script"] and "idx_pg_other" not in p["script"] and r["ddl"]["tables"]==[{"schema":"p0_idxspace","table":"heap"}],"PG index exact single selection + table lock")

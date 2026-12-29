@@ -207,3 +207,7 @@ var piCollision=Report([..piBase,piSourceProof,piSourceNames,piOne,piKeep],[..pi
 Check(PostgreSqlAdapter.PrepareIndexApply(PostgreSqlAdapter.Plan(piCollision,Select(piCollision,false,piOne.Id)),piCollision) is null,"PG hidden relation name collision stays manual");
 var piRoleMismatch=Report([..piBase,piSourceProof,piSourceNames,piOne,piKeep],[baseline[0],baseline[1],Defaults(),Roles(createDb:true),piType,piCol,piPermission,piTargetProof,piTargetNames]);
 Check(PostgreSqlAdapter.PrepareIndexApply(PostgreSqlAdapter.Plan(piRoleMismatch,Select(piRoleMismatch,false,piOne.Id)),piRoleMismatch) is null,"PG index same-name elevated role stays manual");
+
+Check(PostgreSqlAdapter.ExplainIndexApply(piPlan,piReport) is null,"PG eligible index has no export-only reason");
+Check(PostgreSqlAdapter.ExplainIndexApply(piTwo,piReport)?.StartsWith("pg_index_scope:",StringComparison.Ordinal)==true,"PG grouped index explains manual scope");
+Check(PostgreSqlAdapter.ExplainIndexApply(PostgreSqlAdapter.Plan(piRoleMismatch,Select(piRoleMismatch,false,piOne.Id)),piRoleMismatch)?.StartsWith("pg_index_proof:",StringComparison.Ordinal)==true,"PG index owner proof reason remains safe and non-secret");
