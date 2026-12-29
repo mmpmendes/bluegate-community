@@ -58,3 +58,14 @@ BLUEGATE_PG_ENUM_ONLY=1 python3 -u tests/security/run.py
 ```
 
 O browser seleciona schema/enum, verifica download SQL exato e que Aplicar está indisponível. A API testa seleção de uma tabela com fecho de dependências (schema, enum e colunas), SQL manual e comparação posterior de labels/ordem e tabela. Inclui identificadores com aspas e labels com apóstrofo, barra e texto semelhante a SQL (tratados como dados), preservação de tabela/linhas da origem e coluna nullable usando enum pré-existente. O gate inclui também adição ordenada de labels existentes (prefixo, meio e sufixo), literal com aspas semelhante a SQL, recusa de export obsoleto sem alterações parciais, re-comparação Equal e preservação independente de dados já existentes em ambas as bases. Fixtures negativas de ACL explícita, tipo pertencente a extensão, colisão de namespace, tipo diferente no destino, default em coluna, remoção/rename/reorder e entrada de default privileges do tipo. O SQL manual é executado exclusivamente no contentor destino descartável rotulado pelo próprio laboratório. A suite padrão defensiva permanece separada. Nunca usar ligações reais ou publicar logs/artefactos/credenciais.
+
+
+### PostgreSQL — funções SQL-standard escalares
+
+Gate opt-in exclusivamente PostgreSQL 17, após preparação normal do laboratório:
+
+```sh
+BLUEGATE_PG_ROUTINE_ONLY=1 python3 -u tests/security/run.py
+```
+
+A interface Chrome verifica seleção individual, `CREATE FUNCTION` estrito, pré-visualização e download byte-exact, aplicação indisponível e fecho. A API testa fecho/ordem de dependências, execução manual exclusivamente no contentor descartável rotulado, resultados de chamadas independentes e recomparação, origem errada recusada, callee equivalente alterado após revisão, colisão tardia sem replacement, trigger event tardio (spy zero), default ACL alteradas e preservação de objetos/dados não selecionados. Casos negativos incluem parâmetros renomeados que ocultariam colisão de assinatura, default de argumento, SQL de corpo string, BEGIN ATOMIC, procedure, custom ACL, SECURITY DEFINER, dependências não comprovadas e tipos custom. Não utilizar bases reais ou copiar logs/credenciais/artefactos.
