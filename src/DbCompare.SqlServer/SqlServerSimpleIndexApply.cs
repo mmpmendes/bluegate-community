@@ -82,7 +82,7 @@ public static class SqlServerSimpleIndexApply
                     !source.CoverageLimits.Contains("SQL Server catalog major version: 16",StringComparer.Ordinal)||
                     !target.CoverageLimits.Contains("SQL Server catalog major version: 16",StringComparer.Ordinal)||
                     Text(JsonNode.Parse(sa.Definition),"owner")!="dbo"||ai.Count!=1||bi.Count!=0||
-                    columnRows.Any(c=>Text(c,"typeName")!="int"||Text(c,"typeSchema")!="sys")||
+
                     !SimpleIndex(candidate,columns,filegroup,true))return false;
                 var keys=candidate!["columns"]!.AsArray();
                 // Single-column nullable remains the previously reviewed policy.
@@ -90,6 +90,18 @@ public static class SqlServerSimpleIndexApply
                 // and explicitly NOT NULL on the equivalent tables. No NULL
                 // policy extension or nullability modification is inferred.
                 if(Text(candidate,"name")!=index.Key.Name)return false;
+                var singleKey=keys.Count==1?Text(keys[0],"name"):null;
+                foreach(var c in columnRows)
+                {
+                    if(Text(c,"typeSchema")!="sys")return false;
+                    if(Text(c,"typeName")=="int")continue;
+                    // The only new type is the selected single native integer
+                    // key, already NOT NULL; no wider table or NULL policy.
+                    if(singleKey is null||Text(c,"name")!=singleKey||!Flag(c,"is_nullable",false))return false;
+                    var shape=Text(c,"typeName") switch {"smallint"=>(2,5),"bigint"=>(8,19),_=>(0,0)};
+                    if(shape.Item1==0||c?["max_length"]?.GetValue<int>()!=shape.Item1||
+                        c?["precision"]?.GetValue<int>()!=shape.Item2||!Zero(c,"scale"))return false;
+                }
                 foreach(var k in keys)
                 {
                     var key=columnRows.SingleOrDefault(c=>Text(c,"name")==Text(k,"name"));

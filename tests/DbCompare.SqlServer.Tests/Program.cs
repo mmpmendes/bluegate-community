@@ -808,6 +808,20 @@ foreach(var uniqueCase in new[]{
 })
     Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(uniqueCase,Selection(uniqueCase.Report,standaloneUniqueObj.Id)),uniqueCase.Report) is null,
         "SQL UNIQUE missing evidence, unsupported edition/owner or other indexes remain manual");
+foreach(var (kind,length,precision) in new[]{("smallint",2,5),("bigint",8,19)})
+{
+    Action<JsonObject> native=c=>{c["typeName"]=kind;c["max_length"]=length;c["precision"]=precision;};
+    var a=MutateIndexColumn(standaloneUnique,"id",native);var b=MutateIndexColumn(standaloneUniqueTarget,"id",native);
+    var state=State(UniqueSnap(a),UniqueSnap(b));var plan=SqlServerAdapter.PlanCatalog(state,Selection(state.Report,standaloneUniqueObj.Id));
+    var spec=SqlServerSimpleIndexApply.Prepare(plan,state.Report);
+    Check(spec is not null&&spec.RequireCoverageUnchanged&&spec.Sql.Contains("([id] ASC)")&&spec.Sql.Contains("IGNORE_DUP_KEY=OFF")&&
+        spec.Expected.Single(o=>o.Key.Kind==ObjectKind.Index).Definition==standaloneUniqueObj.Definition,"SQL UNIQUE native "+kind+" NOT NULL ASC proof");
+    foreach(var alter in new Action<JsonObject>[]{c=>c["is_nullable"]=true,c=>c["max_length"]=4,c=>c["scale"]=1,c=>c["typeSchema"]="dbo",c=>c["defaultDefinition"]="(7)"})
+    {
+        var aa=MutateIndexColumn(a,"id",alter);var bb=MutateIndexColumn(b,"id",alter);
+        Check(!SqlServerSimpleIndexApply.IsAutomatic(UniqueSnap(aa),UniqueSnap(bb),aa.Single(o=>o.Key.Kind==ObjectKind.Index),aa[0],bb[0]),"SQL UNIQUE new type unsupported shape rejected");
+    }
+}
 var nullableUnique=AutoIndexHeap("unique_index",KeyIndexP1("IX_unique]id","code"));
 var nullableUniqueObj=nullableUnique.Single(o=>o.Key.Kind==ObjectKind.Index);
 var nullableUniqueState=State(UniqueSnap(nullableUnique),UniqueSnap(standaloneUniqueTarget));

@@ -110,7 +110,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Criar índice UNIQUE autónomo numa coluna GUID/UUID nativa já NOT NULL | ❌ Não — só gera SQL | ❌ Não — só gera SQL (candidato em validação) | F1 |
 | Criar índice UNIQUE autónomo de uma coluna int nullable com política de NULL verificada | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
 | Criar índice UNIQUE autónomo composto em colunas int com ordenação padrão | [❌ Não — candidato em validação](CAPABILITY-RESTRICTIONS.md#índice-unique-composto-sql-server-em-validação) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
-| Criar índice UNIQUE autónomo em smallint ou bigint com ordenação padrão | ❌ Não — só gera SQL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
+| Criar índice UNIQUE autónomo em smallint ou bigint com ordenação padrão | [❌ Não — candidato em validação](CAPABILITY-RESTRICTIONS.md#índice-unique-inteiro-sql-server-em-validação) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
 | Criar índice UNIQUE autónomo com DESC e posição explícita dos NULL quando suportada pelo motor | ❌ Não — só gera SQL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
 | Criar outros índices ordinários (incl. filtro, INCLUDE ou expressão, conforme o motor) | ❌ Não — só gera SQL | ❌ Não — só gera SQL | F2 |
 | Criar índices especiais fora das classes ordinárias | ❌ Não — só deteta | ❌ Não — só deteta | F2 |

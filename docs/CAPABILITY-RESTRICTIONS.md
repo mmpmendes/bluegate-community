@@ -127,6 +127,10 @@ Candidato ainda não validado em motores reais: um único índice UNIQUE nonclus
 
 Mantêm-se as guardas existentes de identidade física dos endpoints, writer distinto com ALTER legítimo, revisão individual, bloqueios, metadata independente, triggers DDL, pós-condições exatas do índice e heap e catálogo não selecionado. Outros comprimentos de chave, qualquer chave nullable, DESC, outros tipos ou variantes especiais continuam manuais ou bloqueados; não se altera a política nullable simples validada. **Sem promoção da matriz: compilação, fixture real e CI pendentes.**
 
+### Índice UNIQUE inteiro SQL Server em validação
+
+Candidato: uma única coluna nativa `smallint` ou `bigint` já NOT NULL, ASC, demais colunas int, sem conversão, dependências, defaults ou opções especiais. Mesmas guardas do UNIQUE independente, com dimensões nativas confirmadas. Fixture descartável `BLUEGATE_SQL_UNIQUE_INDEX_ONLY=1` estendida para dados e catálogo preservados, duplicados/rollback e seleção. Compilação, ensaio real e CI pendentes. Não promove a capacidade.
+
 ## Criar view simples
 
 - **SQL Server:** apenas CREATE de view nova de projeção direta simples, tabela ordinária equivalente existente no mesmo schema, definição/referências comprovadas.

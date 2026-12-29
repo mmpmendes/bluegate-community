@@ -2,12 +2,12 @@
 import hashlib, urllib.parse, urllib.request, threading, time
 TABLES=('one','other','ui','denied','duplicate','stale','source_stale','late','event','locked','identity','nullable','multi','desc','included','filtered','fillfactor','ignoredup','stats','indexed','checked','fkref','incoming','viewdep','synonym','colacl','owner','wrongtype','otherbig','existing','late_acl','late_view',
         'nullable_other','nullable_duplicate','nullable_zero','nullable_ui','nullable_late','nullable_denied','nullable_source_stale',
-        'nullable_default','nullable_include','nullable_filter','nullable_multi')
+        'nullable_default','nullable_include','nullable_filter','nullable_multi','smallint','bigint','smallint_dup','bigint_dup')
 COMMON="""
 SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF;
 """
 for t in TABLES:
-    typ='bigint' if t=='wrongtype' else 'int'
+    typ='tinyint' if t=='wrongtype' else 'smallint' if t.startswith('smallint') else 'bigint' if t.startswith('bigint') else 'int'
     code_type='bigint' if t=='otherbig' else 'int'
     nullability='NULL' if t.startswith('nullable') else 'NOT NULL'
     default=' DEFAULT 7' if t=='nullable_default' else ''
@@ -51,6 +51,8 @@ GO
 """
 DEST="""
 INSERT dbo.uq_ix_duplicate VALUES(1,30);
+INSERT dbo.uq_ix_smallint_dup VALUES(1,30);
+INSERT dbo.uq_ix_bigint_dup VALUES(1,30);
 INSERT dbo.uq_ix_nullable_duplicate VALUES(NULL,42);
 CREATE NONCLUSTERED INDEX IX_uq_existing ON dbo.uq_ix_existing(id);
 GO
@@ -129,6 +131,21 @@ WHERE i.object_id=OBJECT_ID(N'dbo.uq_ix_{t}') AND i.name=N'IX_uq_{t}';
     check(native=="NONCLUSTERED|1|0|0|0|0|0|0|dbo|1","SQL UNIQUE exact independent index flags, inherited dbo owner and NOT NULL")
     future=sql(dst,"SET NOCOUNT ON; BEGIN TRY INSERT dbo.uq_ix_one VALUES(1,99); SELECT 'unexpected'; END TRY BEGIN CATCH SELECT ERROR_NUMBER(); END CATCH;",query=True)
     check(future in ("2601","2627") and rows("one")==before,"SQL UNIQUE later duplicate INSERT also rejected; original rows unchanged")
+    for kind in ("smallint","bigint"):
+        before_kind=rows(kind);heap_kind=heap_state(kind);source_heap_kind=heap_state(kind,src)
+        source_index_kind=nullable_index_state(kind,src)
+        compare();r,p=review(kind)
+        check("([id] ASC)" in p["script"] and "ALTER COLUMN" not in p["script"],"SQL UNIQUE native "+kind+" exact ASC review")
+        api.apply(r,writer_connection,"committed");compare()
+        check(lookup(kind)["state"]=="Equal" and count("other")=="0" and
+              rows(kind)==rows(kind,src)==before_kind and heap_state(kind)==heap_kind and heap_state(kind,src)==source_heap_kind and
+              nullable_index_state(kind).split("|",2)[2]==source_index_kind.split("|",2)[2]=="NONCLUSTERED|1|0|0|0|0|0|0|1|0|0|"+kind+"|dbo|1",
+              "SQL UNIQUE native "+kind+" type/order and data unchanged")
+        dup=kind+"_dup";dup_rows=rows(dup);dup_heap=heap_state(dup);dup_src=rows(dup,src)
+        compare();r,_=review(dup);result=api.apply(r,writer_connection,"rolled_back")
+        check("ddl_body:sql_1505" in result["code"] and count(dup)=="0" and rows(dup)==dup_rows and rows(dup,src)==dup_src and heap_state(dup)==dup_heap,
+              "SQL UNIQUE native "+kind+" duplicate rollback")
+        api.assert_consumed(r,writer_connection)
     # Native SQL Server unfiltered single-column UNIQUE permits one NULL,
     # never multiple NULLs. The key stays nullable; no cleanup by the product.
     compare();r,p=review("nullable")
