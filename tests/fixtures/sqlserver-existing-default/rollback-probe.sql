@@ -15,8 +15,8 @@ IF @table_id IS NULL OR @default_id IS NULL
     THROW 51002, 'Fixture missing', 1;
 BEGIN TRY
     BEGIN TRANSACTION;
-    DECLARE @probe int;
-    SELECT TOP (1) @probe=[id] FROM [bg_default_fixture].[items] WITH (TABLOCKX,HOLDLOCK);
+    DECLARE @probe bigint;
+    SELECT TOP (1) @probe=[value] FROM [bg_default_fixture].[items] WITH (TABLOCKX,HOLDLOCK);
     IF OBJECT_ID(N'[bg_default_fixture].[items]',N'U')<>@table_id OR
        NOT EXISTS (SELECT 1 FROM sys.default_constraints d JOIN sys.columns c
                    ON c.object_id=d.parent_object_id AND c.column_id=d.parent_column_id
@@ -33,13 +33,13 @@ BEGIN TRY
                      AND d.is_system_named=0 AND d.definition=N'((2))' AND c.name=N'value')
         THROW 51004, 'Replacement postcondition failed', 1;
     IF (SELECT COUNT(*) FROM [bg_default_fixture].[items])<>2 OR
-       NOT EXISTS (SELECT 1 FROM [bg_default_fixture].[items] WHERE [id]=1 AND [value]=123) OR
-       NOT EXISTS (SELECT 1 FROM [bg_default_fixture].[items] WHERE [id]=2 AND [value] IS NULL) OR
+       NOT EXISTS (SELECT 1 FROM [bg_default_fixture].[items] WHERE [value]=123) OR
+       NOT EXISTS (SELECT 1 FROM [bg_default_fixture].[items] WHERE [value] IS NULL) OR
        (SELECT COUNT(*) FROM [bg_default_fixture].[sentinel])<>1 OR
        NOT EXISTS (SELECT 1 FROM [bg_default_fixture].[sentinel] WHERE [value]=77)
         THROW 51005, 'Existing rows or sentinel changed', 1;
-    INSERT INTO [bg_default_fixture].[items] ([id]) VALUES (3);
-    IF NOT EXISTS (SELECT 1 FROM [bg_default_fixture].[items] WHERE [id]=3 AND [value]=2)
+    INSERT INTO [bg_default_fixture].[items] DEFAULT VALUES;
+    IF NOT EXISTS (SELECT 1 FROM [bg_default_fixture].[items] WHERE [value]=2)
         THROW 51006, 'Future insert did not use new default', 1;
     SELECT @table_id AS table_id_before, @default_id AS default_id_before,
            OBJECT_ID(N'[bg_default_fixture].[DF_bg_default_items_value]',N'D') AS default_id_during;
@@ -53,6 +53,6 @@ IF OBJECT_ID(N'[bg_default_fixture].[items]',N'U')<>@table_id OR
    OBJECT_ID(N'[bg_default_fixture].[DF_bg_default_items_value]',N'D')<>@default_id OR
    NOT EXISTS (SELECT 1 FROM sys.default_constraints WHERE object_id=@default_id AND definition=N'((1))') OR
    (SELECT COUNT(*) FROM [bg_default_fixture].[items])<>2 OR
-   EXISTS (SELECT 1 FROM [bg_default_fixture].[items] WHERE [id]=3)
+   EXISTS (SELECT 1 FROM [bg_default_fixture].[items] WHERE [value]=2)
     THROW 51007, 'Rollback postcondition failed', 1;
 SELECT N'rollback probe passed' AS result;

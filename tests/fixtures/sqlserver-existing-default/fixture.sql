@@ -11,11 +11,10 @@ BEGIN TRY
     BEGIN TRANSACTION;
     EXEC(N'CREATE SCHEMA [bg_default_fixture] AUTHORIZATION [dbo]');
     CREATE TABLE [bg_default_fixture].[items] (
-        [id] int NOT NULL,
         [value] bigint NULL CONSTRAINT [DF_bg_default_items_value] DEFAULT (1)
     );
     CREATE TABLE [bg_default_fixture].[sentinel] ([value] int NOT NULL);
-    INSERT INTO [bg_default_fixture].[items] ([id], [value]) VALUES (1, 123), (2, NULL);
+    INSERT INTO [bg_default_fixture].[items] ([value]) VALUES (123), (NULL);
     INSERT INTO [bg_default_fixture].[sentinel] ([value]) VALUES (77);
     COMMIT TRANSACTION;
 END TRY
@@ -36,5 +35,5 @@ JOIN sys.schemas AS s ON s.schema_id=t.schema_id
 JOIN sys.columns AS c ON c.object_id=t.object_id AND c.name=N'value'
 JOIN sys.default_constraints AS d ON d.object_id=c.default_object_id
 WHERE s.name=N'bg_default_fixture' AND t.name=N'items';
-SELECT * FROM [bg_default_fixture].[items] ORDER BY [id];
+SELECT * FROM [bg_default_fixture].[items] ORDER BY [value];
 SELECT * FROM [bg_default_fixture].[sentinel];

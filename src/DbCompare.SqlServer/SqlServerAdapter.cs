@@ -49,15 +49,16 @@ public sealed class SqlServerAdapter : IDdlAdapter
     private static string Q(string value)=>"["+value.Replace("]","]]")+"]";
     private static string SqlLiteral(string value)=>"N'"+value.Replace("'","''")+"'";
     private static string Qualified(ObjectKey key)=>Q(key.Schema)+"."+Q(key.Name);
-    private sealed record ObservedCatalog(CatalogSnapshot Snapshot,DropObservation Drop);
-    private static async Task<ObservedCatalog> CaptureCatalog(string conn,CancellationToken token)
+    private sealed record ObservedCatalog(CatalogSnapshot Snapshot,DropObservation Drop,ExistingDefaultEvidence? DefaultEvidence);
+    private static async Task<ObservedCatalog> CaptureCatalog(string conn,CancellationToken token,ObjectKey? reviewDefault=null)
     {
         await using var db = new SqlConnection(conn);
         await db.OpenAsync(token);
         await using var transaction = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
         var result=await CatalogInTransaction(db,(SqlTransaction)transaction,token);
         var observation=await SqlServerDropObservation.Read(db,(SqlTransaction)transaction,Kind,token);
-        await transaction.CommitAsync(token);return new(result,observation);
+        var defaultEvidence=reviewDefault is null?null:await SqlServerExistingDefaultEvidence.Read(db,(SqlTransaction)transaction,reviewDefault,token);
+        await transaction.CommitAsync(token);return new(result,observation,defaultEvidence);
     }
     public static async Task<CatalogSnapshot> CatalogInTransaction(SqlConnection db,SqlTransaction transaction,CancellationToken token)
     {
@@ -366,7 +367,7 @@ ORDER BY s.name,t.name;
         a.Remove("columns");b.Remove("columns");
         return JsonNode.DeepEquals(a,b);
     }
-    internal static State CatalogOnly(CatalogSnapshot ac,CatalogSnapshot bc,string sourceConnection,string targetConnection,DropObservation? sourceDrop=null,DropObservation? targetDrop=null)
+    internal static State CatalogOnly(CatalogSnapshot ac,CatalogSnapshot bc,string sourceConnection,string targetConnection,DropObservation? sourceDrop=null,DropObservation? targetDrop=null,ExistingDefaultReviewEvidence? defaultReview=null)
     {
         var am=ac.Objects.ToDictionary(x=>x.Id);var bm=bc.Objects.ToDictionary(x=>x.Id);
         var typed=new Dictionary<string,string>(StringComparer.Ordinal);
@@ -423,9 +424,9 @@ ORDER BY s.name,t.name;
             // modules or a selectable Difference: physical/writer/lock proof
             // and real-engine validation are deliberately not implemented.
             if(action==ChangeAction.Change&&key.Kind==ObjectKind.Constraint&&a is not null&&
-                SqlServerExistingDefaultReview.Analyze(ac,bc,a) is not null)
+                SqlServerExistingDefaultReview.Analyze(ac,bc,a,defaultReview) is not null)
             {
-                diffs.Add(new(id,key,action,a.Definition,b?.Definition,false,SqlServerExistingDefaultReview.Blocked,[],
+                diffs.Add(new(id,key,action,a.Definition,b?.Definition,false,SqlServerExistingDefaultReview.Blocked+". Review fingerprint: "+defaultReview!.Fingerprint,[],
                     [Risk.Locking,Risk.Dependency,Risk.Security,Risk.Unsupported,Risk.Unknown]));
                 continue;
             }
@@ -448,7 +449,27 @@ ORDER BY s.name,t.name;
         Planning.ValidateEndpoints(Engine,src,dst);
         var a=ConnectionString(src);var b=ConnectionString(dst);
         var ac=await CaptureCatalog(a,token);var bc=await CaptureCatalog(b,token);
-        var state=CatalogOnly(ac.Snapshot,bc.Snapshot,a,b,ac.Drop,bc.Drop);
+        ExistingDefaultReviewEvidence? review=null;
+        // Observe at most one possible DEFAULT change and keep the evidence in
+        // a separate review fingerprint. Unavailable evidence cannot block or
+        // modify the behavior of other DDL categories.
+        var targets=bc.Snapshot.Objects.ToDictionary(x=>x.Id,StringComparer.Ordinal);
+        var candidates=ac.Snapshot.Objects.Where(x=>x.Key.Kind==ObjectKind.Constraint&&x.Key.Parent is not null&&
+            targets.TryGetValue(x.Id,out var old)&&x.Definition!=old.Definition&&
+            x.Definition.Contains("DEFAULT_CONSTRAINT",StringComparison.Ordinal)).Take(2).ToArray();
+        if(candidates.Length==1)
+        {
+            try
+            {
+                var sa=await CaptureCatalog(a,token,candidates[0].Key);var sb=await CaptureCatalog(b,token,candidates[0].Key);
+                if(sa.Snapshot.Fingerprint==ac.Snapshot.Fingerprint&&sb.Snapshot.Fingerprint==bc.Snapshot.Fingerprint&&
+                    SqlServerDropExport.SameObservation(ac.Drop,sa.Drop)&&SqlServerDropExport.SameObservation(bc.Drop,sb.Drop)&&
+                    sa.DefaultEvidence is not null&&sb.DefaultEvidence is not null)
+                    review=new(ac.Snapshot.Fingerprint,bc.Snapshot.Fingerprint,sa.Drop,sb.Drop,sa.DefaultEvidence,sb.DefaultEvidence);
+            }
+            catch(SqlException){ /* Unavailable observation is never proof. */ }
+        }
+        var state=CatalogOnly(ac.Snapshot,bc.Snapshot,a,b,ac.Drop,bc.Drop,review);
         if(!await Revalidate(state,a,b,token,false))return CatalogOnly(ac.Snapshot,bc.Snapshot,a,b);
         return state;
     }
@@ -456,7 +477,8 @@ ORDER BY s.name,t.name;
     {
         var ac=await CaptureCatalog(a,token);var bc=await CaptureCatalog(b,token);
         Planning.VerifyUnchanged(state.Report,ac.Snapshot,bc.Snapshot);
-        var needsPhysical=state.DropSql.Count!=0||state.ModuleSql.Values.Any(x=>x.RequiresPhysicalObservation);
+        var needsPhysical=state.DropSql.Count!=0||state.ModuleSql.Values.Any(x=>x.RequiresPhysicalObservation)||
+            state.Report.Differences.Any(x=>x.UnsupportedReason?.StartsWith(SqlServerExistingDefaultReview.Blocked,StringComparison.Ordinal)==true);
         var stable=!needsPhysical||(SqlServerDropExport.SameObservation(state.SourceDrop,ac.Drop)&&SqlServerDropExport.SameObservation(state.TargetDrop,bc.Drop));
         if(requirePhysical&&!stable)throw new PlanBlockedException("stale_drop_identity","Physical identities or object metadata changed during guarded manual review");
         return stable;

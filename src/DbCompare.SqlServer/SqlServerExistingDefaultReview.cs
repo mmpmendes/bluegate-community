@@ -25,7 +25,7 @@ internal sealed record ExistingDefaultProposal(ObjectKey Table,ObjectKey Column,
 
 internal static class SqlServerExistingDefaultReview
 {
-    internal const string Blocked="Named integer DEFAULT replacement candidate; catalog review only. Physical identity, writer, dependencies, locks and engine validation are unproven; export and execution blocked";
+    internal const string Blocked="Named integer DEFAULT replacement candidate; catalog review only. Physical observation recorded; writer, external dependencies, locks and engine validation are unproven; export and execution blocked";
     private static string? S(JsonNode? n,string key)=>n?[key]?.GetValue<string>();
     private static bool Flag(JsonNode? n,string key,bool expected)=>n?[key] is JsonValue v&&v.TryGetValue<bool>(out var b)&&b==expected;
     private static bool Zero(JsonNode? n,string key)=>n?[key] is JsonValue v&&v.TryGetValue<int>(out var i)&&i==0;
@@ -53,7 +53,7 @@ internal static class SqlServerExistingDefaultReview
         Zero(c,"generated_always_type")&&Zero(c,"xml_collection_id")&&
         new[]{"encryption_type","collation_name","computedDefinition","identitySeed","identityIncrement","identityNotForReplication"}.All(x=>Null(c,x));
 
-    internal static ExistingDefaultProposal? Analyze(CatalogSnapshot source,CatalogSnapshot target,CatalogObject selected)
+    internal static ExistingDefaultProposal? Analyze(CatalogSnapshot source,CatalogSnapshot target,CatalogObject selected,ExistingDefaultReviewEvidence? evidence)
     {
         try
         {
@@ -84,6 +84,7 @@ internal static class SqlServerExistingDefaultReview
                 !JsonNode.DeepEquals(JsonNode.Parse(sourceCol.Definition),scol)||!JsonNode.DeepEquals(JsonNode.Parse(targetCol.Definition),tcol)||
                 !selected.Dependencies.SequenceEqual([table.Id])||!old.Dependencies.SequenceEqual([table.Id])||
                 !sourceCol.Dependencies.SequenceEqual([table.Id])||!targetCol.Dependencies.SequenceEqual([table.Id]))return null;
+            if(!SqlServerExistingDefaultEvidence.Matches(evidence,source,target,selected.Key,column,newText,oldText))return null;
             // Normalize only the one permitted difference in all three views.
             od["definition"]=newText;tcol["defaultDefinition"]=newText;
             if(!JsonNode.DeepEquals(dc,od)||!JsonNode.DeepEquals(scol,tcol))return null;
