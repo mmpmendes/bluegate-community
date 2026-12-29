@@ -280,3 +280,35 @@ Check(!Delta(Report(rbase,[..rbase,rcallee]),rcallee.Id).ExportSupported,"PG rou
 Check(!Delta(Report([..rbase,rcallee],[..rbase,changedCallee]),rcallee.Id).ExportSupported,"PG existing routine replacement remains blocked");
 var rmixed=Report([..rbase,rcallee,Table(new(ObjectKind.Table,rs.Schema,"other"))],rbase);
 Block(()=>PostgreSqlAdapter.Plan(rmixed,Select(rmixed,true,rcallee.Id,new ObjectKey(ObjectKind.Table,rs.Schema,"other").Id)),"routine_separate_plan","PG routine and unrelated DDL reviewed separately");
+
+static CatalogObject PgCheck(ObjectKey table,string name,int val=0,string column="id",bool valid=true,bool deps=true)
+{
+    var ck=new ObjectKey(ObjectKind.Constraint,table.Schema,name,table.Name);
+    var col=new ObjectKey(ObjectKind.Column,table.Schema,column,table.Name);
+    return Obj(ck,new{Type="c",Sql="CHECK ("+column+" >= "+val+")",Valid=valid},true,deps?[table.Id,col.Id]:[table.Id]);
+}
+static string PcEvidence(CatalogObject c,int literal=0,string column="id")=>"PostgreSQL independent CHECK proof: "+ModelJson.Serialize(new{Id=c.Id,Column=column,CanonicalColumn=column,Literal=literal});
+static CatalogSnapshot PcSnap(CatalogObject[] objects,ObjectKey table,bool environment=true,bool tableProof=true,params string[] proofs)=>
+    CatalogSnapshot.Create(Engine.PostgreSql,objects,(environment?new[]{PostgreSqlAdapter.CheckEnvironmentEvidence}:Array.Empty<string>())
+        .Concat(tableProof?new[]{"PostgreSQL independent CHECK table: "+table.Id}:Array.Empty<string>()).Concat(proofs));
+var ck1=PgCheck(piTable,"ck_one");var ck2=PgCheck(piTable,"ck_other",1);
+var ckReport=PostgreSqlAdapter.Compare(PcSnap([..piBase,ck1,ck2],piTable,true,true,PcEvidence(ck1),PcEvidence(ck2,1)),PcSnap(piBase,piTable));
+var ckPlan=PostgreSqlAdapter.Plan(ckReport,Select(ckReport,false,ck1.Id));var ckSpec=PostgreSqlAdapter.PrepareCheckApply(ckPlan,ckReport);
+Check(ckSpec is not null&&ckSpec.RequiredOwner=="dbcmp_writer"&&ckSpec.Tables.SequenceEqual([piTable])&&ckSpec.Expected.Length==1&&ckSpec.ExpectedCoverage.SequenceEqual([PcEvidence(ck1)])&&ckSpec.Sql.Contains("CHECK (\"id\" >= 0)")&&!ckSpec.Sql.Contains("ck_other"),"PG CHECK typed selected SQL, writer, lock, expected definition/evidence");
+var ckBatch=PostgreSqlAdapter.PrepareCheckApply(PostgreSqlAdapter.Plan(ckReport,Select(ckReport,false,ck1.Id,ck2.Id)),ckReport);
+Check(ckBatch is not null&&ckBatch.Expected.Length==2&&ckBatch.ExpectedCoverage.Length==2&&ckBatch.Tables.Length==1,"PG CHECK selected atomic batch with distinct table locks");
+Check(PostgreSqlAdapter.PrepareCheckApply(ckPlan with{Script=ckPlan.Script.Replace(" >= 0", " >= 1")},ckReport) is null,"PG CHECK modified SQL rejected");
+Check(PostgreSqlAdapter.PrepareCheckApply(ckPlan with{TargetFingerprint="other"},ckReport) is null,"PG CHECK stale fingerprint rejected");
+foreach(var checkCase in new[]{
+    PostgreSqlAdapter.Compare(PcSnap([..piBase,ck1],piTable,false,true,PcEvidence(ck1)),PcSnap(piBase,piTable)),
+    PostgreSqlAdapter.Compare(PcSnap([..piBase,ck1],piTable,true,false,PcEvidence(ck1)),PcSnap(piBase,piTable)),
+    PostgreSqlAdapter.Compare(PcSnap([..piBase,ck1],piTable),PcSnap(piBase,piTable)),
+    PostgreSqlAdapter.Compare(PcSnap([..piBase,ck1],piTable,true,true,PcEvidence(ck1,1)),PcSnap(piBase,piTable)),
+    PostgreSqlAdapter.Compare(PcSnap([..piBase,ck1],piTable,true,true,PcEvidence(ck1),PcEvidence(ck1)),PcSnap(piBase,piTable)),
+    PostgreSqlAdapter.Compare(PcSnap([..piBase,ck1],piTable,true,true,PcEvidence(ck1)),PcSnap(piBase,piTable,false)),
+    PostgreSqlAdapter.Compare(PcSnap([..piBase,ck1],piTable,true,true,PcEvidence(ck1)),PcSnap(piBase,piTable,true,false)),
+    PostgreSqlAdapter.Compare(PcSnap([..piBase,ck1],piTable,true,true,PcEvidence(ck1)),PcSnap([baseline[0],baseline[1],Defaults(),Roles(createDb:true),piType,piCol,piPermission],piTable)),
+    PostgreSqlAdapter.Compare(PcSnap([..piBase,PgCheck(piTable,"ck_one",deps:false)],piTable,true,true,PcEvidence(ck1)),PcSnap(piBase,piTable))
+})
+    Check(PostgreSqlAdapter.PrepareCheckApply(PostgreSqlAdapter.Plan(checkCase,Select(checkCase,false,ck1.Id)),checkCase) is null,"PG CHECK missing/ambiguous proof, role or dependency fails closed");
+Check(PostgreSqlAdapter.ExplainCheckApply(ckPlan,ckReport) is null,"PG CHECK eligible no manual-only reason");

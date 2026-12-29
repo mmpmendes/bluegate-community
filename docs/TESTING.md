@@ -111,3 +111,8 @@ BLUEGATE_PG_ROUTINE_ONLY=1 python3 -u tests/security/run.py
 ```
 
 A interface Chrome verifica seleção individual, `CREATE FUNCTION` estrito, pré-visualização e download byte-exact, aplicação indisponível e fecho. A API testa fecho/ordem de dependências, execução manual exclusivamente no contentor descartável rotulado, resultados de chamadas independentes e recomparação, origem errada recusada, callee equivalente alterado após revisão, colisão tardia sem replacement, trigger event tardio (spy zero), default ACL alteradas e preservação de objetos/dados não selecionados. Casos negativos incluem parâmetros renomeados que ocultariam colisão de assinatura, default de argumento, SQL de corpo string, BEGIN ATOMIC, procedure, custom ACL, SECURITY DEFINER, dependências não comprovadas e tipos custom. Não utilizar bases reais ou copiar logs/credenciais/artefactos.
+
+
+### PostgreSQL — aplicação automática de CHECK literal restrito
+
+Gate opt-in exclusivamente PostgreSQL 17 descartável: `BLUEGATE_PG_CHECK_AUTO_ONLY=1 python3 -u tests/security/run.py`. Prova a seleção individual e lote explícito, SQL tipado e download byte-exact, aplicação e recomparação, writer owner distinto ordinário, preservação da origem e dados/constraints não selecionados, validação real de linhas existentes e rollback atómico do lote (primeiro CHECK válido, segundo violado), nova aprovação após reparação explícita dos dados de teste. Expressão/cast, tipo não int4, índices/FK, ACL de coluna, comentário e NO INHERIT ficam manuais; NOT VALID não selecionável. Writer errado, alteração do catálogo, lock concorrente e event trigger tardio são recusados. Testa também a UI Chromium e cleanup integral. Não usar bases reais ou elevar privilégios.
