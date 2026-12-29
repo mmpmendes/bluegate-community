@@ -134,6 +134,10 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection,
             api.apply(r,dbo_writer_connection,"export-only")
         else:check(not row["selectable"],"schema dbo unsupported scope blocked "+name)
         check(count(name)=="0","schema dbo negative scope did not create namespace")
+    compare();r=api.review("ddl",[lookup("p0_schema_dbo")["differenceId"],lookup("p0_schema_dbo_keep")["differenceId"]])
+    check(not r["eligible"],"schema dbo grouped selection manual only; multi-command rollback unproven")
+    api.apply(r,dbo_writer_connection,"export-only")
+    check(count("p0_schema_dbo")=="0" and count("p0_schema_dbo_keep")=="0" and count("p0_schema_dbo",src)=="1" and count("p0_schema_dbo_keep",src)=="1","schema dbo grouped selection leaves both endpoints unchanged")
     compare();r,plan=review("p0_schema_dbo")
     check(r["ddl"]["requiredDatabasePrincipal"]=="dbo" and "CREATE SCHEMA [p0_schema_dbo] AUTHORIZATION [dbo]" in plan["script"] and
           "p0_schema_dbo_keep" not in plan["script"],"schema dbo exact typed selected namespace and required built-in owner")

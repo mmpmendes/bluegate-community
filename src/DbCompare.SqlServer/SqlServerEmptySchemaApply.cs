@@ -85,6 +85,10 @@ public static class SqlServerEmptySchemaApply
         var source=report.Source.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
         var owners=selected.Select(id=>IndependentOwner(report.Source,report.Target,source[id])).Distinct(StringComparer.Ordinal).ToArray();
         if(owners.Length!=1||owners[0] is not { } owner)return null;
+        // Dbo-specific multi-command rollback has not been established. Retain
+        // the existing ordinary-owner policy, but never apply grouped dbo schemas.
+        if(owner=="dbo"&&(selected.Length!=1||plan.Requested.Length!=1||plan.Requested[0]!=selected[0]||
+            !plan.AddedDependencies.IsEmpty||plan.Changes.Length!=1||plan.Changes[0].Id!=selected[0]))return null;
         string Literal(string value)=>"N'"+value.Replace("'","''",StringComparison.Ordinal)+"'";
         // CREATE SCHEMA must be the first statement of its batch. Recreate the
         // exact typed SQL in sp_executesql, inside the bound serializable fixed

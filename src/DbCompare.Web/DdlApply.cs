@@ -221,6 +221,9 @@ static class DdlApply
     static async Task CheckSqlServerDboSchemaWriter(DataSession session,ExportPlan plan,DdlExecutionSpec spec,CancellationToken token)
     {
         if(session.Engine!=Engine.SqlServer||spec.RequiredDatabasePrincipal!="dbo"||!plan.Changes.All(c=>c.Key.Kind==ObjectKind.Schema))return;
+        if(plan.Changes.Length!=1||plan.Requested.Length!=1||plan.Included.Length!=1||
+            plan.Requested[0]!=plan.Included[0]||plan.Changes[0].Id!=plan.Included[0]||!plan.AddedDependencies.IsEmpty)
+            throw new PlanBlockedException("dbo_schema_selection","Automatic dbo-owned schema creation requires one explicitly selected schema");
         await using var q=((SqlConnection)session.Connection).CreateCommand();
         q.Transaction=(SqlTransaction)session.Transaction;q.CommandTimeout=10;
         q.CommandText="""

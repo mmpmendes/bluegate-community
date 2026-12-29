@@ -673,7 +673,8 @@ Check(dboSpec is not null&&dboSpec.Owner=="dbo"&&dboSpec.Expected.Length==1&&dbo
     !dboSpec.Sql.Contains("dbo_other")&&!dboSpec.Sql.Contains("EXECUTE AS"),"Schema dbo candidate exact independently empty typed selection, built-in owner and no elevation");
 Check(SqlServerEmptySchemaApply.Prepare(dboPlan with{Script=dboPlan.Script+"SELECT 1;"},dboEligible.Report) is null,"Schema dbo altered reviewed SQL rejected");
 var dboBoth=SqlServerAdapter.PlanCatalog(dboEligible,Selection(dboEligible.Report,dboOne.Id,dboTwo.Id));
-Check(SqlServerEmptySchemaApply.Prepare(dboBoth,dboEligible.Report)?.Expected.Length==2,"Schema dbo selected same-owner namespaces atomic");
+Check(SqlServerEmptySchemaApply.Prepare(dboBoth,dboEligible.Report) is null,"Schema dbo grouped creation remains manual; multi-command rollback is not proven");
+Check(SqlServerEmptySchemaApply.Prepare(dboPlan with{Requested=[dboTwo.Id]},dboEligible.Report) is null,"Schema dbo requires the exact explicitly selected namespace");
 static bool DboAutomatic(CatalogSnapshot source,CatalogSnapshot target,CatalogObject s)
 {
     var state=State(source,target);
