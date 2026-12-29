@@ -13,6 +13,28 @@ public static class SqlServerEmptySchemaApply
 {
     private const string Prefix="SQL Server independently empty schema: ";
     public static string Evidence(string id)=>Prefix+id;
+    // A name alone is not evidence of the built-in principal or physical database ownership.
+    public const string DboPrincipalEvidence="SQL Server 2022 built-in dbo principal matches database owner";
+    public static string DboIndependenceEvidence(string id)=>"SQL Server 2022 independently empty dbo schema without named dependencies: "+id;
+    static bool DboPrincipalObserved(CatalogSnapshot snapshot)=>
+        snapshot.CoverageLimits.Contains("SQL Server catalog major version: 16",StringComparer.Ordinal)&&
+        snapshot.CoverageLimits.Contains(DboPrincipalEvidence,StringComparer.Ordinal);
+    static bool ReferencesSchema(CatalogSnapshot snapshot,CatalogObject schema)
+    {
+        foreach(var o in snapshot.Objects.Where(o=>o.Id!=schema.Id))
+        {
+            if(o.Dependencies.Contains(schema.Id,StringComparer.Ordinal))return true;
+            // SQL Server catalog rows carry observed references (including unresolved, explicitly
+            // named namespaces). Do not treat existing references as an independent empty schema.
+            if(JsonNode.Parse(o.Definition) is JsonObject item)
+            {
+                static bool Named(JsonNode? refs,string name)=>refs is JsonArray rows&&rows.Any(r=>
+                    string.Equals(r?["refSchema"]?.GetValue<string>(),name,StringComparison.OrdinalIgnoreCase));
+                if(Named(item["refs"],schema.Key.Name)||Named(item["moduleMeta"]?["refs"],schema.Key.Name))return true;
+            }
+        }
+        return false;
+    }
     internal static string? IndependentOwner(CatalogSnapshot source,CatalogSnapshot target,CatalogObject schema)
     {
         var k=schema.Key;
@@ -25,7 +47,13 @@ public static class SqlServerEmptySchemaApply
         try
         {
             var owner=JsonNode.Parse(schema.Definition)?["owner"]?.GetValue<string>();
-            if(string.IsNullOrWhiteSpace(owner)||owner.Length>128||owner.Equals("dbo",StringComparison.OrdinalIgnoreCase)||owner.Equals("guest",StringComparison.OrdinalIgnoreCase))return null;
+            if(string.IsNullOrWhiteSpace(owner)||owner.Length>128||owner.Equals("guest",StringComparison.OrdinalIgnoreCase))return null;
+            if(owner.Equals("dbo",StringComparison.OrdinalIgnoreCase))
+            {
+                if(owner!="dbo"||!DboPrincipalObserved(source)||!DboPrincipalObserved(target)||
+                    !source.CoverageLimits.Contains(DboIndependenceEvidence(schema.Id),StringComparer.Ordinal)||
+                    ReferencesSchema(source,schema)||ReferencesSchema(target,schema))return null;
+            }
             JsonNode? Principal(CatalogSnapshot snapshot)
             {
                 var item=snapshot.Objects.SingleOrDefault(o=>o.Key.Kind==ObjectKind.Principal&&o.Key.Name=="database_principals");
@@ -63,6 +91,7 @@ public static class SqlServerEmptySchemaApply
         // identity writer transaction; no raw/modified script is executed.
         var sql="SET ANSI_NULLS ON;\nSET ANSI_PADDING ON;\nSET ANSI_WARNINGS ON;\nSET ARITHABORT ON;\nSET CONCAT_NULL_YIELDS_NULL ON;\nSET QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\n"+
             string.Join("\n",selected.Select(id=>"EXEC sys.sp_executesql "+Literal(candidates[id].Sql)+";"));
-        return new(sql,selected.Select(id=>source[id]).ToImmutableArray(),selected.Select(Evidence).ToImmutableArray(),owner);
+        return new(sql,selected.Select(id=>source[id]).ToImmutableArray(),selected.SelectMany(id=>owner=="dbo"?
+            new[]{Evidence(id),DboIndependenceEvidence(id)}:new[]{Evidence(id)}).ToImmutableArray(),owner);
     }
 }

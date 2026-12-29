@@ -655,7 +655,52 @@ Check(!State(greenSource,reservedTarget).Report.Differences.Single(x=>x.Id==gree
 
 var dboManual=SchemaP1("dbo_owned_manual");
 var dboState=State(GreenPrincipals(EmptyEvidence(DropSnap(dboManual),dboManual)),greenTarget);
-Check(dboState.Report.Differences.Single(x=>x.Id==dboManual.Id).ExportSupported&&SqlServerEmptySchemaApply.Prepare(SqlServerAdapter.PlanCatalog(dboState,Selection(dboState.Report,dboManual.Id)),dboState.Report) is null,"Schema existing dbo export stays manual");
+Check(dboState.Report.Differences.Single(x=>x.Id==dboManual.Id).ExportSupported&&SqlServerEmptySchemaApply.Prepare(SqlServerAdapter.PlanCatalog(dboState,Selection(dboState.Report,dboManual.Id)),dboState.Report) is null,"Schema dbo without built-in owner evidence stays manual");
+var dboOne=SchemaP1("dbo]own");var dboTwo=SchemaP1("dbo_other");
+static CatalogSnapshot DboPrincipals(CatalogSnapshot snapshot,bool observe=true,bool independent=true)=>CatalogSnapshot.Create(snapshot.Engine,
+    snapshot.Objects.Where(o=>o.Key.Kind!=ObjectKind.Principal).Append(new CatalogObject(new(ObjectKind.Principal,"dbo","database_principals"),
+    """[{"name":"writer","type_desc":"SQL_USER","authentication_type_desc":"INSTANCE","default_schema_name":"dbo","is_fixed_role":false,"roles":null},{"name":"dbo","type_desc":"SQL_USER","authentication_type_desc":"INSTANCE","default_schema_name":"dbo","is_fixed_role":false,"roles":null}]""",false,null,[])),
+    observe?snapshot.CoverageLimits.Append(SqlServerEmptySchemaApply.DboPrincipalEvidence).Concat(independent?
+        snapshot.Objects.Where(o=>o.Key.Kind==ObjectKind.Schema&&snapshot.CoverageLimits.Contains(SqlServerEmptySchemaApply.Evidence(o.Id))&&
+            JsonNode.Parse(o.Definition)?["owner"]?.GetValue<string>()=="dbo").Select(o=>SqlServerEmptySchemaApply.DboIndependenceEvidence(o.Id)):[]):snapshot.CoverageLimits);
+var dboSource=DboPrincipals(EmptyEvidence(DropSnap(dboOne,dboTwo),dboOne,dboTwo));
+var dboTarget=DboPrincipals(DropSnap());
+var dboEligible=State(dboSource,dboTarget);
+var dboPlan=SqlServerAdapter.PlanCatalog(dboEligible,Selection(dboEligible.Report,dboOne.Id));
+var dboSpec=SqlServerEmptySchemaApply.Prepare(dboPlan,dboEligible.Report);
+Check(dboSpec is not null&&dboSpec.Owner=="dbo"&&dboSpec.Expected.Length==1&&dboSpec.Expected[0].Id==dboOne.Id&&
+    dboSpec.ExpectedCoverage.SequenceEqual([SqlServerEmptySchemaApply.Evidence(dboOne.Id),SqlServerEmptySchemaApply.DboIndependenceEvidence(dboOne.Id)])&&dboSpec.Sql.Contains("CREATE SCHEMA [dbo]]own] AUTHORIZATION [dbo]")&&
+    !dboSpec.Sql.Contains("dbo_other")&&!dboSpec.Sql.Contains("EXECUTE AS"),"Schema dbo candidate exact independently empty typed selection, built-in owner and no elevation");
+Check(SqlServerEmptySchemaApply.Prepare(dboPlan with{Script=dboPlan.Script+"SELECT 1;"},dboEligible.Report) is null,"Schema dbo altered reviewed SQL rejected");
+var dboBoth=SqlServerAdapter.PlanCatalog(dboEligible,Selection(dboEligible.Report,dboOne.Id,dboTwo.Id));
+Check(SqlServerEmptySchemaApply.Prepare(dboBoth,dboEligible.Report)?.Expected.Length==2,"Schema dbo selected same-owner namespaces atomic");
+static bool DboAutomatic(CatalogSnapshot source,CatalogSnapshot target,CatalogObject s)
+{
+    var state=State(source,target);
+    if(state.Report.Differences.SingleOrDefault(x=>x.Id==s.Id)?.ExportSupported!=true)return false;
+    return SqlServerEmptySchemaApply.Prepare(SqlServerAdapter.PlanCatalog(state,Selection(state.Report,s.Id)),state.Report) is not null;
+}
+Check(!DboAutomatic(DboPrincipals(EmptyEvidence(DropSnap(dboOne),dboOne),observe:false),dboTarget,dboOne),"Schema dbo missing source built-in evidence stays manual");
+Check(!DboAutomatic(dboSource,DboPrincipals(DropSnap(),observe:false),dboOne),"Schema dbo missing destination built-in evidence stays manual");
+Check(!DboAutomatic(DboPrincipals(DropSnap(dboOne)),dboTarget,dboOne),"Schema dbo missing independent empty evidence stays manual");
+Check(!DboAutomatic(DboPrincipals(EmptyEvidence(DropSnap(dboOne),dboOne),independent:false),dboTarget,dboOne),"Schema dbo generic empty evidence alone is insufficient");
+Check(!DboAutomatic(DboPrincipals(EmptyEvidence(DropSnap(dboOne,SequenceP1(dboOne.Key.Name,"inside")),dboOne)),dboTarget,dboOne),"Schema dbo contained object stays manual");
+var dboDep=new CatalogObject(new(ObjectKind.Procedure,"dbo","future_ref"),"{\"moduleMeta\":{\"refs\":[{\"refSchema\":\"dbo]own\",\"refName\":\"future\"}]}}",false,null,[]);
+Check(!DboAutomatic(dboSource,DboPrincipals(DropSnap(dboDep)),dboOne),"Schema dbo destination statically named dependency blocked");
+Check(!DboAutomatic(DboPrincipals(EmptyEvidence(DropSnap(dboOne,dboDep),dboOne)),dboTarget,dboOne),"Schema dbo source statically named dependency blocked");
+var dboAcl=PermissionsP1("[{\"class_desc\":\"SCHEMA\",\"objectName\":\"dbo]own\"}]");
+var dboAclSource=CatalogSnapshot.Create(dboSource.Engine,dboSource.Objects.Where(o=>o.Key.Kind!=ObjectKind.Permission).Append(dboAcl),dboSource.CoverageLimits);
+Check(!DboAutomatic(dboAclSource,dboTarget,dboOne),"Schema dbo explicit schema grant remains outside automatic scope");
+var dboP=dboTarget.Objects.Single(o=>o.Key.Kind==ObjectKind.Principal);
+var dboPrincipalMismatch=CatalogSnapshot.Create(dboTarget.Engine,dboTarget.Objects.Where(o=>o.Id!=dboP.Id).Append(dboP with{Definition=dboP.Definition.Replace("\"authentication_type_desc\":\"INSTANCE\"","\"authentication_type_desc\":\"DATABASE\"",StringComparison.Ordinal)}),dboTarget.CoverageLimits);
+Check(!DboAutomatic(dboSource,dboPrincipalMismatch,dboOne),"Schema dbo principal metadata mismatch remains manual even with built-in marker");
+var dboReserved=CatalogSnapshot.Create(dboTarget.Engine,dboTarget.Objects.Where(o=>o.Id!=dboP.Id).Append(dboP with{Definition=dboP.Definition.Replace("\"default_schema_name\":\"dbo\"","\"default_schema_name\":\"dbo]own\"",StringComparison.Ordinal)}),dboTarget.CoverageLimits);
+Check(!DboAutomatic(dboSource,dboReserved,dboOne),"Schema dbo destination default namespace reservation blocked");
+var dboV17=CatalogSnapshot.Create(dboSource.Engine,dboSource.Objects,dboSource.CoverageLimits.Select(x=>x=="SQL Server catalog major version: 16"?"SQL Server catalog major version: 17":x));
+Check(!DboAutomatic(dboV17,dboTarget,dboOne),"Schema dbo SQL Server 2025 remains manual even with forged 2022 marker");
+var mixedOwnerSource=DboPrincipals(EmptyEvidence(DropSnap(dboOne,greenOne),dboOne,greenOne));
+var mixedOwnerState=State(mixedOwnerSource,dboTarget);
+Check(SqlServerEmptySchemaApply.Prepare(SqlServerAdapter.PlanCatalog(mixedOwnerState,Selection(mixedOwnerState.Report,dboOne.Id,greenOne.Id)),mixedOwnerState.Report) is null,"Schema mixed dbo and ordinary owner selections remain manual");
 
 static CatalogObject[] AutoIndexHeap(string name,params JsonObject[] indexes)
 {

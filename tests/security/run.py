@@ -375,6 +375,11 @@ def main():
                                     continue
                                 if schema_auto_only:
                                     import schema_auto
+                                    # Provision a genuine database owner only in this disposable fixture before
+                                    # any comparison. The product never assigns ownership or grants permissions.
+                                    # This dedicated login is not a server sysadmin; only existing metadata
+                                    # visibility is provisioned (same as the ordinary fixture writer).
+                                    dbcmd(engine,dst,f"CREATE LOGIN dbcmp_dbo_writer WITH PASSWORD='{WRITE}',CHECK_POLICY=OFF; GRANT VIEW ANY DEFINITION TO dbcmp_dbo_writer; ALTER AUTHORIZATION ON DATABASE::dbcmp TO dbcmp_dbo_writer;",database="master")
                                     def schema_browser():
                                         output=cmd(["node",str(ROOT/"tests/security/schema_auto_ui.cjs")],env={**os.environ,"DB_SECURITY_URL":api_url,
                                             "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ),
@@ -382,7 +387,7 @@ def main():
                                         print(output,flush=True);check("PASS schema auto UI" in output,"schema automatic browser workflow")
                                     schema_auto.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
                                         target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),
-                                        wrong_writer_connection=connection(engine,dr,"dbcmp_lowwriter",WRITE),dbcmd=dbcmd,check=check,browser=schema_browser)
+                                        wrong_writer_connection=connection(engine,dr,"dbcmp_lowwriter",WRITE),dbo_writer_connection=connection(engine,dr,"dbcmp_dbo_writer",WRITE),dbcmd=dbcmd,check=check,browser=schema_browser)
                                     continue
                                 if extended_only:
                                     import extended_tables

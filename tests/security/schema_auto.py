@@ -36,6 +36,34 @@ GRANT SELECT ON SCHEMA::p0_schema_acl TO dbcmp_reader;
 GO
 CREATE SCHEMA p0_schema_dbo AUTHORIZATION dbo;
 GO
+CREATE SCHEMA p0_schema_dbo_keep AUTHORIZATION dbo;
+GO
+CREATE SCHEMA p0_schema_dbo_stale AUTHORIZATION dbo;
+GO
+CREATE SCHEMA p0_schema_dbo_dep AUTHORIZATION dbo;
+GO
+CREATE SCHEMA p0_schema_dbo_trigger AUTHORIZATION dbo;
+GO
+CREATE SCHEMA p0_schema_dbo_collision AUTHORIZATION dbo;
+GO
+CREATE SCHEMA p0_schema_dbo_nonempty AUTHORIZATION dbo;
+GO
+CREATE TABLE p0_schema_dbo_nonempty.t(n int NULL);
+GO
+CREATE SCHEMA p0_schema_dbo_type AUTHORIZATION dbo;
+GO
+CREATE TYPE p0_schema_dbo_type.code FROM int;
+GO
+CREATE SCHEMA p0_schema_dbo_acl AUTHORIZATION dbo;
+GO
+GRANT SELECT ON SCHEMA::p0_schema_dbo_acl TO dbcmp_reader;
+GO
+CREATE SCHEMA p0_schema_dbo_reserved AUTHORIZATION dbo;
+GO
+CREATE SCHEMA p0_schema_dbo_ext AUTHORIZATION dbo;
+GO
+EXEC sys.sp_addextendedproperty @name=N'fixture',@value=N'keep',@level0type=N'SCHEMA',@level0name=N'p0_schema_dbo_ext';
+GO
 CREATE SCHEMA p0_schema_reserved AUTHORIZATION dbcmp_writer;
 GO
 CREATE SCHEMA p0_schema_ext AUTHORIZATION dbcmp_writer;
@@ -45,7 +73,7 @@ GO
 """
 
 def run(*, api_url, api_type, src, dst, source_connection, target_connection,
-        writer_connection, wrong_writer_connection, dbcmd, check, browser):
+        writer_connection, wrong_writer_connection, dbo_writer_connection, dbcmd, check, browser):
     engine="SqlServer"
     def sql(name,text,query=False,database="dbcmp"):
         return dbcmd(engine,name,text,query=query,database=database)
@@ -56,7 +84,8 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection,
     # db_owner, IMPERSONATE dbo or sysadmin. For the wrong-owner negative,
     # permit metadata and CREATE SCHEMA only, so the owner gate is tested.
     sql(dst,"GRANT VIEW ANY DEFINITION TO dbcmp_lowwriter;",database="master")
-    sql(dst,"GRANT CREATE SCHEMA TO dbcmp_lowwriter; CREATE USER p0_reserved_user WITHOUT LOGIN WITH DEFAULT_SCHEMA=p0_schema_reserved;")
+    sql(dst,"GRANT CREATE SCHEMA TO dbcmp_lowwriter; CREATE USER p0_reserved_user WITHOUT LOGIN WITH DEFAULT_SCHEMA=p0_schema_reserved; CREATE USER p0_reserved_dbo WITHOUT LOGIN WITH DEFAULT_SCHEMA=p0_schema_dbo_reserved;")
+    sql(dst,"CREATE PROCEDURE dbo.p0_schema_dbo_future AS SELECT n FROM p0_schema_dbo_dep.missing;\nGO")
     api=api_type(api_url);api.connect(engine,source_connection,target_connection)
     def compare():api.compare("ddl")
     def lookup(name):
@@ -94,12 +123,43 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection,
     check(lookup("p0_schema_one")["state"]=="Equal" and lookup("p0_schema_keep")["state"]=="SourceOnly","schema selected only recompare, unselected remains")
     check(sql(dst,"SET NOCOUNT ON; SELECT USER_NAME(principal_id) FROM sys.schemas WHERE name=N'p0_schema_one';",query=True)=="dbcmp_writer","schema observed target owner exactly writer")
     check(sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.objects WHERE schema_id=SCHEMA_ID(N'p0_schema_one');",query=True)=="0","schema selected created empty")
-    # dbo remains manual for ordinary writers: review uses observed owner and
-    # execution rejects owner mismatch, even when CREATE SCHEMA is granted.
-    compare();row=lookup("p0_schema_dbo");check(row["selectable"],"schema existing dbo manual export preserved")
-    r=api.review("ddl",[row["differenceId"]]);check(not r["eligible"],"schema dbo stays manual; no elevated owner assignment")
-    api.apply(r,writer_connection,"export-only")
-    check(count("p0_schema_dbo")=="0","schema dbo never assigned automatically")
+    # The new candidate never elevates the ordinary writer. Only a separate
+    # already-authenticated, non-sysadmin, real database owner can apply it.
+    for name in ("p0_schema_dbo_nonempty","p0_schema_dbo_type","p0_schema_dbo_acl","p0_schema_dbo_reserved","p0_schema_dbo_ext","p0_schema_dbo_dep"):
+        compare();row=lookup(name)
+        if row["selectable"]:
+            r=api.review("ddl",[row["differenceId"]]);check(not r["eligible"],"schema dbo outside empty independent scope stays manual "+name)
+            api.apply(r,dbo_writer_connection,"export-only")
+        else:check(not row["selectable"],"schema dbo unsupported scope blocked "+name)
+        check(count(name)=="0","schema dbo negative scope did not create namespace")
+    compare();r,plan=review("p0_schema_dbo")
+    check(r["ddl"]["requiredDatabasePrincipal"]=="dbo" and "CREATE SCHEMA [p0_schema_dbo] AUTHORIZATION [dbo]" in plan["script"] and
+          "p0_schema_dbo_keep" not in plan["script"],"schema dbo exact typed selected namespace and required built-in owner")
+    wrong=api.apply(r,writer_connection,"rejected")
+    check("schema_owner" in wrong["code"] and count("p0_schema_dbo")=="0","schema dbo ordinary writer with CREATE SCHEMA rejected without mutation")
+    api.assert_consumed(r,writer_connection)
+    check(sql(dst,"SET NOCOUNT ON; SELECT SUSER_SNAME(owner_sid) FROM sys.databases WHERE name=N'dbcmp';",query=True,database="master")=="dbcmp_dbo_writer","schema dbo fixture uses genuine pre-existing database owner")
+    check(sql(dst,"SET NOCOUNT ON; SELECT IS_SRVROLEMEMBER(N'sysadmin',N'dbcmp_dbo_writer');",query=True,database="master")=="0","schema dbo fixture owner is not server sysadmin")
+    compare();r,_=review("p0_schema_dbo");api.apply(r,dbo_writer_connection,"committed");api.assert_consumed(r,dbo_writer_connection);compare()
+    check(lookup("p0_schema_dbo")["state"]=="Equal" and lookup("p0_schema_dbo_keep")["state"]=="SourceOnly" and count("p0_schema_dbo_keep")=="0","schema dbo only selected namespace reconciled")
+    check(sql(dst,"SET NOCOUNT ON; SELECT USER_NAME(principal_id) FROM sys.schemas WHERE name=N'p0_schema_dbo';",query=True)=="dbo","schema dbo exact native ownership")
+    check(sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.objects WHERE schema_id=SCHEMA_ID(N'p0_schema_dbo');",query=True)=="0","schema dbo selected namespace empty")
+    check(count("p0_schema_dbo",src)=="1" and count("p0_schema_dbo_keep",src)=="1","schema dbo source namespaces preserved")
+    compare();r,_=review("p0_schema_dbo_stale")
+    sql(src,"CREATE TYPE p0_schema_dbo_stale.late_code FROM int;")
+    api.apply(r,dbo_writer_connection,"rejected")
+    check(count("p0_schema_dbo_stale")=="0","schema dbo source drift rejected without mutation")
+    compare();r,_=review("p0_schema_dbo_collision")
+    sql(dst,"CREATE SCHEMA p0_schema_dbo_collision AUTHORIZATION dbcmp_writer;")
+    api.apply(r,dbo_writer_connection,"rejected")
+    check(sql(dst,"SET NOCOUNT ON; SELECT USER_NAME(principal_id) FROM sys.schemas WHERE name=N'p0_schema_dbo_collision';",query=True)=="dbcmp_writer","schema dbo late collision retains original target owner")
+    compare();r,_=review("p0_schema_dbo_trigger")
+    sql(dst,"CREATE TRIGGER p0_schema_dbo_spy ON ALL SERVER FOR CREATE_SCHEMA AS BEGIN INSERT dbcmp.dbo.audit_probe VALUES(1); END;\nGO",database="master")
+    try:
+        api.apply(r,dbo_writer_connection,"rejected")
+        api.assert_consumed(r,dbo_writer_connection)
+        check(count("p0_schema_dbo_trigger")=="0" and sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.audit_probe;",query=True)=="0","schema dbo late DDL trigger prevented without writes")
+    finally:sql(dst,"DROP TRIGGER p0_schema_dbo_spy ON ALL SERVER;",database="master")
     compare();r,_=review("p0_schema_stale")
     sql(src,"CREATE TYPE p0_schema_stale.late_code FROM int;")
     rejected=api.apply(r,writer_connection,"rejected")
