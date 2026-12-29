@@ -30,11 +30,12 @@ SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL,NULL,'VIEW ANY DEFINITION')=1
             }
         if(identity is null||!ddlSafe)return new(identity,ddlSafe,objects.ToImmutable());
         await using(var q=Command("""
-SELECT 'SCHEMA',s.name,s.name,CONVERT(nvarchar(128),NULL),s.schema_id,0,CONVERT(nvarchar(30),NULL)
+SELECT 'SCHEMA',s.name,s.name,CONVERT(nvarchar(128),NULL),s.schema_id,0,CONVERT(nvarchar(30),NULL),CONVERT(varchar(64),NULL),CONVERT(nvarchar(128),NULL)
 FROM sys.schemas s
 UNION ALL
-SELECT RTRIM(o.type),s.name,o.name,CASE WHEN o.parent_object_id<>0 THEN OBJECT_NAME(o.parent_object_id) END,s.schema_id,o.object_id,CONVERT(nvarchar(30),o.modify_date,126)
-FROM sys.objects o JOIN sys.schemas s ON o.schema_id=s.schema_id
+SELECT RTRIM(o.type),s.name,o.name,CASE WHEN o.parent_object_id<>0 THEN OBJECT_NAME(o.parent_object_id) END,s.schema_id,o.object_id,CONVERT(nvarchar(30),o.modify_date,126),
+ CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(o.object_id))),2),CONVERT(nvarchar(128),sq.current_value)
+FROM sys.objects o JOIN sys.schemas s ON o.schema_id=s.schema_id LEFT JOIN sys.sequences sq ON sq.object_id=o.object_id
 WHERE o.is_ms_shipped=0 AND (o.parent_object_id=0 OR o.type IN ('TR','TA'))
 """))
         await using(var r=await q.ExecuteReaderAsync(token))
@@ -42,7 +43,7 @@ WHERE o.is_ms_shipped=0 AND (o.parent_object_id=0 OR o.type IN ('TR','TA'))
             {
                 var raw=r.GetString(0);var k=kind(raw);if(k is not (ObjectKind.Schema or ObjectKind.View or ObjectKind.Sequence or ObjectKind.Function or ObjectKind.Procedure or ObjectKind.Trigger))continue;
                 var key=new ObjectKey(k,r.GetString(1),r.GetString(2),r.IsDBNull(3)?null:r.GetString(3));
-                if(!objects.TryAdd(key.Id,new(key,r.GetInt32(4),r.GetInt32(5),raw,r.IsDBNull(6)?null:r.GetString(6))))return new(identity,false,ImmutableDictionary<string,DropPhysicalObject>.Empty);
+                if(!objects.TryAdd(key.Id,new(key,r.GetInt32(4),r.GetInt32(5),raw,r.IsDBNull(6)?null:r.GetString(6),r.IsDBNull(7)?null:r.GetString(7),r.IsDBNull(8)?null:r.GetString(8))))return new(identity,false,ImmutableDictionary<string,DropPhysicalObject>.Empty);
             }
         return new(identity,ddlSafe,objects.ToImmutable());
     }
