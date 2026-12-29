@@ -45,7 +45,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 |---|---|---|---|
 | Comparar objetos de origem e destino pelo catálogo | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#comparar-estrutura-e-dados) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#comparar-estrutura-e-dados) | F1 |
 | Criar schema vazio independente, owner = writer elegível | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-vazio-independente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-vazio-independente) | F1 |
-| Criar schema dbo-owned elegível (SQL Server) | ❌ Não — só gera SQL ([candidato de seleção única em validação](CAPABILITY-RESTRICTIONS.md#criar-schema-vazio-independente)) | — Não aplicável | F1 |
+| Criar schema dbo-owned elegível (SQL Server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-vazio-independente) | — Não aplicável | F1 |
 | Criar outros schemas (com conteúdo, dependências ou owner diferente) | ❌ Não — só deteta | ❌ Não — só gera SQL | F1 |
 | Alterar owner, permissões ou configuração de schema existente | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Criar sequência inteira independente | ❌ Não — só gera SQL | ❌ Não — só gera SQL | F2 |
@@ -71,7 +71,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Converter tipo de coluna com estratégia de conversão revista | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Alterar collation com validação de valores e dependências | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Relaxar NOT NULL → NULL sem converter tipo | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#relaxar-not-null) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#relaxar-not-null) | F1 |
-| Apertar NULL → NOT NULL em coluna existente | ❌ Não — só deteta ([candidato int/bigint em validação](CAPABILITY-RESTRICTIONS.md#apertar-not-null)) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#apertar-not-null) | F1 |
+| Apertar NULL → NOT NULL em coluna existente | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#apertar-not-null) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#apertar-not-null) | F1 |
 | Usar tipos de coluna nativos ordinários em DDL tipado | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#tipos-nativos-em-ddl) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#tipos-nativos-em-ddl) | F1 |
 
 ### Defaults e chaves (tabelas existentes)
@@ -84,8 +84,8 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Remover DEFAULT existente | ❌ Não — só deteta | ❌ Não — só gera SQL | F1 |
 | Criar CHECK nomeado e validado (PG: integer ≥ literal não negativo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-nomeado) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-nomeado) | F1 |
 | Criar CHECK com outros predicados válidos | ❌ Não — só deteta | ❌ Não — só gera SQL | F1 |
-| Criar PRIMARY KEY lógica (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | ❌ Não — só gera SQL | F1 |
-| Criar PRIMARY KEY lógica independente sobre uma coluna PostgreSQL int4 já NOT NULL (candidato) | — Não aplicável | [❌ Não — em validação](CAPABILITY-RESTRICTIONS.md#pk-postgresql-em-validação) | F1 |
+| Criar PRIMARY KEY lógica (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#pk-postgresql-em-validação) | F1 |
+| Criar PRIMARY KEY lógica independente sobre uma coluna PostgreSQL int4 já NOT NULL | — Não aplicável | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#pk-postgresql-em-validação) | F1 |
 | Criar constraint UNIQUE independente numa coluna int já NOT NULL (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | F1 |
 | Criar outras constraints UNIQUE ordinárias (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | ❌ Não — só gera SQL | F1 |
 | Criar PRIMARY KEY clustered ou equivalente físico em heap | ❌ Não — só gera SQL | ❌ Não — só deteta | F1 |
@@ -107,11 +107,11 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 |---|---|---|---|
 | Criar índice ordinário não único (nonclustered/btree; sem filtro ou INCLUDE) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-não-unique) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-não-unique) | F1 |
 | Criar índice UNIQUE autónomo numa coluna int já NOT NULL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
-| Criar índice UNIQUE autónomo numa coluna GUID/UUID nativa já NOT NULL | ❌ Não — só gera SQL | ❌ Não — só gera SQL (candidato em validação) | F1 |
+| Criar índice UNIQUE autónomo numa coluna GUID/UUID nativa já NOT NULL | ❌ Não — só gera SQL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
 | Criar índice UNIQUE autónomo de uma coluna int nullable com política de NULL verificada | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
-| Criar índice UNIQUE autónomo composto em colunas int com ordenação padrão | [❌ Não — candidato em validação](CAPABILITY-RESTRICTIONS.md#índice-unique-composto-sql-server-em-validação) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
-| Criar índice UNIQUE autónomo em smallint ou bigint com ordenação padrão | [❌ Não — candidato em validação](CAPABILITY-RESTRICTIONS.md#índice-unique-inteiro-sql-server-em-validação) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
-| Criar índice UNIQUE autónomo com DESC e posição explícita dos NULL quando suportada pelo motor | [❌ Não — candidato em validação](CAPABILITY-RESTRICTIONS.md#índice-unique-desc-sql-server-em-validação) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
+| Criar índice UNIQUE autónomo composto em colunas int com ordenação padrão | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#índice-unique-composto-sql-server-em-validação) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
+| Criar índice UNIQUE autónomo em smallint ou bigint com ordenação padrão | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#índice-unique-inteiro-sql-server-em-validação) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
+| Criar índice UNIQUE autónomo com DESC e posição explícita dos NULL quando suportada pelo motor | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#índice-unique-desc-sql-server-em-validação) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
 | Criar outros índices ordinários (incl. filtro, INCLUDE ou expressão, conforme o motor) | ❌ Não — só gera SQL | ❌ Não — só gera SQL | F2 |
 | Criar índices especiais fora das classes ordinárias | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Alterar/substituir índice existente com plano revisto | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
