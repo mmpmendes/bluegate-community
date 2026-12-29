@@ -439,11 +439,11 @@ foreach(var targetSequence in new[]{SeqConfig(seq,"minValue",JsonValue.Create("-
 static CatalogObject[] RelaxSet(string name,bool nullable,string type="int",int length=4,int precision=10,Action<JsonObject>? mutColumn=null,Action<JsonObject>? mutParent=null)
 {
     var c=TypedColumn("n",1,nullable,type);c["max_length"]=length;c["precision"]=precision;
-    c["computedDefinition"]=null;c["identitySeed"]=null;c["identityIncrement"]=null;c["is_persisted"]=null;
+    c["has_bound_rule"]=false;c["has_legacy_default"]=false;c["computedDefinition"]=null;c["identitySeed"]=null;c["identityIncrement"]=null;c["is_persisted"]=null;
     mutColumn?.Invoke(c);
     var set=PhysicalTableP1(name,[c],[]);
     var p=JsonNode.Parse(set[0].Definition)!.AsObject();
-    foreach(var flag in new[]{"is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table"})p[flag]=false;
+    foreach(var flag in new[]{"is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","has_change_tracking","has_fulltext_index"})p[flag]=false;
     p["temporal_type"]=0;p["ledger_type"]=0;
     mutParent?.Invoke(p);
     set[0]=set[0] with{Definition=p.ToJsonString()};
@@ -466,13 +466,13 @@ foreach(var tuple in new[]{("tinyint",1,3),("smallint",2,5),("bigint",8,19)})
     Check(SqlServerNullabilityExport.Build(RelaxSnap(x),RelaxSnap(y),_=>relaxPhysical).Values.Single().Sql.Contains("ALTER COLUMN [n] "+tuple.Item1+" NULL;"),"Relaxation exact integer type "+tuple.Item1);
 }
 Check(SqlServerNullabilityExport.Build(RelaxSnap(RelaxSet("ints",true,"int")),RelaxSnap(RelaxSet("ints",false,"smallint",2,5)),_=>relaxPhysical).Count==0,"Relaxation may not convert integer type");
-foreach(var flag in new[]{"is_identity","is_computed","is_sparse","is_hidden","is_masked","is_sensitive","has_user_statistics"})
+foreach(var flag in new[]{"is_identity","is_computed","is_sparse","is_hidden","is_masked","is_sensitive","has_user_statistics","has_bound_rule","has_legacy_default"})
 {
     var x=RelaxSet("ints",true,mutColumn:c=>c[flag]=true);
     var y=RelaxSet("ints",false,mutColumn:c=>c[flag]=true);
     Check(SqlServerNullabilityExport.Build(RelaxSnap(x),RelaxSnap(y),_=>relaxPhysical).Count==0,"Relaxation blocks column feature "+flag);
 }
-foreach(var field in new[]{"indexes","children","is_edge","ledger_type","databaseCollation"})
+foreach(var field in new[]{"indexes","children","is_edge","ledger_type","databaseCollation","has_change_tracking","has_fulltext_index","is_replicated","is_tracked_by_cdc"})
 {
     var x=RelaxSet("ints",true,mutParent:p=>p.Remove(field));var y=RelaxSet("ints",false,mutParent:p=>p.Remove(field));
     Check(SqlServerNullabilityExport.Build(RelaxSnap(x),RelaxSnap(y),_=>relaxPhysical).Count==0,"Relaxation blocks missing table metadata "+field);
@@ -504,9 +504,9 @@ static CatalogObject DropView(string name,string sql,JsonObject? meta=null)
 static DropObservation DropObs(string server,string addr,CatalogSnapshot catalog,bool safe=true)
 {
     var objects=ImmutableDictionary.CreateBuilder<string,DropPhysicalObject>(StringComparer.Ordinal);var i=100;
-    foreach(var o in catalog.Objects.Where(o=>o.Key.Kind is ObjectKind.Schema or ObjectKind.Sequence or ObjectKind.View or ObjectKind.Procedure or ObjectKind.Function or ObjectKind.Trigger))
+    foreach(var o in catalog.Objects.Where(o=>o.Key.Kind is ObjectKind.Schema or ObjectKind.Table or ObjectKind.Sequence or ObjectKind.View or ObjectKind.Procedure or ObjectKind.Function or ObjectKind.Trigger))
     {
-        var type=o.Key.Kind switch{ObjectKind.Schema=>"SCHEMA",ObjectKind.Sequence=>"SO",ObjectKind.View=>"V",ObjectKind.Procedure=>"P",ObjectKind.Function=>"FN",_=>"TR"};
+        var type=o.Key.Kind switch{ObjectKind.Schema=>"SCHEMA",ObjectKind.Table=>"U",ObjectKind.Sequence=>"SO",ObjectKind.View=>"V",ObjectKind.Procedure=>"P",ObjectKind.Function=>"FN",_=>"TR"};
         objects.Add(o.Id,new(o.Key,o.Key.Schema=="dbo"?1:7,o.Key.Kind==ObjectKind.Schema?0:i++,type,o.Key.Kind==ObjectKind.Schema?null:"2026-01-01T00:00:00.000",o.Key.Kind is ObjectKind.View or ObjectKind.Procedure or ObjectKind.Function or ObjectKind.Trigger?new string('A',64):null,o.Key.Kind==ObjectKind.Sequence?"11":null));
     }
     return new(new(server,"fixture",5,addr,1433),safe,objects.ToImmutable());
@@ -542,3 +542,23 @@ Check(!DropState(emptySource,unknownDrop,fromObs,DropObs("target-instance","10.1
 
 var movingCounter=toObs with {Objects=toObs.Objects.SetItem(dropSeq.Id,toObs.Objects[dropSeq.Id] with{SequenceCurrent="12"})};
 Check(!SqlServerDropExport.SameObservation(toObs,movingCounter),"P1g live counter change invalidates destructive sequence review");
+var rSource=RelaxSnap(relaxA);var rTarget=RelaxSnap(relaxB);
+var rSrcObs=DropObs("src-instance","10.0.0.2",rSource);var rDstObs=DropObs("dst-instance","10.0.0.3",rTarget);
+var rState=DropState(rSource,rTarget,rSrcObs,rDstObs);
+Check(rState.Report.Differences.Single(x=>x.Id==relaxA[1].Id).ExportSupported,"Relaxation physical integration selectable exact column");
+var rPlan=SqlServerAdapter.PlanCatalog(rState,Selection(rState.Report,relaxA[1].Id));
+Check(rPlan.Script.Contains("Reviewed physical destination mismatch")&&rPlan.Script.Contains("Reviewed object metadata changed")&&rPlan.Script.Contains("Enabled DDL trigger")&&rPlan.Script.Contains("TABLOCKX,HOLDLOCK")&&rPlan.Script.Contains("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;")&&rPlan.Script.Contains("ALTER TABLE [dbo].[odd]]table] ALTER COLUMN [n] int NULL;"),"Relaxation exact physical guard, exclusive table lock and reviewed integer SQL");
+Check(SqlServerSimpleConstraintApply.Prepare(rPlan,rState.Report) is null,"Relaxation never automatic constraint apply");
+Check(!DropState(rSource,rTarget,rSrcObs,null).Report.Differences.Any(x=>x.ExportSupported),"Relaxation unavailable without physical target");
+Check(!DropState(rSource,rTarget,rSrcObs,rDstObs with{Identity=rSrcObs.Identity}).Report.Differences.Any(x=>x.ExportSupported),"Relaxation same physical database blocked");
+Check(!DropState(rSource,rTarget,rSrcObs,rDstObs with{DdlSafe=false}).Report.Differences.Any(x=>x.ExportSupported),"Relaxation missing DDL trigger evidence blocked");
+Check(!DropState(rSource,rTarget,rSrcObs,rDstObs with{Objects=rDstObs.Objects.Remove(relaxB[0].Id)}).Report.Differences.Any(x=>x.ExportSupported),"Relaxation missing observed table blocked");
+var secondRelaxA=RelaxSet("other",true);var secondRelaxB=RelaxSet("other",false);
+var dualA=RelaxSnap([..relaxA,..secondRelaxA]);var dualB=RelaxSnap([..relaxB,..secondRelaxB]);
+var dualState=DropState(dualA,dualB,DropObs("src-instance","10.0.0.2",dualA),DropObs("dst-instance","10.0.0.3",dualB));
+try{SqlServerAdapter.PlanCatalog(dualState,Selection(dualState.Report,relaxA[1].Id,secondRelaxA[1].Id));throw new Exception("Two relaxation operations exported together");}
+catch(PlanBlockedException e){Check(e.Code=="mixed_guarded_relaxation","Relaxation requires single selection");}
+var mixA=RelaxSnap([..relaxA,v]);var mixB=RelaxSnap(relaxB);
+var mixState=DropState(mixA,mixB,DropObs("src-instance","10.0.0.2",mixA),DropObs("dst-instance","10.0.0.3",mixB));
+try{SqlServerAdapter.PlanCatalog(mixState,Selection(mixState.Report,relaxA[1].Id,v.Id));throw new Exception("Mixed relaxation and module exported together");}
+catch(PlanBlockedException e){Check(e.Code=="mixed_guarded_relaxation","Relaxation cannot mix with other DDL");}

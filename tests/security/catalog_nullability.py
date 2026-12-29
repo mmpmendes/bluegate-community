@@ -63,6 +63,11 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
     compare()
     for name in ("relax_index","relax_default","relax_check","relax_stats","relax_tighten","relax_permission"):
         check(not lookup(name)["selectable"],"Relaxation unsafe class blocked "+name)
+    both=[lookup(x)["differenceId"] for x in ("relax_ok","relax_big")]
+    status,_=api.req("preview",{"mode":"ddl","selected":both,"includeDependencies":True,"allowDestructive":False})
+    if status==202:
+        outcome=api.wait();check(outcome["state"]=="blocked" and not outcome.get("hasPreview"),"Relaxation mixed/multiple preview refused")
+    else:check(status==409,"Relaxation mixed/multiple preview refused")
     script=preview("relax_ok")
     check("ALTER TABLE [dbo].[relax_ok] ALTER COLUMN [n] int NULL;" in script and "[relax_big]" not in script,"Relaxation one exact integer column only")
     blocked(src,script,"Reviewed physical destination mismatch")

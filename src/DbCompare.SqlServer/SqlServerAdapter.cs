@@ -307,6 +307,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
         if(proven)foreach(var pair in SqlServerStructuralExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
         if(proven)foreach(var pair in SqlServerConstraintExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
         if(proven)foreach(var pair in SqlServerWideningExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
+        if(proven)foreach(var pair in SqlServerNullabilityExport.Build(ac,bc,key=>SqlServerDropExport.RelaxationGuard(ac,bc,sourceDrop,targetDrop,key)))modules.Add(pair.Key,pair.Value);
         var drops=proven?SqlServerDropExport.Build(ac,bc,sourceDrop,targetDrop):new Dictionary<string,DropCandidate>(StringComparer.Ordinal);
         var diffs=new List<Difference>();
         foreach(var id in am.Keys.Union(bm.Keys,StringComparer.Ordinal).Where(id=>!explained.Contains(id)))
@@ -322,7 +323,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
             if(modules.TryGetValue(id,out var module))
             {
                 diffs.Add(new(id,key,action,module.Sql,b?.Definition,true,null,module.Dependencies,
-                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?"Catalog-verified lossless widening export only (manual review)":"Catalog-verified module export only (manual review)"));
+                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?(module.RequiresPhysicalObservation?"Catalog-verified integer nullability relaxation (manual review)":"Catalog-verified lossless widening export only (manual review)"):"Catalog-verified module export only (manual review)"));
                 continue;
             }
             var exportable=typed.TryGetValue(id,out var sql);
@@ -351,8 +352,9 @@ SELECT 'Principal','dbo','database_principals',NULL,
     {
         var ac=await CaptureCatalog(a,token);var bc=await CaptureCatalog(b,token);
         Planning.VerifyUnchanged(state.Report,ac.Snapshot,bc.Snapshot);
-        var stable=state.DropSql.Count==0||(SqlServerDropExport.SameObservation(state.SourceDrop,ac.Drop)&&SqlServerDropExport.SameObservation(state.TargetDrop,bc.Drop));
-        if(requirePhysical&&!stable)throw new PlanBlockedException("stale_drop_identity","Physical identities or object metadata changed during destructive review");
+        var needsPhysical=state.DropSql.Count!=0||state.ModuleSql.Values.Any(x=>x.RequiresPhysicalObservation);
+        var stable=!needsPhysical||(SqlServerDropExport.SameObservation(state.SourceDrop,ac.Drop)&&SqlServerDropExport.SameObservation(state.TargetDrop,bc.Drop));
+        if(requirePhysical&&!stable)throw new PlanBlockedException("stale_drop_identity","Physical identities or object metadata changed during guarded manual review");
         return stable;
     }
     public async Task<ComparisonReport> CompareAsync(Endpoint source,Endpoint target,CancellationToken cancellationToken) =>
@@ -361,7 +363,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
     {
         var state=await BuildState(source,target,cancellationToken);
         var plan=PlanCatalog(state,selection);
-        await Revalidate(state,ConnectionString(source),ConnectionString(target),cancellationToken,plan.Included.Any(id=>state.DropSql.ContainsKey(id)));
+        await Revalidate(state,ConnectionString(source),ConnectionString(target),cancellationToken,plan.Included.Any(id=>state.DropSql.ContainsKey(id)||state.ModuleSql.TryGetValue(id,out var m)&&m.RequiresPhysicalObservation));
         return plan;
     }
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)
@@ -369,7 +371,15 @@ SELECT 'Principal','dbo','database_principals',NULL,
         var selected=Planning.CloseSelection(state.Report,selection);
         string script;
         string[] warnings;
-        if(selected.Any(id=>state.DropSql.ContainsKey(id)))
+        if(selected.Any(id=>state.ModuleSql.TryGetValue(id,out var m)&&m.RequiresPhysicalObservation))
+        {
+            if(selected.Length!=1)throw new PlanBlockedException("mixed_guarded_relaxation","Review each guarded nullability relaxation separately");
+            script=SqlServerModuleExport.Script(state.Report.TargetEndpoint!.Database,selected,state.ModuleSql);
+            warnings=["Manual single-column NOT NULL to NULL relaxation only. Verify current backup, exclusive maintenance window and exact physical destination; no automatic execution.",
+                "Only native integers on a verified independent ordinary heap. No type conversion, data rewrite or tightening; external application callers remain operator responsibility.",
+                "Script rechecks physical target/object identity, complete server/catalog metadata, DDL triggers and dependencies, and verifies the intended nullability before commit. Guards do not replace exclusive maintenance."];
+        }
+        else if(selected.Any(id=>state.DropSql.ContainsKey(id)))
         {
             if(selected.Any(id=>!state.DropSql.ContainsKey(id))||state.TargetDrop is null)
                 throw new PlanBlockedException("mixed_destructive_export","Destructive manual drops must be reviewed separately");
