@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using DbCompare.Core;
 using DbCompare.SqlServer;
+if(args.Length!=0)return args.Length==1&&args[0]=="--existing-default-typed-lab"?await ExistingDefaultTypedLab.Run():2;
 static void Check(bool success,string name){if(!success)throw new Exception(name);Console.WriteLine("PASS "+name);}
 static JsonObject Meta(params JsonObject[] refs)=>new()
 {
@@ -319,7 +320,8 @@ var typedDefaultDraft=SqlServerExistingDefaultReplacementCandidate.Prepare(typed
 Check(typedDefaultDraft is not null&&typedDefaultDraft.Table==typedDefaultSource[0].Key&&
     typedDefaultDraft.Constraint==typedDefaultSource[^1].Key&&typedDefaultDraft.ExpectedSelected.Length==3&&
     typedDefaultDraft.ReviewedSql=="ALTER TABLE [dbo].[defaults] DROP CONSTRAINT [DF_one];\nALTER TABLE [dbo].[defaults] ADD CONSTRAINT [DF_one] DEFAULT (2) FOR [n];"&&
-    typedDefaultDraft.SqlSha256==ModelJson.Hash(typedDefaultDraft.ReviewedSql),
+    typedDefaultDraft.SqlSha256==ModelJson.Hash(typedDefaultDraft.ReviewedSql)&&typedDefaultDraft.ReviewedCommands.Length==2&&
+    string.Join("\n",typedDefaultDraft.ReviewedCommands)==typedDefaultDraft.ReviewedSql,
     "Existing bigint NULL DEFAULT draft binds exact single reviewed replacement and selected post-state");
 var defaultDraft=typedDefaultDraft!;
 Check(defaultDraft.MatchesReview(defaultDraft.ReviewSha256,defaultDraft.SqlSha256)&&
@@ -1047,3 +1049,4 @@ var uniqueOtherTarget=AutoIndexHeap("second_unique");
 var uniqueMixed=State(UniqueSnap([..standaloneUnique,..uniqueOther]),UniqueSnap([..standaloneUniqueTarget,..uniqueOtherTarget]));
 var mixedUniquePlan=SqlServerAdapter.PlanCatalog(uniqueMixed,Selection(uniqueMixed.Report,standaloneUniqueObj.Id,uniqueOther.Single(o=>o.Key.Kind==ObjectKind.Index).Id));
 Check(SqlServerSimpleIndexApply.Prepare(mixedUniquePlan,uniqueMixed.Report) is null,"SQL UNIQUE multiple selected indexes remain manual");
+return 0;

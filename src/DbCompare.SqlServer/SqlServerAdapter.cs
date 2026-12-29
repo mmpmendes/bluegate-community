@@ -49,16 +49,23 @@ public sealed class SqlServerAdapter : IDdlAdapter
     private static string Q(string value)=>"["+value.Replace("]","]]")+"]";
     private static string SqlLiteral(string value)=>"N'"+value.Replace("'","''")+"'";
     private static string Qualified(ObjectKey key)=>Q(key.Schema)+"."+Q(key.Name);
-    private sealed record ObservedCatalog(CatalogSnapshot Snapshot,DropObservation Drop,ExistingDefaultEvidence? DefaultEvidence);
+    internal sealed record ObservedCatalog(CatalogSnapshot Snapshot,DropObservation Drop,ExistingDefaultEvidence? DefaultEvidence);
+    // Same read-only observations, in the caller's existing transaction. No
+    // write policy, selection, authority or execution is introduced here.
+    internal static async Task<ObservedCatalog> ObserveCatalogInTransaction(SqlConnection db,SqlTransaction transaction,CancellationToken token,ObjectKey? reviewDefault=null)
+    {
+        var result=await CatalogInTransaction(db,transaction,token);
+        var observation=await SqlServerDropObservation.Read(db,transaction,Kind,token);
+        var defaultEvidence=reviewDefault is null?null:await SqlServerExistingDefaultEvidence.Read(db,transaction,reviewDefault,token);
+        return new(result,observation,defaultEvidence);
+    }
     private static async Task<ObservedCatalog> CaptureCatalog(string conn,CancellationToken token,ObjectKey? reviewDefault=null)
     {
         await using var db = new SqlConnection(conn);
         await db.OpenAsync(token);
         await using var transaction = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
-        var result=await CatalogInTransaction(db,(SqlTransaction)transaction,token);
-        var observation=await SqlServerDropObservation.Read(db,(SqlTransaction)transaction,Kind,token);
-        var defaultEvidence=reviewDefault is null?null:await SqlServerExistingDefaultEvidence.Read(db,(SqlTransaction)transaction,reviewDefault,token);
-        await transaction.CommitAsync(token);return new(result,observation,defaultEvidence);
+        var result=await ObserveCatalogInTransaction(db,(SqlTransaction)transaction,token,reviewDefault);
+        await transaction.CommitAsync(token);return result;
     }
     public static async Task<CatalogSnapshot> CatalogInTransaction(SqlConnection db,SqlTransaction transaction,CancellationToken token)
     {

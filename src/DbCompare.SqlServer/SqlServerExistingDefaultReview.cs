@@ -18,9 +18,10 @@ internal sealed record ExistingDefaultProposal(ObjectKey Table,ObjectKey Column,
 {
     private static string Q(string value)=>"["+value.Replace("]","]]",StringComparison.Ordinal)+"]";
     // Internal review representation only; never offered for download or execution.
-    internal string ProposedSql=>"ALTER TABLE "+Q(Table.Schema)+"."+Q(Table.Name)+" DROP CONSTRAINT "+Q(Constraint.Name)+";\n"+
-        "ALTER TABLE "+Q(Table.Schema)+"."+Q(Table.Name)+" ADD CONSTRAINT "+Q(Constraint.Name)+" DEFAULT ("+
+    internal string DropSql=>"ALTER TABLE "+Q(Table.Schema)+"."+Q(Table.Name)+" DROP CONSTRAINT "+Q(Constraint.Name)+";";
+    internal string AddSql=>"ALTER TABLE "+Q(Table.Schema)+"."+Q(Table.Name)+" ADD CONSTRAINT "+Q(Constraint.Name)+" DEFAULT ("+
         NewValue.ToString(CultureInfo.InvariantCulture)+") FOR "+Q(Column.Name)+";";
+    internal string ProposedSql=>DropSql+"\n"+AddSql;
 }
 
 internal static class SqlServerExistingDefaultReview

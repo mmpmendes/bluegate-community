@@ -31,6 +31,7 @@ internal sealed class SqlServerExistingDefaultReplacementCandidate
     internal ImmutableArray<CatalogObject> ExpectedSelected=>proposal.ExpectedSelected;
     internal CatalogSnapshot ExpectedTarget=>proposal.ExpectedTarget;
     internal string ReviewedSql=>proposal.ProposedSql;
+    internal ImmutableArray<string> ReviewedCommands=>[proposal.DropSql,proposal.AddSql];
     internal string SqlSha256=>ModelJson.Hash(ReviewedSql);
     internal string ReviewSha256{get;}
 
