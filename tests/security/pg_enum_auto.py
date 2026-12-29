@@ -8,8 +8,8 @@ COMMON="""
 GRANT CREATE ON SCHEMA public TO dbcmp_writer,dbcmp_otherwriter;
 CREATE TABLE public.pg_enum_auto_victim(id int);
 INSERT INTO public.pg_enum_auto_victim VALUES(1);
-CREATE SCHEMA pg_enum_auto_locked;
-GRANT CREATE ON SCHEMA pg_enum_auto_locked TO dbcmp_writer;
+CREATE SCHEMA enum_auto_locked;
+GRANT CREATE ON SCHEMA enum_auto_locked TO dbcmp_writer;
 """
 SRC=COMMON+r"""
 CREATE TYPE public.pg_enum_auto_ui AS ENUM ('ready','done');
@@ -36,16 +36,16 @@ ALTER TYPE public.pg_enum_auto_acl OWNER TO dbcmp_writer;
 GRANT USAGE ON TYPE public.pg_enum_auto_acl TO dbcmp_reader;
 CREATE TYPE public.pg_enum_auto_additive AS ENUM ('a','b');
 ALTER TYPE public.pg_enum_auto_additive OWNER TO dbcmp_writer;
-CREATE TYPE pg_enum_auto_locked.locked_type AS ENUM ('a');
-ALTER TYPE pg_enum_auto_locked.locked_type OWNER TO dbcmp_writer;
-REVOKE CREATE ON SCHEMA pg_enum_auto_locked FROM dbcmp_writer;
+CREATE TYPE enum_auto_locked.locked_type AS ENUM ('a');
+ALTER TYPE enum_auto_locked.locked_type OWNER TO dbcmp_writer;
+REVOKE CREATE ON SCHEMA enum_auto_locked FROM dbcmp_writer;
 """
 DST=COMMON+"""
 CREATE TYPE public._pg_enum_auto_collision AS ENUM ('existing');
 CREATE TYPE public.pg_enum_auto_hidden AS ENUM ('existing');
 CREATE TYPE public.pg_enum_auto_additive AS ENUM ('a');
 ALTER TYPE public.pg_enum_auto_additive OWNER TO dbcmp_writer;
-REVOKE CREATE ON SCHEMA pg_enum_auto_locked FROM dbcmp_writer;
+REVOKE CREATE ON SCHEMA enum_auto_locked FROM dbcmp_writer;
 """
 
 def run(*, api_url, api_type, src, dst, source_connection, target_connection, writer_connection, other_writer_connection, dbcmd, check, browser):
@@ -96,7 +96,7 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
     r,_=preview("pg_enum_auto_wrong_owner")
     outcome=api.apply(r,other_writer_connection,"rejected");check("enum_owner" in outcome["code"] and absent("pg_enum_auto_wrong_owner"),"PG different actual writer owner rejected before mutation")
     compare();r,_=preview("locked_type")
-    outcome=api.apply(r,writer_connection,"rolled_back");check("42501" in outcome["code"] and absent("locked_type","pg_enum_auto_locked"),"PG insufficient actual writer CREATE permission rolls back type and array")
+    outcome=api.apply(r,writer_connection,"rolled_back");check("42501" in outcome["code"] and absent("locked_type","enum_auto_locked"),"PG insufficient actual writer CREATE permission rolls back type and array")
     compare();r,_=preview("pg_enum_auto_stale")
     sql(dst,"CREATE TABLE public.pg_enum_auto_stale_probe(id int);")
     outcome=api.apply(r,writer_connection,"rejected");check("stale" in outcome["code"] and absent("pg_enum_auto_stale"),"PG changed target namespace rejects stale plan without mutation")
