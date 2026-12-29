@@ -10,7 +10,7 @@ public sealed record PostgreSqlStandaloneUniqueIndexExecution(string Sql,ObjectK
 public sealed partial class PostgreSqlAdapter
 {
     private const string StandaloneUniqueIndexProofPrefix="PostgreSQL independent standalone UNIQUE index proof: ";
-    private sealed record StandaloneUniqueIndexProof(string Id,string Column,string IndexSql);
+    private sealed record StandaloneUniqueIndexProof(string Id,string Column,string IndexSql,bool NullsNotDistinct);
     private sealed record StandaloneUniqueIndexCandidate(string Sql,ObjectKey Table,string Owner,ImmutableArray<CatalogObject> Expected,string Evidence,ImmutableArray<string> RemovedCoverage);
 
     // Independent PG17 standalone unique btree: unlike a named UNIQUE/PK,
@@ -18,7 +18,7 @@ public sealed partial class PostgreSqlAdapter
     // table attribute. The only other incoming table edge is its row type.
     // Scope includes all outgoing/incoming dependencies on index/table/types.
     private const string StandaloneUniqueIndexObservationSql="""
-SELECT x.oid::bigint,a.attname,pg_get_indexdef(x.oid)
+SELECT x.oid::bigint,a.attname,pg_get_indexdef(x.oid),i.indnullsnotdistinct
 FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_class t ON t.oid=i.indrelid
 JOIN pg_namespace n ON n.oid=t.relnamespace
 JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=i.indkey[0]
@@ -35,14 +35,14 @@ AND NOT EXISTS(SELECT 1 FROM pg_rewrite w WHERE w.ev_class=t.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_trigger g WHERE g.tgrelid=t.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_constraint k WHERE k.conrelid=t.oid OR k.confrelid=t.oid OR k.conindid=x.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_index q WHERE q.indrelid=t.oid AND q.indexrelid<>x.oid)
-AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid='int4'::regtype AND a.atttypmod=-1 AND a.attnotnull
+AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid='int4'::regtype AND a.atttypmod=-1
 AND NOT EXISTS(SELECT 1 FROM pg_attribute z WHERE z.attrelid=t.oid AND z.attnum>0 AND
  (z.attisdropped OR z.atttypid<>'int4'::regtype OR z.atttypmod<>-1 OR z.attacl IS NOT NULL OR z.attidentity<>'' OR z.attgenerated<>'' OR z.atthasdef))
 AND x.relkind='i' AND x.relpersistence='p' AND x.relnamespace=t.relnamespace AND x.relowner=t.relowner
 AND x.relacl IS NULL AND x.reloptions IS NULL AND x.reltablespace=0 AND x.relreplident='n' AND NOT x.relispartition AND NOT x.relhasrules AND NOT x.relhastriggers
 AND am.amname='btree' AND am.oid<16384 AND op.opcname='int4_ops' AND op.oid<16384 AND ons.nspname='pg_catalog'
 AND op.opcdefault AND op.opcintype=a.atttypid AND op.opcmethod=x.relam
-AND i.indisunique AND NOT i.indisprimary AND NOT i.indisexclusion AND NOT i.indnullsnotdistinct AND NOT i.indisclustered AND NOT i.indisreplident AND NOT i.indcheckxmin
+AND i.indisunique AND NOT i.indisprimary AND NOT i.indisexclusion AND NOT i.indisclustered AND NOT i.indisreplident AND NOT i.indcheckxmin
 AND i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate AND i.indnatts=1 AND i.indnkeyatts=1
 AND i.indkey[0]=a.attnum AND i.indcollation[0]=0::oid AND i.indoption[0]=0::smallint AND i.indexprs IS NULL AND i.indpred IS NULL
 AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_extension'::regclass AND d.classid='pg_namespace'::regclass AND d.objid=n.oid)
@@ -62,13 +62,15 @@ AND NOT EXISTS(SELECT 1 FROM pg_description d WHERE d.classoid='pg_class'::regcl
 AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclass AND d.objoid IN(t.oid,x.oid))
  OR (d.classoid='pg_namespace'::regclass AND d.objoid=n.oid) OR (d.classoid='pg_type'::regclass AND d.objoid IN(rt.oid,ar.oid)))
 """;
-    internal static string? StandaloneUniqueIndexEvidence(ObjectKey k,string column,string sql)
+    internal static string? StandaloneUniqueIndexEvidence(ObjectKey k,string column,string sql,bool nullsNotDistinct=false)
     {
         if(k.Kind!=ObjectKind.Index||k.Parent is null||new[]{k.Schema,k.Parent,k.Name,column}.Any(n=>!PlainViewName(n)))return null;
-        var canonical="CREATE UNIQUE INDEX "+k.Name+" ON "+k.Schema+"."+k.Parent+" USING btree ("+column+")";
+        var canonical="CREATE UNIQUE INDEX "+k.Name+" ON "+k.Schema+"."+k.Parent+" USING btree ("+column+")"+NullsNotDistinctClause(nullsNotDistinct);
         if(sql!=canonical)return null;
-        return StandaloneUniqueIndexProofPrefix+ModelJson.Serialize(new StandaloneUniqueIndexProof(k.Id,column,canonical));
+        return StandaloneUniqueIndexProofPrefix+ModelJson.Serialize(new StandaloneUniqueIndexProof(k.Id,column,canonical,nullsNotDistinct));
     }
+
+    private static string NullsNotDistinctClause(bool nullsNotDistinct)=>nullsNotDistinct?" NULLS NOT DISTINCT":"";
 
     private static StandaloneUniqueIndexCandidate? TryStandaloneUniqueIndex(ComparisonReport report,ObjectKey k)
     {
@@ -89,7 +91,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
             StandaloneUniqueIndexProof[] Proofs(CatalogSnapshot snap)=>snap.CoverageLimits.Where(s=>s.StartsWith(StandaloneUniqueIndexProofPrefix,StringComparison.Ordinal))
                 .Select(s=>Parse<StandaloneUniqueIndexProof>(s[StandaloneUniqueIndexProofPrefix.Length..])).Where(s=>s.Id==k.Id).ToArray();
             var matches=Proofs(report.Source);if(matches.Length!=1||Proofs(report.Target).Length!=0)return null;
-            var proof=matches[0];var evidence=StandaloneUniqueIndexEvidence(k,proof.Column,proof.IndexSql);
+            var proof=matches[0];var evidence=StandaloneUniqueIndexEvidence(k,proof.Column,proof.IndexSql,proof.NullsNotDistinct);
             if(evidence is null||def.Sql!=proof.IndexSql||!report.Source.CoverageLimits.Contains(evidence,StringComparer.Ordinal))return null;
             if(src.MaxIdentifierLength is not >0||dst.MaxIdentifierLength is not >0||
                 new[]{k.Schema,k.Name,k.Parent,proof.Column}.Any(n=>n.Length>src.MaxIdentifierLength||n.Length>dst.MaxIdentifierLength))return null;
@@ -119,7 +121,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
                 removed.Add(marker);
             }
             var col=new ObjectKey(ObjectKind.Column,k.Schema,proof.Column,k.Parent);
-            if(!ac.TryGetValue(col.Id,out var selected)||!Parse<ColumnDef>(selected.Definition).NotNull||
+            if(!ac.ContainsKey(col.Id)||
                 !ix.Dependencies.ToHashSet(StringComparer.Ordinal).SetEquals([tk.Id,col.Id]))return null;
             foreach(var snap in new[]{report.Source,report.Target})
                 if(snap.Objects.Any(o=>Child(o)&&(o.Key.Kind is ObjectKind.Constraint or ObjectKind.Trigger or ObjectKind.Policy or ObjectKind.Permission||
@@ -134,7 +136,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
             if(entry.Name!=k.Name||entry.Owner!=owner||entry.Ordinary!=false||!entry.Keys.SequenceEqual([proof.Column],StringComparer.Ordinal))return null;
             var expectedProof=b[IndexProofKey.Id] with{Definition=ModelJson.Serialize(be with{Indexes=OrderIndexProof(be.Indexes.Add(entry))})};
             var expectedNames=b[RelationNamespaceKey.Id] with{Definition=ModelJson.Serialize(bn with{Names=OrderRelationNamespace(bn.Names.Add(new RelationNamespaceName(k.Schema,k.Name,"i")))})};
-            return new("SET LOCAL default_tablespace = '';\nCREATE UNIQUE INDEX "+Q(k.Name)+" ON "+Name(tk)+" USING btree ("+Q(proof.Column)+");",
+            return new("SET LOCAL default_tablespace = '';\nCREATE UNIQUE INDEX "+Q(k.Name)+" ON "+Name(tk)+" USING btree ("+Q(proof.Column)+")"+NullsNotDistinctClause(proof.NullsNotDistinct)+";",
                 tk,owner,[ix,expectedProof,expectedNames],evidence,removed.ToImmutable());
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return null;}
@@ -151,7 +153,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
     }
     public static bool IsStandaloneUniqueIndexScope(ExportPlan plan,ComparisonReport report)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&IsStandaloneUniqueIndexChange(plan.Changes[0],report);
     public static string? ExplainStandaloneUniqueIndexApply(ExportPlan plan,ComparisonReport report)=>PrepareStandaloneUniqueIndexApply(plan,report) is not null?null:
-        "pg_unique_index_proof: Only a new standalone ordinary UNIQUE btree on one existing NOT NULL integer column, with independent heap, owner, namespace and exact native dependency proof may apply automatically.";
+        "pg_unique_index_proof: Only a new standalone ordinary UNIQUE btree on one existing integer column with verified NULL handling, with independent heap, owner, namespace and exact native dependency proof may apply automatically.";
     public static PostgreSqlStandaloneUniqueIndexExecution? PrepareStandaloneUniqueIndexApply(ExportPlan plan,ComparisonReport report)
     {
         if(!IsStandaloneUniqueIndexScope(plan,report)||report.Engine!=Engine.PostgreSql||plan.SourceFingerprint!=report.SourceFingerprint||plan.TargetFingerprint!=report.TargetFingerprint||

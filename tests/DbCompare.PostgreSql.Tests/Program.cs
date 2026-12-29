@@ -566,13 +566,36 @@ foreach(var siCase in new[]{
     PvReport(siS,siT.Select(o=>o.Id==puTargetRel.Id?PgRelationNames(true,("vtest","heap","r"),("vtest","ux_heap","S")):o).ToArray(),[..puContext,siEvidence!],[..puContext,..puRemoved]),
     PvReport(siS,siT.Select(o=>o.Id==puTargetIndex.Id?PgIndexEvidence(true,false):o).ToArray(),[..puContext,siEvidence!],[..puContext,..puRemoved]),
     PvReport(siS,siT.Select(o=>o.Id==Roles().Id?Roles(createDb:true):o).ToArray(),[..puContext,siEvidence!],[..puContext,..puRemoved]),
-    PvReport(siS.Select(o=>o.Id==puCol.Id?pvId:o).ToArray(),siT.Select(o=>o.Id==puCol.Id?pvId:o).ToArray(),[..puContext,siEvidence!],[..puContext,..puRemoved]),
     PvReport([..siS,PgCheck(pvTable,"additional")],siT,[..puContext,siEvidence!],[..puContext,..puRemoved]),
     PvReport(siS.Select(o=>o.Id==siObj.Id?o with{Dependencies=o.Dependencies.Remove(puCol.Id)}:o).ToArray(),siT,[..puContext,siEvidence!],[..puContext,..puRemoved]),
     PvReport(siS.Select(o=>o.Id==pvTable.Id?WithReplicaIdentity(o,"f"):o).ToArray(),siT.Select(o=>o.Id==pvTable.Id?WithReplicaIdentity(o,"f"):o).ToArray(),[..puContext,siEvidence!],[..puContext,..puRemoved])
 })
     Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(PostgreSqlAdapter.Plan(siCase,Select(siCase,false,siKey.Id)),siCase) is null,"PG standalone UNIQUE missing proof, role, column, namespace, closure or replica identity stays manual");
 Check(PostgreSqlAdapter.ExplainIndexApply(siPlan,siReport) is null,"PG standalone UNIQUE eligible no manual-only reason");
+
+var siNullSource=siS.Select(o=>o.Id==puCol.Id?pvId:o).ToArray();
+var siNullTarget=siT.Select(o=>o.Id==puCol.Id?pvId:o).ToArray();
+var siNullReport=PvReport(siNullSource,siNullTarget,[..puContext,siEvidence!],[..puContext,..puRemoved]);
+var siNullPlan=PostgreSqlAdapter.Plan(siNullReport,Select(siNullReport,false,siKey.Id));
+Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siNullPlan,siNullReport)?.Sql==siSpec!.Sql,
+    "PG standalone UNIQUE preserves the default NULLS DISTINCT on a nullable key");
+
+var siNndSql=siSql+" NULLS NOT DISTINCT";
+var siNndEvidence=PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,"id",siNndSql,true);
+Check(siNndEvidence is not null&&PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,"id",siSql,true) is null,
+    "PG standalone UNIQUE requires matching native NULLS NOT DISTINCT flag and canonical SQL");
+var siNndObject=Obj(siKey,new{Sql=siNndSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pvTable.Id,puCol.Id);
+var siNndSource=siNullSource.Select(o=>o.Id==siKey.Id?siNndObject:o).ToArray();
+var siNndReport=PvReport(siNndSource,siNullTarget,[..puContext,siNndEvidence!],[..puContext,..puRemoved]);
+var siNndPlan=PostgreSqlAdapter.Plan(siNndReport,Select(siNndReport,false,siKey.Id));
+var siNndSpec=PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siNndPlan,siNndReport);
+Check(siNndSpec is not null&&siNndSpec.Sql.Contains("(\"id\") NULLS NOT DISTINCT;",StringComparison.Ordinal)
+    &&siNndSpec.ExpectedCoverage.SequenceEqual([siNndEvidence!]),"PG standalone UNIQUE applies the exact reviewed NULLS NOT DISTINCT policy");
+Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siNndPlan with{Script=siNndPlan.Script.Replace(" NULLS NOT DISTINCT","")},siNndReport) is null,
+    "PG standalone UNIQUE refuses approval for an altered NULL policy");
+var siMismatchedPolicy=PvReport(siNndSource,siNullTarget,[..puContext,siEvidence!],[..puContext,..puRemoved]);
+Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(PostgreSqlAdapter.Plan(siMismatchedPolicy,Select(siMismatchedPolicy,false,siKey.Id)),siMismatchedPolicy) is null,
+    "PG standalone UNIQUE refuses mismatched NULL policy metadata");
 
 var fkIndexKey=new ObjectKey(ObjectKind.Index,"vtest","uq_parent","parent");
 var fkIndex=Obj(fkIndexKey,new{Sql=pfUniqueSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pfParent.Id,pfParentId.Id);
