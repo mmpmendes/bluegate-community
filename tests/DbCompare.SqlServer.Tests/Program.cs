@@ -395,3 +395,9 @@ Check(!SqlServerModuleExport.Build(Snap(p2heapA,p2audit,p2tr with{Definition=p2t
 
 var p2computed=JsonNode.Parse(p2heapB.Definition)!.AsObject();p2computed["columns"]![0]!["is_computed"]=true;
 Check(!SqlServerModuleExport.Build(Snap(p2heapA,p2audit,p2tr),Snap(p2heapB with{Definition=p2computed.ToJsonString()},p2audit)).ContainsKey(p2tr.Id),"P2 computed/unknown trigger parent dependency blocked");
+
+var p2deepChain=Enumerable.Range(0,130).Select(i=>i==129?
+    StaticProcP2("deep_"+i,"CREATE PROCEDURE dbo.deep_"+i+" AS SELECT 1;"):
+    StaticProcP2("deep_"+i,"CREATE PROCEDURE dbo.deep_"+i+" AS EXEC dbo.deep_"+(i+1)+";",Ref("deep_"+(i+1),"P"))).ToArray();
+var p2deepCaller=StaticProcP2("deep_caller","CREATE PROCEDURE dbo.deep_caller AS EXEC dbo.deep_0;",Ref("deep_0","P"));
+Check(!SqlServerModuleExport.Build(Snap([..p2deepChain,p2deepCaller]),Snap(p2deepChain)).ContainsKey(p2deepCaller.Id),"P2 deeply equal dependency chain is bounded fail-closed");

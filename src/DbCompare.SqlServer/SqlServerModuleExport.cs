@@ -242,7 +242,9 @@ internal static class SqlServerModuleExport
     private static bool EqualProcedureClosure(string id,Dictionary<string,CatalogObject> a,Dictionary<string,CatalogObject> b,HashSet<string> checking,HashSet<string> verified)
     {
         if(verified.Contains(id))return true;
-        if(!checking.Add(id))return false;
+        // Bound recursive proof for large or adversarial catalog dependency chains.
+        // A deeper unresolved chain remains inventory-only, never a stack overflow.
+        if(checking.Count>=128||!checking.Add(id))return false;
         try
         {
             if(!a.TryGetValue(id,out var src)||!b.TryGetValue(id,out var dst)||src.Key.Kind!=ObjectKind.Procedure||src.Definition!=dst.Definition||
