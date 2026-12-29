@@ -11,7 +11,7 @@ Bluegate Community is the clean, source-only edition. It uses a restricted, cata
 - Gerar planos vinculados à seleção, revisão e identidade do destino; aplicar somente operações elegíveis, com credenciais de escrita separadas, confirmação, revalidação e transação.
 - Manter sessões temporárias, sem guardar uma conta de aplicação nem credenciais de arranque.
 
-A cobertura SQL Server inclui exportação manual de criação de schemas/sequências independentes, chaves, índices e widening restrito. A aplicação automática é possível para classes provadas, incluindo DEFAULT literal nomeado, CHECK confiável restrito, PK/UNIQUE nonclustered e FK NO ACTION verificadas, sujeitas a todas as guardas de segurança.
+A cobertura SQL Server inclui exportação manual de criação de schemas/sequências independentes, tabelas novas com DEFAULT/CHECK/IDENTITY e chaves comprovados, chaves, índices e widening restrito. A aplicação automática é possível para classes provadas, incluindo DEFAULT literal nomeado, CHECK confiável restrito, PK/UNIQUE nonclustered e FK NO ACTION verificadas, sujeitas a todas as guardas de segurança.
 
 A edição PostgreSQL também inclui exportação manual de criação de enum independente e colunas enum diretas novas, com dependência explícita e limites de permissões/metadata; não sincroniza dados de tipos custom.
 
@@ -25,6 +25,7 @@ O âmbito desta edição **não inclui DacFx** nem a geração nativa de altera�
 |---|---|---|
 | Comparação DDL e de dados, filtros, seleção individual | ✅ | ✅ |
 | Criar tabela simples e adicionar coluna nullable independente | ✅ Aplicação | ✅ Aplicação |
+| Criar tabela nova com IDENTITY inteiro, DEFAULT/CHECK nomeados e chaves ordinárias comprovadas | 🟡 Manual restrito, grupo atómico, sem dados/contador vivo | 👁 Fora do subconjunto existente |
 | Schema e sequence independentes | 🟡 Exportação manual | 🟡 Exportação manual |
 | DEFAULT/CHECK e PK/UNIQUE/FK independentes | ✅ Subconjunto estrito | 🟡 Manual (PK/unique de nova tabela simples: ✅) |
 | Índices ordinários, widening/alterações de coluna | 🟡 Índices e widening manual | 🟡 Índices e DEFAULT/relaxar NOT NULL manual |
