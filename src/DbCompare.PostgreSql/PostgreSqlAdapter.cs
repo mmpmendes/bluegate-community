@@ -655,7 +655,86 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
                 });
             }
         }
-        return CatalogSnapshot.Create(Engine.PostgreSql,objects.Values,Limits.Concat(schemaCoverage).Concat(checkCoverage).Concat(viewCoverage));
+        // A named UNIQUE has a hidden backing index, not a separately
+        // selectable object. Observe the actual constraint and native index,
+        // dependency closure and ordinary existing NOT NULL integer column.
+        var uniqueCoverage=new List<string>();
+        if(checkObserved&&defaultObserved&&viewObserved&&indexProofObserved&&defaultIndexTablespace)
+        {
+            uniqueCoverage.Add(UniqueEnvironmentEvidence);
+            // Stable outgoing context for both endpoints. Native table
+            // metadata must depend only on its namespace; row/array types
+            // only on their own internal table/type. Incoming constraint
+            // and index edges are proved separately below.
+            await Query("""
+SELECT t.oid::bigint FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+JOIN pg_type rt ON rt.oid=t.reltype JOIN pg_type ar ON ar.oid=rt.typarray
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_' AND t.relkind='r'
+AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=t.oid AND d.objsubid=0 AND d.refclassid='pg_namespace'::regclass AND d.refobjid=t.relnamespace AND d.refobjsubid=0 AND d.deptype='n')
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=t.oid AND NOT
+ (d.objsubid=0 AND d.refclassid='pg_namespace'::regclass AND d.refobjid=t.relnamespace AND d.refobjsubid=0 AND d.deptype='n'))
+AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=rt.oid AND d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid=0 AND d.deptype='i')
+AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=ar.oid AND d.objsubid=0 AND d.refclassid='pg_type'::regclass AND d.refobjid=rt.oid AND d.refobjsubid=0 AND d.deptype='i')
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid IN (rt.oid,ar.oid) AND NOT
+ (d.objsubid=0 AND d.refobjsubid=0 AND d.deptype='i' AND ((d.objid=rt.oid AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid) OR (d.objid=ar.oid AND d.refclassid='pg_type'::regclass AND d.refobjid=rt.oid))))
+""",r=>{if(relationKeys.TryGetValue(r.GetInt64(0),out var tableKey))uniqueCoverage.Add(UniqueTableEvidence(tableKey));});
+            await Query("""
+SELECT c.oid::bigint,a.attname,x.relname,pg_get_constraintdef(c.oid,true),pg_get_indexdef(c.conindid)
+FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace
+JOIN pg_index i ON i.indexrelid=c.conindid AND i.indrelid=t.oid JOIN pg_class x ON x.oid=i.indexrelid
+JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=c.conkey[1]
+JOIN pg_am am ON am.oid=x.relam JOIN pg_opclass op ON op.oid=i.indclass[0] JOIN pg_namespace ons ON ons.oid=op.opcnamespace
+JOIN pg_type rt ON rt.oid=t.reltype JOIN pg_type ar ON ar.oid=rt.typarray
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_' AND t.relkind='r' AND t.relpersistence='p'
+AND quote_ident(n.nspname)=n.nspname::text AND quote_ident(t.relname)=t.relname::text AND quote_ident(c.conname)=c.conname::text AND quote_ident(a.attname)=a.attname::text
+AND c.contype='u' AND c.convalidated AND NOT c.condeferrable AND NOT c.condeferred AND c.conislocal AND c.coninhcount=0 AND c.conparentid=0
+AND c.connoinherit AND c.connamespace=t.relnamespace AND c.contypid=0 AND c.confrelid=0 AND c.conbin IS NULL AND c.conexclop IS NULL
+AND cardinality(c.conkey)=1 AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid='int4'::regtype AND a.atttypmod=-1 AND a.attnotnull
+AND NOT t.relispartition AND NOT t.relrowsecurity AND NOT t.relforcerowsecurity AND NOT t.relhasrules AND NOT t.relhastriggers
+AND NOT EXISTS(SELECT 1 FROM pg_inherits h WHERE h.inhrelid=t.oid OR h.inhparent=t.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_trigger g WHERE g.tgrelid=t.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_policy p WHERE p.polrelid=t.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_rewrite w WHERE w.ev_class=t.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_constraint k WHERE (k.conrelid=t.oid AND k.oid<>c.oid) OR k.confrelid=t.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_index q WHERE q.indrelid=t.oid AND q.indexrelid<>x.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_attribute z WHERE z.attrelid=t.oid AND z.attnum>0 AND
+ (z.attisdropped OR z.atttypid<>'int4'::regtype OR z.atttypmod<>-1 OR z.attacl IS NOT NULL OR z.attidentity<>'' OR z.attgenerated<>'' OR z.atthasdef))
+AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclass AND d.objoid=t.oid) OR (d.classoid='pg_namespace'::regclass AND d.objoid=n.oid))
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_extension'::regclass
+ AND ((d.classid='pg_class'::regclass AND d.objid=t.oid) OR (d.classid='pg_namespace'::regclass AND d.objid=n.oid)))
+AND x.relkind='i' AND x.relpersistence='p' AND x.relnamespace=t.relnamespace AND x.relname=c.conname AND x.relowner=t.relowner
+AND x.relacl IS NULL AND x.reloptions IS NULL AND x.reltablespace=0 AND x.relreplident='n' AND NOT x.relispartition AND NOT x.relhasrules AND NOT x.relhastriggers
+AND am.amname='btree' AND am.oid<16384 AND op.opcname='int4_ops' AND op.oid<16384 AND ons.nspname='pg_catalog'
+AND op.opcdefault AND op.opcintype=a.atttypid AND op.opcmethod=x.relam
+AND i.indisunique AND NOT i.indisprimary AND NOT i.indisexclusion AND NOT i.indnullsnotdistinct AND NOT i.indisclustered AND NOT i.indisreplident
+AND i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate AND i.indnatts=1 AND i.indnkeyatts=1
+AND i.indkey[0]=a.attnum AND i.indcollation[0]=0::oid AND i.indoption[0]=0::smallint AND i.indexprs IS NULL AND i.indpred IS NULL
+-- Complete constraint/index ownership and dependency closure. The observed
+-- PG17 ordinary unique index has only the internal backlink to its constraint.
+AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_constraint'::regclass AND d.objid=c.oid AND d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid=a.attnum AND d.deptype='a')
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_constraint'::regclass AND d.objid=c.oid AND NOT
+ (d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid=a.attnum AND d.deptype='a'))
+AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=x.oid AND d.objsubid=0 AND d.refclassid='pg_constraint'::regclass AND d.refobjid=c.oid AND d.refobjsubid=0 AND d.deptype='i')
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=x.oid AND NOT
+ (d.objsubid=0 AND d.refclassid='pg_constraint'::regclass AND d.refobjid=c.oid AND d.refobjsubid=0 AND d.deptype='i'))
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_constraint'::regclass AND d.refobjid=c.oid AND NOT
+ (d.classid='pg_class'::regclass AND d.objid=x.oid AND d.objsubid=0 AND d.refobjsubid=0 AND d.deptype='i'))
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_class'::regclass AND d.refobjid=x.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND NOT
+ (d.objsubid=0 AND ((d.classid='pg_type'::regclass AND d.objid=rt.oid AND d.refobjsubid=0 AND d.deptype='i')
+ OR (d.classid='pg_constraint'::regclass AND d.objid=c.oid AND d.refobjsubid=a.attnum AND d.deptype='a'))))
+AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=rt.oid AND d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid=0 AND d.deptype='i')
+AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=ar.oid AND d.objsubid=0 AND d.refclassid='pg_type'::regclass AND d.refobjid=rt.oid AND d.refobjsubid=0 AND d.deptype='i')
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_type'::regclass AND d.refobjid IN (rt.oid,ar.oid) AND NOT
+ (d.classid='pg_type'::regclass AND d.objid=ar.oid AND d.objsubid=0 AND d.refobjid=rt.oid AND d.refobjsubid=0 AND d.deptype='i'))
+AND NOT EXISTS(SELECT 1 FROM pg_description d WHERE (d.classoid='pg_constraint'::regclass AND d.objoid=c.oid) OR (d.classoid='pg_class'::regclass AND d.objoid=x.oid))
+AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::regclass AND d.objoid=c.oid) OR (d.classoid='pg_class'::regclass AND d.objoid=x.oid))
+""",r=>{
+                if(constraints.TryGetValue(r.GetInt64(0),out var key)&&UniqueEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4)) is { } proof)
+                    uniqueCoverage.Add(proof);
+            });
+        }
+        return CatalogSnapshot.Create(Engine.PostgreSql,objects.Values,Limits.Concat(schemaCoverage).Concat(checkCoverage).Concat(viewCoverage).Concat(uniqueCoverage));
     }
     private static string[]? EnumLabels(TypeDef d)
     {
@@ -1005,7 +1084,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
                 case ObjectKind.Column:
                     if(!addedTables.Contains(parent)&&!addedViews.Contains(parent))text.AppendLine("ALTER TABLE "+Parent(k)+" ADD COLUMN "+ColumnSql(k,Parse<ColumnDef>(definition))+";");break;
                 case ObjectKind.Constraint:
-                    text.AppendLine(TrySimpleCheck(report,k)?.Sql??("ALTER TABLE "+Parent(k)+" ADD CONSTRAINT "+Q(k.Name)+" "+Parse<ConstraintDef>(definition).Sql+";"));break;
+                    text.AppendLine(TrySimpleCheck(report,k)?.Sql??TrySimpleUnique(report,k)?.Sql??("ALTER TABLE "+Parent(k)+" ADD CONSTRAINT "+Q(k.Name)+" "+Parse<ConstraintDef>(definition).Sql+";"));break;
                 case ObjectKind.Index:
                     text.AppendLine(TryOrdinaryIndex(report,k)?.Sql??(Parse<IndexDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
                 case ObjectKind.View:text.AppendLine(TryDirectView(report,k)?.Sql??("CREATE VIEW "+Name(k)+" AS "+Parse<ViewDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
@@ -1021,6 +1100,8 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Index))
             warnings.Add("Only a single proven ordinary independent PostgreSQL btree index may qualify for automatic application. Exclusive table lock, owner, exact typed SQL, verified backup, namespace and catalogue postconditions are required. Index creation may change storage and query plans; special indexes stay manual.");
 
+        if(changes.Any(x=>x.Key.Kind==ObjectKind.Constraint&&x.Action==ChangeAction.Add&&x.SourceDefinition is not null&&Parse<ConstraintDef>(x.SourceDefinition).Type=="u"))
+            warnings.Add("Only one proven independent PostgreSQL 17 UNIQUE addition on an already NOT NULL ordinary integer column may qualify for automatic application. The backing btree index is part of the constraint, with exact namespace and ownership. Duplicate rows cause transaction rollback; no data or nullability changes. Other UNIQUE constraints remain manual.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Constraint&&x.Action==ChangeAction.Add&&x.SourceDefinition is not null&&Parse<ConstraintDef>(x.SourceDefinition).Type=="c"))
             warnings.Add("Only explicitly selected proven independent PostgreSQL 17 CHECK additions comparing an ordinary integer column >= a nonnegative integer literal may qualify for automatic application. Existing rows are validated under exclusive table locks; a violation rolls back all changes. Verify backup, exact writer owner and maintenance window. Other CHECKs remain manual.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Column&&x.Action==ChangeAction.Change))
