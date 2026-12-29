@@ -141,7 +141,12 @@ SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL,NULL,'VIEW ANY DEFINITION')=1
         await using var q=Command(Engine==Engine.SqlServer?
             "SELECT (SELECT COUNT_BIG(*) FROM sys.triggers WHERE parent_class=0 AND is_disabled=0)+(SELECT COUNT_BIG(*) FROM sys.server_triggers WHERE is_disabled=0)":
             "SELECT count(*) FROM pg_catalog.pg_event_trigger WHERE evtenabled <> 'D'");
-        if(Convert.ToInt64(await q.ExecuteScalarAsync(token))!=0)
+        // COUNT_BIG/count(*) both return bigint. Missing or unexpected
+        // scalar values are uncertainty, not evidence that no trigger exists.
+        var observed=await q.ExecuteScalarAsync(token);
+        if(observed is not long count||count<0)
+            throw new PlanBlockedException("ddl_trigger_visibility","Complete DDL trigger observation is required; export only if unavailable.");
+        if(count!=0)
             throw new PlanBlockedException("ddl_triggers","Enabled database/server DDL or event triggers require manual export review");
     }
     public async Task PrepareWrite(CancellationToken token)

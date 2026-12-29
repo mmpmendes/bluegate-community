@@ -157,6 +157,47 @@ static class DdlApply
         if(expected.IgnoreOrdinal){a.Remove("ordinal");a.Remove("position");b.Remove("ordinal");b.Remove("position");}return JsonNode.DeepEquals(a,b);
     }
     static async Task<CatalogSnapshot> Catalog(DataSession s,CancellationToken token)=>s.Engine==Engine.SqlServer?await SqlServerAdapter.CatalogInTransaction((SqlConnection)s.Connection,(SqlTransaction)s.Transaction,token):await PostgreSqlAdapter.CatalogInTransaction((NpgsqlConnection)s.Connection,(NpgsqlTransaction)s.Transaction,token);
+    // Boundary checks supplement the earlier checks, not the exclusive-maintenance
+    // requirement. PostgreSQL's writer keeps a SERIALIZABLE snapshot, so catalog
+    // reads within it are not current. A new read-only authenticated session is
+    // necessary at EACH boundary, bound to the reviewed physical destination
+    // and both writer principals. Never lock system catalogs or elevate roles.
+    // The SQL Server writer can observe current trigger metadata in its own
+    // transaction; avoid another connection which could contend with its DDL.
+    static async Task CheckCurrentDdlTriggerSafety(DataSession writerSession,Endpoint writer,PhysicalDatabase source,PhysicalDatabase target,string principal,string effectivePrincipal,CancellationToken token)
+    {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        var checkToken=deadline.Token;
+        async Task Check(DataSession observation)
+        {
+            if(observation.Identity!=writerSession.Identity)throw new PlanBlockedException("destination_identity","Trigger observation did not identify the reviewed destination connection");
+            DatabaseGuard.Check(source,target,await observation.ActualIdentity(checkToken));
+            if(await observation.ActualPrincipal(checkToken)!=principal||await observation.ActualDatabasePrincipal(checkToken)!=effectivePrincipal)
+                throw new PlanBlockedException("principal_changed","Trigger observation did not identify the reviewed writer login and effective user");
+            await observation.CheckDdlTriggerSafety(checkToken);
+            checkToken.ThrowIfCancellationRequested();
+        }
+        try
+        {
+            if(writerSession.Engine==Engine.PostgreSql)
+            {
+                // Pooling is disabled by Open; this read-only session neither
+                // shares the writer's old snapshot nor sees its uncommitted DDL.
+                await using var observation=await DataSession.Open(writer,true,checkToken);
+                await Check(observation);
+            }
+            else await Check(writerSession);
+            checkToken.ThrowIfCancellationRequested();
+        }
+        catch(OperationCanceledException) when(!token.IsCancellationRequested)
+        {
+            // A wait, timeout, or inability to establish fresh metadata is
+            // never successful observation. Execute's sent/commit flags
+            // retain the established rejection/rollback/unknown semantics.
+            throw new PlanBlockedException("ddl_trigger_observation_timeout","Current DDL trigger safety could not be established within the observation deadline");
+        }
+    }
     public static async Task<ApplyOutcome> Execute(Endpoint source,Endpoint target,Endpoint writer,IDdlAdapter adapter,ExportPlan plan,DdlExecutionSpec spec,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token)
     {
         var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
@@ -174,10 +215,12 @@ static class DdlApply
             // Verify the actual writer sees all database and server trigger
             // metadata, then reject enabled triggers before executing DDL.
             await session.CheckDdlTriggerSafety(token);
+            var effectivePrincipal=await session.ActualDatabasePrincipal(token);
+            if(string.IsNullOrWhiteSpace(effectivePrincipal))throw new PlanBlockedException("principal_unavailable","Cannot establish effective database user");
             // Preserve SQL Server database-user ownership, and additionally
             // require the PostgreSQL session login to equal its effective
             // owner. Neither path switches roles or grants privileges.
-            if(spec.RequiredDatabasePrincipal is { } owner&&(await session.ActualDatabasePrincipal(token)!=owner||session.Engine==Engine.PostgreSql&&principal!=owner))
+            if(spec.RequiredDatabasePrincipal is { } owner&&(effectivePrincipal!=owner||session.Engine==Engine.PostgreSql&&principal!=owner))
                 throw new PlanBlockedException(session.Engine==Engine.PostgreSql?(plan.Changes.All(c=>c.Key.Kind==ObjectKind.Index)?"index_owner":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Schema)?"schema_owner":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?(spec.UniqueConstraint?"unique_owner":spec.ForeignKeyConstraint?"fk_owner":"check_owner"):plan.Changes.All(c=>c.Key.Kind==ObjectKind.Column)?(spec.NullabilityChange?"nullability_owner":"default_owner"):plan.Changes.Any(c=>c.Key.Kind==ObjectKind.View)?"view_owner":"enum_owner"):"schema_owner",session.Engine==Engine.PostgreSql?"The distinct destination writer and effective principal must be the reviewed object owner":"Existing writer must already be the observed schema owner");
             foreach(var t in spec.Tables)await session.LockTable(t,token);
             if(spec.Tables.Length!=0)
@@ -189,6 +232,7 @@ static class DdlApply
             }
             stage="catalog_pre";var current=await Catalog(session,token);if(current.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","Destination catalog changed inside write transaction");
             stage="source_pre";await using(var read=await DataSession.Open(source,true,token)){if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before apply");}
+            stage="ddl_trigger_pre";await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token);
             stage="ddl_body";token.ThrowIfCancellationRequested();sent=true;await session.ExecuteApproved(spec.Sql,[],token);
             stage="catalog_post";var after=await Catalog(session,token);if(plan.Included.Any(id=>!after.Objects.Any(o=>o.Id==id))||spec.ExpectedDefinitions.Any(e=>!after.Objects.Any(o=>DefinitionMatches(e,o))))throw new PlanBlockedException("postcondition","Selected object missing or reviewed definition differs after DDL");
             if(spec.RequireUnselectedCatalogUnchanged)
@@ -217,6 +261,7 @@ static class DdlApply
                     throw new PlanBlockedException(directView?"view_postcondition":independentUnique?"unique_postcondition":independentFk?"fk_postcondition":independentUniqueIndex?"unique_index_postcondition":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?"check_postcondition":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Column)?"default_postcondition":"schema_postcondition",
                         directView?"Reviewed view, implicit type/array or dependency evidence changed":independentUnique?"Reviewed UNIQUE, backing index or dependency evidence changed":independentFk?"Reviewed NO ACTION FK, referenced key or internal RI dependency evidence changed":independentUniqueIndex?"Reviewed standalone UNIQUE index or dependency evidence changed":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?"Reviewed CHECK metadata or unselected catalog evidence changed":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Column)?"Reviewed DEFAULT metadata or unselected catalog evidence changed":"Reviewed namespace is not empty or unselected catalog evidence changed");
             }
+            stage="ddl_trigger_post";await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token);
             token.ThrowIfCancellationRequested();commitStarted=true;await session.Commit(CancellationToken.None);return new("committed",plan.Included.Length,"ok","Committed. Recompare the destination to verify the result.");
         }catch(Exception ex){var code=ex is SqlException se?"sql_"+se.Number:ex is PostgresException pg?"pg_"+pg.SqlState:ex is PlanBlockedException pbx?pbx.Code:ex is OperationCanceledException?"cancelled":ex.GetType().Name;code=stage+":"+code;if(commitStarted)return new("unknown",0,"commit_unknown","Commit acknowledgement unavailable. Do not retry; inspect destination and recompare.");try{await session.Rollback(CancellationToken.None);}catch{return new(sent?"unknown":"rejected",0,"rollback_unconfirmed:"+code,"Rollback acknowledgement unavailable; inspect destination before retrying.");}return new(sent?"rolled_back":"rejected",0,code,"Transaction rolled back. Recompare before another attempt.");}
     }

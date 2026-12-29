@@ -23,6 +23,7 @@ function safetyTranslation(text='',code=''){
  text=String(text??'');code=String(code??'');
  if(code.includes('same_database')||text.includes('identify the same SQL Server database')||text.includes('identify the same PostgreSQL database'))return 'Origem e destino identificam a mesma base de dados, mesmo através de endereços diferentes. Aplicação bloqueada.';
  if(code.includes('identity_indeterminate')||text.includes('cluster identity is unavailable'))return 'Não foi possível provar que os clusters PostgreSQL são distintos. Apenas exportação para revisão manual.';
+ if(code.includes('ddl_trigger_observation_timeout'))return 'Não foi possível observar a segurança dos triggers DDL no prazo. Verifica a exclusividade da manutenção com o DBA.';
  if(code.includes('ddl_trigger_visibility')||text.includes('DDL trigger visibility'))return 'Não foi possível comprovar a visibilidade dos triggers DDL do servidor e da base. Apenas exportação para revisão manual.';
  if(code.includes('ddl_triggers')||text.includes('DDL or event triggers'))return 'Existem triggers DDL/eventos ativos que podem executar alterações não selecionadas. Apenas exportação para revisão manual.';
  if(code.includes('cascade_unproven')||text.includes('Inbound foreign key cascade'))return 'Uma chave estrangeira pode alterar registos não selecionados (cascata, SET NULL, SET DEFAULT ou ação desconhecida). Apenas exportação para revisão manual.';
