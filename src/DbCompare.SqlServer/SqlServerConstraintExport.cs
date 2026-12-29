@@ -121,7 +121,7 @@ internal static partial class SqlServerConstraintExport
             try
             {
                 if(Candidate(o,src,dst) is { } constraint)output.Add(o.Id,new(constraint,[],AutoConstraintTable:src.Key));
-                else if(KeyOrForeign(o,src,dst,source,target) is { } key)output.Add(o.Id,new(key,[]));
+                else if(KeyOrForeign(o,src,dst,source,target) is { } key)output.Add(o.Id,new(key,[],AutoConstraintTable:AutoKeyOrForeign(o,src)?src.Key:null));
             }
             catch(Exception e) when(e is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { /* Unknown metadata: no script. */ }
         }

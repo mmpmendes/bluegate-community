@@ -71,10 +71,20 @@ CREATE TABLE dbo.p1_decimal_widen(n decimal(14,4) NOT NULL);
 INSERT dbo.p1_decimal_widen VALUES(12345678.9000),(-123.4500);
 CREATE TABLE dbo.p1_integer_narrow(n int NOT NULL);
 INSERT dbo.p1_integer_narrow VALUES(11);
+
+CREATE TABLE dbo.p1_ui_key(id int NOT NULL CONSTRAINT UQ_p1_ui_key UNIQUE NONCLUSTERED(id));
+INSERT dbo.p1_ui_key VALUES(3),(4);
+CREATE TABLE dbo.p1_key_invalid(id int NOT NULL CONSTRAINT UQ_p1_key_invalid UNIQUE NONCLUSTERED(id));
+INSERT dbo.p1_key_invalid VALUES(1),(2);
 CREATE TABLE dbo.p1_keys(id int NOT NULL, code int NOT NULL, CONSTRAINT PK_p1_keys PRIMARY KEY NONCLUSTERED(id), CONSTRAINT UQ_p1_keys UNIQUE NONCLUSTERED(code));
 INSERT dbo.p1_keys VALUES(1,11),(2,22);
 CREATE TABLE dbo.p1_ref_parent(id int NOT NULL CONSTRAINT PK_p1_ref_parent PRIMARY KEY);
 INSERT dbo.p1_ref_parent VALUES(1),(2);
+
+CREATE TABLE dbo.p1_fk_invalid(rid int NOT NULL CONSTRAINT FK_p1_invalid FOREIGN KEY REFERENCES dbo.p1_ref_parent(id));
+INSERT dbo.p1_fk_invalid VALUES(1);
+CREATE TABLE dbo.p1_fk_stale(rid int NOT NULL CONSTRAINT FK_p1_stale FOREIGN KEY REFERENCES dbo.p1_ref_parent(id));
+INSERT dbo.p1_fk_stale VALUES(1);
 CREATE TABLE dbo.p1_ref_child(rid int NOT NULL CONSTRAINT FK_p1_ref FOREIGN KEY REFERENCES dbo.p1_ref_parent(id));
 INSERT dbo.p1_ref_child VALUES(1);
 CREATE TABLE dbo.p1_ref_cascade(rid int NOT NULL CONSTRAINT FK_p1_cascade FOREIGN KEY REFERENCES dbo.p1_ref_parent(id) ON DELETE CASCADE);
@@ -114,10 +124,20 @@ CREATE TABLE dbo.p1_decimal_widen(n decimal(10,2) NOT NULL);
 INSERT dbo.p1_decimal_widen VALUES(12345678.90),(-123.45);
 CREATE TABLE dbo.p1_integer_narrow(n bigint NOT NULL);
 INSERT dbo.p1_integer_narrow VALUES(11);
+
+CREATE TABLE dbo.p1_ui_key(id int NOT NULL);
+INSERT dbo.p1_ui_key VALUES(3),(4);
+CREATE TABLE dbo.p1_key_invalid(id int NOT NULL);
+INSERT dbo.p1_key_invalid VALUES(1),(1);
 CREATE TABLE dbo.p1_keys(id int NOT NULL, code int NOT NULL);
 INSERT dbo.p1_keys VALUES(1,11),(2,22);
 CREATE TABLE dbo.p1_ref_parent(id int NOT NULL CONSTRAINT PK_p1_ref_parent PRIMARY KEY);
 INSERT dbo.p1_ref_parent VALUES(1),(2);
+
+CREATE TABLE dbo.p1_fk_invalid(rid int NOT NULL);
+INSERT dbo.p1_fk_invalid VALUES(999);
+CREATE TABLE dbo.p1_fk_stale(rid int NOT NULL);
+INSERT dbo.p1_fk_stale VALUES(1);
 CREATE TABLE dbo.p1_ref_child(rid int NOT NULL);
 INSERT dbo.p1_ref_child VALUES(1);
 CREATE TABLE dbo.p1_ref_cascade(rid int NOT NULL);
@@ -141,6 +161,15 @@ GO
 CREATE SCHEMA p1_heap_schema AUTHORIZATION dbo;
 GO
 GRANT ALTER ON dbo.p1_cross_check TO dbcmp_writer;
+
+GRANT ALTER ON dbo.p1_keys TO dbcmp_writer;
+GRANT ALTER ON dbo.p1_ui_key TO dbcmp_writer;
+GRANT ALTER ON dbo.p1_key_invalid TO dbcmp_writer;
+GRANT ALTER ON dbo.p1_ref_child TO dbcmp_writer;
+GRANT ALTER ON dbo.p1_fk_invalid TO dbcmp_writer;
+GRANT ALTER ON dbo.p1_fk_stale TO dbcmp_writer;
+GRANT REFERENCES ON OBJECT::dbo.p1_ref_parent TO dbcmp_writer;
+
 GRANT CREATE TABLE TO dbcmp_writer;
 GRANT ALTER ON SCHEMA::p1_heap_schema TO dbcmp_writer;
 GO
@@ -152,6 +181,7 @@ GO
     dbcmd(engine,dst,"DROP DATABASE p1_restore;",database="master")
     browser()
     check(sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.check_constraints WHERE name=N'CK_p1_ui' AND is_disabled=0 AND is_not_trusted=0;",query=True)=="1","P1 browser applied trusted CHECK on destination only")
+    check(sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.key_constraints WHERE name=N'UQ_p1_ui_key';",query=True)=="1","P1f browser applied ordinary unique key")
     api=api_type(api_url);api.connect(engine,source_connection,target_connection)
     def compare():
         api.compare("ddl")
@@ -218,17 +248,27 @@ GO
     sql(dst,"BEGIN TRAN; INSERT dbo.p1_default DEFAULT VALUES; IF NOT EXISTS(SELECT 1 FROM dbo.p1_default WHERE n=42) THROW 50000,'default failed',1; ROLLBACK;")
     check(True,"P1 default behavior checked without changing fixture")
     # PK/UNIQUE on existing heap, named backing index belongs to the selected constraint.
-    plan=preview("UQ_p1_keys");check("UNIQUE NONCLUSTERED ([code] ASC)" in plan["script"] and "PK_p1_keys" not in plan["script"],"P1 individual unique key includes backing index only")
-    sql(dst,plan["script"]);compare()
+    plan=preview("UQ_p1_keys",automatic=True);check("UNIQUE NONCLUSTERED ([code] ASC)" in plan["script"] and "PK_p1_keys" not in plan["script"],"P1 individual unique key includes backing index only")
+    api.apply(plan["executionReview"],writer_connection,"committed");compare()
     key_rows=rows("UQ_p1_keys")
     check(all(x["row"]["state"]=="Equal" for x in key_rows if x["row"]["key"]["name"]=="UQ_p1_keys") and any(x["row"]["key"]["kind"]=="Constraint" and x["row"]["selectable"] for x in rows("PK_p1_keys")),"P1 unique key and index recompare, unselected PK remains")
-    plan=preview("PK_p1_keys")
+    plan=preview("PK_p1_keys",automatic=True)
     check("PRIMARY KEY NONCLUSTERED ([id] ASC)" in plan["script"],"P1 exact named PK")
-    sql(dst,plan["script"]);compare()
+    api.apply(plan["executionReview"],writer_connection,"committed");compare()
     check(all(x["row"]["state"]=="Equal" for x in rows("PK_p1_keys")),"P1 PK and backing index recompare equal")
     check(not lookup("FK_p1_cascade")["row"]["selectable"],"P1 cascade FK blocked")
-    plan=preview("FK_p1_ref");check("WITH CHECK ADD CONSTRAINT [FK_p1_ref] FOREIGN KEY ([rid]) REFERENCES [dbo].[p1_ref_parent] ([id]) ON DELETE NO ACTION ON UPDATE NO ACTION" in plan["script"],"P1 FK trusted exact actions")
-    sql(dst,plan["script"]);compare();check(lookup("FK_p1_ref")["row"]["state"]=="Equal","P1 FK recompare equal")
+    plan=preview("FK_p1_ref",automatic=True);check("WITH CHECK ADD CONSTRAINT [FK_p1_ref] FOREIGN KEY ([rid]) REFERENCES [dbo].[p1_ref_parent] ([id]) ON DELETE NO ACTION ON UPDATE NO ACTION" in plan["script"],"P1 FK trusted exact actions")
+    tables={(t["schema"],t["table"]) for t in plan["executionReview"]["ddl"]["tables"]}
+    check(tables=={("dbo","p1_ref_child"),("dbo","p1_ref_parent")},"P1f FK approved spec locks child and referenced table")
+    api.apply(plan["executionReview"],writer_connection,"committed");compare();check(lookup("FK_p1_ref")["row"]["state"]=="Equal","P1 FK recompare equal")
+    plan=preview("UQ_p1_key_invalid",automatic=True);api.apply(plan["executionReview"],writer_connection,"rolled_back")
+    compare();check(lookup("UQ_p1_key_invalid")["row"]["selectable"] and sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.p1_key_invalid WHERE id=1;",query=True)=="2","P1f duplicate data rolls back unique key, preserves rows")
+    plan=preview("FK_p1_invalid",automatic=True);fkbad=api.apply(plan["executionReview"],writer_connection,"rolled_back");check("547" in fkbad["code"],"P1f orphan FK validation rolls back")
+    compare();check(lookup("FK_p1_invalid")["row"]["selectable"] and sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.p1_fk_invalid WHERE rid=999;",query=True)=="1","P1f invalid FK leaves orphan and no partial constraint")
+    plan=preview("FK_p1_stale",automatic=True)
+    sql(dst,"ALTER TABLE dbo.p1_ref_parent ADD unrelated_probe int NULL;")
+    api.apply(plan["executionReview"],writer_connection,"rejected");compare()
+    check(not lookup("FK_p1_stale")["row"]["selectable"] and sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.foreign_keys WHERE name=N'FK_p1_stale';",query=True)=="0","P1f referred parent schema mutation rejects stale FK plan")
     plan=preview("IX_p1_index");check("CREATE UNIQUE NONCLUSTERED INDEX [IX_p1_index]" in plan["script"],"P1 unique ordinary index on heap")
     sql(dst,plan["script"]);compare();check(lookup("IX_p1_index")["row"]["state"]=="Equal","P1 independent index recompare equal")
     def column(table):

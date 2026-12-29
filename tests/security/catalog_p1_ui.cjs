@@ -32,6 +32,19 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),cryp
    await page.locator('#writer').fill(process.env.DB_SECURITY_WRITER);await page.locator('#apply').click();
    await page.waitForFunction(()=>document.querySelector('#applyState').classList.contains('committed'),{},{timeout:90000});
    assert.equal(await page.locator('#writer').inputValue(),'','writer cleared after commit');
+   const cmpKey=page.waitForResponse(r=>r.url().endsWith('/api/ddl/compare')&&r.request().method()==='POST');
+   await page.locator('#ddl').click();assert.equal((await cmpKey).status(),202);await page.waitForFunction(()=>document.querySelector('#progress').hidden,{},{timeout:90000});
+   await page.locator('#results:not([hidden])').waitFor({timeout:90000});
+   await page.locator('#search').fill('UQ_p1_ui_key');await page.locator('#rows input[aria-label*="UQ_p1_ui_key"]:not(:disabled)').check();
+   await page.locator('#preview').click();await page.locator('#approvalFields:not([hidden])').waitFor({timeout:90000});
+   assert((await page.locator('#sql').textContent()).includes('UNIQUE NONCLUSTERED'));
+   await page.locator('#planCommandsTab').click();assert((await page.locator('#executionSql').textContent()).includes('UQ_p1_ui_key'));
+   await page.locator('#reviewed').check();await page.locator('#backup').check();await page.locator('#maintenance').check();
+   await page.locator('#confirm').fill(await page.locator('#confirmInstruction').textContent());
+   await page.locator('#writer').fill(process.env.DB_SECURITY_WRITER);await page.locator('#apply').click();
+   await page.waitForFunction(()=>document.querySelector('#applyState').classList.contains('committed'),{},{timeout:90000});
+   assert.equal(await page.locator('#writer').inputValue(),'','writer cleared after unique commit');
+
    await page.locator('#close').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('encerrada'));
    console.log('PASS P1 real UI selected schema/sequence, exact download, hidden apply for unproven classes, trusted CHECK approval/commit and closed session');
  }finally{await browser.close();}
