@@ -5,7 +5,7 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 
 namespace DbCompare.SqlServer;
 
-// Manual export only. A narrowly verified finite variable-width widening
+// Manual export only. A narrowly verified finite variable-width or lossless numeric widening
 // changes neither scalar type, nullability, collation, nor any other metadata.
 // Dependencies block rather than attempting to drop/rebuild arbitrary objects.
 internal static class SqlServerWideningExport
@@ -28,23 +28,52 @@ internal static class SqlServerWideningExport
         }
         return false;
     }
+    private static string[]? WidenFields(JsonObject a,JsonObject b)
+    {
+        var at=S(a,"typeName");var bt=S(b,"typeName");
+        int N(JsonObject x,string n)=>x[n]?.GetValue<int>()??-1;
+        var wide=N(a,"max_length");var narrow=N(b,"max_length");
+        if(at==bt&&at is "varchar" or "nvarchar" or "varbinary")
+        {
+            if(narrow<=0||wide<=narrow||wide>8000||at=="nvarchar"&&(wide%2!=0||narrow%2!=0))return null;
+            return ["max_length"];
+        }
+        // Integer ranges are nested exactly; validate size and precision rather
+        // than inferring compatibility from spelling or a coercion rule.
+        var integer=new Dictionary<string,(int Bytes,int Precision,int Rank)>(StringComparer.Ordinal)
+        {["tinyint"]=(1,3,1),["smallint"]=(2,5,2),["int"]=(4,10,3),["bigint"]=(8,19,4)};
+        if(at is not null&&bt is not null&&integer.TryGetValue(at,out var av)&&integer.TryGetValue(bt,out var bv))
+        {
+            if(av.Rank<=bv.Rank||wide!=av.Bytes||narrow!=bv.Bytes||N(a,"precision")!=av.Precision||N(b,"precision")!=bv.Precision||
+                N(a,"scale")!=0||N(b,"scale")!=0||a["collation_name"] is not null||b["collation_name"] is not null)return null;
+            return ["typeName","max_length","precision","scale"];
+        }
+        if(at==bt&&at is "decimal" or "numeric")
+        {
+            static int Storage(int precision)=>precision<=9?5:precision<=19?9:precision<=28?13:17;
+            var ap=N(a,"precision");var bp=N(b,"precision");var asc=N(a,"scale");var bsc=N(b,"scale");
+            if(ap is <1 or >38||bp is <1 or >38||asc<0||asc>ap||bsc<0||bsc>bp||
+                ap<bp||asc<bsc||ap-asc<bp-bsc||(ap==bp&&asc==bsc)||wide!=Storage(ap)||narrow!=Storage(bp)||
+                a["collation_name"] is not null||b["collation_name"] is not null)return null;
+            return ["max_length","precision","scale"];
+        }
+        return null;
+    }
     private static string? Candidate(CatalogObject from,CatalogObject to,CatalogObject parentSource,CatalogObject parentTarget,CatalogSnapshot source,CatalogSnapshot target)
     {
         var a=JsonNode.Parse(from.Definition)?.AsObject();var b=JsonNode.Parse(to.Definition)?.AsObject();
         var pa=JsonNode.Parse(parentSource.Definition)?.AsObject();var pb=JsonNode.Parse(parentTarget.Definition)?.AsObject();
         if(a is null||b is null||pa is null||pb is null||!Ordinary(parentSource,pa)||!Ordinary(parentTarget,pb)||!from.Supported||!to.Supported)return null;
-        if(S(a,"typeName") is not ("varchar" or "nvarchar" or "varbinary")||S(a,"typeName")!=S(b,"typeName"))return null;
-        if(a["max_length"] is not JsonValue av||b["max_length"] is not JsonValue bv||!av.TryGetValue<int>(out var wide)||!bv.TryGetValue<int>(out var narrow)||narrow<=0||wide<=narrow||wide>8000)return null;
-        if(S(a,"typeName")=="nvarchar"&&(wide%2!=0||narrow%2!=0))return null;
+        var fields=WidenFields(a,b);if(fields is null)return null;
         var definition=SqlServerAdapter.SafeColumnDefinition(from,false);
         if(definition is null||SqlServerAdapter.SafeColumnDefinition(to,false) is null)return null;
-        a["max_length"]=narrow;if(!JsonNode.DeepEquals(a,b))return null;
+        foreach(var field in fields)a[field]=b[field]?.DeepClone();if(!JsonNode.DeepEquals(a,b))return null;
         if(pa["columns"] is not JsonArray ca||pb["columns"] is not JsonArray||
             KnownArray(pa,"indexes") is not JsonArray indexes||KnownArray(pa,"children") is not JsonArray children)return null;
         if(ca.Any(c=>!F(c,"is_computed"))||!F(a,"has_user_statistics")||!F(b,"has_user_statistics"))return null;
         var changed=ca.OfType<JsonObject>().SingleOrDefault(c=>S(c,"name")==from.Key.Name);
         if(changed is null)return null;
-        changed["max_length"]=narrow;
+        foreach(var field in fields)changed[field]=b[field]?.DeepClone();
         if(!JsonNode.DeepEquals(pa,pb))return null;
         // A matching ordinary key on other columns is acceptable. Any CHECK,
         // FK, default or other child metadata requires a separate proof.
