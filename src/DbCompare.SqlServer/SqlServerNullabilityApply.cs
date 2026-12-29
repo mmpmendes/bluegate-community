@@ -5,7 +5,7 @@ using DbCompare.Core;
 
 namespace DbCompare.SqlServer;
 
-public sealed record NullabilityExecution(string Sql,ObjectKey Table,ImmutableArray<CatalogObject> Expected);
+public sealed record NullabilityExecution(string Sql,ObjectKey Table,ImmutableArray<CatalogObject> Expected,bool Tightening=false);
 
 // The physical observation is a server-side, session-ephemeral capability.
 // A deserialized, cloned or fabricated report does not carry the observation.
@@ -50,7 +50,7 @@ public static class SqlServerNullabilityApply
             string Literal(string value)=>"N'"+value.Replace("'","''",StringComparison.Ordinal)+"'";
             var sql="SET ANSI_NULLS ON;\nSET ANSI_PADDING ON;\nSET ANSI_WARNINGS ON;\nSET ARITHABORT ON;\nSET CONCAT_NULL_YIELDS_NULL ON;\nSET QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\n"+
                 "EXEC sys.sp_executesql "+Literal(candidate.Sql)+";";
-            return new(sql,table,[column,parent]);
+            return new(sql,table,[column,parent],candidate.AutoNullabilityTighten);
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or FormatException){return null;}
     }

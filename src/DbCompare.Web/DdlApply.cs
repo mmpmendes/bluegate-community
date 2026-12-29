@@ -11,7 +11,7 @@ using Endpoint=DbCompare.Core.Endpoint;
 
 // A deliberately narrow DDL execution policy. The wider M1 catalogue remains exportable.
 sealed record ExpectedDefinition(string Id,string Definition,bool IgnoreOrdinal=false,[property:System.Text.Json.Serialization.JsonIgnore] bool CompareJson=false);
-sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,string? RequiredDatabasePrincipal=null,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedRemovedCoverage=default,[property:System.Text.Json.Serialization.JsonIgnore] bool UniqueConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireCoverageUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] bool ForeignKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool StandaloneUniqueIndex=false,[property:System.Text.Json.Serialization.JsonIgnore] bool NullabilityChange=false,[property:System.Text.Json.Serialization.JsonIgnore] bool PrimaryKeyConstraint=false);
+sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,string? RequiredDatabasePrincipal=null,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedRemovedCoverage=default,[property:System.Text.Json.Serialization.JsonIgnore] bool UniqueConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireCoverageUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] bool ForeignKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool StandaloneUniqueIndex=false,[property:System.Text.Json.Serialization.JsonIgnore] bool NullabilityChange=false,[property:System.Text.Json.Serialization.JsonIgnore] bool PrimaryKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool SqlServerNullabilityTightening=false);
 static class DdlApply
 {
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report)
@@ -22,7 +22,7 @@ static class DdlApply
             var spec=SqlServerNullabilityApply.Prepare(plan,report);
             if(spec is null)return null;
             return new(spec.Sql,[new TableRef(spec.Table.Schema,spec.Table.Name)],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
-                RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,NullabilityChange:true);
+                RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,NullabilityChange:true,SqlServerNullabilityTightening:spec.Tightening);
         }
         if(plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Column&&plan.Changes[0].Action==ChangeAction.Change)
         {
@@ -251,6 +251,22 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 throw new PlanBlockedException("dbo_schema_dependency","The reviewed namespace has a dependency or cannot be established as independently empty.");
         }
     }
+    // SQL Server 2022 can require UPDATE privilege for this exact native ALTER
+    // even with no NULL values. Check the actual writer, in the locked reviewed
+    // transaction; never impersonate, grant rights or emit a data UPDATE.
+    static async Task CheckSqlServerTighteningPermission(DataSession session,DdlExecutionSpec spec,CancellationToken token)
+    {
+        if(!spec.SqlServerNullabilityTightening)return;
+        if(session.Engine!=Engine.SqlServer||!spec.NullabilityChange||spec.Tables.Length!=1)
+            throw new PlanBlockedException("nullability_scope","SQL Server tightening must target one reviewed table");
+        var table=spec.Tables[0];
+        await using var q=((SqlConnection)session.Connection).CreateCommand();
+        q.Transaction=(SqlTransaction)session.Transaction;q.CommandTimeout=10;
+        q.CommandText="SELECT CASE WHEN HAS_PERMS_BY_NAME(@qualified_table,N'OBJECT',N'UPDATE')=1 THEN 1 ELSE 0 END;";
+        q.Parameters.Add("@qualified_table",System.Data.SqlDbType.NVarChar,517).Value=session.Q(table.Schema)+"."+session.Q(table.Table);
+        if(await q.ExecuteScalarAsync(token) is not int allowed||allowed!=1)
+            throw new PlanBlockedException("nullability_update_permission","Native NOT NULL tightening requires an already authorized writer with effective UPDATE permission on the reviewed table; no rights are granted.");
+    }
     public static async Task<ApplyOutcome> Execute(Endpoint source,Endpoint target,Endpoint writer,IDdlAdapter adapter,ExportPlan plan,DdlExecutionSpec spec,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token)
     {
         var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
@@ -285,6 +301,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             }
             stage="catalog_pre";var current=await Catalog(session,token);if(current.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","Destination catalog changed inside write transaction");
             stage="source_pre";await using(var read=await DataSession.Open(source,true,token)){if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before apply");}
+            if(spec.SqlServerNullabilityTightening){stage="nullability_permission_pre";await CheckSqlServerTighteningPermission(session,spec,token);}
             stage="dbo_schema_pre";await CheckSqlServerDboSchemaWriter(session,plan,spec,token);
             stage="ddl_trigger_pre";await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token,spec.PrimaryKeyConstraint);
             stage="ddl_body";token.ThrowIfCancellationRequested();sent=true;await session.ExecuteApproved(spec.Sql,[],token);

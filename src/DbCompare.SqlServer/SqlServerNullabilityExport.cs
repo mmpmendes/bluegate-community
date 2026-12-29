@@ -109,7 +109,10 @@ internal static class SqlServerNullabilityExport
         // Confirm intended catalog outcome before enclosing transaction commits.
         // The exclusive lock is held through the native ALTER and its postconditions.
         // Never fill NULLs or alter values. The native NOT NULL validation remains authoritative.
-        var nullGuard=tighten?"\nIF EXISTS(SELECT 1 FROM "+table+" WITH (TABLOCKX,HOLDLOCK) WHERE "+column+" IS NULL) THROW 50000,'Existing NULL values prevent tightening; no values changed',1;":"";
+        // The engine may require UPDATE permission even though the application
+        // issues no UPDATE statement and preserves existing values. Do not grant it.
+        var nullGuard=tighten?"\nIF ISNULL(HAS_PERMS_BY_NAME("+L(table)+",N'OBJECT',N'UPDATE'),0)<>1 THROW 50000,'Existing UPDATE permission is required for native NOT NULL validation; no rights are granted',1;"+
+            "\nIF EXISTS(SELECT 1 FROM "+table+" WITH (TABLOCKX,HOLDLOCK) WHERE "+column+" IS NULL) THROW 50000,'Existing NULL values prevent tightening; no values changed',1;":"";
         return guard+nullGuard+"\n"+alter+"\nIF NOT EXISTS(SELECT 1 FROM sys.columns WHERE object_id=@t AND column_id="+N(ordinal)+" AND is_nullable="+(tighten?"0":"1")+" AND max_length="+N(t.Length)+" AND precision="+N(t.Precision)+" AND scale=0) THROW 50000,'"+(tighten?"Tightening":"Relaxation")+" postcondition failed',1;";
     }
 

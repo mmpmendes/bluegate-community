@@ -23,6 +23,7 @@ function safetyTranslation(text='',code=''){
  text=String(text??'');code=String(code??'');
  if(code.includes('same_database')||text.includes('identify the same SQL Server database')||text.includes('identify the same PostgreSQL database'))return 'Origem e destino identificam a mesma base de dados, mesmo através de endereços diferentes. Aplicação bloqueada.';
  if(code.includes('identity_indeterminate')||text.includes('cluster identity is unavailable'))return 'Não foi possível provar que os clusters PostgreSQL são distintos. Apenas exportação para revisão manual.';
+ if(code.includes('nullability_update_permission'))return 'O SQL Server exige que o utilizador de escrita já possua permissão UPDATE efetiva na tabela revista para validar NOT NULL. Operação recusada antes do SQL; o Bluegate não concede permissões nem altera valores.';
  if(code.includes('ddl_trigger_observation_timeout'))return 'Não foi possível observar a segurança dos triggers DDL no prazo. Verifica a exclusividade da manutenção com o DBA.';
  if(code.includes('ddl_trigger_visibility')||text.includes('DDL trigger visibility'))return 'Não foi possível comprovar a visibilidade dos triggers DDL do servidor e da base. Apenas exportação para revisão manual.';
  if(code.includes('ddl_triggers')||text.includes('DDL or event triggers'))return 'Existem triggers DDL/eventos ativos que podem executar alterações não selecionadas. Apenas exportação para revisão manual.';
