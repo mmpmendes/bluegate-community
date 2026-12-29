@@ -19,25 +19,21 @@ O âmbito desta edição **não inclui DacFx** nem a geração nativa de altera�
 
 ## Capacidades — implementado vs esperado
 
-✅ Implementado (em escrita: aplicação comprovada quando elegível) · 🟡 Parcial/exportação manual · 👁 Inventário/relatório · ❌ Não suportado.
+**[Consultar a matriz de capacidades](docs/CAPABILITY-MATRIX.md)** para ver, operação a operação, a cobertura SQL Server e PostgreSQL: ✅ Auto (aplicação elegível), ✅ Sim (funcionalidade disponível), 🟡 Manual (exportação SQL), 👁 Inventário, ❌ Não, — N/A.
 
-| Capacidade | SQL Server | PostgreSQL |
+| Operação | SQL Server | PostgreSQL |
 |---|---|---|
-| Comparação DDL e de dados, filtros, seleção individual | ✅ | ✅ |
-| Criar tabela simples e adicionar coluna nullable independente | ✅ Aplicação | ✅ Aplicação |
-| Criar tabela nova com IDENTITY inteiro, DEFAULT/CHECK nomeados e chaves ordinárias comprovadas | 🟡 Manual restrito, grupo atómico, sem dados/contador vivo | 👁 Fora do subconjunto existente |
-| Schema e sequence independentes | ✅ Schema vazio do writer elegível; 🟡 dbo/sequence manual | ✅ Schema vazio independente/writer elegível; 🟡 restantes/sequence manual |
-| DEFAULT/CHECK e PK/UNIQUE/FK independentes | ✅ Subconjunto estrito | ✅ CHECK/DEFAULT int4, UNIQUE de 1 coluna int4 já NOT NULL e FK NO ACTION restrita com UNIQUE/PK preexistente; 🟡 restantes (PK/unique de nova tabela simples: ✅) |
-| Índices ordinários, widening/alterações de coluna | ✅ Índice nonunique ordinário e UNIQUE autónomo int NOT NULL restrito; 🟡 outros índices, widening e relaxar NOT NULL manual | ✅ Índice btree nonunique simples, UNIQUE autónomo int4 NOT NULL restrito e DEFAULT int4 independente; 🟡 outros índices, DEFAULT não elegível e relaxar NOT NULL manual |
-| Views e outros módulos | ✅ View simples; 🟡 módulos, EXEC estático e trigger AFTER restritos | ✅ View direta int4 restrita; 🟡 restantes views ordinárias e funções SQL-standard escalares; 👁 restantes |
-| Enum e outros tipos custom | 👁 Inventário | ✅ Enum novo independente elegível; 🟡 restantes criações/labels aditivos manual; 👁 demais tipos |
-| Remoções DDL e estruturas complexas | 🟡 DROP manual de schema vazio, sequência ou view independente; 👁 restantes | 🟡 DROP RESTRICT suportado manual; 👁 restantes |
-| INSERT / UPDATE / DELETE seletivos | ✅ Aplicação elegível | ✅ Aplicação elegível |
-| Sem chave estável, tipos/efeitos especiais não comprovados | 👁 Relatório ou bloqueio | 👁 Relatório ou bloqueio |
-| Revisão SQL, guardas de segurança e Docker local | ✅ | ✅ |
-| Conversão entre motores ou sincronização global automática | ❌ | ❌ |
+| Comparar estrutura e dados | ✅ Sim | ✅ Sim |
+| Selecionar diferenças e rever SQL | ✅ Sim | ✅ Sim |
+| Criar tabela ordinária simples | ✅ Auto | ✅ Auto |
+| Adicionar coluna nullable simples | ✅ Auto | ✅ Auto |
+| Inserir linhas em falta, quando elegíveis | ✅ Auto | ✅ Auto |
+| Atualizar células selecionadas, quando elegíveis | ✅ Auto | ✅ Auto |
+| Eliminar linhas exclusivas, com revisão destrutiva | ✅ Auto | ✅ Auto |
+| Sincronizar toda a base num plano explícito aprovado (alvo futuro) | ❌ Não | ❌ Não |
+| Migrar entre motores | ❌ Não | ❌ Não |
 
-A **[matriz detalhada de capacidades e evolução esperada](docs/CAPABILITY-MATRIX.md)** discrimina cada classe de DDL, dados, interface e instalação, com os limites implementados. A [matriz técnica de cobertura](docs/DOCKER-CATALOG-SUPPORT.md) define as condições exatas de exportação e aplicação. Não se promete igualdade global, migração arbitrária nem uma percentagem de cobertura.
+A matriz completa separa classes automáticas, exportáveis e apenas inventariadas, incluindo schemas, constraints, índices, views, rotinas, tipos e remoções. O [detalhe de capacidades](docs/CAPABILITY-DETAILS.md) preserva os limites de cada classe e a [cobertura técnica](docs/DOCKER-CATALOG-SUPPORT.md) define as condições exatas de aplicação. Não se promete igualdade global, migração arbitrária nem uma percentagem de cobertura. O **[roadmap do projeto](docs/ROADMAP.md)** regista as prioridades e os critérios para completar todas as funcionalidades no âmbito, incluindo Inventário e Não. A matriz separa estado atual e fase-alvo; uma célula verde não significa que toda a família está concluída.
 
 ## Guia ilustrado
 
