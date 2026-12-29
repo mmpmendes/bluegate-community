@@ -9,7 +9,7 @@ namespace DbCompare.SqlServer;
 
 // DDL metadata, not inferred text. Source-only dbo-owned schemas and
 // standalone integer sequence creation/configuration. Never copy a live
-// counter, issue RESTART, change owner/grants, or auto-apply.
+// counter, issue RESTART, change owner/grants, or auto-apply sequences.
 internal static class SqlServerStructuralExport
 {
     private static string Q(string v)=>"["+v.Replace("]","]]",StringComparison.Ordinal)+"]";
@@ -79,8 +79,12 @@ internal static class SqlServerStructuralExport
         var b=target.Objects.ToDictionary(x=>x.Id,StringComparer.Ordinal);
         var output=new Dictionary<string,ModuleExport>(StringComparer.Ordinal);
         foreach(var s in a.Values.Where(x=>x.Key.Kind==ObjectKind.Schema&&!b.ContainsKey(x.Id)))
-            if(s.Key.Schema==s.Key.Name&&!b.Values.Any(x=>x.Key.Kind==ObjectKind.Schema&&x.Key.Name.Equals(s.Key.Name,StringComparison.OrdinalIgnoreCase))&&DboSchema(s)&&NoSchemaPermissions(source,s.Key.Name)&&NoSchemaPermissions(target,s.Key.Name))
-                output.Add(s.Id,new("CREATE SCHEMA "+Q(s.Key.Name)+" AUTHORIZATION [dbo];",[]));
+            if(s.Key.Schema==s.Key.Name&&!b.Values.Any(x=>x.Key.Kind==ObjectKind.Schema&&x.Key.Name.Equals(s.Key.Name,StringComparison.OrdinalIgnoreCase))&&NoSchemaPermissions(source,s.Key.Name)&&NoSchemaPermissions(target,s.Key.Name))
+            {
+                var owner=SqlServerEmptySchemaApply.IndependentOwner(source,target,s);
+                if(owner is not null)output.Add(s.Id,new("CREATE SCHEMA "+Q(s.Key.Name)+" AUTHORIZATION "+Q(owner)+";",[],AutoEmptySchema:true));
+                else if(DboSchema(s))output.Add(s.Id,new("CREATE SCHEMA "+Q(s.Key.Name)+" AUTHORIZATION [dbo];",[]));
+            }
         foreach(var s in a.Values.Where(x=>x.Key.Kind==ObjectKind.Sequence))
         {
             var sid=new ObjectKey(ObjectKind.Schema,s.Key.Schema,s.Key.Schema).Id;
