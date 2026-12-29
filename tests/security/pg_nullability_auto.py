@@ -9,6 +9,7 @@ TABLES = (
     "one", "other", "ui", "stale", "source_stale", "locked", "rollback",
     "event_case", "indexed", "checked", "referenced", "colacl", "defaulted",
     "big", "tightening", "tightening_nulls", "tightening_indexed", "tightening_ui",
+    "tightening_late_nulls", "tightening_stale", "tightening_source_stale",
 )
 COMMON = """
 CREATE SCHEMA p0_nullspace;
@@ -109,6 +110,12 @@ WHERE c.oid='p0_nullspace.{table}'::regclass AND a.attname='value_{table}';
             check(not row["selectable"],"PG unsafe DROP NOT NULL remains blocked")
     check(not lookup("tightening_indexed")["selectable"],"PG SET NOT NULL refuses an indexed destination outside the verified scope")
     api.apply(review("one","other",auto=False),writer_connection,"export-only")
+    api.apply(review("one","tightening",auto=False),writer_connection,"export-only")
+    check(still_required("one") and not still_required("tightening"),
+          "PG mixed SET and DROP selection cannot mutate either column")
+    result=api.apply(review("tightening"),other_writer_connection,"rejected")
+    check("nullability_owner" in result["code"] and not still_required("tightening"),
+          "PG SET NOT NULL rejects the wrong owner")
     result = api.apply(review("one"),other_writer_connection,"rejected")
     check("nullability_owner" in result["code"] and still_required("one"),"PG DROP NOT NULL rejects the wrong owner")
 
@@ -126,12 +133,16 @@ WHERE c.oid='p0_nullspace.{table}'::regclass AND a.attname='value_{table}';
     check(rows("one")==initial_rows,"PG DROP NOT NULL permits future NULL and the fixture rolls it back")
 
     before_required = state("tightening")
+    before_required_source = state("tightening",src)
     before_rows = rows("tightening")
+    unselected = state("other"),rows("other")
     api.compare("ddl")
     api.apply(review("tightening"),writer_connection,"committed")
     api.compare("ddl")
     check(lookup("tightening")["state"]=="Equal" and state("tightening")==before_required.removesuffix("|false")+"|true"
-          and rows("tightening")==rows("tightening",src)==before_rows,"PG SET NOT NULL preserves heap identity and rows after validation")
+          and state("tightening",src)==before_required_source and rows("tightening")==rows("tightening",src)==before_rows
+          and (state("other"),rows("other"))==unselected,
+          "PG SET NOT NULL preserves source, target heap identity/rows and unselected column")
     try:
         sql(dst,"INSERT INTO p0_nullspace.tightening VALUES (3,NULL);")
     except Exception as error:
@@ -152,12 +163,25 @@ WHERE c.oid='p0_nullspace.{table}'::regclass AND a.attname='value_{table}';
     check(state("tightening_nulls")==blocked_state.removesuffix("|false")+"|true" and rows("tightening_nulls")==rows("tightening_nulls",src),
           "PG SET NOT NULL requires correction and fresh approval after validation rollback")
 
-    for table, target in (("stale",dst),("source_stale",src)):
+    # A row inserted after approval changes no catalogue metadata. The native
+    # SET NOT NULL under the write lock must still validate current target rows.
+    before_late_state = state("tightening_late_nulls")
+    api.compare("ddl")
+    approved = review("tightening_late_nulls")
+    sql(dst,"INSERT INTO p0_nullspace.tightening_late_nulls VALUES (3,NULL);")
+    terminal = api.apply(approved,writer_connection,"rolled_back")
+    check("ddl_body:pg_23502" in terminal["code"] and state("tightening_late_nulls")==before_late_state
+          and rows("tightening_late_nulls")=="1:10,2:20,3:NULL",
+          "PG SET NOT NULL rejects a NULL inserted after review and preserves the late row")
+
+    for table, target in (("stale",dst),("source_stale",src),
+                          ("tightening_stale",dst),("tightening_source_stale",src)):
         api.compare("ddl")
         result = review(table)
+        before=state(table),rows(table)
         sql(target,f"ALTER TABLE p0_nullspace.{table} ADD COLUMN late int;")
         api.apply(result,writer_connection,"rejected")
-        check(still_required(table),"PG DROP NOT NULL stale catalog rejected: "+table)
+        check((state(table),rows(table))==before,"PG nullability stale catalog rejected: "+table)
 
     def locked(table, relation, outcome, stage):
         api.compare("ddl")
