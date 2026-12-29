@@ -139,6 +139,8 @@ SELECT RTRIM(o.type),s.name,o.name,
       CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.sensitivity_classifications sc WHERE sc.major_id=c.object_id AND sc.minor_id=c.column_id) THEN 1 ELSE 0 END AS bit) AS is_sensitive,
       CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.stats_columns sc JOIN sys.stats st ON st.object_id=sc.object_id AND st.stats_id=sc.stats_id WHERE sc.object_id=c.object_id AND sc.column_id=c.column_id AND st.user_created=1) THEN 1 ELSE 0 END AS bit) AS has_user_statistics,
       dc.definition AS defaultDefinition, cc.definition AS computedDefinition,cc.is_persisted,
+      CAST(CASE WHEN c.default_object_id<>0 AND dc.object_id IS NULL THEN 1 ELSE 0 END AS bit) AS has_legacy_default,
+      CAST(CASE WHEN c.rule_object_id<>0 THEN 1 ELSE 0 END AS bit) AS has_bound_rule,
       CONVERT(nvarchar(128),ic.seed_value) AS identitySeed,CONVERT(nvarchar(128),ic.increment_value) AS identityIncrement,ic.is_not_for_replication AS identityNotForReplication
       FROM sys.columns c LEFT JOIN sys.default_constraints dc ON dc.object_id=c.default_object_id
       LEFT JOIN sys.computed_columns cc ON cc.object_id=c.object_id AND cc.column_id=c.column_id
@@ -170,7 +172,10 @@ SELECT RTRIM(o.type),s.name,o.name,
     CASE WHEN t.object_id IS NOT NULL THEN CONVERT(nvarchar(128),DATABASEPROPERTYEX(DB_NAME(),'Collation')) END AS databaseCollation,
     (SELECT TOP(1) fg.name FROM sys.indexes hi JOIN sys.filegroups fg ON fg.data_space_id=hi.data_space_id AND fg.is_default=1 WHERE hi.object_id=t.object_id AND hi.index_id IN (0,1) ORDER BY hi.index_id) AS defaultTableFilegroup,
     CASE WHEN t.object_id IS NOT NULL THEN (SELECT CONVERT(int,c.value_in_use) FROM sys.configurations c WHERE c.name=N'fill factor (%)') END AS serverDefaultFillFactor,
-    t.temporal_type,t.is_memory_optimized,t.is_filetable,t.is_external,t.is_node,t.is_edge,t.is_replicated,t.is_merge_published,t.is_sync_tran_subscribed,t.has_replication_filter,t.is_tracked_by_cdc,t.uses_ansi_nulls,t.lock_escalation_desc,t.large_value_types_out_of_row,t.text_in_row_limit,t.durability,t.is_remote_data_archive_enabled,{ledgerMetadata}
+    t.temporal_type,t.is_memory_optimized,t.is_filetable,t.is_external,t.is_node,t.is_edge,t.is_replicated,t.is_merge_published,t.is_sync_tran_subscribed,t.has_replication_filter,t.is_tracked_by_cdc,t.uses_ansi_nulls,t.lock_escalation_desc,t.large_value_types_out_of_row,t.text_in_row_limit,t.durability,t.is_remote_data_archive_enabled,{ledgerMetadata},
+    CASE WHEN t.object_id IS NOT NULL THEN CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.change_tracking_tables ct WHERE ct.object_id=t.object_id) THEN 1 ELSE 0 END AS bit) END AS has_change_tracking,
+    CASE WHEN t.object_id IS NOT NULL THEN CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.fulltext_indexes ft WHERE ft.object_id=t.object_id) THEN 1 ELSE 0 END AS bit) END AS has_fulltext_index,
+    CASE WHEN t.object_id IS NOT NULL THEN CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.extended_properties ep WHERE ep.class IN (1,7) AND (ep.major_id=t.object_id OR EXISTS(SELECT 1 FROM sys.objects child WHERE child.parent_object_id=t.object_id AND child.object_id=ep.major_id))) THEN 1 ELSE 0 END AS bit) END AS has_extended_properties
   FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER),
  CAST(CASE WHEN t.object_id IS NOT NULL AND (t.temporal_type<>0 OR t.is_memory_optimized=1 OR t.is_filetable=1 OR t.is_external=1 OR t.is_node=1 OR t.is_edge=1{ledgerGuard}) THEN 0
  WHEN EXISTS(SELECT 1 FROM sys.columns c JOIN sys.types ty ON c.user_type_id=ty.user_type_id WHERE c.object_id=o.object_id AND ty.is_user_defined=1) THEN 0
@@ -239,7 +244,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
         using var json=JsonDocument.Parse(column.Definition);var p=json.RootElement;
         bool Flag(string n)=>p.TryGetProperty(n,out var v)&&v.ValueKind==JsonValueKind.True;
         bool Null(string n)=>!p.TryGetProperty(n,out var v)||v.ValueKind==JsonValueKind.Null;
-        if(nullableOnly&&!Flag("is_nullable")||Flag("is_identity")||Flag("is_computed")||Flag("is_sparse")||Flag("is_hidden")||Flag("is_rowguidcol")||Flag("is_filestream")||Flag("is_column_set")||Flag("is_masked")||Flag("is_sensitive")||Flag("has_user_statistics")||
+        if(nullableOnly&&!Flag("is_nullable")||Flag("is_identity")||Flag("is_computed")||Flag("is_sparse")||Flag("is_hidden")||Flag("is_rowguidcol")||Flag("is_filestream")||Flag("is_column_set")||Flag("is_masked")||Flag("is_sensitive")||Flag("has_user_statistics")||Flag("has_legacy_default")||Flag("has_bound_rule")||
             p.GetProperty("generated_always_type").GetInt32()!=0||p.GetProperty("xml_collection_id").GetInt32()!=0||!Null("encryption_type")||!Null("defaultDefinition")||p.GetProperty("typeSchema").GetString()!="sys")return null;
         var n=p.GetProperty("typeName").GetString()!.ToLowerInvariant();var length=p.GetProperty("max_length").GetInt32();var precision=p.GetProperty("precision").GetInt32();var scale=p.GetProperty("scale").GetInt32();
         var type=n switch {
@@ -264,7 +269,8 @@ SELECT 'Principal','dbo','database_principals',NULL,
     {
         if(table is null||!table.Supported||table.Key.Kind!=ObjectKind.Table||target.Objects.Any(o=>o.Id==table.Id)||!target.Objects.Any(o=>o.Key.Kind==ObjectKind.Schema&&o.Key.Schema==table.Key.Schema&&o.Supported))return null;
         using var json=JsonDocument.Parse(table.Definition);var d=json.RootElement;
-        if(d.GetProperty("objectType").GetString()!="USER_TABLE"||d.GetProperty("has_explicit_owner").GetBoolean()||d.GetProperty("has_security_policy").GetBoolean())return null;
+        if(d.GetProperty("objectType").GetString()!="USER_TABLE"||d.GetProperty("has_explicit_owner").GetBoolean()||d.GetProperty("has_security_policy").GetBoolean()||
+            new[]{"has_change_tracking","has_fulltext_index","has_extended_properties","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled"}.Any(n=>d.TryGetProperty(n,out var v)&&v.ValueKind==JsonValueKind.True))return null;
         var cols=source.Objects.Where(o=>o.Key.Kind==ObjectKind.Column&&o.Key.Schema==table.Key.Schema&&o.Key.Parent==table.Key.Name).OrderBy(ColumnOrdinal).ToArray();
         if(cols.Length==0)return null;var definitions=cols.Select(c=>SafeColumnDefinition(c,false)).ToList();if(definitions.Any(x=>x is null))return null;
         JsonElement[]? Known(string property)=>!d.TryGetProperty(property,out var value)?null:value.ValueKind==JsonValueKind.Null?[]:value.ValueKind==JsonValueKind.Array?value.EnumerateArray().ToArray():null;

@@ -439,13 +439,13 @@ foreach(var targetSequence in new[]{SeqConfig(seq,"minValue",JsonValue.Create("-
 static CatalogObject[] ExtendedFixture(string name, bool identity=true, bool defaultValue=true, bool inlineCheck=true, bool primary=true)
 {
  var id=TypedColumn("id",1,false);var n=TypedColumn("n",2,defaultSql:defaultValue?"((42))":null);
- foreach(var col in new[]{id,n}){col["is_ansi_padded"]=false;col["computedDefinition"]=null;col["is_persisted"]=null;col["identitySeed"]=null;col["identityIncrement"]=null;col["identityNotForReplication"]=null;}
+ foreach(var col in new[]{id,n}){col["is_ansi_padded"]=false;col["has_legacy_default"]=false;col["has_bound_rule"]=false;col["computedDefinition"]=null;col["is_persisted"]=null;col["identitySeed"]=null;col["identityIncrement"]=null;col["identityNotForReplication"]=null;}
  if(identity){id["is_identity"]=true;id["identitySeed"]="-3";id["identityIncrement"]="2";id["identityNotForReplication"]=false;}
  var constraints=new List<JsonObject>();if(defaultValue)constraints.Add(DefaultP1());constraints.Add(CheckP1(column:inlineCheck?"n":null));
  JsonObject[] ix=primary?[KeyIndexP1("PK_ext","id",pk:true)]:[];if(primary)constraints.Add(KeyP1("PK_ext",true));
  var set=PhysicalTableP1(name,[id,n],ix,constraints.ToArray());var root=JsonNode.Parse(set[0].Definition)!.AsObject();
- foreach(var f in new[]{"is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled"})root[f]=false;
- root["temporal_type"]=0;root["uses_ansi_nulls"]=true;root["lock_escalation_desc"]="TABLE";root["text_in_row_limit"]=0;root["durability"]=0;set[0]=set[0] with{Definition=root.ToJsonString()};return set;
+ foreach(var f in new[]{"is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled","has_change_tracking","has_fulltext_index","has_extended_properties","is_dropped_ledger_table"})root[f]=false;
+ root["temporal_type"]=0;root["ledger_type"]=0;root["uses_ansi_nulls"]=true;root["lock_escalation_desc"]="TABLE";root["text_in_row_limit"]=0;root["durability"]=0;set[0]=set[0] with{Definition=root.ToJsonString()};return set;
 }
 static CatalogSnapshot ExtendedSnapshot(CatalogObject[] objects,string collation="SQL_Latin1_General_CP1_CI_AS",string fg="PRIMARY",int compatibility=160,int fill=0,string permissions="[]")=>CatalogSnapshot.Create(Engine.SqlServer,objects.Concat([SchemaP1("dbo"),PermissionsP1(permissions)]),["SQL Server catalog major version: 16",SqlServerExtendedTableExport.ContextPrefix+new JsonObject{["databaseCollation"]=collation,["defaultTableFilegroup"]=fg,["serverDefaultFillFactor"]=fill,["compatibilityLevel"]=compatibility}.ToJsonString()]);
 var ex=ExtendedFixture("extended]table");var es=State(ExtendedSnapshot(ex),ExtendedSnapshot([]));
@@ -486,3 +486,17 @@ var extendedCollision=ConstraintTable("different_table",[TypedColumn("n",1,defau
 Check(!State(ExtendedSnapshot(ex),ExtendedSnapshot(extendedCollision)).Report.Differences.Single(x=>x.Id==ex[0].Id).ExportSupported,"Extended target constraint namespace collision blocks entire creation");
 var inlineOther=ChangeExtended(ex,"children","CK_one",c=>c["definition"]="([id]>=0)");
 Check(!State(ExtendedSnapshot(inlineOther),ExtendedSnapshot([])).Report.Differences.Single(x=>x.Id==ex[0].Id).ExportSupported,"Extended inline CHECK associated column exact");
+
+foreach(var physical in new[]{"has_change_tracking","has_fulltext_index","has_extended_properties","is_replicated","is_dropped_ledger_table"})
+{
+ var bad=ChangeExtended(ex,"",null,c=>c[physical]=true);
+ Check(!State(ExtendedSnapshot(bad),ExtendedSnapshot([])).Report.Differences.Single(x=>x.Id==bad[0].Id).ExportSupported,"Extended physical feature not reconstructed fails closed");
+}
+foreach(var legacy in new[]{"has_legacy_default","has_bound_rule"})
+{
+ var bad=ChangeExtended(ex,"columns","id",c=>c[legacy]=true);
+ Check(!State(ExtendedSnapshot(bad),ExtendedSnapshot([])).Report.Differences.Single(x=>x.Id==bad[0].Id).ExportSupported,"Extended legacy bound default/rule not reconstructed");
+ var old=TypedColumn("old",1);old[legacy]=true;
+ var oldTable=TypedTable("legacy",old);
+ Check(!State(VersionSnap(16,oldTable),VersionSnap(16)).Report.Differences.Single(x=>x.Id==oldTable[0].Id).ExportSupported,"Simple auto table also refuses discovered legacy bound column metadata");
+}

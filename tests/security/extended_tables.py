@@ -24,6 +24,23 @@ CREATE TABLE dbo.ext_unsafe_ref(n int PRIMARY KEY,r int REFERENCES dbo.ext_table
 CREATE TABLE dbo.ext_collision (n int CONSTRAINT DF_ext_collision DEFAULT(8));
 CREATE TABLE dbo.ext_context (id int IDENTITY(1,1));
 CREATE TABLE dbo.ext_trigger_guard (id int IDENTITY(2,1));
+CREATE TABLE dbo.ext_constraint_collision (n int CONSTRAINT DF_ext_late_name DEFAULT(9));
+CREATE TABLE dbo.ext_grant_guard (id int IDENTITY(3,1));
+CREATE TABLE dbo.ext_extendedprop (id int IDENTITY(1,1));
+EXEC sys.sp_addextendedproperty @name=N'fixture_note',@value=N'ordinary annotation',@level0type=N'SCHEMA',@level0name=N'dbo',@level1type=N'TABLE',@level1name=N'ext_extendedprop';
+CREATE TABLE dbo.ext_legacy_bound (id int IDENTITY(1,1),n int NULL);
+GO
+CREATE DEFAULT dbo.ext_legacy_default AS 3;
+GO
+EXEC sys.sp_bindefault N'dbo.ext_legacy_default',N'dbo.ext_legacy_bound.n';
+GO
+CREATE TABLE dbo.ext_legacy_rule_bound (id int IDENTITY(1,1),n int NULL);
+GO
+CREATE RULE dbo.ext_legacy_rule AS @n>=0;
+GO
+EXEC sys.sp_bindrule N'dbo.ext_legacy_rule',N'dbo.ext_legacy_rule_bound.n';
+GO
+
 """)
     # Browser first: select one whole table, no automatic Apply, exact SQL export.
     browser()
@@ -50,7 +67,7 @@ CREATE TABLE dbo.ext_trigger_guard (id int IDENTITY(2,1));
         try:sql(dst,script);raise AssertionError("Expected guarded DDL rejection")
         except RuntimeError as err:check(expected in str(err),"Manual fixture guarded rejection "+expected)
     compare()
-    check(all(not table(n)["row"]["selectable"] for n in ("ext_dynamic","ext_untrusted","ext_nfr","ext_system","ext_unsafe_ref")),"Unproven default/constraint/identity/FK blocked")
+    check(all(not table(n)["row"]["selectable"] for n in ("ext_dynamic","ext_untrusted","ext_nfr","ext_system","ext_unsafe_ref","ext_extendedprop","ext_legacy_bound","ext_legacy_rule_bound")),"Unproven default/constraint/identity/FK blocked")
     check(not any(x["row"]["selectable"] for x in rows("ext_table") if x["row"]["key"]["parent"]=="ext_table"),"Atomic children cannot be selected separately")
     script=preview("ext_table")
     check("IDENTITY(-3, 2)" in script and "DF_ext_n" in script and "CK_ext_n" in script and "CK_ext_cross" in script and "PK_ext" in script and "UQ_ext" in script and "ext_unselected" not in script,"Selected table includes exact named structure, excludes unselected table")
@@ -68,6 +85,15 @@ CREATE TABLE dbo.ext_trigger_guard (id int IDENTITY(2,1));
     sql(dst,"CREATE TABLE dbo.ext_collision (other int);INSERT dbo.ext_collision VALUES(17);")
     rejected(script,"already an object named")
     check(sql(dst,"SET NOCOUNT ON;SELECT COUNT(*) FROM dbo.ext_collision WHERE other=17;",query=True)=="1","Late table collision not overwritten")
+    compare();script=preview("ext_constraint_collision")
+    sql(dst,"CREATE TABLE dbo.ext_collision_other (n int CONSTRAINT DF_ext_late_name DEFAULT(11));INSERT dbo.ext_collision_other DEFAULT VALUES;")
+    rejected(script,"already an object named")
+    check(sql(dst,"SET NOCOUNT ON;SELECT COUNT(*) FROM dbo.ext_collision_other WHERE n=11;",query=True)=="1" and sql(dst,"SET NOCOUNT ON;SELECT COUNT(*) FROM sys.tables WHERE name=N'ext_constraint_collision';",query=True)=="0","Late constraint collision no partial table and unselected object preserved")
+    compare();script=preview("ext_grant_guard")
+    sql(dst,"GRANT SELECT ON SCHEMA::dbo TO dbcmp_writer;")
+    try:rejected(script,"Reviewed schema permissions changed")
+    finally:sql(dst,"REVOKE SELECT ON SCHEMA::dbo FROM dbcmp_writer;")
+    check(sql(dst,"SET NOCOUNT ON;SELECT COUNT(*) FROM sys.tables WHERE name=N'ext_grant_guard';",query=True)=="0","Changed schema permissions no table created")
     compare();script=preview("ext_context")
     compatibility=int(sql(dst,"SET NOCOUNT ON;SELECT compatibility_level FROM sys.databases WHERE database_id=DB_ID();",query=True))
     sql(dst,"ALTER DATABASE dbcmp SET COMPATIBILITY_LEVEL=150;")
