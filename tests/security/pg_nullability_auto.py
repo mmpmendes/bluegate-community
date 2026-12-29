@@ -116,6 +116,9 @@ WHERE c.oid='p0_nullspace.{table}'::regclass AND a.attname='value_{table}';
     result=api.apply(review("tightening"),other_writer_connection,"rejected")
     check("nullability_owner" in result["code"] and not still_required("tightening"),
           "PG SET NOT NULL rejects the wrong owner")
+    # Accepted apply jobs invalidate the DDL report even when rejected.
+    # Require a fresh comparison before reviewing the independent DROP case.
+    api.compare("ddl")
     result = api.apply(review("one"),other_writer_connection,"rejected")
     check("nullability_owner" in result["code"] and still_required("one"),"PG DROP NOT NULL rejects the wrong owner")
 
