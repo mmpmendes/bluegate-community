@@ -9,6 +9,8 @@ CREATE SCHEMA p1_schema AUTHORIZATION dbo;
 GO
 CREATE SEQUENCE p1_schema.p1_seq AS int START WITH 11 INCREMENT BY 2 MINVALUE -10 MAXVALUE 100 NO CYCLE CACHE 20;
 CREATE SEQUENCE dbo.p1_nocache AS bigint START WITH -7 INCREMENT BY -2 MINVALUE -100 MAXVALUE 100 CYCLE NO CACHE;
+CREATE SEQUENCE dbo.p1_alter_seq AS int START WITH 10 INCREMENT BY 2 MINVALUE 0 MAXVALUE 200 NO CYCLE CACHE 20;
+CREATE SEQUENCE dbo.p1_shrink_seq AS int START WITH 10 INCREMENT BY 1 MINVALUE 0 MAXVALUE 50 NO CYCLE NO CACHE;
 GO
 CREATE SCHEMA p1_granted AUTHORIZATION dbo;
 GO
@@ -28,6 +30,8 @@ INSERT dbo.p1_rollback_z VALUES(9);
 GO
 """
 DST = """
+CREATE SEQUENCE dbo.p1_alter_seq AS int START WITH 10 INCREMENT BY 1 MINVALUE 0 MAXVALUE 100 NO CYCLE NO CACHE;
+CREATE SEQUENCE dbo.p1_shrink_seq AS int START WITH 10 INCREMENT BY 1 MINVALUE 0 MAXVALUE 100 NO CYCLE NO CACHE;
 CREATE TABLE dbo.p1_default(n int NULL);
 INSERT dbo.p1_default(n) VALUES(NULL);
 CREATE TABLE dbo.p1_check(n int NOT NULL);
@@ -56,6 +60,17 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
     sql(src,SRC);sql(dst,DST)
     sql(src,"""
 SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF;
+
+CREATE TABLE dbo.p1_cluster(id int NOT NULL,code int NULL,CONSTRAINT PK_p1_cluster PRIMARY KEY CLUSTERED(id));
+INSERT dbo.p1_cluster VALUES(1,10),(2,20);
+CREATE TABLE dbo.p1_cluster_block(id int NOT NULL,code int NULL,CONSTRAINT PK_p1_cluster_block PRIMARY KEY CLUSTERED(id));
+CREATE NONCLUSTERED INDEX IX_p1_cluster_existing ON dbo.p1_cluster_block(code);
+CREATE TABLE dbo.p1_integer_widen(n bigint NOT NULL);
+INSERT dbo.p1_integer_widen VALUES(2147483647),(-2147483648);
+CREATE TABLE dbo.p1_decimal_widen(n decimal(14,4) NOT NULL);
+INSERT dbo.p1_decimal_widen VALUES(12345678.9000),(-123.4500);
+CREATE TABLE dbo.p1_integer_narrow(n int NOT NULL);
+INSERT dbo.p1_integer_narrow VALUES(11);
 CREATE TABLE dbo.p1_keys(id int NOT NULL, code int NOT NULL, CONSTRAINT PK_p1_keys PRIMARY KEY NONCLUSTERED(id), CONSTRAINT UQ_p1_keys UNIQUE NONCLUSTERED(code));
 INSERT dbo.p1_keys VALUES(1,11),(2,22);
 CREATE TABLE dbo.p1_ref_parent(id int NOT NULL CONSTRAINT PK_p1_ref_parent PRIMARY KEY);
@@ -88,6 +103,17 @@ GO
 """)
     sql(dst,"""
 SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF;
+
+CREATE TABLE dbo.p1_cluster(id int NOT NULL,code int NULL);
+INSERT dbo.p1_cluster VALUES(1,10),(2,20);
+CREATE TABLE dbo.p1_cluster_block(id int NOT NULL,code int NULL);
+CREATE NONCLUSTERED INDEX IX_p1_cluster_existing ON dbo.p1_cluster_block(code);
+CREATE TABLE dbo.p1_integer_widen(n int NOT NULL);
+INSERT dbo.p1_integer_widen VALUES(2147483647),(-2147483648);
+CREATE TABLE dbo.p1_decimal_widen(n decimal(10,2) NOT NULL);
+INSERT dbo.p1_decimal_widen VALUES(12345678.90),(-123.45);
+CREATE TABLE dbo.p1_integer_narrow(n bigint NOT NULL);
+INSERT dbo.p1_integer_narrow VALUES(11);
 CREATE TABLE dbo.p1_keys(id int NOT NULL, code int NOT NULL);
 INSERT dbo.p1_keys VALUES(1,11),(2,22);
 CREATE TABLE dbo.p1_ref_parent(id int NOT NULL CONSTRAINT PK_p1_ref_parent PRIMARY KEY);
@@ -217,6 +243,31 @@ GO
     api.apply(r,writer_connection,"export-only");sql(dst,p["script"]);compare();check(column("p1_widen")["row"]["state"]=="Equal","P1 widening recompare equal")
     plan=preview("CK_p1_cross",automatic=True);check("WITH CHECK ADD CONSTRAINT [CK_p1_cross]" in plan["script"],"P1 restricted multi-column CHECK exact")
     api.apply(plan["executionReview"],writer_connection,"committed");compare();check(lookup("CK_p1_cross")["row"]["state"]=="Equal","P1 multi-column CHECK recompare equal")
+    # Source/destination live sequence state is not mirrored or restarted.
+    counter=sql(src,"SET NOCOUNT ON; SELECT CONVERT(bigint,current_value) FROM sys.sequences WHERE object_id=OBJECT_ID(N'dbo.p1_alter_seq');",query=True)
+    first=int(sql(dst,"SET NOCOUNT ON; SELECT NEXT VALUE FOR dbo.p1_alter_seq;",query=True))
+    second=int(sql(dst,"SET NOCOUNT ON; SELECT NEXT VALUE FOR dbo.p1_alter_seq;",query=True));check(second==first+1,"P1 destination sequence active before ALTER")
+    compare();check(not lookup("p1_shrink_seq")["row"]["selectable"],"P1 sequence range shrink remains blocked")
+    plan=preview("p1_alter_seq")
+    check("ALTER SEQUENCE [dbo].[p1_alter_seq] INCREMENT BY 2 MINVALUE 0 MAXVALUE 200 NO CYCLE CACHE 20" in plan["script"] and "RESTART" not in plan["script"] and "START WITH" not in plan["script"],"P1 existing sequence configuration exact, never restart")
+    sql(dst,plan["script"]);compare();check(lookup("p1_alter_seq")["row"]["state"]=="Equal","P1 sequence configuration recompare equal")
+    next1=int(sql(dst,"SET NOCOUNT ON; SELECT NEXT VALUE FOR dbo.p1_alter_seq;",query=True));next2=int(sql(dst,"SET NOCOUNT ON; SELECT NEXT VALUE FOR dbo.p1_alter_seq;",query=True))
+    check(next1>second and next2==next1+2 and sql(src,"SET NOCOUNT ON; SELECT CONVERT(bigint,current_value) FROM sys.sequences WHERE object_id=OBJECT_ID(N'dbo.p1_alter_seq');",query=True)==counter,"P1 destination counter monotone, source counter untouched")
+    check(not lookup("PK_p1_cluster_block")["row"]["selectable"],"P1 clustered key with existing nonclustered index blocked")
+    plan=preview("PK_p1_cluster");check("PRIMARY KEY CLUSTERED ([id] ASC)" in plan["script"],"P1 new clustered key on untouched heap manual only")
+    sql(dst,plan["script"]);compare();check(all(x["row"]["state"]=="Equal" for x in rows("PK_p1_cluster") if x["row"]["key"]["name"]=="PK_p1_cluster"),"P1 clustered heap key/backing index recompare equal")
+    def numeric_column(table):
+        rr=[x for x in rows(table) if x["row"]["key"]["kind"]=="Column" and x["row"]["key"]["name"]=="n"];assert len(rr)==1;return rr[0]
+    check(not numeric_column("p1_integer_narrow")["row"]["selectable"],"P1 integer narrowing blocked")
+    for table,expected_type in (("p1_integer_widen","bigint"),("p1_decimal_widen","decimal(14,4)")):
+        row=numeric_column(table);check(row["row"]["selectable"],"P1 numeric lossless widening selectable "+table)
+        review=api.review("ddl",[row["row"]["differenceId"]]);check(not review["eligible"],"P1 numeric widening manual only")
+        _,plan=api.req("preview");check("ALTER COLUMN [n] "+expected_type+" NOT NULL" in plan["script"],"P1 exact numeric type declaration")
+        api.apply(review,writer_connection,"export-only");sql(dst,plan["script"]);compare();check(numeric_column(table)["row"]["state"]=="Equal","P1 numeric definition recompare equal")
+    for side in (src,dst):
+        check(sql(side,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.p1_integer_widen WHERE n IN (2147483647,-2147483648);",query=True)=="2","P1 full integer extrema preserved")
+        check(sql(side,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.p1_decimal_widen WHERE n IN (12345678.9000,-123.4500);",query=True)=="2","P1 decimal fractional/integral values preserved exactly")
+        check(sql(side,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.p1_cluster WHERE (id=1 AND code=10) OR (id=2 AND code=20);",query=True)=="2","P1 clustered key preserves data")
     # New typed auto class cannot bypass stale catalogue and server DDL-trigger guards.
     plan=preview("DF_p1_stale",automatic=True)
     sql(dst,"CREATE TABLE dbo.p1_stale_probe(id int NULL);")
