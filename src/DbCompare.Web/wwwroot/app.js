@@ -27,6 +27,16 @@ function safetyTranslation(text='',code=''){
  if(code.includes('ddl_triggers')||text.includes('DDL or event triggers'))return 'Existem triggers DDL/eventos ativos que podem executar alterações não selecionadas. Apenas exportação para revisão manual.';
  if(code.includes('cascade_unproven')||text.includes('Inbound foreign key cascade'))return 'Uma chave estrangeira pode alterar registos não selecionados (cascata, SET NULL, SET DEFAULT ou ação desconhecida). Apenas exportação para revisão manual.';
  if(code.includes('dependency_visibility')||text.includes('Related foreign-key table visibility')||text.includes('Related FK table visibility'))return 'A visibilidade ou segurança das tabelas relacionadas não está comprovada, incluindo políticas RLS. Podem existir registos ocultos ou efeitos não selecionados. Apenas exportação para revisão manual.';
+ if(text.startsWith('pg_enum_scope:'))return 'A aplicação automática suporta apenas um enum novo e independente, numa seleção isolada. Alterações aditivas, combinações e restantes casos continuam em exportação manual.';
+ if(text.startsWith('pg_enum_environment:'))return 'Não estão comprovados PostgreSQL 17, os privilégios predefinidos do tipo e a codificação/capacidade dos identificadores. Apenas exportação manual.';
+ if(text.startsWith('pg_enum_event:'))return 'Não foi comprovada a ausência de triggers de eventos nas duas bases. Apenas exportação manual.';
+ if(text.startsWith('pg_enum_array:'))return 'Não estão comprovados o nome, o proprietário, as permissões e os metadados do array implícito criado com o enum. Apenas exportação manual.';
+ if(text.startsWith('pg_enum_dependencies:'))return 'O enum tem dependências ou o schema equivalente não está comprovado. Apenas exportação manual.';
+ if(text.startsWith('pg_enum_role:'))return 'Não estão comprovados metadados equivalentes de um proprietário ordinário, sem privilégios elevados, associações a outros papéis ou configurações especiais. Apenas exportação manual.';
+ if(text.startsWith('pg_enum_inbound:'))return 'Não está comprovada a ausência de dependências que referenciem o enum ou o seu array implícito. Apenas exportação manual.';
+ if(text.startsWith('pg_enum_namespace:'))return 'Não estão comprovados todos os nomes de tipos nem a ausência de colisões com tipos implícitos. Apenas exportação manual.';
+ if(text.startsWith('pg_enum_sql:'))return 'O SQL revisto não corresponde à reconstrução tipada exata. Apenas exportação manual.';
+ if(text.startsWith('pg_enum_metadata:'))return 'Os metadados necessários do enum ou do schema não estão integralmente comprovados. Apenas exportação manual.';
  if(code.includes('enum_owner')||text.includes('reviewed enum owner'))return 'A conta de escrita distinta e o principal efetivo têm de corresponder ao proprietário do enum revisto. Nenhuma alteração foi autorizada.';
  if(text.startsWith('This DDL is export-only.'))return 'Esta seleção DDL não pertence a um subconjunto de aplicação automática comprovado. Revê o SQL para exportação manual.';
  if(code.includes('approval_expired')||text.includes('Review expired; generate'))return 'A revisão expirou. Gera uma nova pré-visualização antes de aplicar ou exportar.';

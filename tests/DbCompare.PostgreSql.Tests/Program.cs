@@ -160,3 +160,11 @@ foreach(var inbound in new[]{Inbound(false),Inbound(true),Inbound(true,(schema.S
 }
 var noInbound=Report([..baseline,sourceNamespace,roleEvidence,autoType],[..baseline,targetNamespace,roleEvidence,targetInbound]);
 Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(noInbound,Select(noInbound,false,autoType.Id)),noInbound) is null,"PG absent inbound evidence remains manual");
+
+Check(PostgreSqlAdapter.ExplainEnumApply(autoPlan,autoReport) is null,"PG eligible enum has no export-only reason");
+var explainRole=Report([..baseline,sourceNamespace,roleEvidence,sourceInbound,autoType],[..baseline,targetNamespace,Roles(createDb:true),targetInbound]);
+var roleReason=PostgreSqlAdapter.ExplainEnumApply(PostgreSqlAdapter.Plan(explainRole,Select(explainRole,false,autoType.Id)),explainRole);
+Check(roleReason?.StartsWith("pg_enum_role:",StringComparison.Ordinal)==true&&!roleReason.Contains("dbcmp_writer",StringComparison.Ordinal),"PG role proof reason is specific without role identifiers");
+var explainInbound=Report([..baseline,sourceNamespace,roleEvidence,Inbound(true,(schema.Schema,"auto_kind","_auto_kind",false)),autoType],[..baseline,targetNamespace,roleEvidence,targetInbound]);
+Check(PostgreSqlAdapter.ExplainEnumApply(PostgreSqlAdapter.Plan(explainInbound,Select(explainInbound,false,autoType.Id)),explainInbound)?.StartsWith("pg_enum_inbound:",StringComparison.Ordinal)==true,"PG inbound dependency proof reason specific");
+Check(PostgreSqlAdapter.ExplainEnumApply(PostgreSqlAdapter.Plan(autoAlter,Select(autoAlter,false,autoType.Id)),autoAlter)?.StartsWith("pg_enum_scope:",StringComparison.Ordinal)==true,"PG additive enum explanation remains manual scope");
