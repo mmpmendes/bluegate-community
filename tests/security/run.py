@@ -172,6 +172,9 @@ class Api:
         if expected=="export-only":check(status==409,"export-only apply rejected");return None
         check(status==202,"apply accepted")
         outcome=self.wait()["applyOutcome"];check(outcome["state"]==expected,"apply terminal "+expected);return outcome
+    def assert_consumed(self,r,writer):
+        status,error=self.req("apply",{"revisionId":r["revisionId"],"reviewHash":r["reviewHash"],"planHash":r["planHash"],"confirmation":r["confirmation"],"destructiveConfirmation":r.get("destructiveConfirmation"),"reviewed":True,"backupConfirmed":True,"maintenanceConfirmed":True,"writer":writer})
+        check(status==409 and error.get("code")=="approval_invalid","consumed revision cannot be submitted again")
     def data_rows(self,table):
         self.compare("data",{"schema":"public","table":table,"allowLockingRead":True})
         return self.req("data/page?filter=Different&after=0&limit=100")[1]["rows"]
@@ -218,12 +221,15 @@ def run_sql(api,engine,src,dst,ports):
     api.apply(r,writer,"export-only")
     api.connect(engine,connection(engine,sr,"dbcmp_reader",READ),reader)
     r=api.ddl_review();check(r["eligible"],"DDL positive preview with proven metadata")
-    o=api.apply(r,connection(engine,dr,"dbcmp_lowwriter",WRITE),"rejected");check("ddl_trigger_visibility" in o["code"],"actual writer missing server metadata rejected")
+    lowwriter=connection(engine,dr,"dbcmp_lowwriter",WRITE)
+    o=api.apply(r,lowwriter,"rejected");check("ddl_trigger_visibility" in o["code"],"actual writer missing server metadata rejected")
+    api.assert_consumed(r,lowwriter)
     # Server trigger appears after approved preview; it cannot execute even if
     # ordinary database catalogue fingerprint is unchanged.
     r=api.ddl_review();check(r["eligible"],"preview before server trigger added")
     dbcmd(engine,dst,"CREATE TRIGGER bluegate_sec_ddl ON ALL SERVER FOR ALTER_TABLE AS BEGIN SET NOCOUNT ON; INSERT dbcmp.dbo.audit_probe VALUES(1); END;\nGO\n",database="master")
     o=api.apply(r,writer,"rejected");check("ddl_triggers" in o["code"],"new server-scoped trigger caught at actual writer")
+    api.assert_consumed(r,writer)
     r=api.ddl_review();check(not r["eligible"] and "trigger" in r["reason"].lower(),"existing server trigger prevents eligible review")
     api.apply(r,writer,"export-only")
     check(dbcmd(engine,dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.audit_probe;\n",query=True)=="0","server trigger never fired")
@@ -232,6 +238,7 @@ def run_sql(api,engine,src,dst,ports):
     r=api.ddl_review();check(r["eligible"],"safe DDL re-enabled after trigger removed")
     # Fixture writer has only DB metadata/ALTER and scoped SELECT, not sysadmin.
     api.apply(r,writer,"committed")
+    api.assert_consumed(r,writer)
     check(dbcmd(engine,dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID('dbo.ddl_probe') AND name='approved';\n",query=True)=="1","selected nullable column committed")
     api.close()
 @contextmanager

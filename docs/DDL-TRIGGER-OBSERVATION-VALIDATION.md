@@ -1,5 +1,39 @@
 # Validação proposta — observações atuais de triggers DDL
 
+## Fixtures de regressão preparadas
+
+Na bancada descartável, depois dos pré-requisitos e configuração em
+[TESTING.md](TESTING.md), executar separadamente:
+
+```sh
+BLUEGATE_SCHEMA_AUTO_ONLY=1 python3 -u tests/security/run.py
+BLUEGATE_PG_SCHEMA_AUTO_ONLY=1 python3 -u tests/security/run.py
+BLUEGATE_INDEX_AUTO_ONLY=1 python3 -u tests/security/run.py
+BLUEGATE_PG_INDEX_AUTO_ONLY=1 python3 -u tests/security/run.py
+# Visibilidade de metadados SQL Server e trigger ativo na revisão:
+python3 -u tests/security/run.py
+```
+
+Os schemas verificam explicitamente a lista vazia de tabelas bloqueadas,
+commit, rejeição de trigger e rollback por permissão, com replay recusado
+da mesma revisão consumida. Os índices exercitam o caminho com locks e
+rollback real, incluindo replay recusado; o caso SQL de base cobre a falta de
+visibilidade do writer. As fixtures inspecionam também a origem e objetos
+não selecionados. Cada comando cria e destrói apenas recursos próprios do
+laboratório; não o apontar a bases existentes.
+
+**Limite de cobertura:** estes cenários não sincronizam a alteração de um
+trigger ou perda de metadados especificamente nas novas observações
+`ddl_trigger_pre` e `ddl_trigger_post`. Uma rejeição de trigger anterior
+comprova a guarda observada, não qual das guardas o detetou. O rollback por
+erro de DDL não prova rollback após a observação final. Também não se induz
+perda de confirmação de rollback ou commit, pelo que a classificação
+`unknown` e a rejeição de replay após esse resultado permanecem por validar
+em bancada com falha de ligação controlada e barreiras externas observáveis.
+Não tratar a ausência destes ensaios como sucesso, nem adicionar hooks ao
+produto para os simular. Estas fixtures foram preparadas sem executar os
+motores; os resultados devem ser registados após execução.
+
 Estado: candidato de código e documentação; **ainda não executado contra os
 motores nem validado de ponta a ponta**. Os ensaios devem usar exclusivamente
 as instâncias descartáveis explícitas do laboratório e dados sintéticos.
