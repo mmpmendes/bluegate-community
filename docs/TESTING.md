@@ -1,6 +1,6 @@
 # Testes
 
-As suites executáveis `DbCompare.Core.Tests`, `DbCompare.Data.Tests` e `DbCompare.SqlServer.Tests` usam dados sintéticos e não necessitam de BD. Ver os comandos de build/execução no README.
+As suites executáveis `DbCompare.Core.Tests`, `DbCompare.Data.Tests`, `DbCompare.SqlServer.Tests` e `DbCompare.PostgreSql.Tests` usam dados sintéticos e não necessitam de BD. Ver os comandos de build/execução no README.
 
 ## Laboratório defensivo opcional (Linux x64)
 
@@ -33,3 +33,16 @@ BLUEGATE_CATALOG_P1_ONLY=1 python3 -u tests/security/run.py
 ```
 
 Sem a variável, a suite defensiva habitual dos dois motores mantém-se inalterada. O laboratório aceita opcionalmente DB_SECURITY_APP apontado para o DLL da publicação Docker Linux-x64 extraída localmente para testar os mesmos binários do contentor. Não publicar os binários, logs, credenciais ou cópias de imagens. O âmbito e os pré-requisitos de licença dos motores descartáveis acima mantêm-se.
+
+
+### PostgreSQL — enum e dependências
+
+Outro gate opt-in do laboratório, exclusivo PostgreSQL 17:
+
+```sh
+# Após a preparação normal das ferramentas e aceitação explícita da utilização
+# de imagens de laboratório conforme acima:
+BLUEGATE_PG_ENUM_ONLY=1 python3 -u tests/security/run.py
+```
+
+O browser seleciona schema/enum, verifica download SQL exato e que Aplicar está indisponível. A API testa seleção de uma tabela com fecho de dependências (schema, enum e colunas), SQL manual e comparação posterior de labels/ordem e tabela. Inclui identificadores com aspas e labels com apóstrofo, barra e texto semelhante a SQL (tratados como dados), preservação de tabela/linhas da origem e coluna nullable usando enum pré-existente. Fixtures negativas de ACL explícita, tipo pertencente a extensão, colisão de namespace, tipo diferente no destino, default em coluna, modificação/remoção e entrada de default privileges do tipo. O SQL manual é executado exclusivamente no contentor destino descartável rotulado pelo próprio laboratório. A suite padrão defensiva permanece separada. Nunca usar ligações reais ou publicar logs/artefactos/credenciais.

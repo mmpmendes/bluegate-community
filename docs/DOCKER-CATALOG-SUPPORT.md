@@ -41,8 +41,15 @@ Prova real PostgreSQL 17. Igualdade global não é certificada.
 | Adição independente nullable sem default/identity/generated em tabela ordinária | Sim | Sim | Sim | Sim, se elegível |
 | Schemas, sequências independentes, views ordinárias, constraints PK/FK/unique/check válidas, índices btree ordinários, outros casos tipados comprovados | Sim, dentro da cobertura | Sim nas alterações comprovadas, dependências explícitas | Manual; operações destrutivas exigem opção específica e revisão | Não fora das duas classes anteriores |
 | Alteração de tipo, apertar NOT NULL, replacement não comprovado, defaults não elegíveis, views com forma de saída alterada | Delta observado / bloqueio | Só casos expressamente comprovados pelo planner, sem conversão arbitrária | Manual quando suportado | Não |
-| Funções/procedures/triggers/policies/permissões/owners, tipos definidos pelo utilizador, extensões, particionamento/foreign/materialized, identity/generated, owned sequences e demais objetos/metadata não suportados | Inventário quando disponível; indeterminado sem prova | Não | Não | Não |
+| Enum independente novo (labels e ordem do catálogo) e colunas diretas enum novas, sem default/ACL; tabela nova ou coluna nullable independente | Sim | Sim, CREATE TYPE e tipo qualificado, dependências schema→type→table/column | **Manual**, sem owners/grants | Não |
+| Funções/procedures/triggers/policies/permissões/owners, tipos definidos pelo utilizador não elegíveis (incl. enum existente a alterar/remover), extensões, particionamento/foreign/materialized, identity/generated, owned sequences e demais objetos/metadata não suportados | Inventário quando disponível; indeterminado sem prova | Não | Não | Não |
 | Event trigger ativo, identidade de origem/destino não comprovada ou metadata relevante incompleta | Risco explicitado / recusa | Revisão/exportação manual conforme cobertura | Manual conforme elegibilidade de exportação | Não |
+
+### Enum PostgreSQL — limites específicos
+
+Criação manual apenas de enum independente novo, labels ordenados pelo catálogo e texto SQL com escape explícito. Requer metadata observada, UTF8, capacidade de bytes dos identificadores/labels do destino verificada, sem ACL explícita, custom default type privileges (incluindo entradas per-schema/global), pertença a extensões ou outras dependências de tipo não comprovadas. Permissões do schema devem ser compatíveis; a identidade do proprietário do novo tipo depende do operador que executa manualmente o SQL, não se copiam grants ou ownership. Se enum equivalente já existe no destino, pode adicionar uma coluna enum direta nullable sem default a uma tabela existente compatível. Para tabela nova, a dependência de tipo/schema é incluída no plano e ordenada antes da tabela. Não autoriza aplicação automática de enum/custom types, enum arrays, domains, conversão de tipos, alterações/remoções de enum ou colunas enum existentes, nem promete cobertura de dados de tipos custom.
+
+Referências: [CREATE TYPE](https://www.postgresql.org/docs/17/sql-createtype.html), [pg_enum](https://www.postgresql.org/docs/17/catalog-pg-enum.html), [pg_default_acl](https://www.postgresql.org/docs/17/catalog-pg-default-acl.html) e [pg_depend](https://www.postgresql.org/docs/17/catalog-pg-depend.html).
 
 ## Dados, ambos os motores
 
