@@ -755,10 +755,16 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         // an implicit constraint-owned index. Only the exact independent
         // PG17 observation becomes eligible for typed execution.
         if(uniqueCoverage.Contains(UniqueEnvironmentEvidence,StringComparer.Ordinal))
+        {
+            await Query(StandaloneUuidIndexTargetObservationSql,r=>{
+                if(columnKeys.TryGetValue((r.GetInt64(0),r.GetInt32(1)),out var columnKey))
+                    uniqueCoverage.Add(StandaloneUuidIndexTargetEvidence(columnKey));
+            });
             await Query(StandaloneUniqueIndexObservationSql,r=>{
                 if(indexKeys.TryGetValue(r.GetInt64(0),out var key)&&StandaloneUniqueIndexEvidence(key,Parse<ImmutableArray<StandaloneUniqueIndexKey>>(r.GetString(1)),r.GetString(2),r.GetBoolean(3)) is { } proof)
                     uniqueCoverage.Add(proof);
             });
+        }
         var fkCoverage=new List<string>();
         if(uniqueCoverage.Contains(UniqueEnvironmentEvidence,StringComparer.Ordinal))
         {
