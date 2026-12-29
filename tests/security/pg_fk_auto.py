@@ -8,7 +8,7 @@ def composite(t):
 INDEX_VARIANTS=("idx_include","idx_cluster","idx_identity","idx_otherkey","idx_desc","idx_nulls")
 TABLES=('one','other','ui','orphan','physical','noreferences','stale','source_stale','late','event','childlock','parentlock','rollback','nullable','cascade','deferred','matchfull','setnull','multicol','primary','colacl','childindex','parentindex','childcheck','rowdep','viewdep','disabled','ri_drift','selfref','commented','different_owner','parent_changed','extra_fk')+(('missing','pk_include','pk_cluster','pk_identity','pk_otherkey','pk_deferrable') if PRIMARY_MODE else ())+(('missing',)+INDEX_VARIANTS if STANDALONE_MODE else ())
 if COMPOSITE:
-    TABLES+=('reverse','mixed')
+    TABLES+=('reverse','mixed','standalone_compound','second_stale')
 COMMON="""
 CREATE SCHEMA p0_fkspace;
 GRANT USAGE ON SCHEMA p0_fkspace TO dbcmp_reader,dbcmp_writer,dbcmp_otherwriter;
@@ -20,7 +20,9 @@ for t in TABLES:
     key=keytype+'(id,code)' if t=='multicol' else keytype+'(id) INCLUDE(code)' if t=='pk_include' else keytype+'(id)'
     if composite(t):
         key=keytype+'(code,id)'
-    if STANDALONE_MODE and t!="primary":
+    if t=="standalone_compound":
+        keyddl=f"CREATE UNIQUE INDEX uq_{t} ON p0_fkspace.{t}_parent(code,id);"
+    elif STANDALONE_MODE and t!="primary":
         columns={"multicol":"id,code","idx_desc":"id DESC"}.get(t,"id")
         options={"idx_include":" INCLUDE(code)","idx_nulls":" NULLS NOT DISTINCT"}.get(t,"")
         keyddl=f"CREATE UNIQUE INDEX uq_{t} ON p0_fkspace.{t}_parent({columns}){options};"
@@ -65,6 +67,18 @@ CLUSTER p0_fkspace.idx_cluster_parent USING uq_idx_cluster;
 ALTER TABLE p0_fkspace.idx_identity_parent REPLICA IDENTITY USING INDEX uq_idx_identity;
 ALTER TABLE p0_fkspace.idx_otherkey_parent ADD CONSTRAINT extra_unique UNIQUE(code);
 """
+if COMPOSITE:
+    triple_key="PRIMARY KEY" if PRIMARY_MODE else "UNIQUE"
+    COMMON+=f"""
+CREATE TABLE p0_fkspace.three_asym_parent(id int NOT NULL,code int NOT NULL,region int NOT NULL);
+ALTER TABLE p0_fkspace.three_asym_parent OWNER TO dbcmp_writer;
+ALTER TABLE p0_fkspace.three_asym_parent ADD CONSTRAINT uq_three_asym {triple_key}(code,region,id);
+CREATE TABLE p0_fkspace.three_asym_child(cid int NOT NULL,ccode int NOT NULL,cregion int NOT NULL);
+ALTER TABLE p0_fkspace.three_asym_child OWNER TO dbcmp_writer;
+INSERT INTO p0_fkspace.three_asym_parent VALUES(1,10,100),(2,20,200);
+INSERT INTO p0_fkspace.three_asym_child VALUES(1,10,100),(2,20,200);
+GRANT SELECT ON p0_fkspace.three_asym_parent,p0_fkspace.three_asym_child TO dbcmp_reader,dbcmp_otherwriter;
+"""
 SOURCE=""
 for t in TABLES:
     columns='id,code' if t=='multicol' else 'id'
@@ -76,6 +90,8 @@ for t in TABLES:
     ref=t+'_child' if t=='selfref' else t+'_parent'
     suffix={'cascade':'ON DELETE CASCADE','deferred':'DEFERRABLE INITIALLY DEFERRED','matchfull':'MATCH FULL','setnull':'ON DELETE SET NULL'}.get(t,'ON UPDATE NO ACTION ON DELETE NO ACTION')
     SOURCE+=f"ALTER TABLE p0_fkspace.{t}_child ADD CONSTRAINT fk_{t} FOREIGN KEY({columns}) REFERENCES p0_fkspace.{ref}({columns}) {suffix};\n"
+if COMPOSITE:
+    SOURCE+="ALTER TABLE p0_fkspace.three_asym_child ADD CONSTRAINT fk_three_asym FOREIGN KEY(ccode,cregion,cid) REFERENCES p0_fkspace.three_asym_parent(code,region,id) ON UPDATE NO ACTION ON DELETE NO ACTION;\n"
 SOURCE+="""
 ALTER TABLE p0_fkspace.disabled_child DISABLE TRIGGER ALL;
 COMMENT ON CONSTRAINT fk_commented ON p0_fkspace.commented_child IS 'synthetic comment not copied';
@@ -148,7 +164,7 @@ WHERE i.indrelid='p0_fkspace.{t}_parent'::regclass AND x.relname='uq_{t}';
     compare()
     unsafe=("nullable","cascade","deferred","matchfull","setnull","multicol","colacl","childindex","parentindex","childcheck","rowdep","viewdep","selfref","commented","different_owner","extra_fk")
     if COMPOSITE:
-        unsafe+=('reverse','mixed')
+        unsafe+=('reverse','mixed','standalone_compound')
     if PRIMARY_MODE:
         unsafe+=("pk_include","pk_cluster","pk_identity","pk_otherkey")
     if STANDALONE_MODE:
@@ -186,6 +202,19 @@ WHERE i.indrelid='p0_fkspace.{t}_parent'::regclass AND x.relname='uq_{t}';
     r,p=review("primary");check("PRIMARY KEY" not in p["script"] and "REPLICA IDENTITY" not in p["script"] and "CREATE INDEX" not in p["script"],"PG FK does not create PK/index or alter replica identity")
     api.apply(r,writer_connection,"committed");compare()
     check(count("primary")=="1" and triggers("primary")=="4" and lookup("primary")["state"]=="Equal" and key_state("primary")==pbefore and key_state("primary",src)==psource and rows("primary")==rows("primary",src),"PG FK existing PK and physical backing index identity unchanged on both sides")
+    if COMPOSITE:
+        def triple_rows(side):
+            return sql(side,"SELECT (SELECT string_agg(cid::text||':'||ccode::text||':'||cregion::text,',' ORDER BY cid) FROM p0_fkspace.three_asym_child)||'|'||(SELECT string_agg(id::text||':'||code::text||':'||region::text,',' ORDER BY id) FROM p0_fkspace.three_asym_parent);",query=True)
+        triple_src,triple_dst=triple_rows(src),triple_rows(dst)
+        triple_key_src,triple_key_dst=key_state("three_asym",src),key_state("three_asym",dst)
+        r,p=review("three_asym")
+        check('ADD CONSTRAINT "fk_three_asym" FOREIGN KEY ("ccode", "cregion", "cid") REFERENCES "p0_fkspace"."three_asym_parent" ("code", "region", "id") ON UPDATE NO ACTION ON DELETE NO ACTION;' in p["script"],"PG FK exact three asymmetric column mapping")
+        api.apply(r,writer_connection,"committed");compare()
+        check(count("three_asym")=="1" and triggers("three_asym")=="4" and lookup("three_asym")["state"]=="Equal" and key_state("three_asym",src)==triple_key_src and key_state("three_asym",dst)==triple_key_dst and triple_rows(src)==triple_src and triple_rows(dst)==triple_dst,"PG FK three-column parent key and rows unchanged")
+        try:sql(dst,"INSERT INTO p0_fkspace.three_asym_child(cid,ccode,cregion) VALUES(1,10,200);")
+        except Exception as e:check("foreign key constraint" in str(e).lower(),"PG FK rejects mixed three-column tuple")
+        else:raise AssertionError("three-column FK did not enforce complete tuple")
+        check(triple_rows(src)==triple_src and triple_rows(dst)==triple_dst and key_state("three_asym",dst)==triple_key_dst,"PG FK three-column invalid tuple leaves data and parent key intact")
     r,_=review("one","other",auto=False);api.apply(r,writer_connection,"export-only")
     quoted='", "'.join(order.split(", "))
     r,p=review("one");check(f'ADD CONSTRAINT "fk_one" FOREIGN KEY ("{quoted}") REFERENCES "p0_fkspace"."one_parent" ("{quoted}") ON UPDATE NO ACTION ON DELETE NO ACTION;' in p["script"] and "fk_other" not in p["script"],"PG FK exact typed SQL selection")
@@ -242,6 +271,13 @@ AND d.refclassid='pg_class'::regclass AND d.refobjid='p0_fkspace.one_parent'::re
     check(count("orphan")=="1" and triggers("orphan")=="4" and lookup("orphan")["state"]=="Equal","PG FK retry after explicit disposable orphan correction")
     compare();r,_=review("stale");sql(dst,"ALTER TABLE p0_fkspace.stale_parent ADD COLUMN late int;")
     api.apply(r,writer_connection,"rejected");check(count("stale")==triggers("stale")=="0","PG FK stale referenced table rejected")
+    if COMPOSITE:
+        compare();r,_=review("second_stale")
+        stale_src,stale_dst=rows("second_stale",src),rows("second_stale",dst)
+        stale_key_src,stale_key_dst=key_state("second_stale",src),key_state("second_stale",dst)
+        sql(dst,"ALTER TABLE p0_fkspace.second_stale_child ALTER COLUMN id DROP NOT NULL;")
+        api.apply(r,writer_connection,"rejected")
+        check(count("second_stale")==triggers("second_stale")=="0" and rows("second_stale",src)==stale_src and rows("second_stale",dst)==stale_dst and key_state("second_stale",src)==stale_key_src and key_state("second_stale",dst)==stale_key_dst,"PG FK stale second child key nullability rejected without changing rows or parent key")
     if STANDALONE_MODE:
         compare();r,_=review("other")
         sql(dst,"ALTER INDEX p0_fkspace.uq_other SET (fillfactor=75);")
