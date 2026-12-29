@@ -419,6 +419,16 @@ ORDER BY s.name,t.name;
                     [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":module.AutoEmptySchema?"Independent reviewed empty schema creation":module.AutoIndexTable is not null?(module.AutoUniqueIndex?"Independent reviewed UNIQUE index creation":"Independent reviewed nonunique index creation"):key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?(module.AutoNullabilityTable is not null?"Independent reviewed integer nullability relaxation":module.RequiresPhysicalObservation?"Catalog-verified integer nullability relaxation (manual review)":"Catalog-verified lossless widening export only (manual review)"):"Catalog-verified module export only (manual review)"));
                 continue;
             }
+            // Review-only structural evidence. Never put the proposed SQL in
+            // modules or a selectable Difference: physical/writer/lock proof
+            // and real-engine validation are deliberately not implemented.
+            if(action==ChangeAction.Change&&key.Kind==ObjectKind.Constraint&&a is not null&&
+                SqlServerExistingDefaultReview.Analyze(ac,bc,a) is not null)
+            {
+                diffs.Add(new(id,key,action,a.Definition,b?.Definition,false,SqlServerExistingDefaultReview.Blocked,[],
+                    [Risk.Locking,Risk.Dependency,Risk.Security,Risk.Unsupported,Risk.Unknown]));
+                continue;
+            }
             var exportable=typed.TryGetValue(id,out var sql);
             diffs.Add(new(id,key,action,sql??a?.Definition,b?.Definition,exportable,exportable?null:"Catalog-only coverage: unsupported or unproven catalog details prevent export",[],
                 exportable?[Risk.Locking]:[Risk.Unsupported,Risk.Unknown],exportable&&key.Kind==ObjectKind.Table?TableComponents(ac,key):null,exportable?(key.Kind==ObjectKind.Table?"Independent typed simple table creation (atomic columns and PK/unique)":"Independent typed nullable-column addition"):null));

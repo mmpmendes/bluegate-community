@@ -198,6 +198,80 @@ foreach(var definition in new[]{"(getdate())","(NEXT VALUE FOR dbo.seq)","((42))
 }
 var changed=ConstraintTable("defaults",[TypedColumn("n",1,defaultSql:"(7)")],DefaultP1("(7)"));
 Check(!State(VersionSnap(16,dsrc),VersionSnap(16,changed)).Report.Differences.Any(x=>x.ExportSupported),"P1 existing default change blocked");
+// Existing DEFAULT replacement: structural proposal is review-only and must
+// not accidentally become selectable or share the generic destructive path.
+static CatalogObject[] ExistingDefaultFixture(string literal,string name="DF_one")
+{
+    var column=TypedColumn("n",1,defaultSql:literal);
+    column["is_ansi_padded"]=false;column["has_legacy_default"]=false;column["has_bound_rule"]=false;
+    foreach(var key in new[]{"computedDefinition","identitySeed","identityIncrement","identityNotForReplication"})column[key]=null;
+    var constraint=DefaultP1(literal);constraint["name"]=name;
+    var result=ConstraintTable("defaults",[column],constraint);
+    var table=JsonNode.Parse(result[0].Definition)!.AsObject();
+    foreach(var key in new[]{"is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table","has_change_tracking","has_fulltext_index","has_extended_properties","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled"})table[key]=false;
+    foreach(var key in new[]{"temporal_type","ledger_type","text_in_row_limit","durability"})table[key]=0;
+    table["uses_ansi_nulls"]=true;table["lock_escalation_desc"]="TABLE";table["defaultTableFilegroup"]="PRIMARY";
+    result[0]=result[0] with{Definition=table.ToJsonString()};return result;
+}
+var replacementSource=ExistingDefaultFixture("((42))");var replacementTarget=ExistingDefaultFixture("((7))");
+var replacementSrc=VersionSnap(16,replacementSource);var replacementDst=VersionSnap(16,replacementTarget);
+var proposal=SqlServerExistingDefaultReview.Analyze(replacementSrc,replacementDst,replacementSource[^1]);
+Check(proposal is not null&&proposal.OldValue==7&&proposal.NewValue==42&&proposal.ExpectedSelected.Length==3&&
+    proposal.ProposedSql=="ALTER TABLE [dbo].[defaults] DROP CONSTRAINT [DF_one];\nALTER TABLE [dbo].[defaults] ADD CONSTRAINT [DF_one] DEFAULT (42) FOR [n];",
+    "Existing DEFAULT typed proposal has exact reviewed identifiers and expected catalog objects");
+Check(proposal is not null&&proposal.ExpectedTarget.Objects.Single(x=>x.Id==replacementSource[^1].Id).Definition==replacementSource[^1].Definition&&
+    proposal.ExpectedTarget.Objects.Where(x=>!proposal.ExpectedSelected.Any(y=>y.Id==x.Id)).SequenceEqual(
+        replacementDst.Objects.Where(x=>!proposal.ExpectedSelected.Any(y=>y.Id==x.Id)))&&
+    proposal.ExpectedTarget.CoverageLimits.SequenceEqual(replacementDst.CoverageLimits),
+    "Existing DEFAULT expected post-state retains all other target objects and coverage");
+var escapedSource=ExistingDefaultFixture("((-2147483648))","DF_odd]name");
+var escapedTarget=ExistingDefaultFixture("((2147483647))","DF_odd]name");
+var escapedProposal=SqlServerExistingDefaultReview.Analyze(VersionSnap(16,escapedSource),VersionSnap(16,escapedTarget),escapedSource[^1]);
+Check(escapedProposal is not null&&escapedProposal.ProposedSql.Contains("[DF_odd]]name]",StringComparison.Ordinal)&&
+    escapedProposal.NewValue==int.MinValue&&escapedProposal.OldValue==int.MaxValue,
+    "Existing DEFAULT escapes constraint name and retains integer boundaries");
+static CatalogObject[] BigintDefaultFixture(string literal)
+{
+    var result=ExistingDefaultFixture(literal);
+    var column=JsonNode.Parse(result[1].Definition)!.AsObject();column["typeName"]="bigint";column["max_length"]=8;column["precision"]=19;
+    result[1]=result[1] with{Definition=column.ToJsonString()};
+    var table=JsonNode.Parse(result[0].Definition)!.AsObject();table["columns"]![0]=column.DeepClone();
+    result[0]=result[0] with{Definition=table.ToJsonString()};return result;
+}
+var bigintSrc=BigintDefaultFixture("((-9223372036854775808))");var bigintDst=BigintDefaultFixture("((9223372036854775807))");
+var bigintProposal=SqlServerExistingDefaultReview.Analyze(VersionSnap(16,bigintSrc),VersionSnap(16,bigintDst),bigintSrc[^1]);
+Check(bigintProposal is not null&&bigintProposal.NewValue==long.MinValue&&bigintProposal.OldValue==long.MaxValue,
+    "Existing DEFAULT bigint boundaries retained in typed proposal");
+var bigintOverflow=BigintDefaultFixture("((9223372036854775808))");
+Check(SqlServerExistingDefaultReview.Analyze(VersionSnap(16,bigintOverflow),VersionSnap(16,bigintDst),bigintOverflow[^1]) is null,
+    "Existing DEFAULT rejects bigint overflow");
+var replacementState=State(replacementSrc,replacementDst);
+var replacementDiff=replacementState.Report.Differences.Single(x=>x.Id==replacementSource[^1].Id);
+Check(!replacementDiff.ExportSupported&&replacementDiff.UnsupportedReason==SqlServerExistingDefaultReview.Blocked&&
+    !replacementState.ModuleSql.ContainsKey(replacementDiff.Id)&&!replacementState.DropSql.ContainsKey(replacementDiff.Id)&&
+    !replacementState.Report.Rows.Single(x=>x.Id==replacementDiff.Id).Selectable,
+    "Existing DEFAULT candidate remains nonselectable and cannot enter export or destructive path");
+foreach(var bad in new[]{"(getdate())","((2147483648))","((42));DROP TABLE dbo.defaults;","(1+2)","((7))"})
+{
+    var rejected=ExistingDefaultFixture(bad);
+    Check(SqlServerExistingDefaultReview.Analyze(VersionSnap(16,rejected),replacementDst,rejected[^1]) is null,
+        "Existing DEFAULT rejects expressions, overflow, injection and no-op: "+bad);
+}
+var unknownMeta=ExistingDefaultFixture("((42))");
+var unknownTable=JsonNode.Parse(unknownMeta[0].Definition)!.AsObject();unknownTable.Remove("has_extended_properties");
+unknownMeta[0]=unknownMeta[0] with{Definition=unknownTable.ToJsonString()};
+Check(SqlServerExistingDefaultReview.Analyze(VersionSnap(16,unknownMeta),replacementDst,unknownMeta[^1]) is null,
+    "Existing DEFAULT rejects missing metadata");
+var changedNullability=ExistingDefaultFixture("((42))");
+var changedColumn=JsonNode.Parse(changedNullability[1].Definition)!.AsObject();changedColumn["is_nullable"]=false;
+changedNullability[1]=changedNullability[1] with{Definition=changedColumn.ToJsonString()};
+var changedTable=JsonNode.Parse(changedNullability[0].Definition)!.AsObject();changedTable["columns"]![0]!["is_nullable"]=false;
+changedNullability[0]=changedNullability[0] with{Definition=changedTable.ToJsonString()};
+Check(SqlServerExistingDefaultReview.Analyze(VersionSnap(16,changedNullability),replacementDst,changedNullability[^1]) is null,
+    "Existing DEFAULT rejects nullability drift");
+Check(SqlServerExistingDefaultReview.Analyze(VersionSnap(17,replacementSource),replacementDst,replacementSource[^1]) is null,
+    "Existing DEFAULT review restricted to SQL Server 2022");
+
 var checkSrc=ConstraintTable("checks",[TypedColumn("n",1)],CheckP1());
 var checkDst=ConstraintTable("checks",[TypedColumn("n",1)]);
 var checkState=State(VersionSnap(16,checkSrc),VersionSnap(16,checkDst));
