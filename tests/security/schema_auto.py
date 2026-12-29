@@ -38,6 +38,8 @@ CREATE SCHEMA p0_schema_dbo AUTHORIZATION dbo;
 GO
 CREATE SCHEMA p0_schema_dbo_keep AUTHORIZATION dbo;
 GO
+CREATE SCHEMA p0_schema_dbo_readonly AUTHORIZATION dbo;
+GO
 CREATE SCHEMA p0_schema_dbo_stale AUTHORIZATION dbo;
 GO
 CREATE SCHEMA p0_schema_dbo_dep AUTHORIZATION dbo;
@@ -175,6 +177,49 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection,
         api.assert_consumed(r,writer_connection)
         check(count("p0_schema_trigger")=="0" and sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.audit_probe;",query=True)=="0","schema late DDL trigger prevented before write")
     finally:sql(dst,"DROP TRIGGER p0_schema_spy ON ALL SERVER;",database="master")
+    api.close()
+    # Native engine failure, not a privilege trick, injected callback, stale revision
+    # or a race. Prepare the disposable destination in READ_ONLY *before* comparison;
+    # authenticate the same genuine owner with the unchanged dbo catalog. The lab's
+    # dbcmd verifies its own disposable container label before these DBA setup calls.
+    # The isolated fixture must return an acknowledged rollback at ddl_body, with
+    # native SQL Server read-only error 3906. A prior rejection/unknown/other error
+    # is not proof and must fail this check, not be silently counted.
+    def readonly_state():
+        return sql(dst,"SET NOCOUNT ON; SELECT is_read_only FROM sys.databases WHERE name=N'dbcmp';",query=True,database="master")
+    def target_db_owner():
+        return sql(dst,"SET NOCOUNT ON; SELECT SUSER_SNAME(owner_sid) FROM sys.databases WHERE name=N'dbcmp';",query=True,database="master")
+    check(readonly_state()=="0" and target_db_owner()=="dbcmp_dbo_writer","schema dbo rollback fixture starts writable with authentic owner")
+    try:
+        sql(dst,"ALTER DATABASE [dbcmp] SET READ_ONLY WITH ROLLBACK IMMEDIATE;",database="master")
+        check(readonly_state()=="1" and target_db_owner()=="dbcmp_dbo_writer","schema dbo rollback physical read-only mode confirmed before review; owner unchanged")
+        api=api_type(api_url);api.connect(engine,source_connection,target_connection)
+        compare();r,plan=review("p0_schema_dbo_readonly")
+        check(r["ddl"]["requiredDatabasePrincipal"]=="dbo" and "CREATE SCHEMA [p0_schema_dbo_readonly] AUTHORIZATION [dbo]" in plan["script"],
+              "schema dbo rollback eligible exact SQL reviewed on read-only destination")
+        failed=api.apply(r,dbo_writer_connection,"rolled_back")
+        check(failed["code"]=="ddl_body:sql_3906","schema dbo native read-only write aborted after DDL send with acknowledged rollback")
+        api.assert_consumed(r,dbo_writer_connection)
+        compare()
+        check(lookup("p0_schema_dbo_readonly")["state"]=="SourceOnly" and lookup("p0_schema_dbo_keep")["state"]=="SourceOnly",
+              "schema dbo rollback fresh catalog shows selected and unselected namespaces still source-only")
+        check(count("p0_schema_dbo_readonly")=="0" and count("p0_schema_dbo_keep")=="0" and count("p0_schema_dbo_readonly",src)=="1" and count("p0_schema_dbo_keep",src)=="1",
+              "schema dbo rollback native catalog confirms no selected or unselected destination mutation and source unchanged")
+        check(readonly_state()=="1" and target_db_owner()=="dbcmp_dbo_writer","schema dbo rollback native destination mode and owner were not altered by application")
+        api.close()
+    finally:
+        # Restore only the laboratory database's original mode, never the product.
+        sql(dst,"ALTER DATABASE [dbcmp] SET READ_WRITE WITH ROLLBACK IMMEDIATE;",database="master")
+    check(readonly_state()=="0" and target_db_owner()=="dbcmp_dbo_writer","schema dbo rollback fixture original writable mode restored with same owner")
+    # Same authenticated owner, fresh revision, now the legitimate operation can
+    # succeed. This detects a false positive caused by an unusable dbo writer.
+    api=api_type(api_url);api.connect(engine,source_connection,target_connection)
+    compare();r,_=review("p0_schema_dbo_readonly");api.apply(r,dbo_writer_connection,"committed");api.assert_consumed(r,dbo_writer_connection);compare()
+    check(lookup("p0_schema_dbo_readonly")["state"]=="Equal" and lookup("p0_schema_dbo_keep")["state"]=="SourceOnly",
+          "schema dbo rollback fresh approved revision succeeds after laboratory restore")
+    check(count("p0_schema_dbo_readonly")=="1" and count("p0_schema_dbo_keep")=="0" and count("p0_schema_dbo_readonly",src)=="1" and count("p0_schema_dbo_keep",src)=="1" and
+          sql(dst,"SET NOCOUNT ON; SELECT USER_NAME(principal_id) FROM sys.schemas WHERE name=N'p0_schema_dbo_readonly';",query=True)=="dbo",
+          "schema dbo rollback fresh commit creates only selected dbo namespace and preserves source")
     api.close()
     browser()
     check(count("p0_schema_ui")=="1","schema UI commits independent target namespace")
