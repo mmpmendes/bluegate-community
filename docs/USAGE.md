@@ -173,7 +173,7 @@ A elegibilidade é determinada pelo servidor. **Apenas exportação (revisão ma
 Uma vez revisto o plano, se a interface disponibilizar a aplicação:
 
 1. Confirma as identidades das bases, os comandos e os parâmetros. A origem mantém-se como fonte do estado pretendido; o destino é a única base que poderá receber a alteração.
-2. Confirma que existe uma cópia de segurança consistente e um procedimento de restauro verificado. Para DDL, confirma janela de manutenção exclusiva, sem outras alterações de catálogo.
+2. Confirma que existe uma cópia de segurança consistente e um procedimento de restauro verificado. Para DDL, confirma com o DBA uma janela exclusiva, sem outras alterações de catálogo, triggers ou permissões até ao fim da aplicação. As observações de triggers antes do SQL e antes do COMMIT reduzem o risco, mas não substituem esta exclusividade; um rollback não garante desfazer efeitos externos.
 3. Marca as confirmações exigidas **somente se forem verdadeiras**, escreve exatamente a confirmação textual indicada (e a adicional destrutiva, se aplicável).
 4. Introduz uma **ligação de escrita distinta**, com as permissões mínimas adequadas no destino aprovado. A conta não deve ser a leitora de origem ou destino; nunca apontes o writer para a origem.
 5. Carrega em **Aplicar plano aprovado**. O servidor revalida o estado, identidade, seleção e prazo; aplica apenas o conjunto aprovado se continuar elegível.

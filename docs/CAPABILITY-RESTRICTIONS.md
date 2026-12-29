@@ -4,6 +4,8 @@
 
 As células **🟡 Sim, com restrições** indicam que a operação funciona num recorte validado, não que apenas tenha sido detetada ou exportada. Cada link da matriz aponta para o limite da operação. Para a aplicação, as guardas gerais continuam sempre obrigatórias: mesmo motor, identidade física distinta, escritor autorizado e separado, SQL revisto, aprovação explícita, backup/restauro confirmado pelo operador, revalidação e transação. Metadados incompletos, efeitos indiretos não comprovados e triggers DDL/event triggers ativos podem bloquear a escrita. Ver [segurança](SECURITY.md), [detalhe de capacidades](CAPABILITY-DETAILS.md) e [provas técnicas](DOCKER-CATALOG-SUPPORT.md).
 
+A proteção de identidade de tabela DML neste candidato está sujeita a [validação adicional nos motores](dml-relation-identity-validation.md); as observações de catálogo não são identificadores globais nem provam continuidade absoluta.
+
 Os ambientes comprovados são SQL Server 2022 e PostgreSQL 17, com bases descartáveis. SQL Server 2025 é reconhecido pelo catálogo, mas ainda não retestado; não implica aplicação suportada. Os recortes não certificam igualdade global da base.
 
 ## Comparar estrutura e dados

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Defensive fixtures only: own randomly named disposable DB containers/networks.
 Never use real databases or existing container names. No secrets in outputs."""
-import http.cookiejar, json, os, pathlib, secrets, signal, socket, subprocess, tempfile, time, urllib.error, urllib.request
+import http.cookiejar, json, os, pathlib, secrets, select, signal, socket, subprocess, tempfile, time, urllib.error, urllib.request
 from contextlib import contextmanager
 if __name__=="__main__" and os.environ.get("BLUEGATE_LAB_TERMS_ACCEPTED")!="1":
     raise SystemExit("Review the local synthetic lab images and their terms first; set BLUEGATE_LAB_TERMS_ACCEPTED=1 only if you accept them for this development/test run.")
@@ -58,6 +58,34 @@ def dbcmd(engine,name,statement,database="dbcmp",query=False,observed_interface=
     args=["docker","exec","-i","-e","SQLCMDPASSWORD",name,"/opt/mssql-tools18/bin/sqlcmd","-S",server,"-U","sa","-C","-b","-d",database]
     if query:args+=["-h","-1","-W"]
     return cmd(args,input=statement,env={**os.environ,"SQLCMDPASSWORD":PASSWORD})
+@contextmanager
+def lab_actor(engine,name):
+    # Interactive administrative session belongs only to our labelled lab.
+    assert_own(name)
+    pg=engine=="PostgreSql"
+    args=(["docker","exec","-i",name,"psql","-X","-q","-t","-A","-U","postgres","-d","dbcmp"] if pg else
+          ["docker","exec","-i","-e","SQLCMDPASSWORD",name,"/opt/mssql-tools18/bin/sqlcmd","-S","127.0.0.1,1433","-U","sa","-C","-b","-d","dbcmp","-h","-1","-W"])
+    p=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,env={**os.environ,"SQLCMDPASSWORD":PASSWORD})
+    class Actor:
+        buffered=b""
+        def send(self,script):
+            p.stdin.write(script.encode());p.stdin.flush()
+        def until(self,marker,seconds=10):
+            marker=marker.encode();deadline=time.monotonic()+seconds
+            while marker not in self.buffered:
+                timeout=deadline-time.monotonic()
+                if timeout<=0 or not select.select([p.stdout],[],[],timeout)[0]:raise RuntimeError("Fixture actor timeout")
+                data=os.read(p.stdout.fileno(),4096)
+                if not data:raise RuntimeError("Fixture actor exited")
+                self.buffered+=data
+            before,_,self.buffered=self.buffered.partition(marker)
+            return before.decode(errors="replace")
+    try:yield Actor()
+    finally:
+        if p.poll() is None:
+            p.terminate()
+            try:p.wait(timeout=5)
+            except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
 def connection(engine,port,user,password):
     if engine=="PostgreSql":return f"Host=127.0.0.1;Port={port};Database=dbcmp;Username={user};Password={password};SSL Mode=Disable;Timeout=5"
     return f"Server=127.0.0.1,{port};Database=dbcmp;User Id={user};Password={password};Encrypt=true;TrustServerCertificate=true;Connect Timeout=5"
@@ -144,6 +172,9 @@ class Api:
         if expected=="export-only":check(status==409,"export-only apply rejected");return None
         check(status==202,"apply accepted")
         outcome=self.wait()["applyOutcome"];check(outcome["state"]==expected,"apply terminal "+expected);return outcome
+    def assert_consumed(self,r,writer):
+        status,error=self.req("apply",{"revisionId":r["revisionId"],"reviewHash":r["reviewHash"],"planHash":r["planHash"],"confirmation":r["confirmation"],"destructiveConfirmation":r.get("destructiveConfirmation"),"reviewed":True,"backupConfirmed":True,"maintenanceConfirmed":True,"writer":writer})
+        check(status==409 and error.get("code")=="approval_invalid","consumed revision cannot be submitted again")
     def data_rows(self,table):
         self.compare("data",{"schema":"public","table":table,"allowLockingRead":True})
         return self.req("data/page?filter=Different&after=0&limit=100")[1]["rows"]
@@ -190,12 +221,15 @@ def run_sql(api,engine,src,dst,ports):
     api.apply(r,writer,"export-only")
     api.connect(engine,connection(engine,sr,"dbcmp_reader",READ),reader)
     r=api.ddl_review();check(r["eligible"],"DDL positive preview with proven metadata")
-    o=api.apply(r,connection(engine,dr,"dbcmp_lowwriter",WRITE),"rejected");check("ddl_trigger_visibility" in o["code"],"actual writer missing server metadata rejected")
+    lowwriter=connection(engine,dr,"dbcmp_lowwriter",WRITE)
+    o=api.apply(r,lowwriter,"rejected");check("ddl_trigger_visibility" in o["code"],"actual writer missing server metadata rejected")
+    api.assert_consumed(r,lowwriter)
     # Server trigger appears after approved preview; it cannot execute even if
     # ordinary database catalogue fingerprint is unchanged.
     r=api.ddl_review();check(r["eligible"],"preview before server trigger added")
     dbcmd(engine,dst,"CREATE TRIGGER bluegate_sec_ddl ON ALL SERVER FOR ALTER_TABLE AS BEGIN SET NOCOUNT ON; INSERT dbcmp.dbo.audit_probe VALUES(1); END;\nGO\n",database="master")
     o=api.apply(r,writer,"rejected");check("ddl_triggers" in o["code"],"new server-scoped trigger caught at actual writer")
+    api.assert_consumed(r,writer)
     r=api.ddl_review();check(not r["eligible"] and "trigger" in r["reason"].lower(),"existing server trigger prevents eligible review")
     api.apply(r,writer,"export-only")
     check(dbcmd(engine,dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.audit_probe;\n",query=True)=="0","server trigger never fired")
@@ -204,6 +238,7 @@ def run_sql(api,engine,src,dst,ports):
     r=api.ddl_review();check(r["eligible"],"safe DDL re-enabled after trigger removed")
     # Fixture writer has only DB metadata/ALTER and scoped SELECT, not sysadmin.
     api.apply(r,writer,"committed")
+    api.assert_consumed(r,writer)
     check(dbcmd(engine,dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID('dbo.ddl_probe') AND name='approved';\n",query=True)=="1","selected nullable column committed")
     api.close()
 @contextmanager
@@ -267,8 +302,12 @@ def main():
                     index_auto_only=os.environ.get("BLUEGATE_INDEX_AUTO_ONLY")=="1"
                     sql_unique_index_only=os.environ.get("BLUEGATE_SQL_UNIQUE_INDEX_ONLY")=="1"
                     pg_schema_auto_only=os.environ.get("BLUEGATE_PG_SCHEMA_AUTO_ONLY")=="1"
-                    if sum((catalog_only,modules_only,enum_only,enum_auto_only,schema_auto_only,extended_only,index_auto_only,pg_index_auto_only,pg_unique_index_only,pg_schema_auto_only,routine_only,relaxation_only,pg_check_only,pg_default_only,pg_nullability_only,pg_view_only,pg_unique_only,pg_fk_only,pg_fk_pk_only,pg_fk_index_only,sql_unique_index_only))>1:raise ValueError("Select exactly one optional fixture mode")
-                    for engine in (("PostgreSql",) if enum_only or enum_auto_only or pg_index_auto_only or pg_unique_index_only or pg_schema_auto_only or routine_only or pg_check_only or pg_default_only or pg_nullability_only or pg_view_only or pg_unique_only or pg_fk_only or pg_fk_pk_only or pg_fk_index_only else ("SqlServer",) if catalog_only or modules_only or schema_auto_only or extended_only or index_auto_only or relaxation_only or sql_unique_index_only else ("PostgreSql","SqlServer")):
+                    relation_only=os.environ.get("BLUEGATE_DML_RELATION_IDENTITY_ONLY")=="1"
+                    relation_engine=os.environ.get("BLUEGATE_DML_IDENTITY_ENGINE","")
+                    if relation_engine not in ("", "PostgreSql", "SqlServer") or relation_engine and not relation_only:
+                        raise ValueError("BLUEGATE_DML_IDENTITY_ENGINE requires the relation identity selector and PostgreSql or SqlServer")
+                    if sum((catalog_only,modules_only,enum_only,enum_auto_only,schema_auto_only,extended_only,index_auto_only,pg_index_auto_only,pg_unique_index_only,pg_schema_auto_only,routine_only,relaxation_only,pg_check_only,pg_default_only,pg_nullability_only,pg_view_only,pg_unique_only,pg_fk_only,pg_fk_pk_only,pg_fk_index_only,sql_unique_index_only,relation_only))>1:raise ValueError("Select exactly one optional fixture mode")
+                    for engine in ((relation_engine,) if relation_only and relation_engine else ("PostgreSql",) if enum_only or enum_auto_only or pg_index_auto_only or pg_unique_index_only or pg_schema_auto_only or routine_only or pg_check_only or pg_default_only or pg_nullability_only or pg_view_only or pg_unique_only or pg_fk_only or pg_fk_pk_only or pg_fk_index_only else ("SqlServer",) if catalog_only or modules_only or schema_auto_only or extended_only or index_auto_only or relaxation_only or sql_unique_index_only else ("PostgreSql","SqlServer")):
                         names=[LAB+"-"+engine.lower()+"-"+side for side in ("src","dst")]
                         try:
                             src,sr=launch(engine,"src");dst,dr=launch(engine,"dst")
@@ -276,6 +315,14 @@ def main():
                                 (pg_fixture if engine=="PostgreSql" else sql_fixture)(name,side)
                             # Use host-local relays to each exact container interface.
                             with relay_endpoint(engine,src,NETS[0]) as sr, relay_endpoint(engine,dst,NETS[0]) as dr:
+                                if relation_only:
+                                    import dml_relation_identity
+                                    dml_relation_identity.run(engine=engine,api_url=api_url,api_type=Api,src=src,dst=dst,
+                                        source_connection=connection(engine,sr,"dbcmp_reader",READ),target_connection=connection(engine,dr,"dbcmp_reader",READ),
+                                        writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),dbcmd=dbcmd,check=check,actor=lambda:lab_actor(engine,dst),
+                                        identity_probe=lambda:cmd([str(DOTNET),str(HARNESS),"--relation-identity-unavailable-lab"],
+                                            env={**os.environ,"DB_SECURITY_ENGINE":engine,"DB_SECURITY_FIRST":connection(engine,dr,"dbcmp_reader",READ)}))
+                                    continue
                                 if routine_only:
                                     import pg_routines
                                     def routine_browser():

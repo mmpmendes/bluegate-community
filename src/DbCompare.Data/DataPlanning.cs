@@ -39,6 +39,8 @@ public sealed class DataPlanning
         await using var b=await DataSession.Open(target,allowLockingRead,token);
         if(a.Identity!=manifest.SourceEndpoint||b.Identity!=manifest.TargetEndpoint)throw new PlanBlockedException("endpoint_changed","Data comparison endpoints changed");
         var shapeA=await a.Inspect(manifest.Source.Table,token);var shapeB=await b.Inspect(manifest.Target.Table,token);
+        RelationIdentityGuard.Check(manifest.SourceRelation,await a.ObserveRelation(manifest.Source.Table,token));
+        RelationIdentityGuard.Check(manifest.TargetRelation,await b.ObserveRelation(manifest.Target.Table,token));
         if(shapeA.Fingerprint!=manifest.Source.Fingerprint||shapeB.Fingerprint!=manifest.Target.Fingerprint)
             throw new PlanBlockedException("stale_schema","Data table schema changed since comparison");
         if(shapeA.HasTriggers||shapeB.HasTriggers||shapeA.SpecialTable||shapeB.SpecialTable)

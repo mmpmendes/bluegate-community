@@ -94,6 +94,7 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
         else:raise RuntimeError("disposable catalog lock was not established")
         blocked=api.apply(r,writer_connection,"rolled_back")
         check("ddl_body" in blocked["code"] and count("idx_pg_locked")=="0","PG index CREATE lock timeout rollback, no index")
+        api.assert_consumed(r,writer_connection)
     finally:thread.join(timeout=25)
     check(not thread.is_alive() and not errs,"PG disposable catalog lock released")
     compare();r,_=review("idx_pg_stale")

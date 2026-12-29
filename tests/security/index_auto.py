@@ -80,6 +80,8 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
     check(plan["script"].index("IX_p0_roll_"+first)<plan["script"].index("IX_p0_roll_"+second),"index rollback ordered allowed then denied mutation")
     check({(t["schema"],t["table"]) for t in r["ddl"]["tables"]}=={("dbo","p0_index_roll_a"),("dbo","p0_index_roll_b")},"index rollback locks both tables")
     outcome=api.apply(r,writer_connection,"rolled_back")
+    check("ddl_body" in outcome["code"],"index rollback follows attempted DDL")
+    api.assert_consumed(r,writer_connection)
     check(count("IX_p0_roll_a")=="0" and count("IX_p0_roll_b")=="0","index second permission failure rolls back first CREATE")
     check(sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.p0_index_roll_a UNION ALL SELECT COUNT(*) FROM dbo.p0_index_roll_b;",query=True).splitlines()==["2","2"],"index rollback both duplicate row sets intact")
     compare();r,_=review("IX_p0_stale")
