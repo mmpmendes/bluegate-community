@@ -28,7 +28,7 @@ O âmbito desta edição **não inclui DacFx** nem a geração nativa de altera�
 | Criar tabela nova com IDENTITY inteiro, DEFAULT/CHECK nomeados e chaves ordinárias comprovadas | 🟡 Manual restrito, grupo atómico, sem dados/contador vivo | 👁 Fora do subconjunto existente |
 | Schema e sequence independentes | ✅ Schema vazio do writer elegível; 🟡 dbo/sequence manual | 🟡 Exportação manual |
 | DEFAULT/CHECK e PK/UNIQUE/FK independentes | ✅ Subconjunto estrito | 🟡 Manual (PK/unique de nova tabela simples: ✅) |
-| Índices ordinários, widening/alterações de coluna | ✅ Índice nonunique ordinário; 🟡 UNIQUE, outros índices, widening e relaxar NOT NULL manual | 🟡 Índices e DEFAULT/relaxar NOT NULL manual |
+| Índices ordinários, widening/alterações de coluna | ✅ Índice nonunique ordinário; 🟡 UNIQUE, outros índices, widening e relaxar NOT NULL manual | ✅ Índice btree nonunique simples; 🟡 outros índices e DEFAULT/relaxar NOT NULL manual |
 | Views e outros módulos | ✅ View simples; 🟡 módulos, EXEC estático e trigger AFTER restritos | 🟡 Views ordinárias; 👁 outros módulos |
 | Enum e outros tipos custom | 👁 Inventário | ✅ Enum novo independente elegível; 🟡 restantes criações/labels aditivos manual; 👁 demais tipos |
 | Remoções DDL e estruturas complexas | 🟡 DROP manual de schema vazio, sequência ou view independente; 👁 restantes | 🟡 DROP RESTRICT suportado manual; 👁 restantes |

@@ -169,3 +169,45 @@ Check(roleReason?.StartsWith("pg_enum_role:",StringComparison.Ordinal)==true&&!r
 var explainInbound=Report([..baseline,sourceNamespace,roleEvidence,Inbound(true,(schema.Schema,"auto_kind","_auto_kind",false)),autoType],[..baseline,targetNamespace,roleEvidence,targetInbound]);
 Check(PostgreSqlAdapter.ExplainEnumApply(PostgreSqlAdapter.Plan(explainInbound,Select(explainInbound,false,autoType.Id)),explainInbound)?.StartsWith("pg_enum_inbound:",StringComparison.Ordinal)==true,"PG inbound dependency proof reason specific");
 Check(PostgreSqlAdapter.ExplainEnumApply(PostgreSqlAdapter.Plan(autoAlter,Select(autoAlter,false,autoType.Id)),autoAlter)?.StartsWith("pg_enum_scope:",StringComparison.Ordinal)==true,"PG additive enum explanation remains manual scope");
+
+static CatalogObject PgIndexTable(ObjectKey table)=>Obj(table,new{Kind="r",Persistence="p",Partition=false,Rls=false,ForceRls=false,Options=(string?)null,PartitionKey=(string?)null,PartitionBound=(string?)null,AccessMethod="heap",Tablespace=(string?)null,ReplicaIdentity="d",Inheritance=false},true,Schema(table.Schema).Id);
+static CatalogObject PgIndexColumn(ObjectKey table,string name="id",int pos=1)=>Obj(new(ObjectKind.Column,table.Schema,name,table.Name),new
+{Position=pos,Type="integer",TypeSchema="pg_catalog",NotNull=false,Default=(string?)null,Identity="",Generated="",CollationSchema=(string?)null,Collation=(string?)null,OwnedSequence=false,Storage="p",TypeStorage="p",Compression="",StatisticsTarget=-1,Options=(string?)null,IsLocal=true,InheritanceCount=0},true,table.Id);
+static CatalogObject PgIndexPermission(ObjectKey table,string owner="dbcmp_writer")=>Obj(new(ObjectKind.Permission,table.Schema,"Table:"+table.Name),new{Kind="Table",Owner=owner,Acl=(string?)null},false,table.Id);
+static CatalogObject PgIndex(ObjectKey table,string name,string key="id")
+{var k=new ObjectKey(ObjectKind.Index,table.Schema,name,table.Name);var column=new ObjectKey(ObjectKind.Column,table.Schema,key,table.Name);return Obj(k,new{Sql="CREATE INDEX "+name+" ON "+table.Schema+"."+table.Name+" USING btree ("+key+")",Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,table.Id,column.Id);}
+static CatalogObject PgIndexEvidence(bool observed,bool tablespace,params (string Schema,string Table,string Name,string Owner,string[] Keys,bool Ordinary)[] rows)=>Obj(new(ObjectKind.Permission,"(engine)","PostgreSQL ordinary index evidence"),new{Observed=observed,DefaultTablespace=tablespace,Indexes=rows.OrderBy(x=>x.Schema,StringComparer.Ordinal).ThenBy(x=>x.Table,StringComparer.Ordinal).ThenBy(x=>x.Name,StringComparer.Ordinal).Select(x=>new{Schema=x.Schema,Table=x.Table,Name=x.Name,Owner=x.Owner,Keys=x.Keys,Ordinary=x.Ordinary}).ToArray()},false);
+static CatalogObject PgRelationNames(bool observed,params (string Schema,string Name,string Kind)[] rows)=>Obj(new(ObjectKind.Permission,"(engine)","PostgreSQL relation namespaces"),new{Observed=observed,Names=rows.OrderBy(x=>x.Schema,StringComparer.Ordinal).ThenBy(x=>x.Name,StringComparer.Ordinal).ThenBy(x=>x.Kind,StringComparer.Ordinal).Select(x=>new{Schema=x.Schema,Name=x.Name,Kind=x.Kind}).ToArray()},false);
+var piTable=new ObjectKey(ObjectKind.Table,schema.Schema,"index_table");
+var piType=PgIndexTable(piTable);var piCol=PgIndexColumn(piTable);var piPermission=PgIndexPermission(piTable);
+var piOne=PgIndex(piTable,"ix_auto_pg");var piKeep=PgIndex(piTable,"ix_other_pg");
+var piBase=new[]{baseline[0],baseline[1],Defaults(),Roles(),piType,piCol,piPermission};
+var piSourceProof=PgIndexEvidence(true,true,(piTable.Schema,piTable.Name,piOne.Key.Name,"dbcmp_writer",new[]{"id"},true),(piTable.Schema,piTable.Name,piKeep.Key.Name,"dbcmp_writer",new[]{"id"},true));
+var piTargetProof=PgIndexEvidence(true,true);
+var piSourceNames=PgRelationNames(true,(piTable.Schema,piTable.Name,"r"),(piTable.Schema,piOne.Key.Name,"i"),(piTable.Schema,piKeep.Key.Name,"i"));var piTargetNames=PgRelationNames(true,(piTable.Schema,piTable.Name,"r"));
+var piReport=Report([..piBase,piSourceProof,piSourceNames,piOne,piKeep],[..piBase,piTargetProof,piTargetNames]);
+var piPlan=PostgreSqlAdapter.Plan(piReport,Select(piReport,false,piOne.Id));
+var piSpec=PostgreSqlAdapter.PrepareIndexApply(piPlan,piReport);
+Check(piSpec is not null&&piSpec.RequiredOwner=="dbcmp_writer"&&piSpec.Table==piTable&&piSpec.Sql.Contains("CREATE INDEX \"ix_auto_pg\"")&&!piSpec.Sql.Contains("ix_other_pg")&&piSpec.Expected.Length==3,
+    "PG index auto exact selected index, owner, locked table and complete namespace/evidence");
+Check(piSpec is not null&&piSpec.Expected.Single(o=>o.Id==piTargetProof.Id).Definition==PgIndexEvidence(true,true,(piTable.Schema,piTable.Name,piOne.Key.Name,"dbcmp_writer",new[]{"id"},true)).Definition,
+    "PG index auto expected evidence excludes unselected index");
+Check(PostgreSqlAdapter.PrepareIndexApply(piPlan with{Script=piPlan.Script.Replace("COMMIT;","DROP TABLE victim; COMMIT;")},piReport) is null,
+    "PG index modified SQL rejected");
+Check(PostgreSqlAdapter.PrepareIndexApply(piPlan with{TargetFingerprint="other"},piReport) is null,
+    "PG index stale fingerprint rejected");
+var piTwo=PostgreSqlAdapter.Plan(piReport,Select(piReport,false,piOne.Id,piKeep.Id));
+Check(PostgreSqlAdapter.PrepareIndexApply(piTwo,piReport) is null,"PG multiple index selection remains manual for first proven class");
+foreach(var proof in new[]{PgIndexEvidence(false,true),PgIndexEvidence(true,false),PgIndexEvidence(true,true,(piTable.Schema,piTable.Name,piOne.Key.Name,"dbcmp_writer",new[]{"id"},false))})
+{
+    var r=Report([..piBase,proof,piSourceNames,piOne],[..piBase,piTargetProof,piTargetNames]);
+    Check(PostgreSqlAdapter.PrepareIndexApply(PostgreSqlAdapter.Plan(r,Select(r,false,piOne.Id)),r) is null,"PG unknown/index-special/tablespace proof stays manual");
+}
+var piCollision=Report([..piBase,piSourceProof,piSourceNames,piOne,piKeep],[..piBase,piTargetProof,PgRelationNames(true,(piTable.Schema,piTable.Name,"r"),(piTable.Schema,piOne.Key.Name,"S"))]);
+Check(PostgreSqlAdapter.PrepareIndexApply(PostgreSqlAdapter.Plan(piCollision,Select(piCollision,false,piOne.Id)),piCollision) is null,"PG hidden relation name collision stays manual");
+var piRoleMismatch=Report([..piBase,piSourceProof,piSourceNames,piOne,piKeep],[baseline[0],baseline[1],Defaults(),Roles(createDb:true),piType,piCol,piPermission,piTargetProof,piTargetNames]);
+Check(PostgreSqlAdapter.PrepareIndexApply(PostgreSqlAdapter.Plan(piRoleMismatch,Select(piRoleMismatch,false,piOne.Id)),piRoleMismatch) is null,"PG index same-name elevated role stays manual");
+
+Check(PostgreSqlAdapter.ExplainIndexApply(piPlan,piReport) is null,"PG eligible index has no export-only reason");
+Check(PostgreSqlAdapter.ExplainIndexApply(piTwo,piReport)?.StartsWith("pg_index_scope:",StringComparison.Ordinal)==true,"PG grouped index explains manual scope");
+Check(PostgreSqlAdapter.ExplainIndexApply(PostgreSqlAdapter.Plan(piRoleMismatch,Select(piRoleMismatch,false,piOne.Id)),piRoleMismatch)?.StartsWith("pg_index_proof:",StringComparison.Ordinal)==true,"PG index owner proof reason remains safe and non-secret");
