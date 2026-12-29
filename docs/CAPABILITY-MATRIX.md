@@ -1,0 +1,118 @@
+# Matriz de capacidades — Bluegate Community
+
+Esta matriz distingue o que se espera de uma ferramenta de comparação e sincronização de bases de dados do que o Bluegate Community já implementa. Não é uma percentagem de conclusão: uma capacidade pequena e uma classe inteira de DDL não têm o mesmo peso.
+
+## Como ler os estados
+
+| Estado | Significado |
+|---|---|
+| ✅ **Implementado e comprovado** | A funcionalidade existe. Nas linhas de escrita, há aplicação automática comprovada **apenas para o subconjunto elegível** e após aprovação e guardas. Nas linhas de leitura/interface, significa utilização implementada, não autorização para escrever. |
+| 🟡 **Parcial / exportação manual** | Existe um subconjunto tipado, com limites; nas linhas DDL/DML marcadas manual, pode gerar e rever SQL para casos comprovados, mas **não** aplicar automaticamente. |
+| 👁 **Inventário / relatório** | O objeto ou condição pode ser observado, comparado como metadata, ou mostrado como indeterminado/contagem; não se promete SQL selecionável nem alteração. |
+| ❌ **Não suportado** | A funcionalidade não existe ou não está no âmbito validado. Não significa necessariamente uma decisão de a desenvolver. |
+
+A coluna **Capacidade esperada** é o objetivo funcional a avaliar, não uma promessa de implementação. Os estados indicam apenas a cobertura atual. Uma operação com parte do SQL comprovada, mas dependências desconhecidas, não herda elegibilidade. Para as condições exatas por classe e motor, a [matriz técnica de cobertura](DOCKER-CATALOG-SUPPORT.md) é a referência detalhada; os [testes](TESTING.md) e o código são a prova.
+
+**Ambiente comprovado:** SQL Server 2022, PostgreSQL 17 e interface Web local/Docker Linux-x64 com bases sintéticas. SQL Server 2025 pertence à família de catálogo reconhecida, mas ainda não foi retestado nesta evolução; outras versões SQL Server ficam limitadas a inventário se a metadata puder ser lida. Igualdade global não é certificada.
+
+## 1. Estrutura (DDL)
+
+| Capacidade esperada | SQL Server | PostgreSQL | Limite atual / próximo passo |
+|---|---|---|---|
+| Inventariar e alinhar objetos da origem e destino | ✅ Catálogo + ScriptDom restrito | ✅ Catálogo | Definição observada, filtros e estado indeterminado explícito; não equivalem a igualdade global. |
+| Criar schema novo | 🟡 Manual, dbo-owned | 🟡 Manual, schema suportado | Dependências/permissões devem ser comprovadas; não sincroniza owners/grants. |
+| Alterar owner/permissões ou configuração de schema existente | 👁 Inventário | 👁 Inventário | Alterações de ownership/ACL não são geradas. |
+| Criar sequência independente | 🟡 Manual, sequência inteira | 🟡 Manual, sequência independente | Configuração, não sincronização do contador vivo; dependências de schema verificadas. |
+| Alterar configuração de sequência existente | 🟡 Manual, subconjunto restrito | 👁 Inventário | SQL Server sem RESTART/cycle/troca tipo/sentido/start ou redução de limites; PostgreSQL não gera ALTER SEQUENCE para alteração não comprovada. |
+| Espelhar/reiniciar contador vivo, identity ou sequence owned/serial | ❌ Não suporta | ❌ Não suporta | Não manipula automaticamente o estado de alocação de identificadores. |
+| Criar tabela ordinária simples com colunas e PK/unique elegíveis | ✅ Aplicação atómica | ✅ Aplicação atómica | Schema já existente, todos os componentes elegíveis; sem reconstrução arbitrária. |
+| Criar tabela complexa, com objetos/dependências adicionais | 👁 Inventário se não comprovada | 🟡 Manual em classes ordinárias suportadas | Dependências explicitadas; apenas heap ordinária simples sem dependências fora da política pode ser aplicada. |
+| Adicionar coluna simples nullable a tabela existente | ✅ Aplicação | ✅ Aplicação | Coluna independente, tipo comprovado, sem default/computed/identity/generated/alterações indiretas. |
+| Adicionar coluna NOT NULL/default em tabela com dados | 👁 Inventário | 👁 Inventário | Exige migração de dados comprovada; não deduz conversões. DEFAULT independente de coluna já existente é outra classe. |
+| Alterar tipo/comprimento/precisão/collation de coluna | 🟡 Widening finito manual | 👁 Inventário para conversão de tipo | SQL Server varchar/nvarchar/varbinary e widening numérico sem perda de capacidade, preservando nullability/collation e dependências; não shrink, conversão arbitrária ou rebuild. |
+| Alterar nullability sem converter tipo | 👁 Inventário | 🟡 Relaxar NOT NULL manual | PostgreSQL admite DROP NOT NULL nos casos provados; apertar NOT NULL não é adivinhado. |
+| Criar DEFAULT em coluna já existente | ✅ DEFAULT literal nomeado restrito | 🟡 SET/DROP DEFAULT manual, casos comprovados | SQL Server sem default anterior, sem WITH VALUES, não preenche dados existentes; PostgreSQL alteração de default compatível, não expressão arbitrária. |
+| Alterar/remover DEFAULT existente | 👁 Inventário | 🟡 Manual, casos comprovados | SQL Server não faz replacement de constraint; PostgreSQL SET/DROP DEFAULT em coluna suportada. |
+| Criar CHECK independente de tabela/colunas | ✅ CHECK nomeado confiável restrito | 🟡 Manual, CHECK válido ordinário | AST/metadata e collation comprovadas em SQL Server; CHECK valida linhas existentes. Falha provoca rollback, não se desativa. |
+| Criar PK/UNIQUE nonclustered nomeado em tabela existente | ✅ Aplicação restrita | 🟡 Manual, PK/unique ordinárias | SQL Server verifica índice de suporte, duplicados e locks; no PostgreSQL PK/unique da nova tabela simples pode aplicar, mas chave independente existente é manual. |
+| Criar PK/UNIQUE clustered ou equivalente físico em tabela existente | 🟡 Manual, heap sem índices existentes | 👁 Inventário de clustering físico | SQL Server apenas caso comprovado/filegroup predefinido; não mover filegroups nem reorganizar estruturas arbitrárias. |
+| Criar FK nomeada entre tabelas existentes | ✅ Aplicação NO ACTION restrita | 🟡 Manual, FK válida ordinária | SQL Server trusted/enabled, key referenciada equivalente já presente, sem auto-referência/cascatas; bloqueia as duas tabelas e valida órfãos. |
+| FK CASCADE/SET NULL/SET DEFAULT, auto-referência ou referenciada não certificada | 👁 Inventário quando bloqueada | 🟡 Manual, só FK válida provada | Sem aplicação automática dessas classes; DML com efeitos indiretos não comprováveis fica bloqueada nos dois motores. |
+| Criar índice autónomo, inclusive UNIQUE | 🟡 Manual, nonclustered ordinário | 🟡 Manual, btree ordinário válido | Opções/colunas/filtros/estrutura comprovados; não reconstruir índices especiais arbitrariamente. |
+| Alterar/substituir índice ou constraint existente | 👁 Inventário | 👁 Inventário | Não gerar replacement arbitrário nem fabricar estratégia de rebuild. |
+| Criar view ordinária | ✅ Aplicação de projeção direta simples | 🟡 Manual, view ordinária suportada | SQL Server só CREATE source-only, tabela ordinária idêntica e mesmo schema; outras views comprovadas export-only. |
+| Alterar view existente e dependências | 🟡 Manual restrito | 🟡 Manual, igualdade da forma de saída | SQL Server parser/metadata/dependências verificáveis; PostgreSQL CREATE OR REPLACE sem alteração de forma de saída comprovada. |
+| Funções SQL, procedures e módulos | 🟡 Manual restrito | 👁 Inventário | SQL Server assinatura/definição/referências verificáveis; outros módulos e referências dinâmicas/cross-DB não elegíveis. |
+| Triggers de tabela (DDL de definição) | 🟡 Manual restrito | 👁 Inventário | SQL Server só classe comprovada pelo parser/catálogo; nunca auto-executar um trigger ou contornar efeitos. |
+| Tipos de coluna nativos ordinários | ✅ Classes tipadas elegíveis | ✅ Classes tipadas elegíveis | Apenas os tipos/configurações explicitamente provados pelo gerador DDL; não equivale a todos os tipos do motor. |
+| Criar enum/custom type independente | 👁 Inventário de tipo custom | 🟡 Manual, enum novo independente | PostgreSQL labels/ordem/escape, ACL/UTF8/schema/type verificados, coluna enum direta nova e dependências explícitas. Sem alteração/remoção de enum nem DML custom. |
+| Tipos especiais, arrays/domain/UDT, spatial/XML/vector fora da classe provada | 👁 Inventário quando observável | 👁 Inventário quando observável | Sem declaração de export/aplicação generalizada; ampliar classe por classe. |
+| DROP schema/tabela/coluna/constraint/index/view/sequence | 👁 Inventário | 🟡 Manual, RESTRICT para classes suportadas | PostgreSQL apenas remoção suportada com opção destrutiva, revisão e dependências; sem enum DROP ou aplicação automática. SQL Server não gera DROP arbitrário. |
+| Partições, temporal, ledger, RLS, foreign/materialized e outros objetos físicos especiais | 👁 Inventário quando observável | 👁 Inventário quando observável | Estado/cobertura indeterminados quando necessário; não reconstrói estas estruturas. |
+| Permissões, roles/users, policies, ownership e grants | 👁 Inventário | 👁 Inventário | Não transfere logins, acessos, grants ou ownership. Verificar manualmente políticas/direitos. |
+| Sincronização global de toda a BD ou grupos de DDL nativa arbitrária | ❌ Não suporta | ❌ Não suporta | Sem engine DacFx, rebuild/nativa arbitrária ou promessa de equivalência global; plano selecionado por classe. |
+
+Em operações de aplicação, qualquer trigger DDL ativo na base ou servidor (SQL Server) ou event trigger ativo (PostgreSQL), metadata incompleta ou revisão do destino não comprovada pode impedir a aplicação. A inexistência de SQL selecionável é uma proteção e não uma indicação de que não há diferenças.
+
+## 2. Dados (DML)
+
+| Capacidade esperada | SQL Server | PostgreSQL | Limite atual / próximo passo |
+|---|---|---|---|
+| Comparar a mesma tabela compatível | ✅ | ✅ | Estrutura/tipo/nullability/collation suportados, identidade por coluna; uma tabela por comparação de dados. |
+| Detetar linhas iguais, diferentes, só origem/só destino | ✅ | ✅ | Comparação por chave; valores NULL, vazio e ausência de linha distintos. |
+| Identificar PK/unique estável e chave composta | ✅ | ✅ | PK/unique enforced, não-null e colunas/tipos compatíveis em ambos; não adivinhar ordinais ou chaves. |
+| Indicar chave de comparação manual | ✅ | ✅ | Validação de unicidade e NULL dos dois snapshots, até 32 colunas na Web; não assumir constraint persistente. |
+| Alinhar dados sem chave estável, esquema incompatível ou tabela especial | 👁 Relatório/contagens | 👁 Relatório/contagens | Sem fabricar alinhamento de linhas/escrita elegível; corrigir esquema ou mapa suportado primeiro. |
+| Comparar inteiros, decimal/numeric, money e booleanos | ✅ Subconjunto tipado | ✅ Subconjunto tipado | Tipos nativos verificados pelo provider, incluindo números com representação canónica; operações sujeitas a limites. |
+| Comparar textos, binários e identificadores GUID/UUID | ✅ Subconjunto tipado | ✅ Subconjunto tipado | Texto/agrupamento por chave byte-exact e collation compatível; colisões de chave equivalentes na BD são verificadas. |
+| Comparar datas, timestamps/time e números de ponto flutuante | ✅ Subconjunto tipado | ✅ Subconjunto tipado | Tipo/precisão/canonicalização suportados; tipos não elegíveis para chave não se tornam chave. |
+| Comparar JSON nativo | 👁 Tipos JSON nativos não suportados | ✅ json/jsonb suportados no subconjunto de dados | SQL Server JSON armazenado em texto suportado pode ser comparado como texto, não semanticamente como JSON. |
+| Comparar dados de enum/custom types, arrays/domain/spatial, masked/encrypted/hidden | 👁 Contagens/inventário | 👁 Contagens/inventário | Enum DDL exportável não implica DML; não promete comparação de valores custom. |
+| Selecionar uma linha ou apenas uma célula | ✅ | ✅ | As demais diferenças permanecem por aplicar; chave/identity/generated não são atualizados como células normais. |
+| Inserir linhas em falta | ✅ Aplicação se elegível | ✅ Aplicação se elegível | Verifica ausência, existência de dependências e número esperado de linhas; identity/serial/generated não elegíveis para inserção automática. |
+| Atualizar células selecionadas | ✅ Aplicação se elegível | ✅ Aplicação se elegível | Valores originais, fingerprints, permissões, dependências e locks revalidados; não atualiza chave arbitrariamente. |
+| Eliminar linhas exclusivas | ✅ Aplicação se elegível | ✅ Aplicação se elegível | Destrutivo: exige opção/confirmação adicional, metadata e dependências seguras. |
+| Editar valores de chave/identity/generated como célula | ❌ Não suporta | ❌ Não suporta | Sem alteração arbitrária de chave ou reatribuição/reseed; comparar/exportar só dentro dos limites comprovados. |
+| Preservar identity/serial durante inserção | 🟡 Manual dentro do subconjunto | 🟡 Manual dentro do subconjunto | Não reseed/inserção automática não comprovada; revisar alocação e efeitos. |
+| Automatizar DML com cascatas, filhos invisíveis RLS, triggers ou metadata incompleta | 🟡 Relatório/exportação só se comprovado | 🟡 Relatório/exportação só se comprovado | Bloqueio automático fail-closed, nunca inferir ausência de filhos não visíveis. |
+| Sincronização automática de todas as tabelas / resolução de conflitos massiva | ❌ Não suporta | ❌ Não suporta | Operações selecionadas, com tabela e revisão explícitas; não modo replicação. |
+| Comparação de volumes e paginação sem carregar toda a grelha | ✅ Fluxo para spool efémero | ✅ Fluxo para spool efémero | Web: quota 1–2048 MiB (reserva livre de 2 GiB), páginas 25/50/100; CLI 1–32768 MiB conforme espaço. Limites por célula binária >4 MiB, texto >1 Mi-caracter e linha >8 MiB param com erro seguro, sem truncar. Sem SLA ou garantia de volume arbitrário. |
+| Exportar SQL/JSON verificável e manual | ✅ | ✅ | SQL integral, parâmetros e hashes; cópia de backup e revisão são responsabilidade do operador. |
+
+## 3. Fluxo de utilização, segurança e disponibilidade
+
+Estados nesta secção representam a funcionalidade de utilização/segurança, não capacidade de escrita em todos os objetos. A implantação é a mesma para ambos os motores.
+
+| Capacidade esperada | SQL Server | PostgreSQL | Limite atual / próximo passo |
+|---|---|---|---|
+| Dois painéis origem/destino, filtros Tudo / Iguais / Diferentes | ✅ | ✅ | Pesquisa e filtros de objetos/linhas; cobertura técnica explícita. |
+| UI Web responsiva, detalhe, paginação e tema | ✅ | ✅ | Seleção por coluna/célula/linha; valores completos sob pedido, não inferir informação de um resumo. |
+| Pré-visualização SQL antes de qualquer execução | ✅ | ✅ | Separadores seleção/riscos, SQL de exportação, comandos/parâmetros aprováveis e detalhe técnico; não executar SQL arbitrário. |
+| Identidade física origem/destino e writer separado | ✅ | ✅ | Recusa de mesma BD por alias/interfaces e destinos não comprovados. PostgreSQL pode exigir identificador de cluster; OIDs coincidentes sem prova ficam bloqueados. |
+| TLS normal validado / exceção de laboratório restrita | ✅ | ✅ | SQL auth nomeada em Docker; PostgreSQL VerifyFull. Sem credenciais de arranque; opção de laboratório desativada normalmente. |
+| Microsoft Entra/Azure no driver SQL Server do perfil | ❌ Não suporta | ❌ Não aplicável | SqlClient core sem provider adicional; usar apenas autenticação suportada. |
+| Plano/hash de uso único, aprovação, backup/restauro e prazo | ✅ | ✅ | Revisão até 10 min; confirmação explícita, conta distinta, revalidação antes da escrita. Backup/restauro confirmado pelo operador; Bluegate não é uma ferramenta autónoma de backup. |
+| Transação, locks, rollback e resultado COMMIT desconhecido | ✅ | ✅ | Classes elegíveis e controlos provados; não repetir sem inspecionar se COMMIT desconhecido. |
+| Cancelar operação e recomparar | ✅ | ✅ | Cancelamento é pedido, não garantia; verificar confirmação/estado. |
+| Sessão efémera, fecho, inatividade e revogação | ✅ | ✅ | Sessão única, predefinição 30 min de inatividade; operações ativas terminam/cancelam antes de fechar. Não se garante zeroização forense. |
+| Histórico temporário de operações e revisão | ✅ | ✅ | Histórico de sessão, não auditoria persistente ou armazenamento central. |
+| CLI para comparar e gerar planos | ✅ | ✅ | Código-fonte disponível para desenvolvimento; CLI não executa aplicação SQL. |
+| Execução Docker/Linux x86-64 local | ✅ | ✅ | RID linux-x64, loopback, non-root/rootfs read-only/tmpfs, versão de base pinada. Construção local; sem imagem pública. |
+| Cliente desktop/instalador nativo, releases Windows/macOS | ❌ Não disponível neste perfil | ❌ Não disponível neste perfil | Desenvolvimento .NET e browser local não significam pacote nativo distribuído. |
+| Multiutilizador, autenticação de contas, serviço Internet | ❌ Não suporta | ❌ Não suporta | Operador único confiável; túnel SSH autenticado quando necessário, firewall/ACL de saída. |
+| Migração entre motores (SQL Server ↔ PostgreSQL) | ❌ Não suporta | ❌ Não suporta | Apenas entre bases do mesmo motor. |
+
+## 4. Evolução esperada — sem percentagens ou compromisso de datas
+
+A matriz revela as áreas parcialmente implementadas: já existe um núcleo seguro de comparação, seleção, revisão/exportação e aplicação restrita. A evolução é incremental, por classe de operação. Para que uma classe manual passe a ✅ escrita automática, exige plano tipado, prova negativa, locks/revalidação adequados, pós-condições e ensaio real descartável.
+
+| Área esperada | Situação | Direção para evolução |
+|---|---|---|
+| Mais cobertura SQL Server DDL e dependências | 🟡 | Recuperar exportação tipada segura de mais módulos/objetos, alterações/replacements e remoções restritas; só depois considerar aplicação automática adicional. |
+| Mais cobertura de tipos e DDL PostgreSQL | 🟡 | Ampliar casos comprovados de tipos/objetos e aplicação, mantendo enum novo manual até nova prova; não inferir conversões. |
+| DML em estruturas especiais / dependências complexas | 🟡/👁 | Provar classes específicas sem cascatas involuntárias ou efeitos invisíveis; se não verificável, manter bloqueio. |
+| Compatibilidade de versões e maiores escalas | 🟡 | Ensaiar novas versões e volumes em ambientes descartáveis, com métricas repetíveis. Limites configuráveis não são prova de desempenho de produção. |
+| UX e documentação | ✅ Núcleo; evolução contínua | Melhorar descoberta de cobertura, explicações de bloqueio, experiência de revisão e exemplos, mantendo o fluxo de aprovação. |
+| Sincronização cross-engine, multiutilizador, releases binárias | ❌ Fora do âmbito atual | Decisões separadas; a matriz não cria compromisso de implementação. |
+
+**Referências de manutenção:** [matriz técnica DDL](DOCKER-CATALOG-SUPPORT.md), [guia ilustrado](USAGE.md), [segurança](SECURITY.md), [testes e gates reais](TESTING.md), [distribuição](DISTRIBUTION.md). Os adaptadores em [SQL Server](../src/DbCompare.SqlServer/), [PostgreSQL](../src/DbCompare.PostgreSql/), [dados](../src/DbCompare.Data/) e [guardas Web](../src/DbCompare.Web/) implementam as regras. Atualizar esta matriz em cada PR que altere cobertura, distinguindo prova unitária/inventário de aplicação real em fixture.
