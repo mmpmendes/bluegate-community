@@ -39,6 +39,7 @@ internal static class SqlServerNullabilityExport
     private static bool Independent(CatalogSnapshot snap,ObjectKey table)
     {
         if(snap.Objects.Any(o=>o.Key.Kind==ObjectKind.Other))return false;
+        var ids=snap.Objects.Select(o=>o.Id).ToHashSet(StringComparer.Ordinal);
         foreach(var o in snap.Objects)
         {
             if(o.Key.Kind is ObjectKind.Constraint or ObjectKind.Index && o.Key.Schema==table.Schema&&o.Key.Parent==table.Name)return false;
@@ -55,14 +56,20 @@ internal static class SqlServerNullabilityExport
                 var meta=JsonNode.Parse(o.Definition)?["moduleMeta"] as JsonObject;
                 if(meta is null||!meta.ContainsKey("refs"))return false;
                 if(meta["refs"] is null)continue;
-                if(meta["refs"] is not JsonArray refs||refs.Any(r=>S(r,"refSchema")==table.Schema&&S(r,"refName")==table.Name))return false;
+                if(meta["refs"] is not JsonArray refs)return false;
+                foreach(var r in refs)
+                {
+                    var schema=S(r,"refSchema");var name=S(r,"refName");
+                    var kind=S(r,"refType") switch {"U"=>ObjectKind.Table,"V"=>ObjectKind.View,"FN" or "IF" or "TF"=>ObjectKind.Function,"P"=>ObjectKind.Procedure,_=>ObjectKind.Other};
+                    if(schema is null||name is null||kind==ObjectKind.Other||!ids.Contains(new ObjectKey(kind,schema,name).Id)||schema==table.Schema&&name==table.Name)return false;
+                }
             }
         }
         // Explicit schema, table or column ACLs require separate review.
         var permissions=snap.Objects.SingleOrDefault(o=>o.Key.Kind==ObjectKind.Permission&&o.Key.Name=="database_permissions");
         if(permissions is null||JsonNode.Parse(permissions.Definition) is not JsonArray rows)return false;
-        return !rows.Any(r=>S(r,"class_desc")=="SCHEMA"&&S(r,"objectName")==table.Schema||
-            S(r,"class_desc")=="OBJECT_OR_COLUMN"&&S(r,"objectSchema")==table.Schema&&S(r,"objectName")==table.Name);
+        return !rows.Any(r=>S(r,"class_desc") is null||S(r,"class_desc")=="SCHEMA"&&(S(r,"objectName") is null||S(r,"objectName")==table.Schema)||
+            S(r,"class_desc")=="OBJECT_OR_COLUMN"&&(S(r,"objectName") is null||S(r,"objectSchema") is null||S(r,"objectSchema")==table.Schema&&S(r,"objectName")==table.Name));
     }
 
     private static string? Candidate(CatalogObject source,CatalogObject target,CatalogObject tableSource,CatalogObject tableTarget,CatalogSnapshot a,CatalogSnapshot b,string physicalGuard)

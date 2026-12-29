@@ -487,3 +487,8 @@ var relaxFK=new CatalogObject(new(ObjectKind.Constraint,"dbo","FK_external","oth
 Check(SqlServerNullabilityExport.Build(RelaxSnap([..relaxA,relaxFK]),RelaxSnap([..relaxB,relaxFK]),_=>relaxPhysical).Count==0,"Relaxation blocks inbound FK");
 var relaxUnknown=new CatalogObject(new(ObjectKind.Other,"dbo","synonym"),"{}",false,null,[]);
 Check(SqlServerNullabilityExport.Build(RelaxSnap([..relaxA,relaxUnknown]),RelaxSnap([..relaxB,relaxUnknown]),_=>relaxPhysical).Count==0,"Relaxation blocks unknown object dependency");
+var relaxRelated=View("relax_view","CREATE VIEW dbo.relax_view AS SELECT n FROM dbo.[odd]]table];",Meta(Ref("odd]table","U")));
+Check(SqlServerNullabilityExport.Build(RelaxSnap([..relaxA,relaxRelated]),RelaxSnap([..relaxB,relaxRelated]),_=>relaxPhysical).Count==0,"Relaxation blocks known view reference");
+var unresolvedRelax=View("relax_unresolved","CREATE VIEW dbo.relax_unresolved AS SELECT n FROM dbo.missing;",Meta(Ref("missing","U")));
+Check(SqlServerNullabilityExport.Build(RelaxSnap([..relaxA,unresolvedRelax]),RelaxSnap([..relaxB,unresolvedRelax]),_=>relaxPhysical).Count==0,"Relaxation blocks unresolved module dependency");
+Check(SqlServerNullabilityExport.Build(RelaxSnap([..relaxA,v]),RelaxSnap([..relaxB,v]),_=>relaxPhysical).ContainsKey(relaxA[1].Id),"Relaxation allows proven independent ordinary view");
