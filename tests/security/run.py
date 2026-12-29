@@ -171,7 +171,15 @@ class Api:
         status,_=self.req("apply",{"revisionId":r["revisionId"],"reviewHash":r["reviewHash"],"planHash":r["planHash"],"confirmation":r["confirmation"],"destructiveConfirmation":r.get("destructiveConfirmation"),"reviewed":True,"backupConfirmed":True,"maintenanceConfirmed":True,"writer":writer})
         if expected=="export-only":check(status==409,"export-only apply rejected");return None
         check(status==202,"apply accepted")
-        outcome=self.wait()["applyOutcome"];check(outcome["state"]==expected,"apply terminal "+expected);return outcome
+        outcome=self.wait()["applyOutcome"]
+        if outcome["state"]!=expected:
+            # Keep test failures diagnosable without printing raw driver messages or secrets.
+            import re
+            state=outcome.get("state");code=outcome.get("code")
+            state=state if state in {"committed","rejected","rolled_back","unknown"} else "unrecognised"
+            code=code if isinstance(code,str) and re.fullmatch(r"[a-zA-Z0-9_:]{1,128}",code) else "redacted"
+            print(f"DIAGNOSTIC terminal expected={expected} actual={state} code={code}",flush=True)
+        check(outcome["state"]==expected,"apply terminal "+expected);return outcome
     def assert_consumed(self,r,writer):
         status,error=self.req("apply",{"revisionId":r["revisionId"],"reviewHash":r["reviewHash"],"planHash":r["planHash"],"confirmation":r["confirmation"],"destructiveConfirmation":r.get("destructiveConfirmation"),"reviewed":True,"backupConfirmed":True,"maintenanceConfirmed":True,"writer":writer})
         check(status==409 and error.get("code")=="approval_invalid","consumed revision cannot be submitted again")
@@ -336,12 +344,18 @@ def main():
                                     continue
                                 if relaxation_only:
                                     import catalog_nullability
+                                    # Synthetic setup only: a separate authenticated positive writer
+                                    # already has the native ALTER, SELECT and UPDATE rights. The
+                                    # normal dbcmp_writer remains the ALTER-only negative control.
+                                    for side in (src,dst):
+                                        dbcmd(engine,side,f"CREATE LOGIN dbcmp_tightenwriter WITH PASSWORD='{WRITE}',CHECK_POLICY=OFF; GRANT VIEW ANY DEFINITION TO dbcmp_tightenwriter;",database="master")
+                                        dbcmd(engine,side,"CREATE USER dbcmp_tightenwriter FOR LOGIN dbcmp_tightenwriter; GRANT SELECT, VIEW DEFINITION, ALTER, UPDATE TO dbcmp_tightenwriter; GRANT SELECT ON OBJECT::sys.sql_expression_dependencies TO dbcmp_tightenwriter; GRANT SELECT ON OBJECT::sys.synonyms TO dbcmp_tightenwriter;")
                                     def relaxation_browser(tighten=False):
                                         output=cmd(["node",str(ROOT/"tests/security/catalog_nullability_ui.cjs")],env={**os.environ,"DB_SECURITY_URL":api_url,
-                                            "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ),"DB_SECURITY_WRITER":connection(engine,dr,"dbcmp_writer",WRITE),"DB_SECURITY_NULLABILITY_TIGHTEN":"1" if tighten else "0"})
+                                            "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ),"DB_SECURITY_WRITER":connection(engine,dr,"dbcmp_tightenwriter" if tighten else "dbcmp_writer",WRITE),"DB_SECURITY_NULLABILITY_TIGHTEN":"1" if tighten else "0"})
                                         print(output,flush=True);check("PASS nullability real UI" in output,"Relaxation browser workflow")
                                     catalog_nullability.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
-                                        target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),source_writer_connection=connection(engine,sr,"dbcmp_writer",WRITE),low_writer_connection=connection(engine,dr,"dbcmp_lowwriter",WRITE),dbcmd=dbcmd,check=check,browser=relaxation_browser)
+                                        target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),source_writer_connection=connection(engine,sr,"dbcmp_writer",WRITE),low_writer_connection=connection(engine,dr,"dbcmp_lowwriter",WRITE),tighten_writer_connection=connection(engine,dr,"dbcmp_tightenwriter",WRITE),dbcmd=dbcmd,check=check,browser=relaxation_browser)
                                     continue
                                 if sql_unique_composite_only:
                                     import sql_unique_composite

@@ -63,7 +63,7 @@ GRANT SELECT ON OBJECT::sys.synonyms TO dbcmp_reader,dbcmp_writer,dbcmp_lowwrite
 GO
 """
 
-def run(*, api_url, api_type, src, dst, source_connection, target_connection, writer_connection, source_writer_connection, low_writer_connection, dbcmd, check, browser):
+def run(*, api_url, api_type, src, dst, source_connection, target_connection, writer_connection, source_writer_connection, low_writer_connection, tighten_writer_connection, dbcmd, check, browser):
     engine="SqlServer"
     def sql(name, statement, query=False, reviewed=False):
         return dbcmd(engine,name,statement,query=query,observed_interface=reviewed)
@@ -196,25 +196,31 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
     check(nullable(src,"relax_tighten")=="0" and nullable(dst,"relax_tighten")=="1","Tightening exact source and destination direction")
     original_id=sql(dst,"SET NOCOUNT ON;SELECT OBJECT_ID(N'dbo.relax_tighten');",query=True)
     original_values=sql(dst,"SET NOCOUNT ON;SELECT n FROM dbo.relax_tighten ORDER BY n;",query=True)
-    api.apply(r,writer_connection,"committed");api.assert_consumed(r,writer_connection);compare()
+    denied=api.apply(r,writer_connection,"rejected");api.assert_consumed(r,writer_connection)
+    check(denied["code"]=="nullability_permission_pre:nullability_update_permission" and nullable(dst,"relax_tighten")=="1" and
+          sql(dst,"SET NOCOUNT ON;SELECT n FROM dbo.relax_tighten ORDER BY n;",query=True)==original_values and
+          sql(dst,"SET NOCOUNT ON;SELECT OBJECT_ID(N'dbo.relax_tighten');",query=True)==original_id,
+          "Tightening existing ALTER-only writer lacks native UPDATE; rejected before SQL without mutation")
+    compare();r,_=preview("relax_tighten")
+    api.apply(r,tighten_writer_connection,"committed");api.assert_consumed(r,tighten_writer_connection);compare()
     check(lookup("relax_tighten","All")["state"]=="Equal" and nullable(dst,"relax_tighten")=="0" and nullable(dst,"tighten_big")=="1","Tightening selected only, unselected remains nullable")
     check(sql(dst,"SET NOCOUNT ON;SELECT n FROM dbo.relax_tighten ORDER BY n;",query=True)==original_values==sql(src,"SET NOCOUNT ON;SELECT n FROM dbo.relax_tighten ORDER BY n;",query=True) and sql(dst,"SET NOCOUNT ON;SELECT OBJECT_ID(N'dbo.relax_tighten');",query=True)==original_id,"Tightening rows, physical heap and source preserved")
     refused=sql(dst,"SET NOCOUNT ON;BEGIN TRY INSERT dbo.relax_tighten VALUES(NULL);SELECT 0;END TRY BEGIN CATCH SELECT ERROR_NUMBER(); END CATCH;",query=True)
     check(refused=="515" and sql(dst,"SET NOCOUNT ON;SELECT n FROM dbo.relax_tighten ORDER BY n;",query=True)==original_values,"Tightening native future NULL rejected without data change")
     compare();r,script=preview("tighten_big");check("ALTER COLUMN [n] bigint NOT NULL;" in script,"Tightening native bigint exact")
     before=sql(dst,"SET NOCOUNT ON;SELECT n FROM dbo.tighten_big ORDER BY n;",query=True)
-    api.apply(r,writer_connection,"committed");compare()
+    api.apply(r,tighten_writer_connection,"committed");compare()
     check(nullable(dst,"tighten_big")=="0" and sql(dst,"SET NOCOUNT ON;SELECT n FROM dbo.tighten_big ORDER BY n;",query=True)==before==sql(src,"SET NOCOUNT ON;SELECT n FROM dbo.tighten_big ORDER BY n;",query=True),"Tightening bigint extremes preserved")
     for name in ("tighten_existing_null","tighten_late_null"):
         compare();r,_=preview(name)
         if name=="tighten_late_null":sql(dst,"INSERT dbo.tighten_late_null VALUES(NULL);")
         before=sql(dst,"SET NOCOUNT ON;SELECT COALESCE(CONVERT(nvarchar(40),n),N'<NULL>') FROM dbo."+name+" ORDER BY n;",query=True)
         source_before=sql(src,"SET NOCOUNT ON;SELECT n FROM dbo."+name+" ORDER BY n;",query=True)
-        outcome=api.apply(r,writer_connection,"rolled_back");api.assert_consumed(r,writer_connection)
+        outcome=api.apply(r,tighten_writer_connection,"rolled_back");api.assert_consumed(r,tighten_writer_connection)
         check(outcome["code"].startswith("ddl_body:") and nullable(dst,name)=="1" and sql(dst,"SET NOCOUNT ON;SELECT COALESCE(CONVERT(nvarchar(40),n),N'<NULL>') FROM dbo."+name+" ORDER BY n;",query=True)==before and sql(src,"SET NOCOUNT ON;SELECT n FROM dbo."+name+" ORDER BY n;",query=True)==source_before,"Tightening NULL rejected, rollback and both sides preserved "+name)
     compare();r,_=preview("tighten_stale")
     sql(src,"ALTER TABLE dbo.tighten_stale ALTER COLUMN n bigint NOT NULL;")
-    api.apply(r,writer_connection,"rejected");api.assert_consumed(r,writer_connection)
+    api.apply(r,tighten_writer_connection,"rejected");api.assert_consumed(r,tighten_writer_connection)
     check(nullable(dst,"tighten_stale")=="1" and sql(dst,"SET NOCOUNT ON;SELECT n FROM dbo.tighten_stale;",query=True)=="59","Tightening stale source rejected, destination unchanged")
     compare();r,_=preview("tighten_locked");lock_errors=[]
     def lock_holder():
@@ -227,11 +233,11 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
             if sql(dst,"SET NOCOUNT ON;SELECT COUNT(*) FROM sys.dm_tran_locks WHERE resource_associated_entity_id=OBJECT_ID(N'dbo.tighten_locked') AND request_mode='X' AND request_status='GRANT';",query=True)!="0":break
             time.sleep(.1)
         else:raise RuntimeError("disposable tightening lock not established")
-        outcome=api.apply(r,writer_connection,"rejected");api.assert_consumed(r,writer_connection)
+        outcome=api.apply(r,tighten_writer_connection,"rejected");api.assert_consumed(r,tighten_writer_connection)
         check("locks" in outcome["code"],"Tightening concurrent lock timeout without mutation")
     finally:lock_thread.join(timeout=25)
     check(not lock_thread.is_alive() and not lock_errors and nullable(dst,"tighten_locked")=="1" and sql(dst,"SET NOCOUNT ON;SELECT n FROM dbo.tighten_locked;",query=True)=="53","Tightening disposable lock released, rows and shape unchanged")
-    compare();r,_=preview("tighten_empty");api.apply(r,writer_connection,"committed");compare()
+    compare();r,_=preview("tighten_empty");api.apply(r,tighten_writer_connection,"committed");compare()
     check(nullable(dst,"tighten_empty")=="0" and sql(dst,"SET NOCOUNT ON;SELECT COUNT(*) FROM dbo.tighten_empty;",query=True)=="0","Tightening empty heap preserved")
     api.close();browser();browser(tighten=True)
     check(nullable(dst,"tighten_ui")=="0" and sql(dst,"SET NOCOUNT ON;SELECT SUM(n) FROM dbo.tighten_ui;",query=True)=="47","Tightening Chromium exact apply and data preservation")

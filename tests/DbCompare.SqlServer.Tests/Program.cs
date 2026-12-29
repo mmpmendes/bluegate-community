@@ -790,14 +790,16 @@ Check(SqlServerNullabilityApply.Prepare(SqlServerAdapter.PlanCatalog(auto17State
 var tightenState=AutoRelaxState(autoRelaxB,autoRelaxA);
 var tightenPlan=SqlServerAdapter.PlanCatalog(tightenState,Selection(tightenState.Report,relaxB[1].Id));
 var tightenSpec=SqlServerNullabilityApply.Prepare(tightenPlan,tightenState.Report);
-Check(tightenSpec is not null&&tightenSpec.Expected.Select(o=>o.Id).ToHashSet().SetEquals(relaxB.Select(o=>o.Id))&&
+Check(tightenSpec is not null&&tightenSpec.Tightening&&tightenSpec.Expected.Select(o=>o.Id).ToHashSet().SetEquals(relaxB.Select(o=>o.Id))&&
     tightenSpec.Sql.Contains("ALTER TABLE [dbo].[odd]]table] ALTER COLUMN [n] int NOT NULL;")&&tightenSpec.Sql.Contains("Existing NULL values prevent tightening")&&
     tightenSpec.Sql.Contains("Reviewed NULL column changed")&&tightenSpec.Sql.Contains("Tightening postcondition failed")&&
     tightenSpec.Sql.IndexOf("WHERE [n] IS NULL",StringComparison.Ordinal)<tightenSpec.Sql.IndexOf("ALTER TABLE [dbo].[odd]]table] ALTER COLUMN",StringComparison.Ordinal)&&
     tightenSpec.Sql.Contains("TABLOCKX,HOLDLOCK")&&tightenSpec.Sql.Contains("Reviewed physical destination mismatch")&&
+    tightenSpec.Sql.Contains("HAS_PERMS_BY_NAME(N''[dbo].[odd]]table]'',N''OBJECT'',N''UPDATE'')")&&
+    tightenSpec.Sql.Contains("Existing UPDATE permission is required")&&
     !tightenSpec.Sql.Contains("BEGIN TRANSACTION;")&&!tightenSpec.Sql.Contains("UPDATE [dbo]"),"SQL tightening exact locked null validation, native ALTER and postconditions, no data rewriting");
 Check(tightenPlan.Script.StartsWith("-- SQL Server reviewed independent integer NULL to NOT NULL tightening",StringComparison.Ordinal)&&
-    tightenPlan.Warnings.Any(w=>w.Contains("Future NULL writes will fail")),"SQL tightening reviewed direction and future-write warning");
+    tightenPlan.Warnings.Any(w=>w.Contains("Future NULL writes will fail")&&w.Contains("existing effective UPDATE permission")),"SQL tightening reviewed direction and future-write warning");
 Check(SqlServerNullabilityApply.Prepare(tightenPlan with{Script=tightenPlan.Script.Replace("n] int NOT NULL;","n] bigint NOT NULL;",StringComparison.Ordinal)},tightenState.Report) is null,"SQL tightening altered native type refused");
 Check(SqlServerNullabilityApply.Prepare(tightenPlan with{Requested=[relaxB[0].Id]},tightenState.Report) is null,"SQL tightening implicit selection refused");
 Check(SqlServerNullabilityApply.Prepare(tightenPlan,tightenState.Report with{Filter=AlignmentFilter.Different}) is null,"SQL tightening copied observation refused");

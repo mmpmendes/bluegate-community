@@ -15,6 +15,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
   await page.locator('#preview').click();await page.locator('#executionReview:not([hidden])').waitFor({timeout:90000});
   const shown=await page.locator('#sql').textContent();
   assert(shown.includes(expectedSql)&&!shown.includes('[relax_big]'));
+  if(tighten)assert(shown.includes('Existing UPDATE permission is required'),'reviewed tightening native permission check');
   assert(!await page.locator('#approvalFields').isHidden(),'guarded exact nullability change eligible');
   const pending=page.waitForEvent('download');await page.locator('#exportSql').click();const stream=await (await pending).createReadStream();const chunks=[];for await(const c of stream)chunks.push(c);
   assert(Buffer.concat(chunks).equals(Buffer.from(shown,'utf8')),'exact preview/download');
