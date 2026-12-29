@@ -123,9 +123,11 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
  OR (d.classoid='pg_type'::regclass AND d.objoid IN(rt.oid,ar.oid,pt.oid,pa.oid)) OR (d.classoid='pg_trigger'::regclass AND EXISTS(SELECT 1 FROM pg_trigger g WHERE g.oid=d.objoid AND g.tgrelid IN(t.oid,p.oid))))
 """;
 
-    // Existing PK reference evidence only. This never grants eligibility
-    // to create a PK or change replica identity. Its implicit unique btree
-    // must already be present on both endpoints and use default identity.
+    // Existing PK reference evidence alone never grants eligibility to create
+    // a PK. The independent creation policy also requires a separate
+    // nonlogical WAL environment proof and checks the unconstrained target.
+    // For FK reference, the implicit unique btree must already be present
+    // on both endpoints and use default identity.
     private const string PrimaryReferenceProofPrefix="PostgreSQL existing independent PK reference proof: ";
     private sealed record PrimaryReferenceProof(string Id,string Column,string IndexName,string IndexSql);
     private static string[] KeyColumns(string list)=>list.Split(", ",StringSplitOptions.None);

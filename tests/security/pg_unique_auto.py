@@ -27,7 +27,7 @@ GRANT SELECT ON ALL TABLES IN SCHEMA p0_uqspace TO dbcmp_reader,dbcmp_otherwrite
 """
 SOURCE="ALTER TABLE p0_uqspace.tighten ALTER COLUMN id SET NOT NULL;\n"
 for t in TABLES:
-    definition={'multi':'UNIQUE(id,code)','nulls':'UNIQUE NULLS NOT DISTINCT(id)','deferrable':'UNIQUE(id) DEFERRABLE','include':'UNIQUE(id) INCLUDE(code)','fillfactor':'UNIQUE(id) WITH(fillfactor=90)','pk':'PRIMARY KEY(id)'}.get(t,'UNIQUE(id)')
+    definition={'multi':'UNIQUE(id,code)','nulls':'UNIQUE NULLS NOT DISTINCT(id)','deferrable':'UNIQUE(id) DEFERRABLE','include':'UNIQUE(id) INCLUDE(code)','fillfactor':'UNIQUE(id) WITH(fillfactor=90)','pk':'PRIMARY KEY(id) DEFERRABLE'}.get(t,'UNIQUE(id)')
     SOURCE+=f"ALTER TABLE p0_uqspace.{t} ADD CONSTRAINT uq_{t} {definition};\n"
 SOURCE+="""
 ALTER TABLE p0_uqspace.incoming_child ADD CONSTRAINT incoming_fk FOREIGN KEY(id) REFERENCES p0_uqspace.incoming(id);

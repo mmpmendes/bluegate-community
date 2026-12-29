@@ -85,6 +85,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Criar CHECK nomeado e validado (PG: integer ≥ literal não negativo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-nomeado) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-nomeado) | F1 |
 | Criar CHECK com outros predicados válidos | ❌ Não — só deteta | ❌ Não — só gera SQL | F1 |
 | Criar PRIMARY KEY lógica (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | ❌ Não — só gera SQL | F1 |
+| Criar PRIMARY KEY lógica independente sobre uma coluna PostgreSQL int4 já NOT NULL (candidato) | — Não aplicável | [❌ Não — em validação](CAPABILITY-RESTRICTIONS.md#pk-postgresql-em-validação) | F1 |
 | Criar constraint UNIQUE independente numa coluna int já NOT NULL (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | F1 |
 | Criar outras constraints UNIQUE ordinárias (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | ❌ Não — só gera SQL | F1 |
 | Criar PRIMARY KEY clustered ou equivalente físico em heap | ❌ Não — só gera SQL | ❌ Não — só deteta | F1 |

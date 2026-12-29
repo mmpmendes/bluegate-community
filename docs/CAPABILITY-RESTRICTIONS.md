@@ -85,6 +85,12 @@ Valida as linhas existentes; uma violação provoca rollback. Outros predicados 
 
 O índice implícito faz parte da constraint, não uma seleção independente; duplicados provocam rollback. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
 
+### PK PostgreSQL em validação
+
+Candidato ainda não validado nos motores reais: uma única nova PK lógica, nomeada, imediata, validada e não deferrable numa coluna int4 já `NOT NULL` de uma heap ordinária equivalente existente. Requer btree implícito exato, sem outros índices, constraints, ACL de coluna ou dependências adicionais, owner legítimo distinto, revisão e transação sob lock exclusivo, validação de duplicados e pós-condições do catálogo e dos objetos não selecionados.
+
+A identidade efetiva de replicação DEFAULT passa a usar a nova PK; não é uma preservação da identidade efetiva anterior. A configuração `REPLICA IDENTITY DEFAULT` permanece inalterada. A candidatura exige `wal_level` não lógico e ausência de publicações comprovada nos dois endpoints; roles e dependências também têm de ser provadas. Não altera configuração de WAL nem de replica identity, não modifica nulabilidade, não copia dados, não exige elevação. Revalida o contexto de replicação atual do writer no destino antes do SQL e antes do COMMIT, usando as sessões independentes de leitura já vinculadas ao destino e ao writer. Revisão obrigatória de futura ativação de replicação lógica e janela de manutenção exclusiva; sem prova destes requisitos, a aplicação continua bloqueada. PK composta, nullable, dependente, deferrable, clustered ou outras variantes continuam fora deste recorte. **A matriz não foi promovida: compilação e ensaios reais pendentes.**
+
 ## Criar FK NO ACTION
 
 - **SQL Server:** FK nomeada nova trusted/enabled NO ACTION, chave referenciada equivalente e comprovada já existente, catálogo e dependências verificadas.
