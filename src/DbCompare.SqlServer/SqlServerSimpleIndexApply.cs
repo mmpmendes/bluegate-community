@@ -75,7 +75,8 @@ public static class SqlServerSimpleIndexApply
                 foreach(var constraint in snap.Objects.Where(o=>o.Key.Kind==ObjectKind.Constraint))
                 {
                     var c=JsonNode.Parse(constraint.Definition);
-                    if(Text(c,"type_desc")=="FOREIGN_KEY_CONSTRAINT"&&(Text(c,"referenceSchema") is not { } rs||Text(c,"referenceTable") is not { } rt||
+                    var kind=Text(c,"type_desc");if(kind is null)return false;
+                    if(kind=="FOREIGN_KEY_CONSTRAINT"&&(Text(c,"referenceSchema") is not { } rs||Text(c,"referenceTable") is not { } rt||
                         rs==src.Key.Schema&&rt==src.Key.Name||constraint.Key.Schema==src.Key.Schema&&constraint.Key.Parent==src.Key.Name))return false;
                 }
             }
@@ -87,7 +88,8 @@ public static class SqlServerSimpleIndexApply
     private static bool Version(CatalogSnapshot snapshot)=>snapshot.CoverageLimits.Any(x=>x is "SQL Server catalog major version: 16" or "SQL Server catalog major version: 17");
     public static SimpleIndexExecution? Prepare(ExportPlan plan,ComparisonReport report)
     {
-        if(plan.Engine!=Engine.SqlServer||report.Engine!=Engine.SqlServer||plan.TargetEndpoint is null||plan.Included.Length==0||
+        if(plan.Engine!=Engine.SqlServer||report.Engine!=Engine.SqlServer||plan.SourceEndpoint!=report.SourceEndpoint||plan.TargetEndpoint!=report.TargetEndpoint||
+            plan.SourceFingerprint!=report.SourceFingerprint||plan.TargetFingerprint!=report.TargetFingerprint||plan.TargetEndpoint is null||plan.Included.Length==0||
             !Version(report.Source)||!Version(report.Target)||plan.Changes.Any(c=>c.Key.Kind!=ObjectKind.Index||c.Action!=ChangeAction.Add)||
             !plan.Changes.Select(c=>c.Id).ToHashSet(StringComparer.Ordinal).SetEquals(plan.Included))return null;
         var candidates=SqlServerIndexExport.Build(report.Source,report.Target);

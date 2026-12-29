@@ -639,3 +639,5 @@ var includeState=State(ExtendedSnapshot(AutoIndexHeap("ordinary_index",autoInclu
 Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(includeState,Selection(includeState.Report,includeState.Report.Differences.Single(x=>x.Key.Kind==ObjectKind.Index&&x.Key.Name=="IX_included_auto").Id)),includeState.Report) is null,"Index auto INCLUDE stays manual");
 var obscureIndexSrc=autoIndexSrc.ToArray();var obscureRoot=JsonNode.Parse(obscureIndexSrc[0].Definition)!.AsObject();obscureRoot.Remove("has_change_tracking");obscureIndexSrc[0]=obscureIndexSrc[0] with{Definition=obscureRoot.ToJsonString()};
 Check(!SqlServerSimpleIndexApply.IsAutomatic(ExtendedSnapshot(obscureIndexSrc),ExtendedSnapshot(autoIndexDst),autoIndexObj,obscureIndexSrc[0],autoIndexDst[0]),"Index auto unknown table feature metadata fails closed");
+
+Check(SqlServerSimpleIndexApply.Prepare(autoIndexPlan with{TargetFingerprint="different"},autoIndexState.Report) is null,"Index auto fingerprint mismatch rejected before execution");
