@@ -553,3 +553,11 @@ Check(!DropState(emptySource,unknownDrop,fromObs,DropObs("target-instance","10.1
 
 var movingCounter=toObs with {Objects=toObs.Objects.SetItem(dropSeq.Id,toObs.Objects[dropSeq.Id] with{SequenceCurrent="12"})};
 Check(!SqlServerDropExport.SameObservation(toObs,movingCounter),"P1g live counter change invalidates destructive sequence review");
+
+// Integrating the two manual classes must not let an ordinary CREATE carry DROP.
+var principals=new CatalogObject(new(ObjectKind.Principal,"dbo","database_principals"),"[]",false,null,[]);
+var mixedSource=ExtendedSnapshot([..ex,principals]);var mixedTarget=ExtendedSnapshot([dropSeq,principals]);
+var mixedState=DropState(mixedSource,mixedTarget,DropObs("source-instance","10.1.1.2",mixedSource),DropObs("target-instance","10.1.1.3",mixedTarget));
+Check(mixedState.Report.Differences.Single(x=>x.Id==ex[0].Id).ExportSupported&&mixedState.Report.Differences.Single(x=>x.Id==dropSeq.Id).ExportSupported,"Extended create and independent destructive candidate both visible");
+try{SqlServerAdapter.PlanCatalog(mixedState,Selection(mixedState.Report,ex[0].Id,dropSeq.Id) with{AllowDestructive=true});throw new Exception("Mixed CREATE and DROP export accepted");}
+catch(PlanBlockedException e){Check(e.Code=="mixed_destructive_export","Extended CREATE cannot carry an approved destructive DROP in same plan");}
