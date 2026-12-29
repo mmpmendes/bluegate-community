@@ -10,7 +10,8 @@ public sealed record PostgreSqlStandaloneUniqueIndexExecution(string Sql,ObjectK
 public sealed partial class PostgreSqlAdapter
 {
     private const string StandaloneUniqueIndexProofPrefix="PostgreSQL independent standalone UNIQUE index proof: ";
-    private sealed record StandaloneUniqueIndexProof(string Id,ImmutableArray<string> Columns,string IndexSql,bool NullsNotDistinct);
+    internal sealed record StandaloneUniqueIndexKey(string Name,int Options);
+    private sealed record StandaloneUniqueIndexProof(string Id,ImmutableArray<StandaloneUniqueIndexKey> Keys,string IndexSql,bool NullsNotDistinct);
     private sealed record StandaloneUniqueIndexCandidate(string Sql,ObjectKey Table,string Owner,ImmutableArray<CatalogObject> Expected,string Evidence,ImmutableArray<string> RemovedCoverage);
 
     // Independent PG17 standalone unique btree: unlike a named UNIQUE/PK,
@@ -23,13 +24,13 @@ FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_class t ON t.oid=i
 JOIN pg_namespace n ON n.oid=t.relnamespace
 JOIN pg_am am ON am.oid=x.relam
 JOIN LATERAL (
- SELECT jsonb_agg(a.attname::text ORDER BY k.ordinal)::text AS columns,
+ SELECT jsonb_agg(jsonb_build_object('name',a.attname::text,'options',i.indoption[k.ordinal]) ORDER BY k.ordinal)::text AS columns,
         count(*) AS observed, count(DISTINCT a.attnum) AS distinct_columns,
         bool_and((a.attnum>0 AND NOT a.attisdropped AND a.atttypid IN ('int2'::regtype,'int4'::regtype,'int8'::regtype) AND a.atttypmod=-1
           AND quote_ident(a.attname)=a.attname::text
           AND op.opcname=CASE a.atttypid WHEN 'int2'::regtype THEN 'int2_ops' WHEN 'int4'::regtype THEN 'int4_ops' WHEN 'int8'::regtype THEN 'int8_ops' END AND op.oid<16384 AND ons.nspname='pg_catalog'
           AND op.opcdefault AND op.opcintype=a.atttypid AND op.opcmethod=x.relam
-          AND i.indcollation[k.ordinal]=0::oid AND i.indoption[k.ordinal]=0::smallint) IS TRUE) AS ordinary
+          AND i.indcollation[k.ordinal]=0::oid AND i.indoption[k.ordinal] BETWEEN 0 AND 3) IS TRUE) AS ordinary
  FROM generate_series(0,i.indnkeyatts-1) k(ordinal)
  JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=i.indkey[k.ordinal]
  JOIN pg_opclass op ON op.oid=i.indclass[k.ordinal]
@@ -73,16 +74,33 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
  OR (d.classoid='pg_namespace'::regclass AND d.objoid=n.oid) OR (d.classoid='pg_type'::regclass AND d.objoid IN(rt.oid,ar.oid)))
 """;
     internal static string? StandaloneUniqueIndexEvidence(ObjectKey k,string column,string sql)=>
-        StandaloneUniqueIndexEvidence(k,[column],sql,false);
+        StandaloneUniqueIndexEvidence(k,[new StandaloneUniqueIndexKey(column,0)],sql,false);
 
-    internal static string? StandaloneUniqueIndexEvidence(ObjectKey k,ImmutableArray<string> columns,string sql,bool nullsNotDistinct)
+    internal static string? StandaloneUniqueIndexEvidence(ObjectKey k,ImmutableArray<string> columns,string sql,bool nullsNotDistinct)=>
+        columns.IsDefault?null:StandaloneUniqueIndexEvidence(k,columns.Select(n=>new StandaloneUniqueIndexKey(n,0)).ToImmutableArray(),sql,nullsNotDistinct);
+
+    internal static string? StandaloneUniqueIndexEvidence(ObjectKey k,ImmutableArray<StandaloneUniqueIndexKey> keys,string sql,bool nullsNotDistinct)
     {
-        if(k.Kind!=ObjectKind.Index||k.Parent is null||columns.IsDefaultOrEmpty||columns.Distinct(StringComparer.Ordinal).Count()!=columns.Length||
+        if(k.Kind!=ObjectKind.Index||k.Parent is null||keys.IsDefaultOrEmpty||keys.Any(key=>key is null||key.Options is <0 or >3))return null;
+        var columns=keys.Select(x=>x.Name);
+        if(columns.Distinct(StringComparer.Ordinal).Count()!=keys.Length||
             new[]{k.Schema,k.Parent,k.Name}.Concat(columns).Any(n=>!PlainViewName(n)))return null;
-        var canonical="CREATE UNIQUE INDEX "+k.Name+" ON "+k.Schema+"."+k.Parent+" USING btree ("+string.Join(", ",columns)+")"+NullsNotDistinctClause(nullsNotDistinct);
+        var canonical="CREATE UNIQUE INDEX "+k.Name+" ON "+k.Schema+"."+k.Parent+" USING btree ("+
+            string.Join(", ",keys.Select(key=>key.Name+IndexOrderClause(key.Options)))+")"+NullsNotDistinctClause(nullsNotDistinct);
         if(sql!=canonical)return null;
-        return StandaloneUniqueIndexProofPrefix+ModelJson.Serialize(new StandaloneUniqueIndexProof(k.Id,columns,canonical,nullsNotDistinct));
+        return StandaloneUniqueIndexProofPrefix+ModelJson.Serialize(new StandaloneUniqueIndexProof(k.Id,keys,canonical,nullsNotDistinct));
     }
+
+    // PostgreSQL stores DESC and NULLS FIRST in the low two bits of indoption.
+    // The spellings below match pg_get_indexdef for ordinary btree keys.
+    private static string IndexOrderClause(int options)=>options switch
+    {
+        0=>"",
+        1=>" DESC NULLS LAST",
+        2=>" NULLS FIRST",
+        3=>" DESC",
+        _=>throw new ArgumentOutOfRangeException(nameof(options))
+    };
 
     private static string NullsNotDistinctClause(bool nullsNotDistinct)=>nullsNotDistinct?" NULLS NOT DISTINCT":"";
 
@@ -105,10 +123,11 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
             StandaloneUniqueIndexProof[] Proofs(CatalogSnapshot snap)=>snap.CoverageLimits.Where(s=>s.StartsWith(StandaloneUniqueIndexProofPrefix,StringComparison.Ordinal))
                 .Select(s=>Parse<StandaloneUniqueIndexProof>(s[StandaloneUniqueIndexProofPrefix.Length..])).Where(s=>s.Id==k.Id).ToArray();
             var matches=Proofs(report.Source);if(matches.Length!=1||Proofs(report.Target).Length!=0)return null;
-            var proof=matches[0];var evidence=StandaloneUniqueIndexEvidence(k,proof.Columns,proof.IndexSql,proof.NullsNotDistinct);
+            var proof=matches[0];var evidence=StandaloneUniqueIndexEvidence(k,proof.Keys,proof.IndexSql,proof.NullsNotDistinct);
             if(evidence is null||def.Sql!=proof.IndexSql||!report.Source.CoverageLimits.Contains(evidence,StringComparer.Ordinal))return null;
+            var keyNames=proof.Keys.Select(x=>x.Name).ToArray();
             if(src.MaxIdentifierLength is not >0||dst.MaxIdentifierLength is not >0||
-                new[]{k.Schema,k.Name,k.Parent}.Concat(proof.Columns).Any(n=>n.Length>src.MaxIdentifierLength||n.Length>dst.MaxIdentifierLength))return null;
+                new[]{k.Schema,k.Name,k.Parent}.Concat(keyNames).Any(n=>n.Length>src.MaxIdentifierLength||n.Length>dst.MaxIdentifierLength))return null;
             if(!a.TryGetValue(tk.Id,out var at)||!b.TryGetValue(tk.Id,out var bt)||!at.Supported||!bt.Supported||at.Definition!=bt.Definition||
                 !a.TryGetValue(sk.Id,out var ah)||!b.TryGetValue(sk.Id,out var bh)||!ah.Supported||!bh.Supported||ah.Definition!=bh.Definition)return null;
             var table=Parse<TableDef>(at.Definition);
@@ -134,7 +153,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
                 if(!report.Target.CoverageLimits.Contains(marker,StringComparer.Ordinal)||report.Source.CoverageLimits.Contains(marker,StringComparer.Ordinal))return null;
                 removed.Add(marker);
             }
-            var columns=proof.Columns.Select(n=>new ObjectKey(ObjectKind.Column,k.Schema,n,k.Parent).Id).ToArray();
+            var columns=keyNames.Select(n=>new ObjectKey(ObjectKind.Column,k.Schema,n,k.Parent).Id).ToArray();
             if(columns.Any(id=>!ac.ContainsKey(id))||
                 !ix.Dependencies.ToHashSet(StringComparer.Ordinal).SetEquals([tk.Id,..columns]))return null;
             foreach(var snap in new[]{report.Source,report.Target})
@@ -147,10 +166,10 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
             var sourceIndexes=ae.Indexes.Where(x=>x.Schema==tk.Schema&&x.Table==tk.Name).ToArray();
             if(sourceIndexes.Length!=1||be.Indexes.Any(x=>x.Schema==tk.Schema&&x.Table==tk.Name))return null;
             var entry=sourceIndexes[0];
-            if(entry.Name!=k.Name||entry.Owner!=owner||entry.Ordinary!=false||!entry.Keys.SequenceEqual(proof.Columns,StringComparer.Ordinal))return null;
+            if(entry.Name!=k.Name||entry.Owner!=owner||entry.Ordinary!=false||!entry.Keys.SequenceEqual(keyNames,StringComparer.Ordinal))return null;
             var expectedProof=b[IndexProofKey.Id] with{Definition=ModelJson.Serialize(be with{Indexes=OrderIndexProof(be.Indexes.Add(entry))})};
             var expectedNames=b[RelationNamespaceKey.Id] with{Definition=ModelJson.Serialize(bn with{Names=OrderRelationNamespace(bn.Names.Add(new RelationNamespaceName(k.Schema,k.Name,"i")))})};
-            return new("SET LOCAL default_tablespace = '';\nCREATE UNIQUE INDEX "+Q(k.Name)+" ON "+Name(tk)+" USING btree ("+string.Join(", ",proof.Columns.Select(Q))+")"+NullsNotDistinctClause(proof.NullsNotDistinct)+";",
+            return new("SET LOCAL default_tablespace = '';\nCREATE UNIQUE INDEX "+Q(k.Name)+" ON "+Name(tk)+" USING btree ("+string.Join(", ",proof.Keys.Select(key=>Q(key.Name)+IndexOrderClause(key.Options)))+")"+NullsNotDistinctClause(proof.NullsNotDistinct)+";",
                 tk,owner,[ix,expectedProof,expectedNames],evidence,removed.ToImmutable());
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return null;}
