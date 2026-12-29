@@ -513,7 +513,7 @@ static CatalogObject[] RelaxSet(string name,bool nullable,string type="int",int 
     var set=PhysicalTableP1(name,[c],[]);
     var p=JsonNode.Parse(set[0].Definition)!.AsObject();
     foreach(var flag in new[]{"is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","has_change_tracking","has_fulltext_index","has_extended_properties","large_value_types_out_of_row","is_remote_data_archive_enabled"})p[flag]=false;
-    p["temporal_type"]=0;p["ledger_type"]=0;p["text_in_row_limit"]=0;p["uses_ansi_nulls"]=true;p["lock_escalation_desc"]="TABLE";p["durability"]="SCHEMA_AND_DATA";
+    p["temporal_type"]=0;p["ledger_type"]=0;p["text_in_row_limit"]=0;p["uses_ansi_nulls"]=true;p["lock_escalation_desc"]="TABLE";p["durability"]=0;
     mutParent?.Invoke(p);
     set[0]=set[0] with{Definition=p.ToJsonString()};
     return set;

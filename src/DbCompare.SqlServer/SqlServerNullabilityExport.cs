@@ -31,7 +31,7 @@ internal static class SqlServerNullabilityExport
         (Flag(c,"is_ansi_padded",false)||Flag(c,"is_ansi_padded",true));
 
     private static bool OrdinaryTable(CatalogObject o,JsonObject p)=>o.Supported&&S(p,"objectType")=="USER_TABLE"&&TableFlags.All(n=>Flag(p,n,false))&&
-        Zero(p,"temporal_type")&&Zero(p,"ledger_type")&&Zero(p,"text_in_row_limit")&&Flag(p,"uses_ansi_nulls",true)&&S(p,"lock_escalation_desc")=="TABLE"&&S(p,"durability")=="SCHEMA_AND_DATA"&&!string.IsNullOrEmpty(S(p,"databaseCollation"))&&!string.IsNullOrEmpty(S(p,"defaultTableFilegroup"))&&
+        Zero(p,"temporal_type")&&Zero(p,"ledger_type")&&Zero(p,"text_in_row_limit")&&Flag(p,"uses_ansi_nulls",true)&&S(p,"lock_escalation_desc")=="TABLE"&&Zero(p,"durability")&&!string.IsNullOrEmpty(S(p,"databaseCollation"))&&!string.IsNullOrEmpty(S(p,"defaultTableFilegroup"))&&
         Empty(p,"children")&&Empty(p,"indexes")&&p["columns"] is JsonArray a&&a.Count!=0&&a.All(c=>c is JsonObject x&&OrdinaryColumn(x));
     private static bool DboSchema(CatalogObject s)=>s.Supported&&JsonNode.Parse(s.Definition) is JsonObject o&&S(o,"owner")=="dbo";
 
