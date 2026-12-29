@@ -661,7 +661,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
                 });
             }
         }
-        // A named UNIQUE has a hidden backing index, not a separately
+        // A named UNIQUE or existing PK has a hidden backing index, not a separately
         // selectable object. Observe the actual constraint and native index,
         // dependency closure and ordinary existing NOT NULL integer column.
         var uniqueCoverage=new List<string>();
@@ -685,7 +685,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND
  (d.objsubid=0 AND d.refobjsubid=0 AND d.deptype='i' AND ((d.objid=rt.oid AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid) OR (d.objid=ar.oid AND d.refclassid='pg_type'::regclass AND d.refobjid=rt.oid))))
 """,r=>{if(relationKeys.TryGetValue(r.GetInt64(0),out var tableKey))uniqueCoverage.Add(UniqueTableEvidence(tableKey));});
             await Query("""
-SELECT c.oid::bigint,a.attname,x.relname,pg_get_constraintdef(c.oid,true),pg_get_indexdef(c.conindid)
+SELECT c.oid::bigint,a.attname,x.relname,pg_get_constraintdef(c.oid,true),pg_get_indexdef(c.conindid),c.contype::text
 FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace
 JOIN pg_index i ON i.indexrelid=c.conindid AND i.indrelid=t.oid JOIN pg_class x ON x.oid=i.indexrelid
 JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=c.conkey[1]
@@ -693,7 +693,7 @@ JOIN pg_am am ON am.oid=x.relam JOIN pg_opclass op ON op.oid=i.indclass[0] JOIN 
 JOIN pg_type rt ON rt.oid=t.reltype JOIN pg_type ar ON ar.oid=rt.typarray
 WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_' AND t.relkind='r' AND t.relpersistence='p'
 AND quote_ident(n.nspname)=n.nspname::text AND quote_ident(t.relname)=t.relname::text AND quote_ident(c.conname)=c.conname::text AND quote_ident(a.attname)=a.attname::text
-AND c.contype='u' AND c.convalidated AND NOT c.condeferrable AND NOT c.condeferred AND c.conislocal AND c.coninhcount=0 AND c.conparentid=0
+AND c.contype IN ('u','p') AND c.convalidated AND NOT c.condeferrable AND NOT c.condeferred AND c.conislocal AND c.coninhcount=0 AND c.conparentid=0
 AND c.connoinherit AND c.connamespace=t.relnamespace AND c.contypid=0 AND c.confrelid=0 AND c.conbin IS NULL AND c.conexclop IS NULL
 AND cardinality(c.conkey)=1 AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid='int4'::regtype AND a.atttypmod=-1 AND a.attnotnull
 AND NOT t.relispartition AND NOT t.relrowsecurity AND NOT t.relforcerowsecurity AND NOT t.relhasrules AND NOT t.relhastriggers
@@ -712,7 +712,8 @@ AND x.relkind='i' AND x.relpersistence='p' AND x.relnamespace=t.relnamespace AND
 AND x.relacl IS NULL AND x.reloptions IS NULL AND x.reltablespace=0 AND x.relreplident='n' AND NOT x.relispartition AND NOT x.relhasrules AND NOT x.relhastriggers
 AND am.amname='btree' AND am.oid<16384 AND op.opcname='int4_ops' AND op.oid<16384 AND ons.nspname='pg_catalog'
 AND op.opcdefault AND op.opcintype=a.atttypid AND op.opcmethod=x.relam
-AND i.indisunique AND NOT i.indisprimary AND NOT i.indisexclusion AND NOT i.indnullsnotdistinct AND NOT i.indisclustered AND NOT i.indisreplident
+AND i.indisunique AND i.indisprimary=(c.contype='p') AND NOT i.indisexclusion AND NOT i.indnullsnotdistinct AND NOT i.indisclustered AND NOT i.indisreplident
+AND (c.contype='u' OR (NOT i.indcheckxmin AND t.relreplident='d'))
 AND i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate AND i.indnatts=1 AND i.indnkeyatts=1
 AND i.indkey[0]=a.attnum AND i.indcollation[0]=0::oid AND i.indoption[0]=0::smallint AND i.indexprs IS NULL AND i.indpred IS NULL
 -- Complete constraint/index ownership and dependency closure. The observed
@@ -736,7 +737,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_type'::regclass 
 AND NOT EXISTS(SELECT 1 FROM pg_description d WHERE (d.classoid='pg_constraint'::regclass AND d.objoid=c.oid) OR (d.classoid='pg_class'::regclass AND d.objoid=x.oid))
 AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::regclass AND d.objoid=c.oid) OR (d.classoid='pg_class'::regclass AND d.objoid=x.oid))
 """,r=>{
-                if(constraints.TryGetValue(r.GetInt64(0),out var key)&&UniqueEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4)) is { } proof)
+                if(constraints.TryGetValue(r.GetInt64(0),out var key)&&ReferenceKeyEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5)) is { } proof)
                     uniqueCoverage.Add(proof);
             });
         }
@@ -749,7 +750,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             {
                 fkCoverage.Add(ForeignKeyEnvironmentEvidence);
                 await Query(ForeignKeyObservationSql,r=>{
-                    if(constraints.TryGetValue(r.GetInt64(0),out var key)&&ForeignKeyEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5),r.GetString(6),r.GetString(7)) is { } proof)
+                    if(constraints.TryGetValue(r.GetInt64(0),out var key)&&ForeignKeyEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5),r.GetString(6),r.GetString(7),r.GetString(8)) is { } proof)
                         fkCoverage.Add(proof);
                 });
             }
