@@ -147,7 +147,7 @@ Gate opt-in exclusivamente para PostgreSQL 17 descartável: `BLUEGATE_PG_FK_AUTO
 
 Gate complementar `BLUEGATE_PG_FK_PK_AUTO_ONLY=1 python3 -u tests/security/run.py` repete os fluxos de aprovação, SQL byte-exact, duas relações bloqueadas, rollback 23503/42501/lock, mudanças obsoletas, trigger DDL tardio, clone físico e Chromium contra PK preexistentes. Oracle independente preserva os OIDs da PK e índice, definição, owner e flags de replica identity nas duas bases, incluindo depois do rollback e pelo fluxo UI. PK referenciada ausente ou diferente/DEFERRABLE, backing index com INCLUDE ou clustered, replica identity FULL, índice UNIQUE autónomo fora do recorte comprovado, outra chave/índice ou dependência ficam manuais ou bloqueados. Nem selecionar FK com dependência PK ausente nem selecionar exclusivamente essa PK autoriza criá-la automaticamente. Não criar PK numa heap existente por este caminho. A suite de FK sobre UNIQUE também cobre uma PK preexistente como caso adicional.
 
-Para [FK compostas](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action), executar os dois cenários em clusters descartáveis com o mesmo ambiente de testes e Chromium.
+Para o candidato de [FK compostas](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action), executar os dois cenários em clusters descartáveis com o mesmo ambiente de testes e Chromium. Provas Cloud parciais não substituem o gate exato de bancada após rebase; não declarar integração até CI e todos os checks aprovados.
 
 ```sh
 BLUEGATE_PG_FK_COMPOSITE=1 BLUEGATE_PG_FK_AUTO_ONLY=1 python3 -u tests/security/run.py
