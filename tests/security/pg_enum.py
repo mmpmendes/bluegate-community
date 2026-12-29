@@ -115,6 +115,13 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
     compare()
     plan=preview([pick("pg_enum_add","Type")])
     check("ADD VALUE E'first' BEFORE E'low'" in plan["script"] and "ADD VALUE E'O''Reilly' BEFORE E'high'" in plan["script"] and "DO LANGUAGE plpgsql" in plan["script"],"PG enum ALTER exact old anchors and guarded manual script")
+    # Wrong fixture side: origin already has the full desired labels and
+    # must reject the old-destination precondition without altering data.
+    error=""
+    try:sql(src,plan["script"])
+    except RuntimeError as exc:error=str(exc)
+    check("Reviewed enum pre/postcondition not met" in error,"PG applying reviewed additive script to source is refused")
+    check(sql(src,"SELECT count(*) FROM pg_enum WHERE enumtypid='public.pg_enum_add'::regtype;",query=True)=="6","PG source labels unchanged after wrong-side script")
     # A stale saved export must fail before changing labels. Test on disposable target.
     sql(dst,"ALTER TYPE public.pg_enum_add ADD VALUE 'stale';")
     error=""
