@@ -312,3 +312,36 @@ foreach(var checkCase in new[]{
 })
     Check(PostgreSqlAdapter.PrepareCheckApply(PostgreSqlAdapter.Plan(checkCase,Select(checkCase,false,ck1.Id)),checkCase) is null,"PG CHECK missing/ambiguous proof, role or dependency fails closed");
 Check(PostgreSqlAdapter.ExplainCheckApply(ckPlan,ckReport) is null,"PG CHECK eligible no manual-only reason");
+
+static CatalogObject WithDefault(CatalogObject col,string? value,bool? nullable=null)
+{
+    var definition=System.Text.Json.Nodes.JsonNode.Parse(col.Definition)!.AsObject();
+    definition["default"]=value;
+    if(nullable is not null)definition["notNull"]=!nullable.Value;
+    return col with{Definition=ModelJson.Serialize(definition)};
+}
+static string PdEvidence(CatalogObject col,int literal=7)=>"PostgreSQL independent integer DEFAULT proof: "+ModelJson.Serialize(new{Id=col.Id,Literal=literal});
+static CatalogSnapshot PdSnap(CatalogObject[] objects,ObjectKey table,ObjectKey col,bool metadata=true,bool independent=true,params string[] proofs)=>
+    CatalogSnapshot.Create(Engine.PostgreSql,objects,new[]{PostgreSqlAdapter.CheckEnvironmentEvidence,"PostgreSQL independent CHECK table: "+table.Id}
+        .Concat(metadata?new[]{PostgreSqlAdapter.DefaultEnvironmentEvidence}:Array.Empty<string>()).Concat(independent?new[]{"PostgreSQL independent DEFAULT column: "+col.Id}:Array.Empty<string>()).Concat(proofs));
+var pdCol=WithDefault(piCol,"7");var pdBase=piBase.Where(o=>o.Id!=piCol.Id).ToArray();
+var pdReport=PostgreSqlAdapter.Compare(PdSnap([..pdBase,pdCol],piTable,piCol.Key,true,true,PdEvidence(pdCol)),PdSnap(piBase,piTable,piCol.Key));
+var pdPlan=PostgreSqlAdapter.Plan(pdReport,Select(pdReport,false,pdCol.Id));var pdSpec=PostgreSqlAdapter.PrepareDefaultApply(pdPlan,pdReport);
+Check(pdSpec is not null&&pdSpec.RequiredOwner=="dbcmp_writer"&&pdSpec.Table==piTable&&pdSpec.Expected.Length==1&&pdSpec.Expected[0].Id==pdCol.Id&&pdSpec.Expected[0].Definition==pdCol.Definition&&pdSpec.ExpectedCoverage.SequenceEqual([PdEvidence(pdCol)])&&pdSpec.Sql.Contains("ALTER COLUMN \"id\" SET DEFAULT 7;"),"PG DEFAULT typed exact SQL, writer, lock, expected definition/evidence");
+Check(PostgreSqlAdapter.PrepareDefaultApply(pdPlan with{Script=pdPlan.Script.Replace("DEFAULT 7","DEFAULT 8")},pdReport) is null,"PG DEFAULT modified SQL rejected");
+Check(PostgreSqlAdapter.PrepareDefaultApply(pdPlan with{TargetFingerprint="other"},pdReport) is null,"PG DEFAULT stale fingerprint rejected");
+foreach(var defCase in new[]{
+    PostgreSqlAdapter.Compare(PdSnap([..pdBase,pdCol],piTable,piCol.Key,false,true,PdEvidence(pdCol)),PdSnap(piBase,piTable,piCol.Key)),
+    PostgreSqlAdapter.Compare(PdSnap([..pdBase,pdCol],piTable,piCol.Key,true,false,PdEvidence(pdCol)),PdSnap(piBase,piTable,piCol.Key)),
+    PostgreSqlAdapter.Compare(PdSnap([..pdBase,pdCol],piTable,piCol.Key),PdSnap(piBase,piTable,piCol.Key)),
+    PostgreSqlAdapter.Compare(PdSnap([..pdBase,pdCol],piTable,piCol.Key,true,true,PdEvidence(pdCol,8)),PdSnap(piBase,piTable,piCol.Key)),
+    PostgreSqlAdapter.Compare(PdSnap([..pdBase,pdCol],piTable,piCol.Key,true,true,PdEvidence(pdCol),PdEvidence(pdCol)),PdSnap(piBase,piTable,piCol.Key)),
+    PostgreSqlAdapter.Compare(PdSnap([..pdBase,pdCol],piTable,piCol.Key,true,true,PdEvidence(pdCol)),PdSnap(piBase,piTable,piCol.Key,false)),
+    PostgreSqlAdapter.Compare(PdSnap([..pdBase,pdCol],piTable,piCol.Key,true,true,PdEvidence(pdCol)),PdSnap(piBase,piTable,piCol.Key,true,false)),
+    PostgreSqlAdapter.Compare(PdSnap([..pdBase,pdCol],piTable,piCol.Key,true,true,PdEvidence(pdCol)),PdSnap([baseline[0],baseline[1],Defaults(),Roles(createDb:true),piType,piCol,piPermission],piTable,piCol.Key)),
+    PostgreSqlAdapter.Compare(PdSnap([..pdBase,pdCol],piTable,piCol.Key,true,true,PdEvidence(pdCol)),PdSnap([..pdBase,WithDefault(piCol,"5")],piTable,piCol.Key,true,true,PdEvidence(piCol,5))),
+    PostgreSqlAdapter.Compare(PdSnap([..pdBase,pdCol],piTable,piCol.Key,true,true,PdEvidence(pdCol)),PdSnap([..pdBase,WithDefault(piCol,null,false)],piTable,piCol.Key)),
+    PostgreSqlAdapter.Compare(PdSnap([..pdBase,pdCol,ck1],piTable,piCol.Key,true,true,PdEvidence(pdCol)),PdSnap([..piBase,ck1],piTable,piCol.Key))
+})
+    Check(PostgreSqlAdapter.PrepareDefaultApply(PostgreSqlAdapter.Plan(defCase,Select(defCase,false,pdCol.Id)),defCase) is null,"PG DEFAULT missing/ambiguous proof, role, previous default or changed nullability/dependency fails closed");
+Check(PostgreSqlAdapter.ExplainDefaultApply(pdPlan,pdReport) is null,"PG DEFAULT eligible no manual-only reason");

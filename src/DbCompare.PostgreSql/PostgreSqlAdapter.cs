@@ -406,6 +406,61 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE d.classoid='pg_constraint'::reg
 """,r=>{if(constraints.TryGetValue(r.GetInt64(0),out var key)&&CheckEvidence(key,r.GetString(1),r.GetString(2),S(r,3),r.GetString(4)) is { } proof)checkCoverage.Add(proof);});
             }
         }
+        // A separate proof for a primitive int4 DEFAULT on an existing
+        // column. Require the actual CONST parse node and direct ownership
+        // dependency, not just a pretty-printed literal that may hide a cast.
+        bool defaultObserved=false;
+        if(checkObserved)
+        {
+            await Query("SELECT has_table_privilege('pg_catalog.pg_attrdef','SELECT') AND has_table_privilege('pg_catalog.pg_type','SELECT')",r=>defaultObserved=r.GetBoolean(0));
+            if(defaultObserved)
+            {
+                checkCoverage.Add(DefaultEnvironmentEvidence);
+                // Observe both present and absent defaults on an independent
+                // column. Refuse inbound dependents of the column, table or
+                // its implicit composite/array type. The only allowed
+                // dependencies are the row type, its implicit array and the
+                // table's own defaults (if present). Local CHECKs are
+                // admitted only into this base observation so that adding
+                // a CHECK does not remove unrelated coverage evidence; the
+                // DEFAULT planner independently refuses every constraint and
+                // every other column default.
+                await Query("""
+SELECT a.attrelid::bigint,a.attnum::int
+FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace n ON n.oid=t.relnamespace
+JOIN pg_type rt ON rt.oid=t.reltype JOIN pg_type ar ON ar.oid=rt.typarray
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_' AND t.relkind='r'
+AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid='int4'::regtype AND a.atttypmod=-1 AND a.attidentity='' AND a.attgenerated='' AND a.attacl IS NULL
+AND rt.typtype='c' AND rt.typrelid=t.oid AND ar.typelem=rt.oid AND ar.typnamespace=rt.typnamespace
+AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=rt.oid AND d.objsubid=0
+ AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid=0 AND d.deptype='i')
+AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=ar.oid AND d.objsubid=0
+ AND d.refclassid='pg_type'::regclass AND d.refobjid=rt.oid AND d.refobjsubid=0 AND d.deptype='i')
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_class'::regclass AND d.refobjid=t.oid
+ AND NOT (d.objsubid=0 AND ((d.classid='pg_type'::regclass AND d.objid=rt.oid AND d.refobjsubid=0 AND d.deptype='i')
+  OR (d.classid='pg_attrdef'::regclass AND d.deptype='a' AND EXISTS(SELECT 1 FROM pg_attrdef own WHERE own.oid=d.objid AND own.adrelid=t.oid AND own.adnum=d.refobjsubid))
+  OR (d.classid='pg_constraint'::regclass AND d.deptype IN ('a','n') AND EXISTS(SELECT 1 FROM pg_constraint k WHERE k.oid=d.objid AND k.contype='c' AND k.conrelid=t.oid)))))
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_type'::regclass AND d.refobjid IN (rt.oid,ar.oid)
+ AND NOT (d.classid='pg_type'::regclass AND d.objid=ar.oid AND d.objsubid=0 AND d.refobjid=rt.oid AND d.refobjsubid=0 AND d.deptype='i'))
+""",r=>{if(columnKeys.TryGetValue((r.GetInt64(0),r.GetInt32(1)),out var key))checkCoverage.Add(IndependentDefaultColumnEvidence(key));});
+                await Query("""
+SELECT ad.adrelid::bigint,ad.adnum::int,pg_get_expr(ad.adbin,ad.adrelid,true)
+FROM pg_attrdef ad JOIN pg_class t ON t.oid=ad.adrelid JOIN pg_namespace n ON n.oid=t.relnamespace
+JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=ad.adnum
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_' AND t.relkind='r'
+AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid='int4'::regtype AND a.atttypmod=-1 AND a.attidentity='' AND a.attgenerated='' AND a.attacl IS NULL
+AND strpos(ad.adbin::text,'{CONST :consttype 23 :consttypmod -1 :constcollid 0 :constlen 4 :constbyval true :constisnull false ')=1
+AND length(ad.adbin::text)-length(replace(ad.adbin::text,'{',''))=1
+AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_attrdef'::regclass AND d.objid=ad.oid
+ AND d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid=a.attnum AND d.deptype='a')
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_attrdef'::regclass AND d.objid=ad.oid
+ AND NOT (d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid=a.attnum AND d.deptype='a'))
+AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_attrdef'::regclass AND d.refobjid=ad.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_description d WHERE d.classoid='pg_attrdef'::regclass AND d.objoid=ad.oid)
+AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE d.classoid='pg_attrdef'::regclass AND d.objoid=ad.oid)
+""",r=>{if(columnKeys.TryGetValue((r.GetInt64(0),r.GetInt32(1)),out var key)&&DefaultEvidence(key,S(r,2)) is { } proof)checkCoverage.Add(proof);});
+            }
+        }
         // Separate PostgreSQL 17 proof for automatic ordinary index creation;
         // manual index definitions remain unchanged on other versions.
         var indexProofs=new List<OrdinaryIndexProof>();var relationNames=new List<RelationNamespaceName>();
@@ -847,7 +902,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
                 {
                     var a=Parse<ColumnDef>(d.SourceDefinition!);var b=Parse<ColumnDef>(d.TargetDefinition!);
                     var prefix="ALTER TABLE "+Parent(k)+" ALTER COLUMN "+Q(k.Name)+" ";
-                    if(a.Default!=b.Default)text.AppendLine(prefix+(a.Default is null?"DROP DEFAULT":"SET DEFAULT "+a.Default)+";");
+                    if(a.Default!=b.Default)text.AppendLine(TryIntegerDefault(report,k)?.Sql??(prefix+(a.Default is null?"DROP DEFAULT":"SET DEFAULT "+a.Default)+";"));
                     if(!a.NotNull&&b.NotNull)text.AppendLine(prefix+"DROP NOT NULL;");
                     continue;
                 }
@@ -888,6 +943,8 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
 
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Constraint&&x.Action==ChangeAction.Add&&x.SourceDefinition is not null&&Parse<ConstraintDef>(x.SourceDefinition).Type=="c"))
             warnings.Add("Only explicitly selected proven independent PostgreSQL 17 CHECK additions comparing an ordinary integer column >= a nonnegative integer literal may qualify for automatic application. Existing rows are validated under exclusive table locks; a violation rolls back all changes. Verify backup, exact writer owner and maintenance window. Other CHECKs remain manual.");
+        if(changes.Any(x=>x.Key.Kind==ObjectKind.Column&&x.Action==ChangeAction.Change))
+            warnings.Add("Only a single proven independent PostgreSQL 17 nonnegative int4 literal DEFAULT addition to an existing equivalent ordinary column may qualify for automatic application. Existing values are not changed; the default affects future INSERTs which omit the column or specify DEFAULT. Other column modifications remain manual. Verify writer owner, backup and maintenance window.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Function))warnings.Add("SQL-standard function creation is manual only; definitions may have effects when called. Review complete definitions, verified target identity, backup, owner/default execute privileges, and exclusive maintenance window. No function is executed by Bluegate.");
         return Planning.CreatePlan(report,selection,included,text.ToString(),warnings);
     }
