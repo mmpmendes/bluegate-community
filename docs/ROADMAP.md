@@ -30,7 +30,8 @@ As fases são a ordem de trabalho principal. Melhorias independentes ou validaç
 - [ ] Completar as variantes de FK NO ACTION sobre índices UNIQUE autónomos, incluindo chaves compostas e outros tipos aplicáveis, com a mesma prova de dependências e integridade referencial.
 - [ ] Schemas: completar comparação e criação, incluindo owners e dependências admitidos no plano. Alterações de direitos e ownership passam pela política de segurança em F2; não conceder direitos ao writer para desbloquear a operação.
 - [ ] Tabelas e colunas ordinárias: criação com IDENTITY/defaults/CHECK/chaves; adicionar colunas NOT NULL/default em tabelas com dados, com estratégia de migração, validação e preservação de valores.
-- [ ] Completar alterações de nullability e widening finito. Começar pelo relaxamento NOT NULL → NULL seguro; para apertar NOT NULL ou alterar a estrutura, desenhar e testar um plano que valide os dados existentes e efeitos. Conversões/reduções complexas são F2.
+- [ ] **Recorte em validação:** DROP NOT NULL numa única coluna int4 de uma heap independente PostgreSQL 17, com schema, proprietário, colunas e dependências verificadas.
+- [ ] Completar as variantes de relaxamento de NOT NULL, aperto de NOT NULL e widening finito. O aperto e as alterações estruturais exigem validação dos dados existentes e dos efeitos. Conversões e reduções complexas pertencem à F2.
 - [ ] Completar DEFAULT/CHECK, PK, UNIQUE e FK NO ACTION nas tabelas ordinárias, incluindo chaves compostas, backing index e variantes válidas de cada motor. Tratar efeitos de identidade de replicação, constraints e índices através de revisão explícita e prova, não presumir equivalência só por nome.
 - [ ] Completar criação de índices ordinários únicos/não únicos e chaves físicas clustered quando aplicáveis, com definição exata, concorrência, armazenamento e sem alteração involuntária dos registos.
 

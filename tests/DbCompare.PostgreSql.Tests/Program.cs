@@ -414,6 +414,35 @@ CatalogObject[] puT=[..puBase,puTargetIndex,puTargetRel];
 var puContext=new[]{PostgreSqlAdapter.UniqueEnvironmentEvidence,PostgreSqlAdapter.ViewEnvironmentEvidence,PostgreSqlAdapter.CheckEnvironmentEvidence,PostgreSqlAdapter.DefaultEnvironmentEvidence,
     "PostgreSQL direct view base type context: "+pvTable.Id,"PostgreSQL UNIQUE table outbound context: "+pvTable.Id};
 var puRemoved=new[]{"PostgreSQL independent CHECK table: "+pvTable.Id,"PostgreSQL independent DEFAULT column: "+puCol.Id,"PostgreSQL independent DEFAULT column: "+pvCode.Id};
+var pnTarget=pvBase.Select(o=>o.Id==pvId.Id?WithDefault(pvId,null,false):o).ToArray();
+string[] pnCoverage=[..puContext,..puRemoved];
+var pnReport=PvReport(pvBase,pnTarget,pnCoverage,pnCoverage);
+var pnPlan=PostgreSqlAdapter.Plan(pnReport,Select(pnReport,false,pvId.Id));
+var pnSpec=PostgreSqlAdapter.PrepareRelaxNullabilityApply(pnPlan,pnReport);
+Check(pnSpec is not null&&pnSpec.Sql=="ALTER TABLE \"vtest\".\"heap\" ALTER COLUMN \"id\" DROP NOT NULL;"
+    &&pnSpec.Table==pvTable&&pnSpec.RequiredOwner=="dbcmp_writer"&&pnSpec.Expected.Id==pvId.Id&&pnSpec.Expected.Definition==pvId.Definition,
+    "PG DROP NOT NULL exact typed plan, owner, lock and column postcondition");
+Check(PostgreSqlAdapter.PrepareDefaultApply(pnPlan,pnReport) is null&&PostgreSqlAdapter.PrepareRelaxNullabilityApply(pdPlan,pdReport) is null,
+    "PG DROP NOT NULL and literal DEFAULT require their own proofs");
+Check(PostgreSqlAdapter.PrepareRelaxNullabilityApply(pnPlan with{Script=pnPlan.Script.Replace("DROP NOT NULL","SET NOT NULL")},pnReport) is null,
+    "PG DROP NOT NULL rejects changed reviewed SQL");
+Check(PostgreSqlAdapter.PrepareRelaxNullabilityApply(pnPlan with{TargetFingerprint="other"},pnReport) is null,
+    "PG DROP NOT NULL rejects stale fingerprints");
+foreach(var pnCase in new[]{
+    PvReport(pvBase,pnTarget,pnCoverage.Where(s=>s!=PostgreSqlAdapter.UniqueEnvironmentEvidence).ToArray(),pnCoverage),
+    PvReport(pvBase,pnTarget,pnCoverage,pnCoverage.Where(s=>s!=puRemoved[1]).ToArray()),
+    PvReport(pvBase,pnTarget.Select(o=>o.Id==Roles().Id?Roles(createDb:true):o).ToArray(),pnCoverage,pnCoverage),
+    PvReport([..pvBase,PgIndex(pvTable,"additional")],[..pnTarget,PgIndex(pvTable,"additional")],pnCoverage,pnCoverage),
+    PvReport(pvBase.Select(o=>o.Id==pvId.Id?WithDefault(o,"7"):o).ToArray(),
+        pnTarget.Select(o=>o.Id==pvId.Id?WithDefault(o,"7"):o).ToArray(),pnCoverage,pnCoverage)
+})
+{
+    var pnCasePlan=PostgreSqlAdapter.Plan(pnCase,Select(pnCase,false,pvId.Id));
+    Check(PostgreSqlAdapter.PrepareRelaxNullabilityApply(pnCasePlan,pnCase) is null&&
+        PostgreSqlAdapter.ExplainColumnApply(pnCasePlan,pnCase)?.StartsWith("pg_nullability_proof:",StringComparison.Ordinal)==true,
+        "PG DROP NOT NULL refuses missing dependency proof, owner mismatch or extra dependencies and explains why");
+}
+
 var puReport=PvReport(puS,puT,[..puContext,puEvidence!],[..puContext,..puRemoved]);
 var puPlan=PostgreSqlAdapter.Plan(puReport,Select(puReport,false,puKey.Id));var puSpec=PostgreSqlAdapter.PrepareUniqueApply(puPlan,puReport);
 Check(puSpec is not null&&puSpec.RequiredOwner=="dbcmp_writer"&&puSpec.Table==pvTable&&puSpec.Expected.Length==3&&
