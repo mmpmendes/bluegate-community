@@ -247,7 +247,9 @@ def main():
                     api_url=f"http://127.0.0.1:{port}"
                     waitfor(lambda:urllib.request.urlopen(api_url,timeout=2).status==200,20)
                     catalog_only=os.environ.get("BLUEGATE_CATALOG_P1_ONLY")=="1"
-                    for engine in (("SqlServer",) if catalog_only else ("PostgreSql","SqlServer")):
+                    enum_only=os.environ.get("BLUEGATE_PG_ENUM_ONLY")=="1"
+                    if catalog_only and enum_only:raise RuntimeError("Choose only one catalogue fixture")
+                    for engine in (("PostgreSql",) if enum_only else ("SqlServer",) if catalog_only else ("PostgreSql","SqlServer")):
                         names=[LAB+"-"+engine.lower()+"-"+side for side in ("src","dst")]
                         try:
                             src,sr=launch(engine,"src");dst,dr=launch(engine,"dst")
@@ -255,6 +257,15 @@ def main():
                                 (pg_fixture if engine=="PostgreSql" else sql_fixture)(name,side)
                             # Use host-local relays to each exact container interface.
                             with relay_endpoint(engine,src,NETS[0]) as sr, relay_endpoint(engine,dst,NETS[0]) as dr:
+                                if enum_only:
+                                    import pg_enum
+                                    def enum_browser():
+                                        output=cmd(["node",str(ROOT/"tests/security/pg_enum_ui.cjs")],env={**os.environ,"DB_SECURITY_URL":api_url,
+                                            "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ)})
+                                        print(output,flush=True);check("PASS PG enum UI" in output,"PG enum browser workflow")
+                                    pg_enum.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
+                                        target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),dbcmd=dbcmd,check=check,browser=enum_browser)
+                                    continue
                                 if catalog_only:
                                     import catalog_p1
                                     def browser():
@@ -283,6 +294,6 @@ def main():
         for net in NETS:
             if cmd(["docker","network","inspect",net,"--format",'{{index .Labels "bluegate.security"}}'])==LAB:cmd(["docker","network","rm",net])
         check(not cmd(["docker","network","ls","--filter","label="+LABEL,"--format","{{.Name}}"]),"all own fixture networks removed")
-    label="Catalog coverage fixture checks" if os.environ.get("BLUEGATE_CATALOG_P1_ONLY")=="1" else "Security defensive fixture checks"
+    label="PostgreSQL enum fixture checks" if os.environ.get("BLUEGATE_PG_ENUM_ONLY")=="1" else "Catalog coverage fixture checks" if os.environ.get("BLUEGATE_CATALOG_P1_ONLY")=="1" else "Security defensive fixture checks"
     print(f"{label}: {N}",flush=True)
 if __name__=="__main__":main()

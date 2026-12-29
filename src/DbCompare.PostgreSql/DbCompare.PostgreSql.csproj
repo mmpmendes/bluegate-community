@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <InternalsVisibleTo Include="DbCompare.PostgreSql.Tests" />
     <ProjectReference Include="../DbCompare.Core/DbCompare.Core.csproj" />
     <PackageReference Include="Npgsql" Version="10.0.4" />
   </ItemGroup>

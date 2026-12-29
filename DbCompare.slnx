@@ -11,5 +11,6 @@
     <Project Path="tests/DbCompare.Core.Tests/DbCompare.Core.Tests.csproj" />
     <Project Path="tests/DbCompare.Data.Tests/DbCompare.Data.Tests.csproj" />
     <Project Path="tests/DbCompare.SqlServer.Tests/DbCompare.SqlServer.Tests.csproj" />
+    <Project Path="tests/DbCompare.PostgreSql.Tests/DbCompare.PostgreSql.Tests.csproj" />
   </Folder>
 </Solution>
