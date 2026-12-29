@@ -6,7 +6,7 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 
 namespace DbCompare.SqlServer;
 
-// Manual export only, deliberately narrow: one NOT NULL -> NULL integer column
+// Guarded export, deliberately narrow: one NOT NULL -> NULL integer column
 // in an otherwise identical ordinary heap with proven empty dependencies.
 // A physical target guard is supplied by the adapter, never inferred from an
 // endpoint name. Runtime checks are complementary to the maintenance window.
@@ -109,6 +109,18 @@ internal static class SqlServerNullabilityExport
         return guard+"\n"+alter+"\nIF NOT EXISTS(SELECT 1 FROM sys.columns WHERE object_id=@t AND column_id="+N(ordinal)+" AND is_nullable=1 AND max_length="+N(t.Length)+" AND precision="+N(t.Precision)+" AND scale=0) THROW 50000,'Relaxation postcondition failed',1;";
     }
 
+    // Automatic support is deliberately narrower than the manual export.
+    // Reuse the native dependency/visibility evidence required by independent
+    // SQL Server 2022 UNIQUE indexes, and never infer it from table text.
+    private static bool IsAutomatic(CatalogSnapshot source,CatalogSnapshot target,CatalogObject column,ObjectKey table)
+    {
+        const string version="SQL Server catalog major version: 16";
+        var evidence=SqlServerSimpleIndexApply.UniqueTableEvidence(table);
+        return source.CoverageLimits.Contains(version)&&target.CoverageLimits.Contains(version)&&
+            source.CoverageLimits.Contains(evidence)&&target.CoverageLimits.Contains(evidence)&&
+            S(JsonNode.Parse(column.Definition),"typeName") is "int" or "bigint";
+    }
+
     internal static Dictionary<string,ModuleExport> Build(CatalogSnapshot source,CatalogSnapshot target,Func<ObjectKey,string?>? guardForTable)
     {
         var result=new Dictionary<string,ModuleExport>(StringComparer.Ordinal);
@@ -122,7 +134,7 @@ internal static class SqlServerNullabilityExport
             try
             {
                 var physicalGuard=guardForTable(dst.Key);
-                if(!string.IsNullOrWhiteSpace(physicalGuard)&&DboSchema(ss)&&DboSchema(ts)&&Candidate(o,b[o.Id],src,dst,source,target,physicalGuard) is { } sql)result.Add(o.Id,new(sql,[],RequiresPhysicalObservation:true));
+                if(!string.IsNullOrWhiteSpace(physicalGuard)&&DboSchema(ss)&&DboSchema(ts)&&Candidate(o,b[o.Id],src,dst,source,target,physicalGuard) is { } sql)result.Add(o.Id,new(sql,[],RequiresPhysicalObservation:true,AutoNullabilityTable:IsAutomatic(source,target,o,dst.Key)?dst.Key:null));
             }
             catch(Exception e) when(e is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or FormatException){/* Unknown metadata: no export. */}
         }

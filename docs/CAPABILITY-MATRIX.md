@@ -70,9 +70,11 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Reduzir tamanho de coluna com prova de valores e dependências | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Converter tipo de coluna com estratégia de conversão revista | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Alterar collation com validação de valores e dependências | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
-| Relaxar NOT NULL → NULL sem converter tipo | ❌ Não — só gera SQL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#relaxar-not-null) | F1 |
+| Relaxar NOT NULL → NULL sem converter tipo | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#relaxar-not-null) — candidato em validação, não integrado | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#relaxar-not-null) | F1 |
 | Apertar NULL → NOT NULL em coluna existente | ❌ Não — só deteta | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#apertar-not-null) | F1 |
 | Usar tipos de coluna nativos ordinários em DDL tipado | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#tipos-nativos-em-ddl) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#tipos-nativos-em-ddl) | F1 |
+
+> A célula SQL Server de relaxamento NOT NULL mostra a classificação **proposta neste candidato**, ainda não validada nem integrada. O estado comprovado na main continua **❌ Não — só gera SQL** até o gate real e CI do commit exato passarem. O recorte e as restrições estão no link.
 
 ### Defaults e chaves (tabelas existentes)
 
