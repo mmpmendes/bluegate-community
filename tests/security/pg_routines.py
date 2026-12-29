@@ -54,9 +54,9 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
         with api.op.open(request,timeout=10) as response:exact=response.read()
         check(exact==plan["script"].encode() and hashlib.sha256(exact).hexdigest()==plan["scriptSha256"],"PG exact routine script/download/hash")
         api.apply(review,writer_connection,"export-only");return plan
-    def reject(plan):
+    def reject(plan,side=dst):
         error=""
-        try:sql(dst,plan["script"])
+        try:sql(side,plan["script"])
         except RuntimeError as exc:error=str(exc)
         check("Reviewed SQL function pre/postcondition not met" in error,"PG stale manual routine script rejected")
     compare()
@@ -66,6 +66,8 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
     p=preview("pg_routine_dep")
     check(len(p["addedDependencies"])==1 and p["script"].index("\nCREATE FUNCTION public.pg_routine_one(")<p["script"].index("\nCREATE FUNCTION public.pg_routine_dep("),"PG exact selected callee before caller")
     check(not any(line.startswith("CREATE OR REPLACE") for line in p["script"].splitlines()),"PG new routines cannot replace existing functions")
+    reject(p,src)
+    check(sql(src,"SELECT public.pg_routine_dep(3);",query=True)=="8","PG wrong source script leaves existing source routine unchanged")
     sql(dst,p["script"]);compare()
     check(pick("pg_routine_one")["state"]=="Equal" and pick("pg_routine_dep")["state"]=="Equal","PG routine and dependency recompare equal")
     for side in (src,dst):check(sql(side,"SELECT public.pg_routine_dep(3);",query=True)=="8","PG independently verified function result")
@@ -81,6 +83,13 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
     sql(dst,"CREATE FUNCTION public.pg_routine_late(a integer) RETURNS integer LANGUAGE SQL IMMUTABLE RETURN a + 99;")
     reject(p)
     check(sql(dst,"SELECT public.pg_routine_late(1);",query=True)=="100","PG late collision does not replace routine")
+    compare();p=preview("pg_routine_future")
+    sql(dst,"CREATE TABLE public.pg_routine_event_spy(id int); CREATE FUNCTION public.pg_routine_event_fn() RETURNS event_trigger LANGUAGE plpgsql AS $$BEGIN INSERT INTO public.pg_routine_event_spy VALUES(1); END$$; CREATE EVENT TRIGGER pg_routine_late_event ON ddl_command_start WHEN TAG IN ('CREATE FUNCTION') EXECUTE FUNCTION public.pg_routine_event_fn();")
+    try:
+        reject(p)
+        check(sql(dst,"SELECT count(*) FROM public.pg_routine_event_spy;",query=True)=="0","PG late event trigger never fires for rejected routine")
+        compare();check(not pick("pg_routine_future")["selectable"],"PG active event trigger blocks new routine export")
+    finally:sql(dst,"DROP EVENT TRIGGER pg_routine_late_event; DROP FUNCTION public.pg_routine_event_fn(); DROP TABLE public.pg_routine_event_spy;")
     compare();p=preview("pg_routine_future")
     sql(dst,"ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;")
     reject(p);compare()
