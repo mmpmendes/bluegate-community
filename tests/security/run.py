@@ -251,8 +251,9 @@ def main():
                     enum_only=os.environ.get("BLUEGATE_PG_ENUM_ONLY")=="1"
                     schema_auto_only=os.environ.get("BLUEGATE_SCHEMA_AUTO_ONLY")=="1"
                     extended_only=os.environ.get("BLUEGATE_EXTENDED_TABLE_ONLY")=="1"
-                    if sum((catalog_only,modules_only,enum_only,schema_auto_only,extended_only))>1:raise ValueError("Select exactly one optional fixture mode")
-                    for engine in (("PostgreSql",) if enum_only else ("SqlServer",) if catalog_only or modules_only or schema_auto_only or extended_only else ("PostgreSql","SqlServer")):
+                    index_auto_only=os.environ.get("BLUEGATE_INDEX_AUTO_ONLY")=="1"
+                    if sum((catalog_only,modules_only,enum_only,schema_auto_only,extended_only,index_auto_only))>1:raise ValueError("Select exactly one optional fixture mode")
+                    for engine in (("PostgreSql",) if enum_only else ("SqlServer",) if catalog_only or modules_only or schema_auto_only or extended_only or index_auto_only else ("PostgreSql","SqlServer")):
                         names=[LAB+"-"+engine.lower()+"-"+side for side in ("src","dst")]
                         try:
                             src,sr=launch(engine,"src");dst,dr=launch(engine,"dst")
@@ -260,6 +261,16 @@ def main():
                                 (pg_fixture if engine=="PostgreSql" else sql_fixture)(name,side)
                             # Use host-local relays to each exact container interface.
                             with relay_endpoint(engine,src,NETS[0]) as sr, relay_endpoint(engine,dst,NETS[0]) as dr:
+                                if index_auto_only:
+                                    import index_auto
+                                    def index_browser():
+                                        output=cmd(["node",str(ROOT/"tests/security/index_auto_ui.cjs")],env={**os.environ,"DB_SECURITY_URL":api_url,
+                                            "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ),
+                                            "DB_SECURITY_WRITER":connection(engine,dr,"dbcmp_writer",WRITE)})
+                                        print(output,flush=True);check("PASS index auto UI" in output,"index automatic browser workflow")
+                                    index_auto.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
+                                        target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),dbcmd=dbcmd,check=check,browser=index_browser)
+                                    continue
                                 if schema_auto_only:
                                     import schema_auto
                                     def schema_browser():
@@ -326,6 +337,6 @@ def main():
         for net in NETS:
             if cmd(["docker","network","inspect",net,"--format",'{{index .Labels "bluegate.security"}}'])==LAB:cmd(["docker","network","rm",net])
         check(not cmd(["docker","network","ls","--filter","label="+LABEL,"--format","{{.Name}}"]),"all own fixture networks removed")
-    label="SQL Server automatic schema fixture checks" if os.environ.get("BLUEGATE_SCHEMA_AUTO_ONLY")=="1" else "SQL Server extended table fixture checks" if os.environ.get("BLUEGATE_EXTENDED_TABLE_ONLY")=="1" else "SQL module coverage fixture checks" if os.environ.get("BLUEGATE_SQL_MODULES_ONLY")=="1" else "PostgreSQL enum fixture checks" if os.environ.get("BLUEGATE_PG_ENUM_ONLY")=="1" else "Catalog coverage fixture checks" if os.environ.get("BLUEGATE_CATALOG_P1_ONLY")=="1" else "Security defensive fixture checks"
+    label="SQL Server automatic index fixture checks" if os.environ.get("BLUEGATE_INDEX_AUTO_ONLY")=="1" else "SQL Server automatic schema fixture checks" if os.environ.get("BLUEGATE_SCHEMA_AUTO_ONLY")=="1" else "SQL Server extended table fixture checks" if os.environ.get("BLUEGATE_EXTENDED_TABLE_ONLY")=="1" else "SQL module coverage fixture checks" if os.environ.get("BLUEGATE_SQL_MODULES_ONLY")=="1" else "PostgreSQL enum fixture checks" if os.environ.get("BLUEGATE_PG_ENUM_ONLY")=="1" else "Catalog coverage fixture checks" if os.environ.get("BLUEGATE_CATALOG_P1_ONLY")=="1" else "Security defensive fixture checks"
     print(f"{label}: {N}",flush=True)
 if __name__=="__main__":main()

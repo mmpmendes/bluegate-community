@@ -53,7 +53,7 @@ internal static class SqlServerIndexExport
             statement+=" WITH (PAD_INDEX=OFF, STATISTICS_NORECOMPUTE=OFF, ALLOW_ROW_LOCKS=ON, ALLOW_PAGE_LOCKS=ON, OPTIMIZE_FOR_SEQUENTIAL_KEY=OFF) ON "+Q(filegroup)+";";
             using var reader=new StringReader(statement);var parser=new TSql160Parser(true);var parsed=parser.Parse(reader,out var errors);
             if(errors.Count!=0||parsed is not TSqlScript script||script.Batches.Count!=1||script.Batches[0].Statements.Count!=1||script.Batches[0].Statements[0] is not CreateIndexStatement)continue;
-            answers.Add(o.Id,new(statement,[]));
+            answers.Add(o.Id,new(statement,[],AutoIndexTable:SqlServerSimpleIndexApply.IsAutomatic(source,target,o,parent,dest)?parent.Key:null));
         }
         return answers;
     }
