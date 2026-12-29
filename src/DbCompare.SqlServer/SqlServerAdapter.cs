@@ -59,7 +59,6 @@ public sealed class SqlServerAdapter : IDdlAdapter
         var observation=await SqlServerDropObservation.Read(db,(SqlTransaction)transaction,Kind,token);
         await transaction.CommitAsync(token);return new(result,observation);
     }
-    private static async Task<CatalogSnapshot> Catalog(string conn,CancellationToken token)=>(await CaptureCatalog(conn,token)).Snapshot;
     public static async Task<CatalogSnapshot> CatalogInTransaction(SqlConnection db,SqlTransaction transaction,CancellationToken token)
     {
         var objects = new List<CatalogObject>();
@@ -344,15 +343,16 @@ SELECT 'Principal','dbo','database_principals',NULL,
         var a=ConnectionString(src);var b=ConnectionString(dst);
         var ac=await CaptureCatalog(a,token);var bc=await CaptureCatalog(b,token);
         var state=CatalogOnly(ac.Snapshot,bc.Snapshot,a,b,ac.Drop,bc.Drop);
-        await Revalidate(state,a,b,token);
+        if(!await Revalidate(state,a,b,token,false))return CatalogOnly(ac.Snapshot,bc.Snapshot,a,b);
         return state;
     }
-    private static async Task Revalidate(State state,string a,string b,CancellationToken token)
+    private static async Task<bool> Revalidate(State state,string a,string b,CancellationToken token,bool requirePhysical)
     {
         var ac=await CaptureCatalog(a,token);var bc=await CaptureCatalog(b,token);
         Planning.VerifyUnchanged(state.Report,ac.Snapshot,bc.Snapshot);
-        if(state.DropSql.Count!=0&&(!SqlServerDropExport.SameObservation(state.SourceDrop,ac.Drop)||!SqlServerDropExport.SameObservation(state.TargetDrop,bc.Drop)))
-            throw new PlanBlockedException("stale_drop_identity","Physical identities or object metadata changed during destructive review");
+        var stable=state.DropSql.Count==0||(SqlServerDropExport.SameObservation(state.SourceDrop,ac.Drop)&&SqlServerDropExport.SameObservation(state.TargetDrop,bc.Drop));
+        if(requirePhysical&&!stable)throw new PlanBlockedException("stale_drop_identity","Physical identities or object metadata changed during destructive review");
+        return stable;
     }
     public async Task<ComparisonReport> CompareAsync(Endpoint source,Endpoint target,CancellationToken cancellationToken) =>
         (await BuildState(source,target,cancellationToken)).Report;
@@ -360,7 +360,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
     {
         var state=await BuildState(source,target,cancellationToken);
         var plan=PlanCatalog(state,selection);
-        await Revalidate(state,ConnectionString(source),ConnectionString(target),cancellationToken);
+        await Revalidate(state,ConnectionString(source),ConnectionString(target),cancellationToken,plan.Included.Any(id=>state.DropSql.ContainsKey(id)));
         return plan;
     }
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)

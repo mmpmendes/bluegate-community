@@ -15,11 +15,22 @@ SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL,NULL,'VIEW ANY DEFINITION')=1
 """;
     internal static async Task<DropObservation> Read(SqlConnection db,SqlTransaction tx,Func<string,ObjectKind> kind,CancellationToken token)
     {
+        try{return await ReadCore(db,tx,kind,token);}
+        catch(SqlException e) when(e.Number is 207 or 208 or 229 or 297 or 300 or 40515)
+        {
+            token.ThrowIfCancellationRequested();
+            // Optional physical/destructive evidence unavailable on this
+            // engine/principal: retain logical inventory, never enable DROP.
+            return new(null,false,ImmutableDictionary<string,DropPhysicalObject>.Empty);
+        }
+    }
+    private static async Task<DropObservation> ReadCore(SqlConnection db,SqlTransaction tx,Func<string,ObjectKind> kind,CancellationToken token)
+    {
         SqlCommand Command(string sql){var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=45;q.CommandText=sql;return q;}
         ObservedSqlDatabase? identity=null;
         bool ddlSafe=false;
         var objects=ImmutableDictionary.CreateBuilder<string,DropPhysicalObject>(StringComparer.Ordinal);
-        await using(var q=Command("SELECT CONVERT(nvarchar(128),SERVERPROPERTY('ServerName')),DB_NAME(),DB_ID(),CONVERT(nvarchar(128),CONNECTIONPROPERTY('local_net_address')),CONVERT(int,CONNECTIONPROPERTY('local_tcp_port'))"))
+        await using(var q=Command("SELECT CONVERT(nvarchar(128),SERVERPROPERTY('ServerName')),DB_NAME(),CONVERT(int,DB_ID()),CONVERT(nvarchar(128),CONNECTIONPROPERTY('local_net_address')),CONVERT(int,CONNECTIONPROPERTY('local_tcp_port'))"))
         await using(var r=await q.ExecuteReaderAsync(token))
             if(await r.ReadAsync(token)&&Enumerable.Range(0,5).All(i=>!r.IsDBNull(i)))identity=new(r.GetString(0),r.GetString(1),r.GetInt32(2),r.GetString(3),r.GetInt32(4));
         await using(var q=Command(CompleteServerMetadataQuery))
