@@ -26,14 +26,14 @@ class SqlRaceEvidence(unittest.TestCase):
 
 
 class VisibilityEvidence(unittest.TestCase):
-    def run_case(self, state, permission="dbcmp_writer|false", target="old"):
+    def run_case(self, state, permission="dbcmp_writer|false", target="old", code="fixture_code"):
         calls = []
         class Api:
             def req(self, path, request):
                 calls.append("apply")
                 return 202, {}
             def wait(self):
-                return {"applyOutcome": {"state": state, "code": "fixture_code"}}
+                return {"applyOutcome": {"state": state, "code": code}}
         def sql(side, statement, query=False):
             calls.append("permission" if query else "restore")
             return permission
@@ -52,6 +52,18 @@ class VisibilityEvidence(unittest.TestCase):
             except AssertionError as exc:
                 error = str(exc)
         return calls, output.getvalue(), error
+
+    def test_exact_preflight_permission_denied_succeeds(self):
+        calls, output, error = self.run_case("rejected", code="preflight_permission_denied")
+        self.assertIsNone(error)
+        self.assertIn("code=preflight_permission_denied", output)
+        self.assertEqual(calls, ["permission", "apply", "restore", "src", "dst"])
+
+    def test_unknown_stays_failure_even_with_expected_code(self):
+        calls, output, error = self.run_case("unknown", code="preflight_permission_denied")
+        self.assertIsNotNone(error)
+        self.assertIn("state=unknown", output)
+        self.assertEqual(calls, ["permission", "apply", "restore", "src", "dst"])
 
     def test_committed_fails_after_both_independent_oracles(self):
         calls, output, error = self.run_case("committed", target="changed")

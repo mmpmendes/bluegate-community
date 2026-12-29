@@ -8,6 +8,16 @@ using Microsoft.Data.SqlClient;
 using Npgsql;
 
 static void Check(bool success,string label){if(!success)throw new Exception(label);Console.WriteLine("PASS "+label);}
+var denied=new PostgresException("sensitive relation and server details","ERROR","ERROR",PostgresErrorCodes.InsufficientPrivilege);
+try{await ApplyPreflight.Read<int>(()=>Task.FromException<int>(denied));throw new Exception("Permission failure was accepted");}
+catch(PlanBlockedException e){Check(e.Code=="preflight_permission_denied"&&!e.Message.Contains("sensitive")&&e.InnerException is null,"Preflight PostgreSQL permission failure is safely rejected");}
+var otherPg=new PostgresException("sensitive detail","ERROR","ERROR",PostgresErrorCodes.SerializationFailure);
+try{await ApplyPreflight.Read<int>(()=>Task.FromException<int>(otherPg));throw new Exception("Other PostgreSQL failure was reclassified");}
+catch(PostgresException e){Check(ReferenceEquals(e,otherPg),"Other PostgreSQL failures remain unclassified");}
+var networkFailure=new IOException("sensitive connection detail");
+try{await ApplyPreflight.Read<int>(()=>Task.FromException<int>(networkFailure));throw new Exception("Network failure was reclassified");}
+catch(IOException e){Check(ReferenceEquals(e,networkFailure),"Uncertain connection failures remain unclassified");}
+Check(await ApplyPreflight.Read(()=>Task.FromResult(42))==42,"Successful preflight preserves result");
 if(args.Length==1&&args[0]=="--relation-identity-unavailable-lab")
 {
     var engine=Enum.Parse<Engine>(Environment.GetEnvironmentVariable("DB_SECURITY_ENGINE")??"");

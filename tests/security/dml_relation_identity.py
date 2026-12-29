@@ -27,7 +27,8 @@ def visibility_apply(api, request, sql, rows, check, engine, pg, src, dst, expec
         print("CASE " + engine + " visibility state=" + str(outcome.get("state")) +
               " code=" + str(outcome.get("code")), flush=True)
         check(outcome.get("state") == "rejected", engine + " unavailable writer metadata rejected")
-        check(outcome.get("code") in ("catalog_visibility", "database_error", "relation_identity_unavailable"),
+        expected_codes = ("preflight_permission_denied",) if pg else ("catalog_visibility", "database_error", "relation_identity_unavailable")
+        check(outcome.get("code") in expected_codes,
               engine + " unavailable writer metadata rejection code")
     finally:
         try:

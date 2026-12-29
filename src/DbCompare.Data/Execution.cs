@@ -1,9 +1,21 @@
 using System.Collections.Immutable;
 using DbCompare.Core;
+using Npgsql;
 
 namespace DbCompare.Data;
 public sealed record PhysicalDatabase(Engine Engine,string Server,string Database,string DatabaseId,string Address,string Port,string ClusterId="");
 public sealed record ApplyOutcome(string State,int Changes,string Code,string Message);
+// Only call around read-only preparation, before a write transaction can send
+// an approved mutation. Execution and commit failures have separate handling.
+public static class ApplyPreflight
+{
+    public static async Task<T> Read<T>(Func<Task<T>> operation)
+    {
+        try{return await operation();}
+        catch(PostgresException ex) when(ex.SqlState==PostgresErrorCodes.InsufficientPrivilege)
+        {throw new PlanBlockedException("preflight_permission_denied","Insufficient database permissions during pre-execution checks. No approved mutations were sent.");}
+    }
+}
 public static class DatabaseGuard
 {
     public static async Task<PhysicalDatabase> Read(Endpoint endpoint,CancellationToken token)
@@ -109,13 +121,13 @@ public sealed class DataApply
     public async Task<ApplyOutcome> ExecuteAsync(Endpoint source,Endpoint target,Endpoint writer,DataExportPlan approved,string job,bool allowLockingRead,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token)
     {
         var manifest=DataComparison.Manifest(job);var block=BlockReason(approved,manifest);if(block is not null)throw new PlanBlockedException("export_only",block);
-        var fresh=await new DataPlanning().ExportAsync(source,target,job,approved.Selected,approved.DestructiveAllowed,approved.IdentityAllowed,allowLockingRead,token);
+        var fresh=await ApplyPreflight.Read(()=>new DataPlanning().ExportAsync(source,target,job,approved.Selected,approved.DestructiveAllowed,approved.IdentityAllowed,allowLockingRead,token));
         if(fresh.PlanSha256!=approved.PlanSha256)throw new PlanBlockedException("stale_plan","Revalidated plan differs from approved plan");
-        var sa=await DatabaseGuard.Read(source,token);var tb=await DatabaseGuard.Read(target,token);
+        var sa=await ApplyPreflight.Read(()=>DatabaseGuard.Read(source,token));var tb=await ApplyPreflight.Read(()=>DatabaseGuard.Read(target,token));
         if(sa!=reviewedSource||tb!=reviewedTarget)throw new PlanBlockedException("endpoint_changed","Actual source/destination changed since review");
-        DatabaseGuard.Check(sa,tb,await DatabaseGuard.Read(writer,token));
-        var principal=await DatabaseGuard.CheckWriterPrincipal(source,target,writer,token);
-        await using var session=await DataSession.Open(writer,true,token,write:true);
+        DatabaseGuard.Check(sa,tb,await ApplyPreflight.Read(()=>DatabaseGuard.Read(writer,token)));
+        var principal=await ApplyPreflight.Read(()=>DatabaseGuard.CheckWriterPrincipal(source,target,writer,token));
+        await using var session=await ApplyPreflight.Read(()=>DataSession.Open(writer,true,token,write:true));
         if(session.Identity!=approved.TargetEndpoint)throw new PlanBlockedException("destination_identity","Writer endpoint must match reviewed destination");
         bool sent=false,commitStarted=false;int count=0;
         try
