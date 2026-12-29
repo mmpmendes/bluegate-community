@@ -175,7 +175,7 @@ foreach(var bad in new[]{SequenceP1(sch.Key.Name,"a]seq",alias:true),SequenceP1(
 Check(!State(VersionSnap(16,sch,seq),VersionSnap(16)).Report.Differences.Any(x=>x.ExportSupported),"P1 absent permissions metadata rejects structural export");
 Check(!State(VersionSnap(16,SchemaP1("unsafe","guest"),PermissionsP1()),VersionSnap(16,PermissionsP1())).Report.Differences.Any(x=>x.ExportSupported),"P1 non-dbo owner rejected");
 Check(!State(VersionSnap(16,sch,PermissionsP1("[{\"class_desc\":\"SCHEMA\",\"objectName\":\"p1]schema\"}]")),VersionSnap(16,PermissionsP1())).Report.Differences.Any(x=>x.ExportSupported),"P1 explicit schema permissions rejected");
-Check(!State(VersionSnap(16,sch,seq,PermissionsP1()),VersionSnap(16,sch,SequenceP1(sch.Key.Name,seq.Key.Name,inc:"3"),PermissionsP1())).Report.Differences.Any(x=>x.ExportSupported),"P1 alteration of existing sequence rejected");
+Check(!State(VersionSnap(16,sch,seq,PermissionsP1()),VersionSnap(16,sch,SequenceP1(sch.Key.Name,seq.Key.Name,inc:"-3"),PermissionsP1())).Report.Differences.Any(x=>x.ExportSupported),"P1 sequence direction reversal rejected");
 static CatalogObject[] ConstraintTable(string name,JsonObject[] columns,params JsonObject[] constraints)
 {
     var set=TypedTable(name,columns);var root=JsonNode.Parse(set[0].Definition)!.AsObject();root["children"]=new JsonArray(constraints.Select(c=>(JsonNode?)c.DeepClone()).ToArray());
@@ -254,7 +254,11 @@ var keySql=SqlServerAdapter.PlanCatalog(keyState,Selection(keyState.Report,uqDif
 Check(keySql.Contains("UNIQUE NONCLUSTERED ([code] ASC)")&&!keySql.Contains("[PK_keys]"),"P1 chosen unique key only, includes backing index definition");
 Check(!keyState.Report.Differences.Where(x=>x.Key.Kind==ObjectKind.Index).Any(x=>x.ExportSupported),"P1 backing indexes not independently selected as duplicate key creation");
 var cluster=PhysicalTableP1("keys",keyCols,[KeyIndexP1("PK_keys","id",pk:true,type:"CLUSTERED")],KeyP1("PK_keys",true));
-Check(!State(VersionSnap(16,cluster),VersionSnap(16,keyDst)).Report.Differences.Any(x=>x.ExportSupported),"P1 clustered PK rebuild remains blocked");
+var clusteredState=State(VersionSnap(16,cluster),VersionSnap(16,keyDst));var clusteredKey=cluster.Single(x=>x.Key.Kind==ObjectKind.Constraint);
+Check(clusteredState.Report.Differences.Single(x=>x.Id==clusteredKey.Id).ExportSupported&&SqlServerAdapter.PlanCatalog(clusteredState,Selection(clusteredState.Report,clusteredKey.Id)).Script.Contains("PRIMARY KEY CLUSTERED"),"P1 clustered key on untouched heap manual export");
+var indexedHeap=PhysicalTableP1("keys",keyCols,[KeyIndexP1("IX_existing","code",unique:false)]);
+var clusteredIndexed=PhysicalTableP1("keys",keyCols,[KeyIndexP1("PK_keys","id",pk:true,type:"CLUSTERED"),KeyIndexP1("IX_existing","code",unique:false)],KeyP1("PK_keys",true));
+Check(!State(VersionSnap(16,clusteredIndexed),VersionSnap(16,indexedHeap)).Report.Differences.Single(x=>x.Id==clusteredKey.Id).ExportSupported,"P1 clustered rebuild with existing index remains blocked");
 var parentKey=PhysicalTableP1("key_parent",[TypedColumn("id",1,false)],[KeyIndexP1("PK_parent","id",pk:true)],KeyP1("PK_parent",true));
 var fkSrc=PhysicalTableP1("key_child",[TypedColumn("rid",1)],[],ForeignP1("FK_child"));
 var fkDst=PhysicalTableP1("key_child",[TypedColumn("rid",1)],[]);
@@ -307,3 +311,28 @@ var cplan2=SqlServerAdapter.PlanCatalog(cauto,Selection(cauto.Report,checkSrc[^1
 var cexec=SqlServerSimpleConstraintApply.Prepare(cplan2,cauto.Report);
 Check(cexec is not null&&cexec.Expected.Length==2&&cexec.Sql.Contains("WITH CHECK ADD CONSTRAINT"),"P1d CHECK exact execution proof includes constraint and parent");
 Check(SqlServerSimpleConstraintApply.Prepare(SqlServerAdapter.PlanCatalog(keyState,Selection(keyState.Report,uqDiff.Id)),keyState.Report) is null,"P1d unproven key class remains manual");
+
+var sameSequence=State(VersionSnap(16,sch,seq,PermissionsP1()),VersionSnap(16,sch,SequenceP1(sch.Key.Name,seq.Key.Name,inc:"3"),PermissionsP1()));
+var alterSequence=SqlServerAdapter.PlanCatalog(sameSequence,Selection(sameSequence.Report,seq.Id));
+Check(alterSequence.Script.Contains("ALTER SEQUENCE [p1]]schema].[a]]seq] INCREMENT BY 2")&&!alterSequence.Script.Contains("RESTART")&&!alterSequence.Script.Contains("START WITH"),"P1 verified monotone sequence configuration only, no live counter restart");
+static JsonObject IntegerP1(string type,int bytes,int precision)
+{var c=TypedColumn("n",1,false,type);c["max_length"]=bytes;c["precision"]=precision;c["scale"]=0;return c;}
+static JsonObject DecimalP1(int precision,int scale,int bytes)
+{var c=TypedColumn("n",1,false,"decimal");c["max_length"]=bytes;c["precision"]=precision;c["scale"]=scale;return c;}
+var intWide=PhysicalTableP1("number",[IntegerP1("bigint",8,19)],[]);
+var intNarrow=PhysicalTableP1("number",[IntegerP1("int",4,10)],[]);
+var intState=State(VersionSnap(16,intWide),VersionSnap(16,intNarrow));var intCol=intWide.Single(x=>x.Key.Kind==ObjectKind.Column);
+Check(intState.Report.Differences.Single(x=>x.Id==intCol.Id).ExportSupported&&SqlServerAdapter.PlanCatalog(intState,Selection(intState.Report,intCol.Id)).Script.Contains("ALTER COLUMN [n] bigint NOT NULL"),"P1 nested integer ranges widen exactly");
+Check(!State(VersionSnap(16,intNarrow),VersionSnap(16,intWide)).Report.Differences.Any(x=>x.ExportSupported),"P1 integer range narrowing blocked");
+var decimalWide=PhysicalTableP1("amount",[DecimalP1(14,4,9)],[]);
+var decimalNarrow=PhysicalTableP1("amount",[DecimalP1(10,2,9)],[]);
+var decState=State(VersionSnap(16,decimalWide),VersionSnap(16,decimalNarrow));var decCol=decimalWide.Single(x=>x.Key.Kind==ObjectKind.Column);
+Check(decState.Report.Differences.Single(x=>x.Id==decCol.Id).ExportSupported&&SqlServerAdapter.PlanCatalog(decState,Selection(decState.Report,decCol.Id)).Script.Contains("ALTER COLUMN [n] decimal(14,4) NOT NULL"),"P1 decimal widening retains fractional and integral capacity");
+foreach(var bad in new[]{DecimalP1(11,4,9),DecimalP1(14,1,9)})
+ Check(!State(VersionSnap(16,PhysicalTableP1("amount",[bad],[])),VersionSnap(16,decimalNarrow)).Report.Differences.Any(x=>x.ExportSupported),"P1 decimal integral or fractional narrowing refused");
+static CatalogObject SeqConfig(CatalogObject o,string field,JsonNode value)
+{
+ var root=JsonNode.Parse(o.Definition)!.AsObject();root["sequence"]!.AsArray()[0]!.AsObject()[field]=value;return o with{Definition=root.ToJsonString()};
+}
+foreach(var targetSequence in new[]{SeqConfig(seq,"minValue",JsonValue.Create("-20")!),SeqConfig(seq,"maxValue",JsonValue.Create("200")!),SeqConfig(seq,"startValue",JsonValue.Create("12")!),SeqConfig(seq,"is_cycling",JsonValue.Create(true)!),SeqConfig(seq,"has_catalog_dependents",JsonValue.Create(true)!)})
+ Check(!State(VersionSnap(16,sch,seq,PermissionsP1()),VersionSnap(16,sch,targetSequence,PermissionsP1())).Report.Differences.Any(x=>x.ExportSupported),"P1 sequence unsafe bounds, start, cycle or dependency alteration rejected");
