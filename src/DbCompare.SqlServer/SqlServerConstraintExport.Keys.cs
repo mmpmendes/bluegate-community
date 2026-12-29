@@ -16,6 +16,17 @@ internal static partial class SqlServerConstraintExport
         if(keys.Length==0||keys.Length!=columns.Count||keys.Where((k,n)=>!IntIs(k,"key_ordinal",n+1)||!IntIs(k,"partition_ordinal",0)||!False(k,"is_included_column")||Text(k,"name") is null||k["is_descending_key"] is not JsonValue).Any())return null;
         return keys;
     }
+    // KeyOrForeign has already validated trusted NO ACTION FK or the exact
+    // ordinary key/index candidate. Only nonclustered keys are auto eligible;
+    // clustered heap creation remains a physical-reorganization manual export.
+    private static bool AutoKeyOrForeign(CatalogObject o,CatalogObject parent)
+    {
+        var c=JsonNode.Parse(o.Definition);
+        if(Text(c,"type_desc")=="FOREIGN_KEY_CONSTRAINT")return true;
+        if(Text(c,"type_desc") is not ("PRIMARY_KEY_CONSTRAINT" or "UNIQUE_CONSTRAINT"))return false;
+        var root=JsonNode.Parse(parent.Definition)?.AsObject();
+        return root is not null&&KnownArray(root,"indexes") is { } indexes&&indexes.OfType<JsonObject>().SingleOrDefault(x=>Text(x,"name")==o.Key.Name) is { } i&&Text(i,"type_desc")=="NONCLUSTERED";
+    }
     private static string? KeyOrForeign(CatalogObject o,CatalogObject sourceTable,CatalogObject targetTable,CatalogSnapshot source,CatalogSnapshot target)
     {
         var a=JsonNode.Parse(sourceTable.Definition)?.AsObject();var b=JsonNode.Parse(targetTable.Definition)?.AsObject();var c=JsonNode.Parse(o.Definition)?.AsObject();

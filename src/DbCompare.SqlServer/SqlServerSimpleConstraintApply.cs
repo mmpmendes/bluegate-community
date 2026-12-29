@@ -25,16 +25,18 @@ public static class SqlServerSimpleConstraintApply
         var target=report.Target.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
         var expected=new Dictionary<string,CatalogObject>(StringComparer.Ordinal);
         var selected=plan.Included.Order(StringComparer.Ordinal).ToArray();
-        var tables=selected.Select(id=>candidates[id].AutoConstraintTable!).Distinct().OrderBy(t=>t.Schema,StringComparer.Ordinal).ThenBy(t=>t.Name,StringComparer.Ordinal).ToImmutableArray();
+        var changedTables=selected.Select(id=>candidates[id].AutoConstraintTable!).Distinct().ToArray();
+        var lockedTables=changedTables.ToHashSet();
         try
         {
-            foreach(var table in tables)
+            foreach(var table in changedTables)
             {
                 if(!source.TryGetValue(table.Id,out var a)||!target.TryGetValue(table.Id,out var b)||!a.Supported||!b.Supported)return null;
                 var src=JsonNode.Parse(a.Definition)?.AsObject();var dst=JsonNode.Parse(b.Definition)?.AsObject();
                 if(src is null||dst is null||KnownArray(src,"children") is not JsonArray sourceChildren||KnownArray(dst,"children") is not JsonArray targetChildren||
-                    src["columns"] is not JsonArray sourceColumns||dst["columns"] is not JsonArray targetColumns)return null;
-                var added=new List<JsonNode>();
+                    src["columns"] is not JsonArray sourceColumns||dst["columns"] is not JsonArray targetColumns||
+                    KnownArray(src,"indexes") is not JsonArray sourceIndexes||KnownArray(dst,"indexes") is not JsonArray targetIndexes)return null;
+                var added=new List<JsonNode>();var addedIndexes=new List<JsonNode>();
                 foreach(var id in selected.Where(id=>candidates[id].AutoConstraintTable==table))
                 {
                     if(!source.TryGetValue(id,out var constraint)||target.ContainsKey(id))return null;
@@ -51,6 +53,22 @@ public static class SqlServerSimpleConstraintApply
                         if(si is null||ti is null||ti["defaultDefinition"] is not null)return null;
                         var ix=targetColumns.IndexOf(ti);targetColumns[ix]=si.DeepClone();expected.Add(key.Id,sc);
                     }
+                    else if(child["type_desc"]?.GetValue<string>() is "PRIMARY_KEY_CONSTRAINT" or "UNIQUE_CONSTRAINT")
+                    {
+                        var indexKey=new ObjectKey(ObjectKind.Index,table.Schema,constraint.Key.Name,table.Name);
+                        if(!source.TryGetValue(indexKey.Id,out var ix)||target.ContainsKey(indexKey.Id)||!ix.Supported)return null;
+                        var index=JsonNode.Parse(ix.Definition);
+                        if(index is null||index["type_desc"]?.GetValue<string>()!="NONCLUSTERED"||!sourceIndexes.Any(x=>JsonNode.DeepEquals(x,index)))return null;
+                        addedIndexes.Add(index);expected.Add(ix.Id,ix);
+                    }
+                    else if(child["type_desc"]?.GetValue<string>()=="FOREIGN_KEY_CONSTRAINT")
+                    {
+                        var rs=child["referenceSchema"]?.GetValue<string>();var rt=child["referenceTable"]?.GetValue<string>();
+                        if(rs is null||rt is null||child["delete_referential_action_desc"]?.GetValue<string>()!="NO_ACTION"||child["update_referential_action_desc"]?.GetValue<string>()!="NO_ACTION")return null;
+                        var reference=new ObjectKey(ObjectKind.Table,rs,rt);
+                        if(!source.TryGetValue(reference.Id,out var ra)||!target.TryGetValue(reference.Id,out var rb)||!ra.Supported||!rb.Supported||ra.Definition!=rb.Definition)return null;
+                        lockedTables.Add(reference);
+                    }
                     else if(child["type_desc"]?.GetValue<string>()!="CHECK_CONSTRAINT")return null;
                 }
                 // Source catalog is canonically ordered. Retain exactly the
@@ -60,6 +78,12 @@ public static class SqlServerSimpleConstraintApply
                 var retained=sourceChildren.Where(x=>targetChildren.Any(y=>JsonNode.DeepEquals(x,y))||added.Any(y=>JsonNode.DeepEquals(x,y))).ToArray();
                 if(retained.Length!=targetChildren.Count+added.Count)return null;
                 dst["children"]=new JsonArray(retained.Select(x=>x?.DeepClone()).ToArray());
+                if(addedIndexes.Count!=0)
+                {
+                    var retainedIndexes=sourceIndexes.Where(x=>targetIndexes.Any(y=>JsonNode.DeepEquals(x,y))||addedIndexes.Any(y=>JsonNode.DeepEquals(x,y))).ToArray();
+                    if(retainedIndexes.Length!=targetIndexes.Count+addedIndexes.Count)return null;
+                    dst["indexes"]=new JsonArray(retainedIndexes.Select(x=>x?.DeepClone()).ToArray());
+                }
                 expected.Add(table.Id,b with {Definition=dst.ToJsonString()});
             }
         }
@@ -67,6 +91,6 @@ public static class SqlServerSimpleConstraintApply
         string Literal(string value)=>"N'"+value.Replace("'","''",StringComparison.Ordinal)+"'";
         var sql="SET ANSI_NULLS ON;\nSET ANSI_PADDING ON;\nSET ANSI_WARNINGS ON;\nSET ARITHABORT ON;\nSET CONCAT_NULL_YIELDS_NULL ON;\nSET QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\n"+
             string.Join("\n",selected.Select(id=>"EXEC sys.sp_executesql "+Literal(candidates[id].Sql)+";"));
-        return new(sql,tables,expected.Values.OrderBy(o=>o.Id,StringComparer.Ordinal).ToImmutableArray());
+        return new(sql,lockedTables.OrderBy(t=>t.Schema,StringComparer.Ordinal).ThenBy(t=>t.Name,StringComparer.Ordinal).ToImmutableArray(),expected.Values.OrderBy(o=>o.Id,StringComparer.Ordinal).ToImmutableArray());
     }
 }
