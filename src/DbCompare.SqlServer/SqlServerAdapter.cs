@@ -107,6 +107,30 @@ SELECT 'Schema',s.name,s.name,NULL,
 FROM sys.schemas s WHERE s.name NOT IN ('sys','INFORMATION_SCHEMA','guest','db_owner','db_accessadmin','db_securityadmin','db_ddladmin','db_backupoperator','db_datareader','db_datawriter','db_denydatareader','db_denydatawriter')
 ORDER BY s.name;
 """);
+        // This fingerprinted evidence is deliberately separate from the schema
+        // definition: an existing schema's ownership does not differ merely
+        // because one of its objects is missing. No evidence means manual only.
+        var schemaEvidence=new List<string>();
+        if(major is 16 or 17)
+        {
+            await using var q=db.CreateCommand();q.Transaction=transaction;q.CommandTimeout=45;
+            q.CommandText="""
+SELECT s.name FROM sys.schemas s JOIN sys.database_principals ownerp ON ownerp.principal_id=s.principal_id
+WHERE ownerp.type='S' AND s.name NOT IN (N'dbo',N'sys',N'INFORMATION_SCHEMA')
+ AND NOT EXISTS(SELECT 1 FROM sys.objects o WHERE o.schema_id=s.schema_id)
+ AND NOT EXISTS(SELECT 1 FROM sys.types t WHERE t.schema_id=s.schema_id)
+ AND NOT EXISTS(SELECT 1 FROM sys.xml_schema_collections x WHERE x.schema_id=s.schema_id)
+ AND NOT EXISTS(SELECT 1 FROM sys.database_permissions p WHERE p.class=3 AND p.major_id=s.schema_id)
+ AND NOT EXISTS(SELECT 1 FROM sys.database_principals p WHERE p.default_schema_name=s.name)
+ AND NOT EXISTS(SELECT 1 FROM sys.extended_properties p WHERE p.class=3 AND p.major_id=s.schema_id)
+ORDER BY s.name
+""";
+            await using var r=await q.ExecuteReaderAsync(token);
+            while(await r.ReadAsync(token))
+            {
+                var name=r.GetString(0);schemaEvidence.Add(SqlServerEmptySchemaApply.Evidence(new ObjectKey(ObjectKind.Schema,name,name).Id));
+            }
+        }
         await Read($"""
 SELECT RTRIM(o.type),s.name,o.name,
  CASE WHEN o.parent_object_id<>0 THEN OBJECT_NAME(o.parent_object_id) END,
@@ -234,7 +258,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
                 }
             }
         }
-        return CatalogSnapshot.Create(Engine.SqlServer,objects,Limits.Append("SQL Server catalog major version: "+major).Append(SqlServerExtendedTableExport.ContextPrefix+ddlContext));
+        return CatalogSnapshot.Create(Engine.SqlServer,objects,Limits.Append("SQL Server catalog major version: "+major).Append(SqlServerExtendedTableExport.ContextPrefix+ddlContext).Concat(schemaEvidence));
     }
     internal sealed record State(ComparisonReport Report,Dictionary<string,string> TypedColumnSql,Dictionary<string,ModuleExport> ModuleSql,Dictionary<string,DropCandidate> DropSql,DropObservation? SourceDrop,DropObservation? TargetDrop);
     private static int ColumnOrdinal(CatalogObject column){using var json=JsonDocument.Parse(column.Definition);return json.RootElement.GetProperty("ordinal").GetInt32();}
@@ -352,7 +376,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
             if(modules.TryGetValue(id,out var module))
             {
                 diffs.Add(new(id,key,action,module.Sql,b?.Definition,true,null,module.Dependencies,
-                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?"Catalog-verified lossless widening export only (manual review)":"Catalog-verified module export only (manual review)"));
+                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":module.AutoEmptySchema?"Independent reviewed empty schema creation":key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?"Catalog-verified lossless widening export only (manual review)":"Catalog-verified module export only (manual review)"));
                 continue;
             }
             var exportable=typed.TryGetValue(id,out var sql);
@@ -419,6 +443,8 @@ SELECT 'Principal','dbo','database_principals',NULL,
                 ?["Only source-only direct projection views over identical ordinary tables; CREATE (never ALTER), reviewed destination, table locks and postcondition required before commit.","DDL can expose data to principals; review permissions, backup and maintenance window. No grants copied."]
                 :selected.All(id=>state.ModuleSql[id].AutoConstraintTable is not null)
                     ?["Only reviewed independent named DEFAULT literal, trusted CHECK, exact nonclustered key or trusted NO ACTION FK creation on ordinary existing tables. Existing rows are not backfilled; key/FK/CHECK validate current rows. Nonclustered key includes its backing index; FK referenced table is locked.", "Destination table locks, complete metadata, writer identity, trigger checks and exact selected/unselected catalogue postconditions required; review backup and locking."]
+                    :selected.All(id=>state.ModuleSql[id].AutoEmptySchema)
+                        ?["Only source-only independently empty schemas with a matching observed SQL user owner; the existing destination writer must already be that effective database user. CREATE SCHEMA never replaces a namespace; no grants, users or objects copied.", "Reviewed writer, identity, complete metadata, namespace locking, no DDL triggers and exact selected/unselected catalogue postconditions are required. Review backup and maintenance window."]
                     :["Catalog-derived SQL structural/module/index export only; review dependencies, effects, permissions and backup before manual execution. No automatic execution by Bluegate.","Existing database objects are not dropped; ALTER can change behaviour of callers. Transactions do not validate application semantics. New sequences start at the configured START WITH, not the live source counter. ALTER SEQUENCE only changes verified configuration, never RESTART, and can change future numbering cadence/cache. Key constraints include their backing index and trusted constraints validate existing rows. Clustered keys on an untouched heap can rearrange pages; widening can still lock or depend on application callers. No grants or owners are copied."];
         }
         else if(selected.All(id=>state.TypedColumnSql.ContainsKey(id)))

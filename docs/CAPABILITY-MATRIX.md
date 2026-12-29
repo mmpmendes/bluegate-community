@@ -20,7 +20,7 @@ A coluna **Capacidade esperada** é o objetivo funcional a avaliar, não uma pro
 | Capacidade esperada | SQL Server | PostgreSQL | Limite atual / próximo passo |
 |---|---|---|---|
 | Inventariar e alinhar objetos da origem e destino | ✅ Catálogo + ScriptDom restrito | ✅ Catálogo | Definição observada, filtros e estado indeterminado explícito; não equivalem a igualdade global. |
-| Criar schema novo | 🟡 Manual, dbo-owned | 🟡 Manual, schema suportado | Dependências/permissões devem ser comprovadas; não sincroniza owners/grants. |
+| Criar schema novo | ✅ Schema independente vazio, owner SQL user = writer efetivo; 🟡 dbo manual | 🟡 Manual, schema suportado | SQL Server exige metadata do principal equivalente, sem objetos/tipos/XML/default schema/ACL/ext properties, writer já autorizado a CREATE SCHEMA; dbo/grants/ownership existentes não são alterados. |
 | Alterar owner/permissões ou configuração de schema existente | 👁 Inventário | 👁 Inventário | Alterações de ownership/ACL não são geradas. |
 | Criar sequência independente | 🟡 Manual, sequência inteira | 🟡 Manual, sequência independente | Configuração, não sincronização do contador vivo; dependências de schema verificadas. |
 | Alterar configuração de sequência existente | 🟡 Manual, subconjunto restrito | 👁 Inventário | SQL Server sem RESTART/cycle/troca tipo/sentido/start ou redução de limites; PostgreSQL não gera ALTER SEQUENCE para alteração não comprovada. |
