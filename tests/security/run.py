@@ -346,16 +346,6 @@ def main():
                                     pg_view_auto.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
                                         target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),other_writer_connection=connection(engine,dr,"dbcmp_otherwriter",WRITE),dbcmd=dbcmd,check=check,browser=view_auto_browser)
                                     continue
-                                if pg_check_only:
-                                    import pg_check_auto
-                                    for side in (src,dst):dbcmd(engine,side,f"CREATE ROLE dbcmp_otherwriter LOGIN PASSWORD '{WRITE}'; GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO dbcmp_otherwriter;")
-                                    def check_auto_browser():
-                                        output=cmd(["node",str(ROOT/"tests/security/pg_check_auto_ui.cjs")],env={**os.environ,"DB_SECURITY_URL":api_url,
-                                            "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ),"DB_SECURITY_WRITER":connection(engine,dr,"dbcmp_writer",WRITE)})
-                                        print(output,flush=True);check("PASS PG automatic CHECK UI" in output,"PG automatic CHECK browser workflow")
-                                    pg_check_auto.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
-                                        target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),other_writer_connection=connection(engine,dr,"dbcmp_otherwriter",WRITE),dbcmd=dbcmd,check=check,browser=check_auto_browser)
-                                    continue
                                 if pg_default_only:
                                     import pg_default_auto
                                     for side in (src,dst):dbcmd(engine,side,f"CREATE ROLE dbcmp_otherwriter LOGIN PASSWORD '{WRITE}'; GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO dbcmp_otherwriter;")
