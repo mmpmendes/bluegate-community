@@ -12,6 +12,40 @@ def sql_race_proven(after_commit, report, new_id, old_id, writer_pid):
             new_id.isdigit() and new_id != old_id)
 
 
+def visibility_apply(api, request, sql, rows, check, engine, pg, src, dst, expected_src, expected_dst):
+    """Record the actual outcome and independently inspect both sides on failure too."""
+    try:
+        if pg:
+            permission = sql(dst, "SET ROLE dbcmp_writer; SELECT current_user||'|'||has_table_privilege(current_user,'pg_catalog.pg_class','SELECT')::text; RESET ROLE;", query=True)
+            print("CASE PG visibility effective_permission=" + permission, flush=True)
+            check(permission == "dbcmp_writer|false", "PG writer effectively lacks SELECT on pg_class")
+        status, response = api.req("apply", request)
+        print("CASE " + engine + " visibility apply_http=" + str(status) +
+              " code=" + str((response or {}).get("code", "")), flush=True)
+        check(status == 202, engine + " visibility apply dispatched")
+        outcome = api.wait().get("applyOutcome") or {}
+        print("CASE " + engine + " visibility state=" + str(outcome.get("state")) +
+              " code=" + str(outcome.get("code")), flush=True)
+        check(outcome.get("state") == "rejected", engine + " unavailable writer metadata rejected")
+        check(outcome.get("code") in ("catalog_visibility", "database_error", "relation_identity_unavailable"),
+              engine + " unavailable writer metadata rejection code")
+    finally:
+        try:
+            if pg:
+                sql(dst, "GRANT SELECT ON pg_catalog.pg_class TO PUBLIC; REVOKE SELECT ON pg_catalog.pg_class FROM dbcmp_reader;")
+            else:
+                sql(dst, "REVOKE VIEW DEFINITION FROM dbcmp_writer; GRANT VIEW DEFINITION TO dbcmp_writer;")
+        finally:
+            # Query separately: a mismatch on either side must not suppress the other oracle.
+            actual_src = rows("visibility", src)
+            actual_dst = rows("visibility", dst)
+            source_ok = actual_src == expected_src
+            target_ok = actual_dst == expected_dst
+            print("CASE " + engine + " visibility independent_source_unchanged=" + str(source_ok).lower() +
+                  " target_unchanged=" + str(target_ok).lower(), flush=True)
+            check(source_ok and target_ok, engine + " missing visibility made no writes")
+
+
 def run(*, engine, api_url, api_type, src, dst, source_connection,
         target_connection, writer_connection, dbcmd, check, actor, identity_probe):
     pg = engine == "PostgreSql"
@@ -159,17 +193,7 @@ def run(*, engine, api_url, api_type, src, dst, source_connection,
         sql(dst, "REVOKE SELECT ON pg_catalog.pg_class FROM PUBLIC; GRANT SELECT ON pg_catalog.pg_class TO dbcmp_reader;")
     else:
         sql(dst, "DENY VIEW DEFINITION TO dbcmp_writer;")
-    try:
-        result = api.apply(r, writer_connection, "rejected")
-        check(result["code"] in ("catalog_visibility", "database_error", "relation_identity_unavailable"),
-              engine + " unavailable writer metadata rejected")
-    finally:
-        if pg:
-            sql(dst, "GRANT SELECT ON pg_catalog.pg_class TO PUBLIC; REVOKE SELECT ON pg_catalog.pg_class FROM dbcmp_reader;")
-        else:
-            sql(dst, "REVOKE VIEW DEFINITION FROM dbcmp_writer; GRANT VIEW DEFINITION TO dbcmp_writer;")
-    check(rows("visibility", src) == expected_src and rows("visibility", dst) == expected_dst,
-          engine + " missing visibility made no writes")
+    visibility_apply(api, request(r), sql, rows, check, engine, pg, src, dst, expected_src, expected_dst)
     assert_consumed(r, "visibility", expected_src, expected_dst)
 
     # The lock is compatible with ordinary preview reads but conflicts with
