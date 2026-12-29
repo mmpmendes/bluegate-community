@@ -2,6 +2,8 @@
 
 **Âmbito atual:** edição Docker Linux-x64 sem DacFx, com redução explícita da exportação DDL SQL Server. PostgreSQL e comparação de dados mantêm o motor existente. Esta matriz descreve o âmbito suportado pela política do candidato, não certifica cobertura de toda a base de dados nem autorização de distribuição.
 
+Para uma visão transversal comparando capacidades esperadas e implementadas, incluindo dados, UX, instalação e próximos passos, consulta a [matriz de capacidades](CAPABILITY-MATRIX.md).
+
 ## Ler a matriz
 
 - **Detetar:** observação de catálogo ou valores, quando a metadata e o tipo permitem. Igualdade é apenas igualdade da definição observada. Objeto/funcionalidade não comprovados têm estado indeterminado ou delta de inventário, nunca uma declaração de igualdade global.
