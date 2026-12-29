@@ -17,7 +17,7 @@ static JsonObject Ref(string name,string kind="V",string? schema="dbo")=>new()
 static CatalogObject View(string name,string body,JsonObject? meta=null)
 {
     var key=new ObjectKey(ObjectKind.View,"dbo",name);
-    var obj=new JsonObject{["objectType"]="VIEW",["module"]=body,["moduleMeta"]=meta??Meta(),["columns"]=null,["indexes"]=null};
+    var obj=new JsonObject{["objectType"]="VIEW",["has_explicit_owner"]=false,["has_security_policy"]=false,["module"]=body,["moduleMeta"]=meta??Meta(),["columns"]=null,["indexes"]=null};
     return new(key,SqlServerModuleExport.NormalizeCatalog(key,obj.ToJsonString()),true,null,[]);
 }
 static CatalogSnapshot Snap(params CatalogObject[] objs)=>CatalogSnapshot.Create(Engine.SqlServer,objs.Prepend(new(new(ObjectKind.Schema,"dbo","dbo"),"same owner",true,null,[])),[]);
@@ -50,7 +50,7 @@ Check(SqlServerModuleExport.Build(Snap(v,View("dep","CREATE VIEW dbo.dep AS SELE
 static CatalogObject Proc(string body)
 {
     var key=new ObjectKey(ObjectKind.Procedure,"dbo","p");
-    var obj=new JsonObject{["objectType"]="SQL_STORED_PROCEDURE",["module"]=body,["moduleMeta"]=Meta(),["columns"]=null,["indexes"]=null};
+    var obj=new JsonObject{["objectType"]="SQL_STORED_PROCEDURE",["has_explicit_owner"]=false,["has_security_policy"]=false,["module"]=body,["moduleMeta"]=Meta(),["columns"]=null,["indexes"]=null};
     return new(key,SqlServerModuleExport.NormalizeCatalog(key,obj.ToJsonString()),false,"inventory",[]);
 }
 var p1=Proc("CREATE PROCEDURE dbo.p @n int=1 AS SELECT @n;");
@@ -75,7 +75,7 @@ static CatalogObject BaseTable(bool policy=false,bool sensitive=false)
 static CatalogObject Projection(string body)
 {
     var key=new ObjectKey(ObjectKind.View,"dbo","pv");
-    var obj=new JsonObject{["objectType"]="VIEW",["explicitOwner"]=null,["has_explicit_owner"]=false,["module"]=body,["moduleMeta"]=Meta(Ref("t","U")),["columns"]=null,["indexes"]=null};
+    var obj=new JsonObject{["objectType"]="VIEW",["explicitOwner"]=null,["has_explicit_owner"]=false,["has_security_policy"]=false,["module"]=body,["moduleMeta"]=Meta(Ref("t","U")),["columns"]=null,["indexes"]=null};
     return new(key,SqlServerModuleExport.NormalizeCatalog(key,obj.ToJsonString()),true,null,[]);
 }
 static CatalogObject Permissions(string raw="[]")=>new(new(ObjectKind.Permission,"dbo","database_permissions"),raw,false,"inventory",[]);
@@ -317,6 +317,99 @@ var fkExec=SqlServerSimpleConstraintApply.Prepare(SqlServerAdapter.PlanCatalog(f
 Check(fkExec is not null&&fkExec.Tables.Length==2&&fkExec.Tables.Any(t=>t.Name=="key_parent")&&fkExec.Expected.Length==2,"P1f FK execution locks referenced and parent tables, expected selected objects");
 Check(SqlServerSimpleConstraintApply.Prepare(SqlServerAdapter.PlanCatalog(standaloneState,Selection(standaloneState.Report,idx.Id)),standaloneState.Report) is null,"P1f standalone index remains manual");
 
+// P2 conservative static procedure EXEC and manual trigger export.
+static CatalogObject StaticProcP2(string name,string body,params JsonObject[] refs)
+{
+    var k=new ObjectKey(ObjectKind.Procedure,"dbo",name);
+    var root=new JsonObject{["objectType"]="SQL_STORED_PROCEDURE",["has_explicit_owner"]=false,["has_security_policy"]=false,["module"]=body,["moduleMeta"]=Meta(refs),["columns"]=null,["indexes"]=null};
+    return new(k,SqlServerModuleExport.NormalizeCatalog(k,root.ToJsonString()),false,"inventory",[]);
+}
+var p2callee=StaticProcP2("callee","CREATE PROCEDURE dbo.callee @n int=1 AS SELECT @n;");
+var p2caller=StaticProcP2("caller","CREATE PROCEDURE dbo.caller AS EXEC dbo.callee @n=7;",Ref("callee","P"));
+var p2map=SqlServerModuleExport.Build(Snap(p2callee,p2caller),Snap());
+Check(p2map.Count==2&&p2map[p2caller.Id].Dependencies.SequenceEqual([p2callee.Id])&&p2map.Values.All(m=>m.AutoViewTable is null&&m.AutoConstraintTable is null),"P2 static fully qualified EXEC has exact manual dependency");
+var p2sql=SqlServerModuleExport.Script("fixture",[p2caller.Id,p2callee.Id],p2map);
+Check(p2sql.IndexOf("CREATE PROCEDURE dbo.callee",StringComparison.Ordinal)<p2sql.IndexOf("CREATE PROCEDURE dbo.caller",StringComparison.Ordinal)&&p2sql.Contains("EXEC dbo.callee @n=7;")&&!p2sql.Contains("CREATE OR ALTER"),"P2 source-only procedure CREATE exact ordered without replacing a late collision");
+var p2existing=SqlServerModuleExport.Build(Snap(p2callee,p2caller),Snap(p2callee));
+Check(p2existing.Count==1&&p2existing[p2caller.Id].Dependencies.Length==0,"P2 equal verified inventory-only procedure can satisfy dependency");
+var p2oldcallee=StaticProcP2("callee","CREATE PROCEDURE dbo.callee @n int=1 AS SELECT @n+1;");
+var p2changed=SqlServerModuleExport.Build(Snap(p2callee,p2caller),Snap(p2oldcallee));
+Check(p2changed.Count==2&&p2changed[p2caller.Id].Dependencies.SequenceEqual([p2callee.Id])&&p2changed[p2callee.Id].Sql.StartsWith("CREATE OR ALTER PROCEDURE",StringComparison.Ordinal),"P2 changed compatible callee ordered before new caller");
+var p2missing=StaticProcP2("caller","CREATE PROCEDURE dbo.caller AS EXEC dbo.callee;");
+Check(SqlServerModuleExport.Build(Snap(p2callee,p2missing),Snap(p2callee)).Count==0,"P2 AST call missing from catalog blocked");
+var p2extra=StaticProcP2("caller","CREATE PROCEDURE dbo.caller AS SELECT 1;",Ref("callee","P"));
+Check(SqlServerModuleExport.Build(Snap(p2callee,p2extra),Snap(p2callee)).Count==0,"P2 unseen catalog procedure reference blocked");
+var p2dep=Ref("callee","P");p2dep["is_caller_dependent"]=true;
+var p2amb=Ref("callee","P");p2amb["is_ambiguous"]=true;
+var p2remote=Ref("callee","P");p2remote["referenced_database_name"]="other";
+foreach(var bad in new[]{p2dep,p2amb,p2remote,Ref("callee","V")})
+ Check(SqlServerModuleExport.Build(Snap(p2callee,StaticProcP2("caller","CREATE PROCEDURE dbo.caller AS EXEC dbo.callee;",bad)),Snap(p2callee)).Count==0,"P2 unresolved or ambiguous EXEC catalog blocked");
+foreach(var body in new[]{
+    "CREATE PROCEDURE dbo.caller AS EXEC callee;",
+    "CREATE PROCEDURE dbo.caller AS EXEC other.dbo.callee;",
+    "CREATE PROCEDURE dbo.caller AS EXEC(N'SELECT 1');",
+    "CREATE PROCEDURE dbo.caller AS BEGIN DECLARE @p sysname=N'dbo.callee'; EXEC @p; END;",
+    "CREATE PROCEDURE dbo.caller AS BEGIN DECLARE @r int; EXEC @r=dbo.callee; END;",
+    "CREATE PROCEDURE dbo.caller AS EXEC dbo.callee WITH RECOMPILE;",
+    "CREATE PROCEDURE dbo.caller AS EXEC dbo.callee;2;",
+    "CREATE PROCEDURE dbo.caller AS EXEC (N'SELECT 1') AT linked;",
+    "CREATE PROCEDURE dbo.caller AS EXECUTE AS USER='dbo';",
+    "CREATE PROCEDURE dbo.caller AS INSERT INTO dbo.t EXEC dbo.callee;",
+    "CREATE PROCEDURE dbo.caller AS SELECT * FROM OPENQUERY(linked,'SELECT 1');",
+    "CREATE PROCEDURE dbo.caller AS EXEC sys.sp_executesql N'SELECT 1';"})
+ Check(SqlServerModuleExport.Build(Snap(p2callee,StaticProcP2("caller",body,Ref("callee","P"))),Snap(p2callee)).Count==0,"P2 unsafe AST blocked: "+body);
+var cycleA=StaticProcP2("cycle_a","CREATE PROCEDURE dbo.cycle_a AS EXEC dbo.cycle_b;",Ref("cycle_b","P"));
+var cycleB=StaticProcP2("cycle_b","CREATE PROCEDURE dbo.cycle_b AS EXEC dbo.cycle_a;",Ref("cycle_a","P"));
+Check(SqlServerModuleExport.Build(Snap(cycleA,cycleB),Snap()).Count==0,"P2 procedure dependency cycles blocked");
+var outer=StaticProcP2("outer","CREATE PROCEDURE dbo.outer AS EXEC dbo.cycle_a;",Ref("cycle_a","P"));
+Check(SqlServerModuleExport.Build(Snap(cycleA,cycleB,outer),Snap(cycleA,cycleB)).Count==0,"P2 equal cyclic callee is not proof of transitive closure");
+var transitive=StaticProcP2("middle","CREATE PROCEDURE dbo.middle AS EXEC dbo.callee @n=1;",Ref("callee","P"));
+var transitiveCaller=StaticProcP2("root_call","CREATE PROCEDURE dbo.root_call AS EXEC dbo.middle;",Ref("middle","P"));
+Check(SqlServerModuleExport.Build(Snap(p2callee,transitive,transitiveCaller),Snap(p2oldcallee,transitive)).ContainsKey(p2callee.Id)&&!SqlServerModuleExport.Build(Snap(p2callee,transitive,transitiveCaller),Snap(p2oldcallee,transitive)).ContainsKey(transitiveCaller.Id),"P2 equal middle with changed transitive callee not silently assumed equivalent");
+var explicitOwner=JsonNode.Parse(p2caller.Definition)!.AsObject();explicitOwner["has_explicit_owner"]=true;
+Check(SqlServerModuleExport.Build(Snap(p2callee,p2caller with {Definition=explicitOwner.ToJsonString()}),Snap(p2callee)).Count==0,"P2 explicit module owner blocked");
+var p2collision=new CatalogObject(new(ObjectKind.Table,"dbo","CALLER"),"collision",true,null,[]);
+Check(SqlServerModuleExport.Build(Snap(p2callee,p2caller),Snap(p2callee,p2collision)).Count==0,"P2 new proc name collision under possible collation blocked");
+
+static CatalogObject TriggerP2(string name,string parent,string body,params JsonObject[] refs)
+{
+    var k=new ObjectKey(ObjectKind.Trigger,"dbo",name,parent);var m=Meta(refs);
+    m["trigger_disabled"]=false;m["trigger_not_for_replication"]=false;m["trigger_instead_of"]=false;
+    foreach(var flag in new[]{"FirstInsert","LastInsert","FirstUpdate","LastUpdate","FirstDelete","LastDelete"})m["trigger_order_"+flag]=false;
+    m["trigger_events"]=new JsonArray(new JsonObject{["type_desc"]="INSERT",["is_first"]=false,["is_last"]=false});
+    var root=new JsonObject{["objectType"]="SQL_TRIGGER",["has_explicit_owner"]=false,["has_security_policy"]=false,["module"]=body,["moduleMeta"]=m,["columns"]=null,["indexes"]=null};
+    return new(k,SqlServerModuleExport.NormalizeCatalog(k,root.ToJsonString()),false,"inventory",[]);
+}
+static CatalogObject TriggerParentP2(string name,CatalogObject? trigger)
+{
+    var root=new JsonObject{["objectType"]="USER_TABLE",["has_explicit_owner"]=false,["has_security_policy"]=false,["temporal_type"]=0,
+        ["ledger_type"]=0,["is_dropped_ledger_table"]=false,["is_memory_optimized"]=false,["is_filetable"]=false,["is_external"]=false,["is_node"]=false,["is_edge"]=false,["defaultTableFilegroup"]="PRIMARY",
+        ["columns"]=new JsonArray(new JsonObject{["name"]="id",["typeSchema"]="sys",["generated_always_type"]=0,["xml_collection_id"]=0,["encryption_type"]=null,["is_sparse"]=false,["is_hidden"]=false,["is_filestream"]=false,["is_column_set"]=false,["is_masked"]=false,["is_sensitive"]=false,["is_computed"]=false}),
+        ["indexes"]=null,["children"]=trigger is null?null:new JsonArray(new JsonObject{["name"]=trigger.Key.Name,["type_desc"]="SQL_TRIGGER",["definition"]=Body(trigger),["moduleUsesQuotedIdentifier"]=true})};
+    var k=new ObjectKey(ObjectKind.Table,"dbo",name);
+    return new(k,SqlServerModuleExport.NormalizeCatalog(k,root.ToJsonString()),trigger is null,null,[]);
+}
+var p2tr=TriggerP2("p2_trigger","p2_heap","CREATE TRIGGER dbo.p2_trigger ON dbo.p2_heap AFTER INSERT AS INSERT INTO dbo.p2_audit(id) SELECT id FROM inserted;",Ref("p2_audit","U"));
+var p2heapA=TriggerParentP2("p2_heap",p2tr);var p2heapB=TriggerParentP2("p2_heap",null);var p2audit=TriggerParentP2("p2_audit",null);
+var p2triggerMap=SqlServerModuleExport.Build(Snap(p2heapA,p2audit,p2tr),Snap(p2heapB,p2audit));
+Check(p2triggerMap.TryGetValue(p2tr.Id,out var p2manualTrigger)&&p2manualTrigger.Sql.StartsWith("CREATE TRIGGER",StringComparison.Ordinal)&&p2manualTrigger.AutoViewTable is null&&p2manualTrigger.AutoConstraintTable is null,"P2 new manual trigger on ordinary heap with explicit null children");
+foreach(var badRoot in new[]{"children","ledger_type","is_dropped_ledger_table","has_security_policy","has_explicit_owner"})
+{
+ var bad=JsonNode.Parse(p2heapB.Definition)!.AsObject();
+ if(badRoot=="children")bad.Remove(badRoot);else if(badRoot=="ledger_type")bad[badRoot]=1;else bad[badRoot]=true;
+ Check(!SqlServerModuleExport.Build(Snap(p2heapA,p2audit,p2tr),Snap(p2heapB with{Definition=bad.ToJsonString()},p2audit)).ContainsKey(p2tr.Id),"P2 unproven trigger parent blocked: "+badRoot);
+}
+var p2trDisabled=JsonNode.Parse(p2tr.Definition)!.AsObject();p2trDisabled["moduleMeta"]!["trigger_disabled"]=true;
+Check(!SqlServerModuleExport.Build(Snap(p2heapA,p2audit,p2tr with{Definition=p2trDisabled.ToJsonString()}),Snap(p2heapB,p2audit)).ContainsKey(p2tr.Id),"P2 disabled trigger remains inventory only");
+
+var p2computed=JsonNode.Parse(p2heapB.Definition)!.AsObject();p2computed["columns"]![0]!["is_computed"]=true;
+Check(!SqlServerModuleExport.Build(Snap(p2heapA,p2audit,p2tr),Snap(p2heapB with{Definition=p2computed.ToJsonString()},p2audit)).ContainsKey(p2tr.Id),"P2 computed/unknown trigger parent dependency blocked");
+
+var p2deepChain=Enumerable.Range(0,130).Select(i=>i==129?
+    StaticProcP2("deep_"+i,"CREATE PROCEDURE dbo.deep_"+i+" AS SELECT 1;"):
+    StaticProcP2("deep_"+i,"CREATE PROCEDURE dbo.deep_"+i+" AS EXEC dbo.deep_"+(i+1)+";",Ref("deep_"+(i+1),"P"))).ToArray();
+var p2deepCaller=StaticProcP2("deep_caller","CREATE PROCEDURE dbo.deep_caller AS EXEC dbo.deep_0;",Ref("deep_0","P"));
+Check(!SqlServerModuleExport.Build(Snap([..p2deepChain,p2deepCaller]),Snap(p2deepChain)).ContainsKey(p2deepCaller.Id),"P2 deeply equal dependency chain is bounded fail-closed");
 var sameSequence=State(VersionSnap(16,sch,seq,PermissionsP1()),VersionSnap(16,sch,SequenceP1(sch.Key.Name,seq.Key.Name,inc:"3"),PermissionsP1()));
 var alterSequence=SqlServerAdapter.PlanCatalog(sameSequence,Selection(sameSequence.Report,seq.Id));
 Check(alterSequence.Script.Contains("ALTER SEQUENCE [p1]]schema].[a]]seq] INCREMENT BY 2")&&!alterSequence.Script.Contains("RESTART")&&!alterSequence.Script.Contains("START WITH"),"P1 verified monotone sequence configuration only, no live counter restart");
