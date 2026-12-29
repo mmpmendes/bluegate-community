@@ -512,3 +512,7 @@ var changedPrincipal=greenTarget.Objects.Single(o=>o.Key.Kind==ObjectKind.Princi
 var differentPrincipal=changedPrincipal with {Definition=changedPrincipal.Definition.Replace("\"INSTANCE\"","\"DATABASE\"",StringComparison.Ordinal)};
 var principalMismatch=CatalogSnapshot.Create(Engine.SqlServer,greenTarget.Objects.Where(o=>o.Id!=changedPrincipal.Id).Append(differentPrincipal),greenTarget.CoverageLimits);
 Check(!State(greenSource,principalMismatch).Report.Differences.Single(x=>x.Id==greenOne.Id).ExportSupported,"Schema equivalent observed principal metadata required, name alone insufficient");
+
+var reservedPrincipal=changedPrincipal with {Definition=changedPrincipal.Definition.Replace("\"default_schema_name\":\"dbo\"","\"default_schema_name\":\"auto]schema\"",StringComparison.Ordinal)};
+var reservedTarget=CatalogSnapshot.Create(Engine.SqlServer,greenTarget.Objects.Where(o=>o.Id!=changedPrincipal.Id).Append(reservedPrincipal),greenTarget.CoverageLimits);
+Check(!State(greenSource,reservedTarget).Report.Differences.Single(x=>x.Id==greenOne.Id).ExportSupported,"Schema destination default namespace reservation blocks automatic creation");

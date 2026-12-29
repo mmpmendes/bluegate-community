@@ -30,6 +30,11 @@ public static class SqlServerEmptySchemaApply
             {
                 var item=snapshot.Objects.SingleOrDefault(o=>o.Key.Kind==ObjectKind.Principal&&o.Key.Name=="database_principals");
                 if(item is null||JsonNode.Parse(item.Definition) is not JsonArray rows)return null;
+                // Creating a previously nonexistent default schema can change
+                // another principal's unqualified name resolution. Unknown or
+                // reserved defaults therefore block the automatic namespace.
+                if(rows.Any(n=>n is not JsonObject user||!user.ContainsKey("default_schema_name")||
+                    string.Equals(user["default_schema_name"]?.GetValue<string>(),k.Name,StringComparison.OrdinalIgnoreCase)))return null;
                 var p=rows.SingleOrDefault(n=>n?["name"]?.GetValue<string>()==owner);
                 return p?["type_desc"]?.GetValue<string>()=="SQL_USER"&&p["is_fixed_role"]?.GetValue<bool>()==false&&
                     p["authentication_type_desc"]?.GetValue<string>() is "INSTANCE" or "DATABASE"?p:null;

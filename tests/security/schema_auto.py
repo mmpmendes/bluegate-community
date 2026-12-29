@@ -36,6 +36,8 @@ GRANT SELECT ON SCHEMA::p0_schema_acl TO dbcmp_reader;
 GO
 CREATE SCHEMA p0_schema_dbo AUTHORIZATION dbo;
 GO
+CREATE SCHEMA p0_schema_reserved AUTHORIZATION dbcmp_writer;
+GO
 CREATE SCHEMA p0_schema_ext AUTHORIZATION dbcmp_writer;
 GO
 EXEC sys.sp_addextendedproperty @name=N'fixture',@value=N'keep',@level0type=N'SCHEMA',@level0name=N'p0_schema_ext';
@@ -54,7 +56,7 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection,
     # db_owner, IMPERSONATE dbo or sysadmin. For the wrong-owner negative,
     # permit metadata and CREATE SCHEMA only, so the owner gate is tested.
     sql(dst,"GRANT VIEW ANY DEFINITION TO dbcmp_lowwriter;",database="master")
-    sql(dst,"GRANT CREATE SCHEMA TO dbcmp_lowwriter;")
+    sql(dst,"GRANT CREATE SCHEMA TO dbcmp_lowwriter; CREATE USER p0_reserved_user WITHOUT LOGIN WITH DEFAULT_SCHEMA=p0_schema_reserved;")
     api=api_type(api_url);api.connect(engine,source_connection,target_connection)
     def compare():api.compare("ddl")
     def lookup(name):
@@ -73,7 +75,7 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection,
         check("CREATE SCHEMA ["+name+"] AUTHORIZATION [" in plan["script"] and "DROP SCHEMA" not in plan["script"],"schema CREATE strict only")
         return rev,plan
     compare()
-    for name in ("p0_schema_nonempty","p0_schema_type","p0_schema_xml","p0_schema_default","p0_schema_acl","p0_schema_ext"):
+    for name in ("p0_schema_nonempty","p0_schema_type","p0_schema_xml","p0_schema_default","p0_schema_acl","p0_schema_ext","p0_schema_reserved"):
         check(not lookup(name)["selectable"],"schema content/ownership metadata blocks new owner class "+name)
     r,_=review("p0_schema_one")
     # Existing actual writer is the correct owner but lacks CREATE SCHEMA.
