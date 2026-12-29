@@ -98,6 +98,7 @@ public sealed partial class PostgreSqlAdapter
     }
     public static string? ExplainIndexApply(ExportPlan plan,ComparisonReport report)
     {
+        if(plan.Changes.Any(c=>IsStandaloneUniqueIndexChange(c,report)))return ExplainStandaloneUniqueIndexApply(plan,report);
         if(PrepareIndexApply(plan,report) is not null)return null;
         if(plan.Changes.Length!=1||plan.Changes[0].Key.Kind!=ObjectKind.Index||plan.Changes[0].Action!=ChangeAction.Add||plan.AddedDependencies.Length!=0)
             return "pg_index_scope: Automatic application requires a single new independent ordinary index.";

@@ -61,8 +61,14 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
         if auto:check(r["ddl"]["requiredDatabasePrincipal"]=="dbcmp_writer" and r["ddl"]["sql"] in p["script"],"PG index owner and typed execution command")
         return r,p
     compare()
-    for n in ("idx_pg_unique","idx_pg_filtered","idx_pg_included","idx_pg_expression"):
+    for n in ("idx_pg_filtered","idx_pg_included","idx_pg_expression"):
         r,_=review(n,auto=False);check(r["reason"].startswith("pg_index_proof:"),"PG index explicit manual proof explanation");api.apply(r,writer_connection,"export-only")
+    # The newly proven standalone UNIQUE subgroup is now eligible; keep
+    # the explicit old fixture and verify the selective unique application.
+    r,p=review("idx_pg_unique")
+    check('CREATE UNIQUE INDEX "idx_pg_unique"' in p["script"],"PG index newly eligible standalone UNIQUE exact SQL")
+    api.apply(r,writer_connection,"committed");compare()
+    check(count("idx_pg_unique")=="1" and lookup("idx_pg_unique")["state"]=="Equal","PG index independent UNIQUE newly proven")
     r,_=review("idx_pg_one","idx_pg_other",auto=False);api.apply(r,writer_connection,"export-only")
     r,p=review("idx_pg_one")
     check("CREATE INDEX \"idx_pg_one\"" in p["script"] and "idx_pg_other" not in p["script"] and r["ddl"]["tables"]==[{"schema":"p0_idxspace","table":"heap"}],"PG index exact single selection + table lock")

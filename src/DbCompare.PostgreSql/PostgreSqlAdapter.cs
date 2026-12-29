@@ -741,6 +741,14 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
                     uniqueCoverage.Add(proof);
             });
         }
+        // A standalone UNIQUE index has its own attribute dependency, not
+        // an implicit constraint-owned index. Only the exact independent
+        // PG17 observation becomes eligible for typed execution.
+        if(uniqueCoverage.Contains(UniqueEnvironmentEvidence,StringComparer.Ordinal))
+            await Query(StandaloneUniqueIndexObservationSql,r=>{
+                if(indexKeys.TryGetValue(r.GetInt64(0),out var key)&&StandaloneUniqueIndexEvidence(key,r.GetString(1),r.GetString(2)) is { } proof)
+                    uniqueCoverage.Add(proof);
+            });
         var fkCoverage=new List<string>();
         if(uniqueCoverage.Contains(UniqueEnvironmentEvidence,StringComparer.Ordinal))
         {
@@ -1107,7 +1115,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
                 case ObjectKind.Constraint:
                     text.AppendLine(TrySimpleCheck(report,k)?.Sql??TrySimpleUnique(report,k)?.Sql??TrySimpleForeignKey(report,k)?.Sql??("ALTER TABLE "+Parent(k)+" ADD CONSTRAINT "+Q(k.Name)+" "+Parse<ConstraintDef>(definition).Sql+";"));break;
                 case ObjectKind.Index:
-                    text.AppendLine(TryOrdinaryIndex(report,k)?.Sql??(Parse<IndexDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
+                    text.AppendLine(TryStandaloneUniqueIndex(report,k)?.Sql??TryOrdinaryIndex(report,k)?.Sql??(Parse<IndexDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
                 case ObjectKind.View:text.AppendLine(TryDirectView(report,k)?.Sql??("CREATE VIEW "+Name(k)+" AS "+Parse<ViewDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
                 default:throw new PlanBlockedException("unsupported_kind","Unsupported object");
             }
