@@ -11,7 +11,7 @@ Bluegate Community is the clean, source-only edition. It uses a restricted, cata
 - Gerar planos vinculados à seleção, revisão e identidade do destino; aplicar somente operações elegíveis, com credenciais de escrita separadas, confirmação, revalidação e transação.
 - Manter sessões temporárias, sem guardar uma conta de aplicação nem credenciais de arranque.
 
-A cobertura SQL Server inclui exportação manual de criação de schemas/sequências independentes, chaves, índices e widening restrito. A aplicação automática é possível para classes provadas, incluindo DEFAULT literal nomeado e CHECK confiável restrito, sujeitas a todas as guardas de segurança.
+A cobertura SQL Server inclui exportação manual de criação de schemas/sequências independentes, chaves, índices e widening restrito. A aplicação automática é possível para classes provadas, incluindo DEFAULT literal nomeado, CHECK confiável restrito, PK/UNIQUE nonclustered e FK NO ACTION verificadas, sujeitas a todas as guardas de segurança.
 
 O âmbito desta edição **não inclui DacFx** nem a geração nativa de alterações DDL complexas SQL Server. A aplicação automática é deliberadamente restrita; há objetos apenas inventariados, exportações manuais e diferenças não selecionáveis. A igualdade global da base de dados não é certificada. A versão efetivamente ensaiada com dados sintéticos foi SQL Server 2022 e PostgreSQL 17. O catálogo SQL Server 2025 é reconhecido pelo código, mas não está validado nesta evolução. Consultar a [matriz de cobertura](docs/DOCKER-CATALOG-SUPPORT.md).
 
