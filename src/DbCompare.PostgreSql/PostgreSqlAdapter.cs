@@ -191,6 +191,60 @@ WHERE t.typtype='e' AND n.nspname NOT IN ('pg_catalog','information_schema') AND
         }
         Add(EnumOwnerRolesKey,new EnumOwnerRoleDef(roleEvidence,OrderRoles(ownerRoles)),false,"Non-secret role attributes and presence of memberships/config/DB ownership; inventory-only");
         Add(EnumInboundKey,new EnumInboundDef(inboundEvidence,OrderInbound(inboundEnums)),false,"Complete enum and implicit-array inbound catalog dependencies; inventory-only");
+        // Optional PG17 proof for new empty schema creation. Observe only
+        // booleans for role/default/search_path settings (never read or expose
+        // config contents, passwords or private credentials).
+        var schemaProofs=new List<EmptySchemaProof>();bool schemaObserved=false,standardSearchPath=false,noSchemaDefaults=false;
+        if(typeEnvironment?.ServerVersionNum is >=170000 and <180000)
+        {
+            await Query("""
+SELECT has_table_privilege('pg_catalog.pg_namespace','SELECT') AND has_table_privilege('pg_catalog.pg_depend','SELECT') AND
+ has_table_privilege('pg_catalog.pg_description','SELECT') AND has_table_privilege('pg_catalog.pg_seclabel','SELECT') AND has_table_privilege('pg_catalog.pg_default_acl','SELECT') AND
+ has_table_privilege('pg_catalog.pg_roles','SELECT') AND has_table_privilege('pg_catalog.pg_settings','SELECT') AND
+ has_column_privilege('pg_catalog.pg_db_role_setting','setdatabase','SELECT') AND has_table_privilege('pg_catalog.pg_database','SELECT') AND
+ has_table_privilege('pg_catalog.pg_class','SELECT') AND has_table_privilege('pg_catalog.pg_type','SELECT') AND has_table_privilege('pg_catalog.pg_proc','SELECT') AND
+ has_table_privilege('pg_catalog.pg_operator','SELECT') AND has_table_privilege('pg_catalog.pg_collation','SELECT') AND has_table_privilege('pg_catalog.pg_conversion','SELECT') AND
+ has_table_privilege('pg_catalog.pg_ts_config','SELECT') AND has_table_privilege('pg_catalog.pg_ts_dict','SELECT') AND has_table_privilege('pg_catalog.pg_ts_parser','SELECT') AND has_table_privilege('pg_catalog.pg_ts_template','SELECT') AND
+ has_table_privilege('pg_catalog.pg_statistic_ext','SELECT') AND has_table_privilege('pg_catalog.pg_constraint','SELECT') AND has_table_privilege('pg_catalog.pg_opclass','SELECT') AND
+ has_table_privilege('pg_catalog.pg_opfamily','SELECT') AND has_table_privilege('pg_catalog.pg_extension','SELECT')
+""",r=>{schemaObserved=r.GetBoolean(0);});
+            if(schemaObserved)
+            {
+                await Query("""
+SELECT EXISTS(SELECT 1 FROM pg_settings WHERE name='search_path' AND replace(reset_val,' ','')='"$user",public')
+ AND NOT EXISTS(SELECT 1 FROM pg_roles r WHERE COALESCE(cardinality(r.rolconfig)>0,false))
+ AND NOT EXISTS(SELECT 1 FROM pg_db_role_setting s WHERE s.setdatabase=0 OR s.setdatabase=(SELECT d.oid FROM pg_database d WHERE d.datname=current_database())),
+ NOT EXISTS(SELECT 1 FROM pg_default_acl a WHERE a.defaclobjtype='n')
+""",r=>{standardSearchPath=r.GetBoolean(0);noSchemaDefaults=r.GetBoolean(1);});
+                await Query("""
+SELECT n.nspname,pg_get_userbyid(n.nspowner),
+ n.nspacl IS NULL AND
+ NOT EXISTS(SELECT 1 FROM pg_depend d WHERE (d.refclassid='pg_namespace'::regclass AND d.refobjid=n.oid) OR (d.classid='pg_namespace'::regclass AND d.objid=n.oid)) AND
+ NOT EXISTS(SELECT 1 FROM pg_description d WHERE d.classoid='pg_namespace'::regclass AND d.objoid=n.oid) AND
+ NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE d.classoid='pg_namespace'::regclass AND d.objoid=n.oid) AND
+ NOT EXISTS(SELECT 1 FROM pg_default_acl a WHERE a.defaclnamespace=n.oid) AND
+ NOT EXISTS(SELECT 1 FROM pg_class c WHERE c.relnamespace=n.oid) AND NOT EXISTS(SELECT 1 FROM pg_type t WHERE t.typnamespace=n.oid) AND
+ NOT EXISTS(SELECT 1 FROM pg_proc p WHERE p.pronamespace=n.oid) AND NOT EXISTS(SELECT 1 FROM pg_operator o WHERE o.oprnamespace=n.oid) AND
+ NOT EXISTS(SELECT 1 FROM pg_collation c WHERE c.collnamespace=n.oid) AND NOT EXISTS(SELECT 1 FROM pg_conversion c WHERE c.connamespace=n.oid) AND
+ NOT EXISTS(SELECT 1 FROM pg_ts_config c WHERE c.cfgnamespace=n.oid) AND NOT EXISTS(SELECT 1 FROM pg_ts_dict d WHERE d.dictnamespace=n.oid) AND
+ NOT EXISTS(SELECT 1 FROM pg_ts_parser p WHERE p.prsnamespace=n.oid) AND NOT EXISTS(SELECT 1 FROM pg_ts_template t WHERE t.tmplnamespace=n.oid) AND
+ NOT EXISTS(SELECT 1 FROM pg_statistic_ext s WHERE s.stxnamespace=n.oid) AND NOT EXISTS(SELECT 1 FROM pg_constraint c WHERE c.connamespace=n.oid) AND
+ NOT EXISTS(SELECT 1 FROM pg_opclass c WHERE c.opcnamespace=n.oid) AND NOT EXISTS(SELECT 1 FROM pg_opfamily f WHERE f.opfnamespace=n.oid) AND
+ NOT EXISTS(SELECT 1 FROM pg_extension e WHERE e.extnamespace=n.oid)
+FROM pg_namespace n WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_'
+""",r=>schemaProofs.Add(new(r.GetString(0),r.GetString(1),r.GetBoolean(2))));
+            }
+        }
+        // Fingerprint optional schema evidence separately from object
+        // definitions. Adding a routine/enum to a previously empty schema
+        // legitimately removes the empty proof, not an unselected DDL delta.
+        var schemaCoverage=new List<string>();
+        if(schemaObserved&&standardSearchPath&&noSchemaDefaults)
+        {
+            schemaCoverage.Add(SchemaEnvironmentEvidence);
+            foreach(var proof in schemaProofs.Where(p=>p.Independent==true&&!string.IsNullOrEmpty(p.Owner)))
+                schemaCoverage.Add(EmptySchemaEvidence(Schema(proof.Name).Id));
+        }
         // A visible enum owns an implicitly created array type. Observe the
         // complete user type namespace, including hidden array/composite/shell
         // names, to prove no collision or unintended rename during Apply.
@@ -377,7 +431,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
 """,r=>{if(relationKeys.TryGetValue(r.GetInt64(0),out var parent)){var k=new ObjectKey(ObjectKind.Policy,parent.Schema,r.GetString(1),parent.Name);Add(k,new{Command=r.GetString(2),Permissive=r.GetBoolean(3),Roles=r.GetString(4),Using=S(r,5),Check=S(r,6)},false,"RLS policy inventory only",parent.Id);}});
         await Query("SELECT n.nspname,e.extname,e.extversion FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace ORDER BY n.nspname,e.extname",r=>
             Add(new(ObjectKind.Extension,r.GetString(0),r.GetString(1)),new{Version=r.GetString(2)},false,"Extension inventory-only"));
-        return CatalogSnapshot.Create(Engine.PostgreSql,objects.Values,Limits);
+        return CatalogSnapshot.Create(Engine.PostgreSql,objects.Values,Limits.Concat(schemaCoverage));
     }
     private static string[]? EnumLabels(TypeDef d)
     {
@@ -705,7 +759,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
             var definition=d.SourceDefinition!;
             switch(k.Kind)
             {
-                case ObjectKind.Schema:text.AppendLine("CREATE SCHEMA "+Q(k.Schema)+";");break;
+                case ObjectKind.Schema:text.AppendLine(TryEmptySchema(report,k)?.Sql??("CREATE SCHEMA "+Q(k.Schema)+";"));break;
                 case ObjectKind.Type:text.AppendLine(EnumSql(k,Parse<TypeDef>(definition)));break;
                 case ObjectKind.Sequence:
                     var seq=Parse<SequenceDef>(definition);
@@ -730,6 +784,8 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         var warnings=new List<string>{"Review the script; no changes have been applied.","Ordinary DDL transaction only. Locking, privileges and preconditions require review.","Selecting appended columns out of source ordinal order can leave ordinal drift; no rebuild is attempted."};
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Type||x.Key.Kind==ObjectKind.Column&&x.SourceDefinition is not null&&Parse<ColumnDef>(x.SourceDefinition).TypeSchema!="pg_catalog"))
             warnings.Add("Independent new enum creation may qualify for approved transactional application only when the exact ordinary type, implicit array and owner can be reproduced by the distinct writer. Other enum creation, additive labels and direct enum columns remain manual. Owners/ACLs are not copied; verify the destination identity/principal and backup, use an exclusive maintenance window, and verify resulting definitions. New labels cannot be used until the ALTER TYPE transaction commits.");
+        if(changes.Any(x=>x.Key.Kind==ObjectKind.Schema))
+            warnings.Add("Only a single proven independent empty PostgreSQL schema may qualify for automatic application by the distinct reviewed owner. No existing ownership or grants are changed; other schema creation stays manual.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Index))
             warnings.Add("Only a single proven ordinary independent PostgreSQL btree index may qualify for automatic application. Exclusive table lock, owner, exact typed SQL, verified backup, namespace and catalogue postconditions are required. Index creation may change storage and query plans; special indexes stay manual.");
         return Planning.CreatePlan(report,selection,included,text.ToString(),warnings);
