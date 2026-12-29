@@ -178,7 +178,7 @@ Uma vez revisto o plano, se a interface disponibilizar a aplicação:
 4. Introduz uma **ligação de escrita distinta**, com as permissões mínimas adequadas no destino aprovado. A conta não deve ser a leitora de origem ou destino; nunca apontes o writer para a origem.
 5. Carrega em **Aplicar plano aprovado**. O servidor revalida o estado, identidade, seleção e prazo; aplica apenas o conjunto aprovado se continuar elegível.
 
-![Comandos e parâmetros efetivos e condições de revisão antes da aplicação; campos de credenciais não preenchidos.](images/review-before-apply.png)
+![Comandos e parâmetros efetivos e condições de revisão antes da aplicação, sem mostrar dados de ligação.](images/review-before-apply.png)
 
 *Exemplo: a revisão de uma adição de coluna pede confirmação da leitura dos comandos, backup/restauro e janela de manutenção. Os controlos só permitem executar após todas as condições aplicáveis.*
 
@@ -191,7 +191,7 @@ A revisão é consumível uma única vez e expira até dez minutos. Se a seleç�
 - A edição utiliza o catálogo próprio e ScriptDom para SQL Server; não inclui DacFx nem geração nativa arbitrária de DDL complexa. O marcador **Native schema comparison not included** mantém-se indeterminado, mesmo quando não há diferenças observadas.
 - O motor PostgreSQL usa o catálogo e as classes comprovadas de geração de DDL. Os dois motores não são convertidos entre si.
 - As operações automáticas são restritas a classes tipadas validadas. O catálogo pode mostrar mais diferenças do que aquelas para as quais é possível gerar ou aplicar SQL.
-- Uma dependência FK com efeitos não comprovados, RLS que oculte registos, triggers DDL/eventos ativos ou metadata/identidade insuficientemente comprovada podem bloquear alterações. Não uses contas de administrador geral nem desativos guardas, RLS ou triggers só para tornar um plano elegível.
+- Uma dependência FK com efeitos não comprovados, RLS que oculte registos, triggers DDL/eventos ativos ou metadata/identidade insuficientemente comprovada podem bloquear alterações. Não uses contas de administrador geral nem desatives guardas, RLS ou triggers só para tornar um plano elegível.
 - A sessão de trabalho é temporária (30 minutos de inatividade por defeito); planos dentro ou fora da sessão não são cópias de segurança. Ficheiros SQL/JSON exportados podem conter dados sensíveis e ficam fora da sessão.
 - Termina trabalhos ativos, utiliza **Fechar sessão** e, quando já não precisares do serviço, `docker compose down`.
 
