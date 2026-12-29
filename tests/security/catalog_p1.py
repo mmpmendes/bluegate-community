@@ -393,7 +393,7 @@ GO
     compare();script=drop_plan("p1_drop_seq");execute_drop(script);compare()
     check(not rows("p1_drop_seq"),"P1g verified sequence drop recompare absent")
     script=drop_plan("p1_drop_view")
-    sql(dst,"CREATE VIEW dbo.p1_new_caller AS SELECT 3 AS n;")
+    sql(dst,"SET ANSI_NULLS ON; SET QUOTED_IDENTIFIER ON;\nGO\nCREATE VIEW dbo.p1_new_caller AS SELECT 3 AS n;")
     rejected_drop(dst,script,"Module inventory changed since review")
     compare();script=drop_plan("p1_drop_view")
     dbcmd(engine,dst,"CREATE TRIGGER bluegate_p1_drop ON ALL SERVER FOR DROP_VIEW AS BEGIN SET NOCOUNT ON; INSERT dbcmp.dbo.audit_probe VALUES(1); END;\nGO\n",database="master")
