@@ -434,6 +434,76 @@ static CatalogObject SeqConfig(CatalogObject o,string field,JsonNode value)
 }
 foreach(var targetSequence in new[]{SeqConfig(seq,"minValue",JsonValue.Create("-20")!),SeqConfig(seq,"maxValue",JsonValue.Create("200")!),SeqConfig(seq,"startValue",JsonValue.Create("12")!),SeqConfig(seq,"is_cycling",JsonValue.Create(true)!),SeqConfig(seq,"has_catalog_dependents",JsonValue.Create(true)!)})
  Check(!State(VersionSnap(16,sch,seq,PermissionsP1()),VersionSnap(16,sch,targetSequence,PermissionsP1())).Report.Differences.Any(x=>x.ExportSupported),"P1 sequence unsafe bounds, start, cycle or dependency alteration rejected");
+
+// Extended source-only table: one selected atomic object, never auto apply.
+static CatalogObject[] ExtendedFixture(string name, bool identity=true, bool defaultValue=true, bool inlineCheck=true, bool primary=true)
+{
+ var id=TypedColumn("id",1,false);var n=TypedColumn("n",2,defaultSql:defaultValue?"((42))":null);
+ foreach(var col in new[]{id,n}){col["is_ansi_padded"]=false;col["has_legacy_default"]=false;col["has_bound_rule"]=false;col["computedDefinition"]=null;col["is_persisted"]=null;col["identitySeed"]=null;col["identityIncrement"]=null;col["identityNotForReplication"]=null;}
+ if(identity){id["is_identity"]=true;id["identitySeed"]="-3";id["identityIncrement"]="2";id["identityNotForReplication"]=false;}
+ var constraints=new List<JsonObject>();if(defaultValue)constraints.Add(DefaultP1());constraints.Add(CheckP1(column:inlineCheck?"n":null));
+ JsonObject[] ix=primary?[KeyIndexP1("PK_ext","id",pk:true)]:[];if(primary)constraints.Add(KeyP1("PK_ext",true));
+ var set=PhysicalTableP1(name,[id,n],ix,constraints.ToArray());var root=JsonNode.Parse(set[0].Definition)!.AsObject();
+ foreach(var f in new[]{"is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled","has_change_tracking","has_fulltext_index","has_extended_properties","is_dropped_ledger_table"})root[f]=false;
+ root["temporal_type"]=0;root["ledger_type"]=0;root["uses_ansi_nulls"]=true;root["lock_escalation_desc"]="TABLE";root["text_in_row_limit"]=0;root["durability"]=0;set[0]=set[0] with{Definition=root.ToJsonString()};return set;
+}
+static CatalogSnapshot ExtendedSnapshot(CatalogObject[] objects,string collation="SQL_Latin1_General_CP1_CI_AS",string fg="PRIMARY",int compatibility=160,int fill=0,string permissions="[]")=>CatalogSnapshot.Create(Engine.SqlServer,objects.Concat([SchemaP1("dbo"),PermissionsP1(permissions)]),["SQL Server catalog major version: 16",SqlServerExtendedTableExport.ContextPrefix+new JsonObject{["databaseCollation"]=collation,["defaultTableFilegroup"]=fg,["serverDefaultFillFactor"]=fill,["compatibilityLevel"]=compatibility}.ToJsonString()]);
+var ex=ExtendedFixture("extended]table");var es=State(ExtendedSnapshot(ex),ExtendedSnapshot([]));
+var exdiff=es.Report.Differences.Single(x=>x.Id==ex[0].Id);
+Check(exdiff.ExportSupported&&exdiff.Components?.Length==ex.Length-1&&exdiff.SelectionGranularity!.Contains("manual review only"),"Extended source-only table atomic manual grouping");
+var explan=SqlServerAdapter.PlanCatalog(es,Selection(es.Report,ex[0].Id));
+Check(explan.Script.Contains("CREATE TABLE [dbo].[extended]]table]")&&explan.Script.Contains("IDENTITY(-3, 2)")&&explan.Script.Contains("CONSTRAINT [DF_one] DEFAULT ((42))")&&explan.Script.Contains("CONSTRAINT [CK_one] CHECK ([n]>=(0))")&&explan.Script.Contains("PRIMARY KEY NONCLUSTERED ([id] ASC)")&&explan.Included.SequenceEqual([ex[0].Id]),"Extended table exact identity/DEFAULT/CHECK/PK SQL");
+Check(SqlServerSimpleConstraintApply.Prepare(explan,es.Report) is null&&SqlServerSimpleViewApply.Prepare(explan,es.Report) is null&&!es.TypedColumnSql.ContainsKey(ex[0].Id),"Extended table deliberately excluded from existing auto paths");
+Check(es.Report.Rows.Where(r=>r.Key.Parent==ex[0].Key.Name).All(r=>!r.Selectable&&r.RelatedDifferenceIds.Contains(ex[0].Id)),"Extended table children related, not separately selected");
+foreach(var t in new[]{ExtendedSnapshot([],collation:"Latin1_General_100_CI_AS"),ExtendedSnapshot([],fg:"Different"),ExtendedSnapshot([],fill:80),ExtendedSnapshot([],compatibility:150),VersionSnap(16),ExtendedSnapshot([],permissions:"[{\"class_desc\":\"SCHEMA\",\"objectName\":\"dbo\"}]")})
+ Check(!State(ExtendedSnapshot(ex),t).Report.Differences.Single(x=>x.Id==ex[0].Id).ExportSupported,"Extended table mismatched/absent DDL context or permissions fails closed");
+static CatalogObject[] ChangeExtended(CatalogObject[] set,string field,string? nodeName,Action<JsonObject> edit)
+{
+ var copy=set.ToArray();var root=JsonNode.Parse(copy[0].Definition)!.AsObject();
+ if(nodeName is null)edit(root);else{var node=root[field]!.AsArray().OfType<JsonObject>().Single(c=>c["name"]!.GetValue<string>()==nodeName);edit(node);var kind=field switch{"columns"=>ObjectKind.Column,"indexes"=>ObjectKind.Index,_=>ObjectKind.Constraint};var i=Array.FindIndex(copy,x=>x.Key.Kind==kind&&x.Key.Name==nodeName);copy[i]=copy[i] with{Definition=node.ToJsonString()};}
+ copy[0]=copy[0] with{Definition=root.ToJsonString()};return copy;
+}
+foreach(var bad in new[]{
+ ChangeExtended(ex,"columns","id",c=>c["identityNotForReplication"]=true),
+ ChangeExtended(ex,"columns","id",c=>c["identityIncrement"]="0"),
+ ChangeExtended(ex,"columns","id",c=>c["identitySeed"]="1); DROP TABLE evil; --"),
+ ChangeExtended(ex,"children","CK_one",c=>c["check_not_trusted"]=true),
+ ChangeExtended(ex,"children","CK_one",c=>c["check_not_for_replication"]=true),
+ ChangeExtended(ex,"children","CK_one",c=>c["definition"]="(dbo.unproven([n])=1)"),
+ ChangeExtended(ex,"children","DF_one",c=>c["definition"]="(getdate())"),
+ ChangeExtended(ex,"indexes","PK_ext",c=>c["is_padded"]=true),
+}) { if(bad[0].Definition==ex[0].Definition)continue;Check(!State(ExtendedSnapshot(bad),ExtendedSnapshot([])).Report.Differences.Single(x=>x.Id==bad[0].Id).ExportSupported,"Extended table unproven metadata/predicate/identity/key fails closed"); }
+var tableCheck=ExtendedFixture("table_check",inlineCheck:false,primary:false);
+Check(State(ExtendedSnapshot(tableCheck),ExtendedSnapshot([])).Report.Differences.Single(x=>x.Id==tableCheck[0].Id).ExportSupported,"Extended exact table-level CHECK metadata accepted");
+foreach(var bad in new[]{ChangeExtended(ex,"children","CK_one",c=>c.Remove("check_uses_database_collation")),ChangeExtended(ex,"",null,c=>c["is_replicated"]=true),ChangeExtended(ex,"",null,c=>c["lock_escalation_desc"]="DISABLE"),ex.Where(x=>x.Key.Name!="DF_one").ToArray()})
+ Check(!State(ExtendedSnapshot(bad),ExtendedSnapshot([])).Report.Differences.Single(x=>x.Id==bad[0].Id).ExportSupported,"Extended missing/unsupported physical/catalog metadata fails closed");
+foreach(var raw in new[]{"(GETDATE())","(dbo.unproven())","(1); DROP TABLE dbo.evil; --","('01/02/2026')"})
+{
+ var bad=ChangeExtended(ChangeExtended(ex,"columns","n",c=>c["defaultDefinition"]=raw),"children","DF_one",c=>c["definition"]=raw);
+ Check(!State(ExtendedSnapshot(bad),ExtendedSnapshot([])).Report.Differences.Single(x=>x.Id==bad[0].Id).ExportSupported,"Extended matched column/default metadata still requires literal-only AST with compatible type");
+}
+var extendedCollision=ConstraintTable("different_table",[TypedColumn("n",1,defaultSql:"((42))")],DefaultP1());
+Check(!State(ExtendedSnapshot(ex),ExtendedSnapshot(extendedCollision)).Report.Differences.Single(x=>x.Id==ex[0].Id).ExportSupported,"Extended target constraint namespace collision blocks entire creation");
+var inlineOther=ChangeExtended(ex,"children","CK_one",c=>c["definition"]="([id]>=0)");
+Check(!State(ExtendedSnapshot(inlineOther),ExtendedSnapshot([])).Report.Differences.Single(x=>x.Id==ex[0].Id).ExportSupported,"Extended inline CHECK associated column exact");
+
+foreach(var physical in new[]{"has_change_tracking","has_fulltext_index","has_extended_properties","is_replicated","is_dropped_ledger_table"})
+{
+ var bad=ChangeExtended(ex,"",null,c=>c[physical]=true);
+ Check(!State(ExtendedSnapshot(bad),ExtendedSnapshot([])).Report.Differences.Single(x=>x.Id==bad[0].Id).ExportSupported,"Extended physical feature not reconstructed fails closed");
+}
+foreach(var legacy in new[]{"has_legacy_default","has_bound_rule"})
+{
+ var bad=ChangeExtended(ex,"columns","id",c=>c[legacy]=true);
+ Check(!State(ExtendedSnapshot(bad),ExtendedSnapshot([])).Report.Differences.Single(x=>x.Id==bad[0].Id).ExportSupported,"Extended legacy bound default/rule not reconstructed");
+ var old=TypedColumn("old",1);old[legacy]=true;
+ var oldTable=TypedTable("legacy",old);
+ Check(!State(VersionSnap(16,oldTable),VersionSnap(16)).Report.Differences.Single(x=>x.Id==oldTable[0].Id).ExportSupported,"Simple auto table also refuses discovered legacy bound column metadata");
+}
+
+var absentCollation=ChangeExtended(ex,"columns","id",c=>c.Remove("collation_name"));
+Check(!State(ExtendedSnapshot(absentCollation),ExtendedSnapshot([])).Report.Differences.Single(x=>x.Id==absentCollation[0].Id).ExportSupported,"Extended absent collation metadata fails closed");
+
 static CatalogSnapshot DropSnap(params CatalogObject[] objects)=>CatalogSnapshot.Create(Engine.SqlServer,
     objects.Prepend(SchemaP1("dbo")).Append(PermissionsP1()).Append(new(new(ObjectKind.Principal,"dbo","database_principals"),"[]",false,null,[])),
     ["SQL Server catalog major version: 16"]);
@@ -483,6 +553,14 @@ Check(!DropState(emptySource,unknownDrop,fromObs,DropObs("target-instance","10.1
 
 var movingCounter=toObs with {Objects=toObs.Objects.SetItem(dropSeq.Id,toObs.Objects[dropSeq.Id] with{SequenceCurrent="12"})};
 Check(!SqlServerDropExport.SameObservation(toObs,movingCounter),"P1g live counter change invalidates destructive sequence review");
+
+// Integrating the two manual classes must not let an ordinary CREATE carry DROP.
+var principals=new CatalogObject(new(ObjectKind.Principal,"dbo","database_principals"),"[]",false,null,[]);
+var mixedSource=ExtendedSnapshot([..ex,principals]);var mixedTarget=ExtendedSnapshot([dropSeq,principals]);
+var mixedState=DropState(mixedSource,mixedTarget,DropObs("source-instance","10.1.1.2",mixedSource),DropObs("target-instance","10.1.1.3",mixedTarget));
+Check(mixedState.Report.Differences.Single(x=>x.Id==ex[0].Id).ExportSupported&&mixedState.Report.Differences.Single(x=>x.Id==dropSeq.Id).ExportSupported,"Extended create and independent destructive candidate both visible");
+try{SqlServerAdapter.PlanCatalog(mixedState,Selection(mixedState.Report,ex[0].Id,dropSeq.Id) with{AllowDestructive=true});throw new Exception("Mixed CREATE and DROP export accepted");}
+catch(PlanBlockedException e){Check(e.Code=="mixed_destructive_export","Extended CREATE cannot carry an approved destructive DROP in same plan");}
 
 // Automatic namespace creation, unlike the broader manual schema export.
 var greenOne=SchemaP1("auto]schema","writer");var greenTwo=SchemaP1("auto_other","writer");var greenSeq=SequenceP1("dbo","auto_seq");

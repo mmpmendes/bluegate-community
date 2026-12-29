@@ -58,3 +58,15 @@ BLUEGATE_PG_ENUM_ONLY=1 python3 -u tests/security/run.py
 ```
 
 O browser seleciona schema/enum, verifica download SQL exato e que Aplicar está indisponível. A API testa seleção de uma tabela com fecho de dependências (schema, enum e colunas), SQL manual e comparação posterior de labels/ordem e tabela. Inclui identificadores com aspas e labels com apóstrofo, barra e texto semelhante a SQL (tratados como dados), preservação de tabela/linhas da origem e coluna nullable usando enum pré-existente. O gate inclui também adição ordenada de labels existentes (prefixo, meio e sufixo), literal com aspas semelhante a SQL, recusa de export obsoleto sem alterações parciais, re-comparação Equal e preservação independente de dados já existentes em ambas as bases. Fixtures negativas de ACL explícita, tipo pertencente a extensão, colisão de namespace, tipo diferente no destino, default em coluna, remoção/rename/reorder e entrada de default privileges do tipo. O SQL manual é executado exclusivamente no contentor destino descartável rotulado pelo próprio laboratório. A suite padrão defensiva permanece separada. Nunca usar ligações reais ou publicar logs/artefactos/credenciais.
+
+### Catálogo SQL Server — criação manual de tabelas com constraints e identidade
+
+Gate opt-in, exclusivamente no laboratório sintético isolado:
+
+```sh
+BLUEGATE_EXTENDED_TABLE_ONLY=1 python3 -u tests/security/run.py
+```
+
+A suite seleciona uma tabela nova como unidade atómica no browser, verifica SQL/download byte a byte e impede Aplicar. A API exporta e o executor de fixtures usa o script exato exclusivamente no contentor destino descartável rotulado pelo próprio laboratório. Verifica configuração IDENTITY sem copiar allocator nem dados, DEFAULT literal (inclusive apóstrofo em Unicode), CHECK trusted simples/entre colunas, PK/UNIQUE e índices de suporte. A comparação posterior verifica a tabela e os seus filhos; os oráculos SQL verificam linhas da origem, destino inicialmente vazio e comportamento de restrições. Casos negativos incluem defaults dinâmicos, CHECK untrusted, identidade NOT FOR REPLICATION, nomes de sistema, FK fora de âmbito, colisão tardia de tabela, configuração destino obsoleta e trigger DDL ativo. As suites padrão e de catálogo existentes continuam separadas.
+
+Prova inicial nativa: SQL Server 2022 descartável, Chrome headless, 76 verificações concluídas (incluindo recompare da tabela e filhos, contador/dados de origem intactos, rollback de INSERT de teste, rejeição de colisão e trigger DDL e remoção dos recursos do laboratório). 197 verificações unitárias SQL Server, incluindo módulos estáticos da base anterior e os novos negativos. Repetir na revisão Docker final antes de publicar o ramo; este piloto nativo não substitui CI nem gate de imagem.
