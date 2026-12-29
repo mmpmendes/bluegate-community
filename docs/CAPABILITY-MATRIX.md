@@ -106,7 +106,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 |---|---|---|---|
 | Criar índice ordinário não único (nonclustered/btree; sem filtro ou INCLUDE) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-não-unique) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-não-unique) | F1 |
 | Criar índice UNIQUE autónomo numa coluna int já NOT NULL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
-| Criar índice UNIQUE autónomo de uma coluna int nullable com política de NULL verificada | ❌ Não — só gera SQL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
+| Criar índice UNIQUE autónomo de uma coluna int nullable com política de NULL verificada | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) — candidato em validação, não integrado | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
 | Criar índice UNIQUE autónomo composto em colunas int com ordenação padrão | ❌ Não — só gera SQL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
 | Criar índice UNIQUE autónomo em smallint ou bigint com ordenação padrão | ❌ Não — só gera SQL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
 | Criar índice UNIQUE autónomo com DESC e posição explícita dos NULL quando suportada pelo motor | ❌ Não — só gera SQL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
@@ -114,7 +114,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Criar índices especiais fora das classes ordinárias | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Alterar/substituir índice existente com plano revisto | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 
-> O recorte SQL Server de uma chave int já nullable numa heap independente está em validação: o UNIQUE não filtrado permite no máximo um NULL e não altera a coluna. Mantém-se Manual na matriz até prova real do motor e CI.
+> A célula SQL Server de UNIQUE autónomo numa coluna int nullable mostra a classificação **proposta neste candidato**, ainda não validada nem integrada. O estado comprovado na main continua **❌ Não — só gera SQL** até o gate real e CI do commit exato passarem. O recorte ligado não muda a coluna e permite no máximo um NULL.
 
 ### Views, funções, procedures e triggers
 
