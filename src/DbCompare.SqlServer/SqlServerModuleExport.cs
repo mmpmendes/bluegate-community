@@ -129,6 +129,11 @@ internal static class SqlServerModuleExport
         }
         return NormalizeHeader(source.Key,p.GetProperty("module").GetString()!,true);
     }
+    internal static bool HasProvenDefinition(CatalogObject o)
+    {
+        try{return Candidate(o,null) is not null;}
+        catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return false;}
+    }
     private static bool TriggerParentCompatible(CatalogObject source,CatalogObject? target,ObjectKey trigger)
     {
         if(target is null)return false;

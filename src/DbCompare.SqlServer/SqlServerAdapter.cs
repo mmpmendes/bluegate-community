@@ -49,14 +49,17 @@ public sealed class SqlServerAdapter : IDdlAdapter
     private static string Q(string value)=>"["+value.Replace("]","]]")+"]";
     private static string SqlLiteral(string value)=>"N'"+value.Replace("'","''")+"'";
     private static string Qualified(ObjectKey key)=>Q(key.Schema)+"."+Q(key.Name);
-    private static async Task<CatalogSnapshot> Catalog(string conn, CancellationToken token)
+    private sealed record ObservedCatalog(CatalogSnapshot Snapshot,DropObservation Drop);
+    private static async Task<ObservedCatalog> CaptureCatalog(string conn,CancellationToken token)
     {
         await using var db = new SqlConnection(conn);
         await db.OpenAsync(token);
         await using var transaction = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
         var result=await CatalogInTransaction(db,(SqlTransaction)transaction,token);
-        await transaction.CommitAsync(token);return result;
+        var observation=await SqlServerDropObservation.Read(db,(SqlTransaction)transaction,Kind,token);
+        await transaction.CommitAsync(token);return new(result,observation);
     }
+    private static async Task<CatalogSnapshot> Catalog(string conn,CancellationToken token)=>(await CaptureCatalog(conn,token)).Snapshot;
     public static async Task<CatalogSnapshot> CatalogInTransaction(SqlConnection db,SqlTransaction transaction,CancellationToken token)
     {
         var objects = new List<CatalogObject>();
@@ -216,7 +219,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
         }
         return CatalogSnapshot.Create(Engine.SqlServer,objects,Limits.Append("SQL Server catalog major version: "+major));
     }
-    internal sealed record State(ComparisonReport Report,Dictionary<string,string> TypedColumnSql,Dictionary<string,ModuleExport> ModuleSql);
+    internal sealed record State(ComparisonReport Report,Dictionary<string,string> TypedColumnSql,Dictionary<string,ModuleExport> ModuleSql,Dictionary<string,DropCandidate> DropSql,DropObservation? SourceDrop,DropObservation? TargetDrop);
     private static int ColumnOrdinal(CatalogObject column){using var json=JsonDocument.Parse(column.Definition);return json.RootElement.GetProperty("ordinal").GetInt32();}
     private static string? SafeNullableColumnSql(CatalogObject? column)
     {var definition=SafeColumnDefinition(column,true);return definition is null?null:"ALTER TABLE "+Q(column!.Key.Schema)+"."+Q(column.Key.Parent!)+" ADD "+definition+";";}
@@ -282,7 +285,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
         a.Remove("columns");b.Remove("columns");
         return JsonNode.DeepEquals(a,b);
     }
-    internal static State CatalogOnly(CatalogSnapshot ac,CatalogSnapshot bc,string sourceConnection,string targetConnection)
+    internal static State CatalogOnly(CatalogSnapshot ac,CatalogSnapshot bc,string sourceConnection,string targetConnection,DropObservation? sourceDrop=null,DropObservation? targetDrop=null)
     {
         var am=ac.Objects.ToDictionary(x=>x.Id);var bm=bc.Objects.ToDictionary(x=>x.Id);
         var typed=new Dictionary<string,string>(StringComparer.Ordinal);
@@ -304,12 +307,18 @@ SELECT 'Principal','dbo','database_principals',NULL,
         if(proven)foreach(var pair in SqlServerStructuralExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
         if(proven)foreach(var pair in SqlServerConstraintExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
         if(proven)foreach(var pair in SqlServerWideningExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
+        var drops=proven?SqlServerDropExport.Build(ac,bc,sourceDrop,targetDrop):new Dictionary<string,DropCandidate>(StringComparer.Ordinal);
         var diffs=new List<Difference>();
         foreach(var id in am.Keys.Union(bm.Keys,StringComparer.Ordinal).Where(id=>!explained.Contains(id)))
         {
             am.TryGetValue(id,out var a);bm.TryGetValue(id,out var b);
             if(a?.Definition==b?.Definition)continue;
             var key=(a??b!).Key;var action=a is null?ChangeAction.Remove:b is null?ChangeAction.Add:ChangeAction.Change;
+            if(drops.ContainsKey(id))
+            {
+                diffs.Add(new(id,key,action,null,b?.Definition,true,null,[],[Risk.Locking,Risk.Dependency,Risk.Security,Risk.PossibleDataLoss],null,"Verified independent DESTRUCTIVE drop export only (manual review)"));
+                continue;
+            }
             if(modules.TryGetValue(id,out var module))
             {
                 diffs.Add(new(id,key,action,module.Sql,b?.Definition,true,null,module.Dependencies,
@@ -327,16 +336,23 @@ SELECT 'Principal','dbo','database_principals',NULL,
         var report=new ComparisonReport(Engine.SqlServer,ac,bc,diffs.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),
             Limits.Append(proven?"Native schema comparison not included. Catalog-only typed additions and restricted structural/module/index exports; other observed changes need review.":"Unverified SQL Server catalog version; inventory only, no DDL export or automatic application.").ToImmutableArray(),
             SourceEndpoint:new(sb.DataSource,sb.InitialCatalog),TargetEndpoint:new(tb.DataSource,tb.InitialCatalog));
-        return new(report,typed,modules);
+        return new(report,typed,modules,drops,sourceDrop,targetDrop);
     }
     private async Task<State> BuildState(Endpoint src,Endpoint dst,CancellationToken token)
     {
         Planning.ValidateEndpoints(Engine,src,dst);
         var a=ConnectionString(src);var b=ConnectionString(dst);
-        var ac=await Catalog(a,token);var bc=await Catalog(b,token);
-        var state=CatalogOnly(ac,bc,a,b);
-        Planning.VerifyUnchanged(state.Report,await Catalog(a,token),await Catalog(b,token));
+        var ac=await CaptureCatalog(a,token);var bc=await CaptureCatalog(b,token);
+        var state=CatalogOnly(ac.Snapshot,bc.Snapshot,a,b,ac.Drop,bc.Drop);
+        await Revalidate(state,a,b,token);
         return state;
+    }
+    private static async Task Revalidate(State state,string a,string b,CancellationToken token)
+    {
+        var ac=await CaptureCatalog(a,token);var bc=await CaptureCatalog(b,token);
+        Planning.VerifyUnchanged(state.Report,ac.Snapshot,bc.Snapshot);
+        if(state.DropSql.Count!=0&&(!SqlServerDropExport.SameObservation(state.SourceDrop,ac.Drop)||!SqlServerDropExport.SameObservation(state.TargetDrop,bc.Drop)))
+            throw new PlanBlockedException("stale_drop_identity","Physical identities or object metadata changed during destructive review");
     }
     public async Task<ComparisonReport> CompareAsync(Endpoint source,Endpoint target,CancellationToken cancellationToken) =>
         (await BuildState(source,target,cancellationToken)).Report;
@@ -344,7 +360,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
     {
         var state=await BuildState(source,target,cancellationToken);
         var plan=PlanCatalog(state,selection);
-        Planning.VerifyUnchanged(state.Report,await Catalog(ConnectionString(source),cancellationToken),await Catalog(ConnectionString(target),cancellationToken));
+        await Revalidate(state,ConnectionString(source),ConnectionString(target),cancellationToken);
         return plan;
     }
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)
@@ -352,7 +368,16 @@ SELECT 'Principal','dbo','database_principals',NULL,
         var selected=Planning.CloseSelection(state.Report,selection);
         string script;
         string[] warnings;
-        if(selected.Any(id=>state.ModuleSql.ContainsKey(id)))
+        if(selected.Any(id=>state.DropSql.ContainsKey(id)))
+        {
+            if(selected.Any(id=>!state.DropSql.ContainsKey(id))||state.TargetDrop is null)
+                throw new PlanBlockedException("mixed_destructive_export","Destructive manual drops must be reviewed separately");
+            script=SqlServerDropExport.Script(state.TargetDrop,selected,state.DropSql);
+            warnings=["DESTRUCTIVE manual export only. Confirm current backup, maintenance window and exact physical destination; never execute against the source.",
+                "Only independent target-only schema/sequence/view objects. A sequence's allocator state is lost on DROP. External application callers remain the operator's responsibility.",
+                "Script rechecks physical identity, object identity/date, visible dependency and DDL trigger metadata before DROP. SQL transaction does not certify all application semantics."];
+        }
+        else if(selected.Any(id=>state.ModuleSql.ContainsKey(id)))
         {
             if(selected.Any(id=>!state.ModuleSql.ContainsKey(id)))throw new PlanBlockedException("mixed_catalog_export","Export module/index changes separately from structural changes; recompare before selecting further changes");
             var dbName=state.Report.TargetEndpoint!.Database;

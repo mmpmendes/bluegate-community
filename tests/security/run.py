@@ -43,13 +43,19 @@ def waitfor(fn,seconds=120):
         except (RuntimeError, OSError):pass
         time.sleep(.5)
     raise RuntimeError("fixture timeout")
-def dbcmd(engine,name,statement,database="dbcmp",query=False):
+def dbcmd(engine,name,statement,database="dbcmp",query=False,observed_interface=False):
     assert_own(name)
     if engine=="PostgreSql":
         args=["docker","exec","-i",name,"psql","-X","-v","ON_ERROR_STOP=1","-U","postgres","-d",database]
         if query:args+=["-Atq"]
         return cmd(args,input=statement)
-    args=["docker","exec","-i","-e","SQLCMDPASSWORD",name,"/opt/mssql-tools18/bin/sqlcmd","-S","127.0.0.1,1433","-U","sa","-C","-b","-d",database]
+    server="127.0.0.1,1433"
+    if observed_interface:
+        import ipaddress
+        ip=cmd(["docker","inspect",name,"--format","{{(index .NetworkSettings.Networks \""+NETS[0]+"\").IPAddress}}"])
+        assert ipaddress.ip_address(ip).is_private
+        server=ip+",1433"
+    args=["docker","exec","-i","-e","SQLCMDPASSWORD",name,"/opt/mssql-tools18/bin/sqlcmd","-S",server,"-U","sa","-C","-b","-d",database]
     if query:args+=["-h","-1","-W"]
     return cmd(args,input=statement,env={**os.environ,"SQLCMDPASSWORD":PASSWORD})
 def connection(engine,port,user,password):
