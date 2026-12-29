@@ -131,6 +131,10 @@ Mantêm-se as guardas existentes de identidade física dos endpoints, writer dis
 
 Candidato: uma única coluna nativa `smallint` ou `bigint` já NOT NULL, ASC, demais colunas int, sem conversão, dependências, defaults ou opções especiais. Mesmas guardas do UNIQUE independente, com dimensões nativas confirmadas. Fixture descartável `BLUEGATE_SQL_UNIQUE_INDEX_ONLY=1` estendida para dados e catálogo preservados, duplicados/rollback e seleção. Compilação, ensaio real e CI pendentes. Não promove a capacidade.
 
+### Índice UNIQUE DESC SQL Server em validação
+
+Apenas uma chave nativa int, smallint ou bigint já NOT NULL, com direção DESC observada e preservada na revisão, SQL tipado e pós-condições de catálogo. SQL Server não oferece especificação independente da posição dos NULL; nenhum recorte nullable ou composto DESC é habilitado. Mesmas verificações de identidade, independência, writer, locks, dados e rollback do índice UNIQUE. Fixture `BLUEGATE_SQL_UNIQUE_INDEX_ONLY=1` estendida; compilação, ensaio real e CI pendentes.
+
 ## Criar view simples
 
 - **SQL Server:** apenas CREATE de view nova de projeção direta simples, tabela ordinária equivalente existente no mesmo schema, definição/referências comprovadas.

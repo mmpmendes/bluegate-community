@@ -2,7 +2,7 @@
 import hashlib, urllib.parse, urllib.request, threading, time
 TABLES=('one','other','ui','denied','duplicate','stale','source_stale','late','event','locked','identity','nullable','multi','desc','included','filtered','fillfactor','ignoredup','stats','indexed','checked','fkref','incoming','viewdep','synonym','colacl','owner','wrongtype','otherbig','existing','late_acl','late_view',
         'nullable_other','nullable_duplicate','nullable_zero','nullable_ui','nullable_late','nullable_denied','nullable_source_stale',
-        'nullable_default','nullable_include','nullable_filter','nullable_multi','smallint','bigint','smallint_dup','bigint_dup')
+        'nullable_default','nullable_include','nullable_filter','nullable_multi','smallint','bigint','smallint_dup','bigint_dup','smallint_desc','bigint_desc','desc_dup','nullable_desc')
 COMMON="""
 SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF;
 """
@@ -40,7 +40,7 @@ GO
 """
 SOURCE=""
 for t in TABLES:
-    key={'multi':'id ASC,code ASC','desc':'id DESC','nullable_multi':'id ASC,code ASC'}.get(t,'id ASC')
+    key={'multi':'id ASC,code ASC','desc':'id DESC','smallint_desc':'id DESC','bigint_desc':'id DESC','desc_dup':'id DESC','nullable_desc':'id DESC','nullable_multi':'id ASC,code ASC'}.get(t,'id ASC')
     extra={'included':' INCLUDE(code)','filtered':' WHERE code IS NOT NULL','fillfactor':' WITH(FILLFACTOR=90)','ignoredup':' WITH(IGNORE_DUP_KEY=ON)','stats':' WITH(STATISTICS_NORECOMPUTE=ON)',
            'nullable_include':' INCLUDE(code)','nullable_filter':' WHERE id IS NOT NULL'}.get(t,'')
     SOURCE+=f"CREATE UNIQUE NONCLUSTERED INDEX IX_uq_{t} ON dbo.uq_ix_{t}({key}){extra};\n"
@@ -51,6 +51,7 @@ GO
 """
 DEST="""
 INSERT dbo.uq_ix_duplicate VALUES(1,30);
+INSERT dbo.uq_ix_desc_dup VALUES(1,30);
 INSERT dbo.uq_ix_smallint_dup VALUES(1,30);
 INSERT dbo.uq_ix_bigint_dup VALUES(1,30);
 INSERT dbo.uq_ix_nullable_duplicate VALUES(NULL,42);
@@ -107,7 +108,7 @@ WHERE i.object_id=OBJECT_ID(N'dbo.uq_ix_{t}') AND i.name=N'IX_uq_{t}';
             check(r["ddl"]["tables"]==[{"schema":"dbo","table":"uq_ix_"+names[0]}],"SQL UNIQUE exact locked table")
         return r,p
     compare()
-    for t in ("multi","desc","included","filtered","indexed","checked","fkref","incoming","viewdep","synonym","colacl","wrongtype","otherbig","owned",
+    for t in ("multi","nullable_desc","included","filtered","indexed","checked","fkref","incoming","viewdep","synonym","colacl","wrongtype","otherbig","owned",
               "nullable_include","nullable_filter","nullable_multi"):
         r,_=review(t,auto=False);api.apply(r,writer_connection,"export-only")
     if lookup("nullable_default")["selectable"]:
@@ -146,6 +147,18 @@ WHERE i.object_id=OBJECT_ID(N'dbo.uq_ix_{t}') AND i.name=N'IX_uq_{t}';
         check("ddl_body:sql_1505" in result["code"] and count(dup)=="0" and rows(dup)==dup_rows and rows(dup,src)==dup_src and heap_state(dup)==dup_heap,
               "SQL UNIQUE native "+kind+" duplicate rollback")
         api.assert_consumed(r,writer_connection)
+    for name,kind in (("desc","int"),("smallint_desc","smallint"),("bigint_desc","bigint")):
+        old_rows=rows(name);old_heap=heap_state(name);source_heap=heap_state(name,src);source_index=nullable_index_state(name,src)
+        compare();r,p=review(name)
+        check("([id] DESC)" in p["script"] and "ALTER COLUMN" not in p["script"] and "NULLS FIRST" not in p["script"] and "NULLS LAST" not in p["script"],"SQL UNIQUE native DESC reviewed")
+        api.apply(r,writer_connection,"committed");compare()
+        check(lookup(name)["state"]=="Equal" and rows(name)==rows(name,src)==old_rows and heap_state(name)==old_heap and heap_state(name,src)==source_heap and
+              count("other")=="0" and nullable_index_state(name).split("|",2)[2]==source_index.split("|",2)[2]=="NONCLUSTERED|1|0|0|0|0|0|1|1|0|0|"+kind+"|dbo|1",
+              "SQL UNIQUE native "+kind+" DESC flags and data preserved")
+    compare();desc_dup_rows=rows("desc_dup");desc_dup_heap=heap_state("desc_dup");r,_=review("desc_dup")
+    result=api.apply(r,writer_connection,"rolled_back")
+    check("ddl_body:sql_1505" in result["code"] and count("desc_dup")=="0" and rows("desc_dup")==desc_dup_rows and heap_state("desc_dup")==desc_dup_heap,"SQL UNIQUE DESC duplicate rollback")
+    api.assert_consumed(r,writer_connection)
     # Native SQL Server unfiltered single-column UNIQUE permits one NULL,
     # never multiple NULLs. The key stays nullable; no cleanup by the product.
     compare();r,p=review("nullable")

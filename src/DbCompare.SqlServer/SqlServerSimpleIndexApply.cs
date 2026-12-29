@@ -52,7 +52,7 @@ public static class SqlServerSimpleIndexApply
         foreach(var c in keys.OrderBy(c=>c?["key_ordinal"]?.GetValue<int>()??0))
             if(Text(c,"name") is not { } name||!columns.Contains(name)||!names.Add(name)||!Flag(c,"is_included_column",false)||
                 !Zero(c,"partition_ordinal")||c?["key_ordinal"]?.GetValue<int>()!=++ordinal||
-                c?["is_descending_key"] is not JsonValue d||!d.TryGetValue<bool>(out var desc)||unique&&desc)return false;
+                c?["is_descending_key"] is not JsonValue d||!d.TryGetValue<bool>(out var desc)||unique&&desc&&keys.Count!=1)return false;
         return true;
     }
     internal static bool IsAutomatic(CatalogSnapshot source,CatalogSnapshot target,CatalogObject index,CatalogObject src,CatalogObject dst)
@@ -106,6 +106,10 @@ public static class SqlServerSimpleIndexApply
                 {
                     var key=columnRows.SingleOrDefault(c=>Text(c,"name")==Text(k,"name"));
                     if(key is null||!(Flag(key,"is_nullable",false)||keys.Count==1&&Flag(key,"is_nullable",true)))return false;
+                    // DESC is enabled only for one already NOT NULL key.
+                    // SQL Server has no separate NULL positioning syntax.
+                    // The exporter emits the observed native key direction.
+                    if(Flag(k,"is_descending_key",true)&&!Flag(key,"is_nullable",false))return false;
                 }
             }
             else if(ai.Any(i=>!SimpleIndex(i,columns,filegroup))||bi.Any(i=>!SimpleIndex(i,columns,filegroup))||

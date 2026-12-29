@@ -873,7 +873,19 @@ foreach(var variant in new[]{nullableFilter,nullableIncl,nullableDesc,nullableMu
         "SQL UNIQUE nullable filtered/INCLUDE/DESC/composite variant remains manual");
 var uniqueDesc=KeyIndexP1("IX_unique]id","id");uniqueDesc["columns"]!.AsArray()[0]!["is_descending_key"]=true;
 var uniqueDescState=State(UniqueSnap(AutoIndexHeap("unique_index",uniqueDesc)),UniqueSnap(standaloneUniqueTarget));
-Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(uniqueDescState,Selection(uniqueDescState.Report,standaloneUniqueObj.Id)),uniqueDescState.Report) is null,"SQL UNIQUE DESC remains manual");
+var uniqueDescPlan=SqlServerAdapter.PlanCatalog(uniqueDescState,Selection(uniqueDescState.Report,standaloneUniqueObj.Id));
+var uniqueDescSpec=SqlServerSimpleIndexApply.Prepare(uniqueDescPlan,uniqueDescState.Report);
+Check(uniqueDescSpec is not null&&uniqueDescSpec.RequireCoverageUnchanged&&uniqueDescSpec.Sql.Contains("([id] DESC)")&&uniqueDescSpec.Sql.Contains("IGNORE_DUP_KEY=OFF"),
+    "SQL UNIQUE single NOT NULL DESC preserves observed native key direction");
+Check(SqlServerSimpleIndexApply.Prepare(uniqueDescPlan with{Script=uniqueDescPlan.Script.Replace("[id] DESC","[id] ASC")},uniqueDescState.Report) is null,
+    "SQL UNIQUE tampered reviewed DESC direction rejected");
+foreach(var (kind,length,precision) in new[]{("smallint",2,5),("bigint",8,19)})
+{
+    Action<JsonObject> native=c=>{c["typeName"]=kind;c["max_length"]=length;c["precision"]=precision;};
+    var a=MutateIndexColumn(AutoIndexHeap("unique_index",uniqueDesc),"id",native);var b=MutateIndexColumn(standaloneUniqueTarget,"id",native);
+    var state=State(UniqueSnap(a),UniqueSnap(b));var plan=SqlServerAdapter.PlanCatalog(state,Selection(state.Report,standaloneUniqueObj.Id));
+    Check(SqlServerSimpleIndexApply.Prepare(plan,state.Report) is { } spec&&spec.Sql.Contains("([id] DESC)"),"SQL UNIQUE native "+kind+" DESC preserved");
+}
 var uniqueMulti=KeyIndexP1("IX_unique]id","id");uniqueMulti["columns"]!.AsArray().Add(new JsonObject{["name"]="code",["key_ordinal"]=2,["is_descending_key"]=false,["is_included_column"]=false,["partition_ordinal"]=0});
 var uniqueMultiState=State(UniqueSnap(AutoIndexHeap("unique_index",uniqueMulti)),UniqueSnap(standaloneUniqueTarget));
 Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(uniqueMultiState,Selection(uniqueMultiState.Report,standaloneUniqueObj.Id)),uniqueMultiState.Report) is null,"SQL UNIQUE multiple key columns remains manual");
