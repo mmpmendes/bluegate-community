@@ -86,14 +86,14 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Criar constraint UNIQUE clustered ou equivalente físico em heap | 🟡 Manual | 👁 Inventário | F1 |
 | Criar FK NO ACTION com constraint UNIQUE referenciada já existente | ✅ Auto | ✅ Auto | F1 |
 | Criar FK NO ACTION com PK referenciada já existente | ✅ Auto | ✅ Auto | F1 |
-| Criar FK NO ACTION com índice UNIQUE autónomo referenciado já existente | ✅ Auto | 🟡 Manual | F1 |
+| Criar FK NO ACTION com índice UNIQUE autónomo referenciado já existente | ✅ Auto | ✅ Auto | F1 |
 | Criar FK com CASCADE/SET NULL/SET DEFAULT, com efeitos revistos | 👁 Inventário | 🟡 Manual | F2 |
 | Criar FK auto-referente, com dependências revistas | 👁 Inventário | 🟡 Manual | F2 |
 | Criar outras FK válidas (com validação de restrições e dependências) | 👁 Inventário | 🟡 Manual | F2 |
 | Criar FK com chave referenciada inicialmente não comprovada (recolher prova) | 👁 Inventário | 👁 Inventário | F2 |
 | Alterar/substituir constraint existente com plano de dependências | 👁 Inventário | 👁 Inventário | F2 |
 
-> Uma PK preexistente pode suportar uma FK elegível. Isto **não** significa que o Bluegate possa criar automaticamente uma nova PK em tabela PostgreSQL existente. Não altera replica identity nem cria a chave por selecionar a FK. Os outros casos de FK e UNIQUE dependem de prova de catálogo, não apenas da sintaxe.
+> No PostgreSQL 17, a FK elegível referencia uma constraint UNIQUE, uma PK ou um btree UNIQUE autónomo já presente e equivalente nas duas bases. Exige colunas int4 já NOT NULL, duas heaps independentes e prova de catálogo. Selecionar a FK aplica apenas a constraint nova. As variantes por validar continuam manuais ou bloqueadas.
 
 ### Índices autónomos (não associados a PK/constraint)
 

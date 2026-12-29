@@ -11,7 +11,7 @@ public sealed partial class PostgreSqlAdapter
 {
     internal const string ForeignKeyEnvironmentEvidence="PostgreSQL 17 foreign key RI metadata observed";
     private const string ForeignKeyProofPrefix="PostgreSQL independent NO ACTION FK proof: ";
-    private sealed record ForeignKeyProof(string Id,string Column,string ParentTable,string ParentColumn,string ReferencedConstraint,string IndexSql,string ReferenceType);
+    private sealed record ForeignKeyProof(string Id,string Column,string ParentTable,string ParentColumn,string ReferencedKey,string IndexSql,string ReferenceType);
     private sealed record ForeignKeyCandidate(string Sql,ImmutableArray<ObjectKey> Tables,string Owner,CatalogObject Constraint,string Evidence,ImmutableArray<string> RemovedCoverage);
 
     // PostgreSQL 17's native immediate NO ACTION RI implementation. Never
@@ -19,16 +19,16 @@ public sealed partial class PostgreSqlAdapter
     // The full edge set is checked in both directions, including row types,
     // implicit index ownership and dependencies through internal RI triggers.
     private const string ForeignKeyObservationSql="""
-SELECT f.oid::bigint,a.attname,p.relname,b.attname,u.conname,pg_get_constraintdef(f.oid,true),pg_get_constraintdef(u.oid,true),pg_get_indexdef(x.oid),u.contype::text
+SELECT f.oid::bigint,a.attname,p.relname,b.attname,x.relname,pg_get_constraintdef(f.oid,true),pg_get_constraintdef(u.oid,true),pg_get_indexdef(x.oid),COALESCE(u.contype::text,'i')
 FROM pg_constraint f
 JOIN pg_class t ON t.oid=f.conrelid
 JOIN pg_class p ON p.oid=f.confrelid AND p.oid<>t.oid AND p.relnamespace=t.relnamespace
 JOIN pg_namespace n ON n.oid=t.relnamespace
-JOIN pg_constraint u ON u.conrelid=p.oid AND u.conindid=f.conindid AND u.contype IN ('u','p')
-JOIN pg_index i ON i.indexrelid=u.conindid AND i.indrelid=p.oid
+JOIN pg_index i ON i.indexrelid=f.conindid AND i.indrelid=p.oid
+LEFT JOIN pg_constraint u ON u.conrelid=p.oid AND u.conindid=i.indexrelid AND u.contype IN ('u','p')
 JOIN pg_class x ON x.oid=i.indexrelid
 JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=f.conkey[1]
-JOIN pg_attribute b ON b.attrelid=p.oid AND b.attnum=f.confkey[1] AND b.attnum=u.conkey[1]
+JOIN pg_attribute b ON b.attrelid=p.oid AND b.attnum=f.confkey[1]
 JOIN pg_type rt ON rt.oid=t.reltype JOIN pg_type ar ON ar.oid=rt.typarray
 JOIN pg_type pt ON pt.oid=p.reltype JOIN pg_type pa ON pa.oid=pt.typarray
 JOIN pg_am am ON am.oid=x.relam JOIN pg_opclass op ON op.oid=i.indclass[0]
@@ -40,26 +40,29 @@ AND f.confupdtype='a' AND f.confdeltype='a' AND f.confmatchtype='s' AND f.confde
 AND cardinality(f.conkey)=1 AND cardinality(f.confkey)=1
 AND f.conpfeqop=ARRAY[96::oid] AND f.conppeqop=ARRAY[96::oid] AND f.conffeqop=ARRAY[96::oid]
 AND a.attnum>0 AND b.attnum>0 AND a.attnotnull AND b.attnotnull
-AND u.convalidated AND NOT u.condeferrable AND NOT u.condeferred AND u.conislocal AND u.coninhcount=0 AND u.conparentid=0
-AND u.connoinherit AND u.connamespace=p.relnamespace AND u.contypid=0 AND u.confrelid=0 AND u.conbin IS NULL AND u.conexclop IS NULL
-AND cardinality(u.conkey)=1
+AND (u.oid IS NULL OR
+ (u.convalidated AND NOT u.condeferrable AND NOT u.condeferred AND u.conislocal AND u.coninhcount=0 AND u.conparentid=0
+ AND u.connoinherit AND u.connamespace=p.relnamespace AND u.contypid=0 AND u.confrelid=0 AND u.conbin IS NULL AND u.conexclop IS NULL
+ AND cardinality(u.conkey)=1 AND b.attnum=u.conkey[1] AND x.relname=u.conname))
 AND t.relowner=p.relowner AND quote_ident(n.nspname)=n.nspname::text AND quote_ident(t.relname)=t.relname::text AND quote_ident(p.relname)=p.relname::text
-AND quote_ident(f.conname)=f.conname::text AND quote_ident(u.conname)=u.conname::text AND quote_ident(a.attname)=a.attname::text AND quote_ident(b.attname)=b.attname::text
+AND quote_ident(f.conname)=f.conname::text AND quote_ident(x.relname)=x.relname::text AND quote_ident(a.attname)=a.attname::text AND quote_ident(b.attname)=b.attname::text
 AND NOT EXISTS(SELECT 1 FROM pg_class z WHERE z.oid IN(t.oid,p.oid) AND NOT
 (z.relkind='r' AND z.relpersistence='p' AND NOT z.relispartition AND NOT z.relrowsecurity AND NOT z.relforcerowsecurity AND NOT z.relhasrules
 AND z.relhastriggers AND z.reloptions IS NULL AND z.reltablespace=0 AND z.relreplident='d' AND z.relam=(SELECT oid FROM pg_am WHERE amname='heap' AND oid<16384)))
 AND NOT EXISTS(SELECT 1 FROM pg_inherits h WHERE h.inhrelid IN(t.oid,p.oid) OR h.inhparent IN(t.oid,p.oid))
 AND NOT EXISTS(SELECT 1 FROM pg_policy q WHERE q.polrelid IN(t.oid,p.oid))
 AND NOT EXISTS(SELECT 1 FROM pg_rewrite w WHERE w.ev_class IN(t.oid,p.oid))
-AND NOT EXISTS(SELECT 1 FROM pg_constraint k WHERE (k.conrelid IN(t.oid,p.oid) OR k.confrelid IN(t.oid,p.oid)) AND k.oid NOT IN(f.oid,u.oid))
+AND NOT EXISTS(SELECT 1 FROM pg_constraint k
+ WHERE (k.conrelid IN(t.oid,p.oid) OR k.confrelid IN(t.oid,p.oid) OR k.conindid=x.oid)
+ AND k.oid<>f.oid AND k.oid IS DISTINCT FROM u.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_index q WHERE q.indrelid IN(t.oid,p.oid) AND q.indexrelid<>x.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_attribute z WHERE z.attrelid IN(t.oid,p.oid) AND z.attnum>0 AND
 (z.attisdropped OR z.atttypid<>'int4'::regtype OR z.atttypmod<>-1 OR z.attacl IS NOT NULL OR z.attidentity<>'' OR z.attgenerated<>'' OR z.atthasdef))
-AND x.relkind='i' AND x.relpersistence='p' AND x.relnamespace=p.relnamespace AND x.relname=u.conname AND x.relowner=p.relowner
+AND x.relkind='i' AND x.relpersistence='p' AND x.relnamespace=p.relnamespace AND x.relowner=p.relowner
 AND x.relacl IS NULL AND x.reloptions IS NULL AND x.reltablespace=0 AND x.relreplident='n' AND NOT x.relispartition AND NOT x.relhasrules AND NOT x.relhastriggers
 AND am.amname='btree' AND am.oid<16384 AND op.opcname='int4_ops' AND op.oid<16384 AND ons.nspname='pg_catalog'
 AND op.opcdefault AND op.opcintype=b.atttypid AND op.opcmethod=x.relam
-AND i.indisunique AND i.indisprimary=(u.contype='p') AND (u.contype='u' OR NOT i.indcheckxmin) AND NOT i.indisexclusion AND NOT i.indnullsnotdistinct AND NOT i.indisclustered AND NOT i.indisreplident
+AND i.indisunique AND i.indisprimary=COALESCE(u.contype='p',false) AND (u.contype='u' OR NOT i.indcheckxmin) AND NOT i.indisexclusion AND NOT i.indnullsnotdistinct AND NOT i.indisclustered AND NOT i.indisreplident
 AND i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate AND i.indnatts=1 AND i.indnkeyatts=1
 AND i.indkey[0]=b.attnum AND i.indcollation[0]=0::oid AND i.indoption[0]=0::smallint AND i.indexprs IS NULL AND i.indpred IS NULL
 AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_extension'::regclass
@@ -80,7 +83,8 @@ AND NOT EXISTS(
  WITH trigger_ids AS (SELECT oid FROM pg_trigger WHERE tgrelid IN(t.oid,p.oid)),
  scope(cls,id) AS (VALUES ('pg_class'::regclass::oid,t.oid),('pg_class'::regclass::oid,p.oid),('pg_class'::regclass::oid,x.oid),
  ('pg_type'::regclass::oid,rt.oid),('pg_type'::regclass::oid,ar.oid),('pg_type'::regclass::oid,pt.oid),('pg_type'::regclass::oid,pa.oid),
- ('pg_constraint'::regclass::oid,f.oid),('pg_constraint'::regclass::oid,u.oid)
+ ('pg_constraint'::regclass::oid,f.oid)
+ UNION ALL SELECT 'pg_constraint'::regclass::oid,u.oid WHERE u.oid IS NOT NULL
  UNION ALL SELECT 'pg_trigger'::regclass::oid,oid FROM trigger_ids),
  expected(classid,objid,objsubid,refclassid,refobjid,refobjsubid,deptype) AS (VALUES
  ('pg_class'::regclass::oid,t.oid,0,'pg_namespace'::regclass::oid,n.oid,0,'n'::"char"),
@@ -89,11 +93,14 @@ AND NOT EXISTS(
  ('pg_type'::regclass::oid,ar.oid,0,'pg_type'::regclass::oid,rt.oid,0,'i'::"char"),
  ('pg_type'::regclass::oid,pt.oid,0,'pg_class'::regclass::oid,p.oid,0,'i'::"char"),
  ('pg_type'::regclass::oid,pa.oid,0,'pg_type'::regclass::oid,pt.oid,0,'i'::"char"),
- ('pg_class'::regclass::oid,x.oid,0,'pg_constraint'::regclass::oid,u.oid,0,'i'::"char"),
- ('pg_constraint'::regclass::oid,u.oid,0,'pg_class'::regclass::oid,p.oid,b.attnum::int,'a'::"char"),
  ('pg_constraint'::regclass::oid,f.oid,0,'pg_class'::regclass::oid,t.oid,a.attnum::int,'a'::"char"),
  ('pg_constraint'::regclass::oid,f.oid,0,'pg_class'::regclass::oid,p.oid,b.attnum::int,'n'::"char"),
  ('pg_constraint'::regclass::oid,f.oid,0,'pg_class'::regclass::oid,x.oid,0,'n'::"char")
+ -- Constraint backing indexes are internally owned by the constraint.
+ -- A standalone index instead has an automatic dependency on the parent column.
+ UNION ALL SELECT 'pg_class'::regclass::oid,x.oid,0,'pg_constraint'::regclass::oid,u.oid,0,'i'::"char" WHERE u.oid IS NOT NULL
+ UNION ALL SELECT 'pg_constraint'::regclass::oid,u.oid,0,'pg_class'::regclass::oid,p.oid,b.attnum::int,'a'::"char" WHERE u.oid IS NOT NULL
+ UNION ALL SELECT 'pg_class'::regclass::oid,x.oid,0,'pg_class'::regclass::oid,p.oid,b.attnum::int,'a'::"char" WHERE u.oid IS NULL
  UNION ALL SELECT 'pg_trigger'::regclass::oid,oid,0,'pg_constraint'::regclass::oid,f.oid,0,'i'::"char" FROM trigger_ids),
  observed AS (SELECT d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.refobjsubid,d.deptype FROM pg_depend d
  WHERE EXISTS(SELECT 1 FROM scope s WHERE (s.cls=d.classid AND s.id=d.objid) OR (s.cls=d.refclassid AND s.id=d.refobjid)))
@@ -111,23 +118,25 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
     // must already be present on both endpoints and use default identity.
     private const string PrimaryReferenceProofPrefix="PostgreSQL existing independent PK reference proof: ";
     private sealed record PrimaryReferenceProof(string Id,string Column,string IndexName,string IndexSql);
-    internal static string? ReferenceKeyEvidence(ObjectKey k,string column,string indexName,string constraintSql,string indexSql,string referenceType)
+    internal static string? ReferenceKeyEvidence(ObjectKey k,string column,string indexName,string? constraintSql,string indexSql,string referenceType)
     {
-        if(referenceType=="u")return UniqueEvidence(k,column,indexName,constraintSql,indexSql);
+        if(referenceType=="i")
+            return constraintSql is null&&indexName==k.Name?StandaloneUniqueIndexEvidence(k,column,indexSql):null;
+        if(referenceType=="u"&&constraintSql is not null)return UniqueEvidence(k,column,indexName,constraintSql,indexSql);
         if(referenceType!="p"||k.Kind!=ObjectKind.Constraint||k.Parent is null||!PlainViewName(k.Schema)||!PlainViewName(k.Parent)||!PlainViewName(k.Name)||!PlainViewName(column)||indexName!=k.Name)return null;
         var canonical="CREATE UNIQUE INDEX "+indexName+" ON "+k.Schema+"."+k.Parent+" USING btree ("+column+")";
         if(constraintSql!="PRIMARY KEY ("+column+")"||indexSql!=canonical)return null;
         return PrimaryReferenceProofPrefix+ModelJson.Serialize(new PrimaryReferenceProof(k.Id,column,indexName,canonical));
     }
 
-    internal static string? ForeignKeyEvidence(ObjectKey k,string column,string parentTable,string parentColumn,string referencedConstraint,string definition,string referenceDefinition,string indexSql,string referenceType="u")
+    internal static string? ForeignKeyEvidence(ObjectKey k,string column,string parentTable,string parentColumn,string referencedKey,string definition,string? referenceDefinition,string indexSql,string referenceType="u")
     {
         if(k.Kind!=ObjectKind.Constraint||k.Parent is null||k.Parent==parentTable||
-            new[]{k.Schema,k.Parent,k.Name,column,parentTable,parentColumn,referencedConstraint}.Any(x=>!PlainViewName(x)))return null;
+            new[]{k.Schema,k.Parent,k.Name,column,parentTable,parentColumn,referencedKey}.Any(x=>!PlainViewName(x)))return null;
         if(definition!="FOREIGN KEY ("+column+") REFERENCES "+k.Schema+"."+parentTable+"("+parentColumn+")")return null;
-        var uk=new ObjectKey(ObjectKind.Constraint,k.Schema,referencedConstraint,parentTable);
-        if(ReferenceKeyEvidence(uk,parentColumn,referencedConstraint,referenceDefinition,indexSql,referenceType) is null)return null;
-        return ForeignKeyProofPrefix+ModelJson.Serialize(new ForeignKeyProof(k.Id,column,parentTable,parentColumn,referencedConstraint,indexSql,referenceType));
+        var key=new ObjectKey(referenceType=="i"?ObjectKind.Index:ObjectKind.Constraint,k.Schema,referencedKey,parentTable);
+        if(ReferenceKeyEvidence(key,parentColumn,referencedKey,referenceDefinition,indexSql,referenceType) is null)return null;
+        return ForeignKeyProofPrefix+ModelJson.Serialize(new ForeignKeyProof(k.Id,column,parentTable,parentColumn,referencedKey,indexSql,referenceType));
     }
 
     private static ForeignKeyCandidate? TrySimpleForeignKey(ComparisonReport report,ObjectKey k)
@@ -146,17 +155,28 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             var matches=Proofs(report.Source);if(matches.Length!=1||Proofs(report.Target).Length!=0)return null;
             var proof=matches[0];
             var tk=new ObjectKey(ObjectKind.Table,k.Schema,k.Parent);var pk=new ObjectKey(ObjectKind.Table,k.Schema,proof.ParentTable);
-            var uk=new ObjectKey(ObjectKind.Constraint,k.Schema,proof.ReferencedConstraint,pk.Name);
+            var key=new ObjectKey(proof.ReferenceType=="i"?ObjectKind.Index:ObjectKind.Constraint,k.Schema,proof.ReferencedKey,pk.Name);
             var col=new ObjectKey(ObjectKind.Column,k.Schema,proof.Column,tk.Name);var pcol=new ObjectKey(ObjectKind.Column,k.Schema,proof.ParentColumn,pk.Name);
             var sk=new ObjectKey(ObjectKind.Schema,k.Schema,k.Schema);
-            if(!a.TryGetValue(uk.Id,out var au)||!b.TryGetValue(uk.Id,out var bu)||!au.Supported||!bu.Supported||au.Definition!=bu.Definition||!au.Dependencies.SequenceEqual(bu.Dependencies))return null;
-            var ud=Parse<ConstraintDef>(au.Definition);if(ud.Type!=proof.ReferenceType||!ud.Valid||ud.Type is not ("u" or "p"))return null;
-            var evidence=ForeignKeyEvidence(k,proof.Column,proof.ParentTable,proof.ParentColumn,proof.ReferencedConstraint,d.Sql,ud.Sql,proof.IndexSql,proof.ReferenceType);
-            var parentEvidence=ReferenceKeyEvidence(uk,proof.ParentColumn,proof.ReferencedConstraint,ud.Sql,proof.IndexSql,proof.ReferenceType);
+            if(!a.TryGetValue(key.Id,out var ak)||!b.TryGetValue(key.Id,out var bk)||!ak.Supported||!bk.Supported||ak.Definition!=bk.Definition||!ak.Dependencies.SequenceEqual(bk.Dependencies))return null;
+            string? constraintSql=null;
+            if(key.Kind==ObjectKind.Index)
+            {
+                var index=Parse<IndexDef>(ak.Definition);
+                if(index.Sql!=proof.IndexSql||!index.Valid||index.Method!="btree"||index.Clustered||index.ReplicaIdentity)return null;
+            }
+            else
+            {
+                var constraint=Parse<ConstraintDef>(ak.Definition);
+                if(constraint.Type!=proof.ReferenceType||!constraint.Valid||constraint.Type is not ("u" or "p"))return null;
+                constraintSql=constraint.Sql;
+            }
+            var evidence=ForeignKeyEvidence(k,proof.Column,proof.ParentTable,proof.ParentColumn,proof.ReferencedKey,d.Sql,constraintSql,proof.IndexSql,proof.ReferenceType);
+            var parentEvidence=ReferenceKeyEvidence(key,proof.ParentColumn,proof.ReferencedKey,constraintSql,proof.IndexSql,proof.ReferenceType);
             if(evidence is null||parentEvidence is null||!report.Source.CoverageLimits.Contains(evidence,StringComparer.Ordinal)||
                 report.Source.CoverageLimits.Contains(parentEvidence,StringComparer.Ordinal)||!report.Target.CoverageLimits.Contains(parentEvidence,StringComparer.Ordinal))return null;
             if(src.MaxIdentifierLength is not >0||dst.MaxIdentifierLength is not >0||
-                new[]{k.Schema,k.Name,k.Parent,proof.Column,proof.ParentTable,proof.ParentColumn,proof.ReferencedConstraint}.Any(n=>n.Length>src.MaxIdentifierLength||n.Length>dst.MaxIdentifierLength))return null;
+                new[]{k.Schema,k.Name,k.Parent,proof.Column,proof.ParentTable,proof.ParentColumn,proof.ReferencedKey}.Any(n=>n.Length>src.MaxIdentifierLength||n.Length>dst.MaxIdentifierLength))return null;
             if(!a.TryGetValue(sk.Id,out var ah)||!b.TryGetValue(sk.Id,out var bh)||!ah.Supported||!bh.Supported||ah.Definition!=bh.Definition)return null;
             var sp=new ObjectKey(ObjectKind.Permission,k.Schema,"Schema:"+sk.Name);
             if(!a.TryGetValue(sp.Id,out var qa)||!b.TryGetValue(sp.Id,out var qb)||qa.Definition!=qb.Definition)return null;
@@ -201,19 +221,19 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
                     removed.Add(marker);
                 }
                 foreach(var snap in new[]{report.Source,report.Target})
-                    if(snap.Objects.Any(o=>Child(o)&&(o.Key.Kind is ObjectKind.Index or ObjectKind.Trigger or ObjectKind.Policy or ObjectKind.Permission||
-                        o.Key.Kind==ObjectKind.Constraint&&o.Id!=k.Id&&o.Id!=uk.Id))||
-                        snap.Objects.Any(o=>o.Key.Kind==ObjectKind.Constraint&&o.Id!=k.Id&&o.Id!=uk.Id&&(o.Dependencies.Contains(tableKey.Id,StringComparer.Ordinal)||o.Dependencies.Contains(keycol.Id,StringComparer.Ordinal))))return null;
+                    if(snap.Objects.Any(o=>Child(o)&&o.Id!=key.Id&&(o.Key.Kind is ObjectKind.Index or ObjectKind.Trigger or ObjectKind.Policy or ObjectKind.Permission||
+                        o.Key.Kind==ObjectKind.Constraint&&o.Id!=k.Id))||
+                        snap.Objects.Any(o=>o.Key.Kind==ObjectKind.Constraint&&o.Id!=k.Id&&o.Id!=key.Id&&(o.Dependencies.Contains(tableKey.Id,StringComparer.Ordinal)||o.Dependencies.Contains(keycol.Id,StringComparer.Ordinal))))return null;
             }
-            if(owner is null||!au.Dependencies.ToHashSet(StringComparer.Ordinal).SetEquals([pk.Id,pcol.Id])||
-                !ck.Dependencies.ToHashSet(StringComparer.Ordinal).SetEquals([tk.Id,col.Id,pk.Id,pcol.Id,uk.Id]))return null;
+            if(owner is null||!ak.Dependencies.ToHashSet(StringComparer.Ordinal).SetEquals([pk.Id,pcol.Id])||
+                !ck.Dependencies.ToHashSet(StringComparer.Ordinal).SetEquals([tk.Id,col.Id,pk.Id,pcol.Id,key.Id]))return null;
             var ae=IndexEvidence(report.Source);var be=IndexEvidence(report.Target);var an=RelationNames(report.Source);var bn=RelationNames(report.Target);
-            if(ae is null||be is null||an is null||bn is null||!an.Names.Contains(new RelationNamespaceName(k.Schema,proof.ReferencedConstraint,"i"))||
-                !bn.Names.Contains(new RelationNamespaceName(k.Schema,proof.ReferencedConstraint,"i")))return null;
+            if(ae is null||be is null||an is null||bn is null||!an.Names.Contains(new RelationNamespaceName(k.Schema,proof.ReferencedKey,"i"))||
+                !bn.Names.Contains(new RelationNamespaceName(k.Schema,proof.ReferencedKey,"i")))return null;
             foreach(var e in new[]{ae,be})
             {
                 var idx=e.Indexes.Where(x=>x.Schema==pk.Schema&&x.Table==pk.Name).ToArray();
-                if(idx.Length!=1||idx[0].Name!=proof.ReferencedConstraint||idx[0].Owner!=owner||idx[0].Ordinary!=false||
+                if(idx.Length!=1||idx[0].Name!=proof.ReferencedKey||idx[0].Owner!=owner||idx[0].Ordinary!=false||
                     !idx[0].Keys.SequenceEqual([proof.ParentColumn],StringComparer.Ordinal)||e.Indexes.Any(x=>x.Schema==tk.Schema&&x.Table==tk.Name))return null;
             }
             return new("ALTER TABLE "+Name(tk)+" ADD CONSTRAINT "+Q(k.Name)+" FOREIGN KEY ("+Q(proof.Column)+") REFERENCES "+Name(pk)+" ("+Q(proof.ParentColumn)+") ON UPDATE NO ACTION ON DELETE NO ACTION;",
@@ -233,7 +253,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
     }
     public static bool IsForeignKeyScope(ExportPlan plan,ComparisonReport report)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&IsForeignKeyChange(plan.Changes[0],report);
     public static string? ExplainForeignKeyApply(ExportPlan plan,ComparisonReport report)=>PrepareForeignKeyApply(plan,report) is not null?null:
-        "pg_fk_proof: Only a new validated immediate NO ACTION foreign key between two independent existing ordinary tables, with existing NOT NULL integer columns, pre-existing named UNIQUE or PRIMARY KEY, owner, backing index and exact internal RI dependency proof may apply automatically.";
+        "pg_fk_proof: Only a new validated immediate NO ACTION foreign key between two independent existing ordinary tables, with existing NOT NULL integer columns, a pre-existing named UNIQUE, PRIMARY KEY or standalone UNIQUE btree, common owner and exact internal RI dependency proof may apply automatically.";
     public static PostgreSqlForeignKeyExecution? PrepareForeignKeyApply(ExportPlan plan,ComparisonReport report)
     {
         if(!IsForeignKeyScope(plan,report)||report.Engine!=Engine.PostgreSql||plan.SourceFingerprint!=report.SourceFingerprint||plan.TargetFingerprint!=report.TargetFingerprint||

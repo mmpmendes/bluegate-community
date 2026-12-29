@@ -573,3 +573,42 @@ foreach(var siCase in new[]{
 })
     Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(PostgreSqlAdapter.Plan(siCase,Select(siCase,false,siKey.Id)),siCase) is null,"PG standalone UNIQUE missing proof, role, column, namespace, closure or replica identity stays manual");
 Check(PostgreSqlAdapter.ExplainIndexApply(siPlan,siReport) is null,"PG standalone UNIQUE eligible no manual-only reason");
+
+var fkIndexKey=new ObjectKey(ObjectKind.Index,"vtest","uq_parent","parent");
+var fkIndex=Obj(fkIndexKey,new{Sql=pfUniqueSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pfParent.Id,pfParentId.Id);
+var fkIndexProof=PostgreSqlAdapter.StandaloneUniqueIndexEvidence(fkIndexKey,"id",pfUniqueSql)!;
+var fkIndexFkProof=PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",pfSql,null,pfUniqueSql,"i");
+Check(fkIndexFkProof is not null&&fkIndexFkProof!=pfEvidence&&fkIndexFkProof!=ppFk,"PG FK standalone index has distinct typed proof");
+Check(PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",pfSql,"UNIQUE (id)",pfUniqueSql,"i") is null,
+    "PG FK standalone index cannot stand in for a constraint-owned index");
+Check(PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",pfSql,null,pfUniqueSql+" INCLUDE (code)","i") is null,
+    "PG FK standalone index requires exact native definition");
+var fkIndexFk=pfObj with{Dependencies=pfObj.Dependencies.Remove(pfUnique.Id).Add(fkIndexKey.Id)};
+CatalogObject[] fkIndexBase=[..pfBase.Where(o=>o.Id!=pfUnique.Id),fkIndex];
+CatalogObject[] fkIndexSource=[..fkIndexBase,fkIndexFk];
+var fkIndexReport=PvReport(fkIndexSource,fkIndexBase,[..pfContext,fkIndexFkProof!],[..pfContext,..puRemoved,fkIndexProof]);
+var fkIndexPlan=PostgreSqlAdapter.Plan(fkIndexReport,Select(fkIndexReport,false,pfKey.Id));
+var fkIndexSpec=PostgreSqlAdapter.PrepareForeignKeyApply(fkIndexPlan,fkIndexReport);
+Check(fkIndexSpec is not null&&fkIndexSpec.Sql==pfSpec!.Sql&&fkIndexSpec.Tables.SequenceEqual(pfSpec.Tables)&&
+    fkIndexSpec.Expected.Length==1&&fkIndexSpec.Expected[0].Id==pfKey.Id&&fkIndexSpec.Expected[0].Definition==fkIndexFk.Definition&&
+    fkIndexSpec.ExpectedCoverage.SequenceEqual([fkIndexFkProof!])&&
+    fkIndexSpec.RemovedCoverage.ToHashSet().SetEquals([..puRemoved,fkIndexProof]),
+    "PG FK standalone index only adds the selected FK and updates exact coverage");
+foreach(var fkIndexCase in new[]{
+    PvReport(fkIndexSource,fkIndexBase,[..pfContext,fkIndexFkProof!],[..pfContext,..puRemoved,pfUniqueProof]),
+    PvReport(fkIndexSource,fkIndexBase,[..pfContext,fkIndexFkProof!,fkIndexProof],[..pfContext,..puRemoved,fkIndexProof]),
+    PvReport(fkIndexSource,fkIndexBase,[..pfContext,fkIndexFkProof!],[..pfContext,..puRemoved]),
+    PvReport(fkIndexSource,fkIndexBase.Select(o=>o.Id==pfIndex.Id?PgIndexEvidence(true,true,("vtest","parent","uq_parent","dbcmp_writer",new[]{"code"},false)):o).ToArray(),
+        [..pfContext,fkIndexFkProof!],[..pfContext,..puRemoved,fkIndexProof]),
+    PvReport(fkIndexSource,fkIndexBase.Select(o=>o.Id==fkIndexKey.Id?o with{Dependencies=o.Dependencies.Remove(pfParentId.Id)}:o).ToArray(),
+        [..pfContext,fkIndexFkProof!],[..pfContext,..puRemoved,fkIndexProof])
+})
+    Check(PostgreSqlAdapter.PrepareForeignKeyApply(PostgreSqlAdapter.Plan(fkIndexCase,Select(fkIndexCase,false,pfKey.Id)),fkIndexCase) is null,
+        "PG FK standalone index refuses missing or mismatched key evidence and dependency closure");
+var fkIndexMissingBase=fkIndexBase.Where(o=>o.Id!=fkIndexKey.Id&&o.Id!=pfIndex.Id&&o.Id!=pfRel.Id)
+    .Concat([PgIndexEvidence(true,true),PgRelationNames(true,("vtest","heap","r"),("vtest","parent","r"))]).ToArray();
+var fkIndexMissing=PvReport(fkIndexSource,fkIndexMissingBase,[..pfContext,fkIndexFkProof!],[..pfContext,..puRemoved]);
+Block(()=>PostgreSqlAdapter.Plan(fkIndexMissing,Select(fkIndexMissing,false,pfKey.Id)),"dependencies_required","PG FK requires explicit dependency selection for a missing standalone index");
+var fkIndexClosure=PostgreSqlAdapter.Plan(fkIndexMissing,Select(fkIndexMissing,true,pfKey.Id));
+Check(PostgreSqlAdapter.PrepareForeignKeyApply(fkIndexClosure,fkIndexMissing) is null&&PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(fkIndexClosure,fkIndexMissing) is null,
+    "PG FK with missing standalone index remains manual even when the dependency is selected");
