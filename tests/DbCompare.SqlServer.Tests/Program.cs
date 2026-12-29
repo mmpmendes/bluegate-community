@@ -598,3 +598,46 @@ Check(!State(greenSource,reservedTarget).Report.Differences.Single(x=>x.Id==gree
 var dboManual=SchemaP1("dbo_owned_manual");
 var dboState=State(GreenPrincipals(EmptyEvidence(DropSnap(dboManual),dboManual)),greenTarget);
 Check(dboState.Report.Differences.Single(x=>x.Id==dboManual.Id).ExportSupported&&SqlServerEmptySchemaApply.Prepare(SqlServerAdapter.PlanCatalog(dboState,Selection(dboState.Report,dboManual.Id)),dboState.Report) is null,"Schema existing dbo export stays manual");
+
+static CatalogObject[] AutoIndexHeap(string name,params JsonObject[] indexes)
+{
+    var id=TypedColumn("id",1,false);var code=TypedColumn("code",2);
+    foreach(var c in new[]{id,code}){c["has_legacy_default"]=false;c["has_bound_rule"]=false;c["computedDefinition"]=null;c["is_persisted"]=null;c["identitySeed"]=null;c["identityIncrement"]=null;c["identityNotForReplication"]=null;}
+    var set=PhysicalTableP1(name,[id,code],indexes);var root=JsonNode.Parse(set[0].Definition)!.AsObject();
+    foreach(var f in new[]{"is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled","has_change_tracking","has_fulltext_index","has_extended_properties","is_dropped_ledger_table"})root[f]=false;
+    root["temporal_type"]=0;root["ledger_type"]=0;root["uses_ansi_nulls"]=true;root["lock_escalation_desc"]="TABLE";root["text_in_row_limit"]=0;root["durability"]=0;
+    set[0]=set[0] with{Definition=root.ToJsonString()};return set;
+}
+var autoIndexOne=KeyIndexP1("IX_auto]one","id",unique:false);var autoIndexOther=KeyIndexP1("IX_auto_other","code",unique:false);
+var autoIndexSrc=AutoIndexHeap("ordinary_index",autoIndexOne,autoIndexOther);var autoIndexDst=AutoIndexHeap("ordinary_index");
+var autoIndexState=State(ExtendedSnapshot(autoIndexSrc),ExtendedSnapshot(autoIndexDst));
+var autoIndexObj=autoIndexSrc.Single(x=>x.Key.Kind==ObjectKind.Index&&x.Key.Name=="IX_auto]one");
+var autoIndexPlan=SqlServerAdapter.PlanCatalog(autoIndexState,Selection(autoIndexState.Report,autoIndexObj.Id));
+var autoIndexExec=SqlServerSimpleIndexApply.Prepare(autoIndexPlan,autoIndexState.Report);
+Check(autoIndexExec is not null&&autoIndexExec.Tables.SequenceEqual([autoIndexSrc[0].Key])&&autoIndexExec.Expected.Length==2&&
+    autoIndexExec.Sql.Contains("CREATE NONCLUSTERED INDEX [IX_auto]]one]")&&!autoIndexExec.Sql.Contains("IX_auto_other"),
+    "Index auto single selected nonunique index locks existing heap, exact SQL and expected parent");
+Check(autoIndexExec is not null&&JsonNode.Parse(autoIndexExec.Expected.Single(o=>o.Key.Kind==ObjectKind.Table).Definition)!["indexes"] is JsonArray {Count:1},
+    "Index auto expected parent excludes unselected index");
+Check(SqlServerSimpleIndexApply.Prepare(autoIndexPlan with{Script=autoIndexPlan.Script+"DROP INDEX bad ON dbo.bad;"},autoIndexState.Report) is null,
+    "Index auto modified SQL rejected");
+var autoIndexCommon=AutoIndexHeap("ordinary_index",autoIndexOther);
+var subsetIndexState=State(ExtendedSnapshot(autoIndexSrc),ExtendedSnapshot(autoIndexCommon));
+var subsetExecution=SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(subsetIndexState,Selection(subsetIndexState.Report,autoIndexObj.Id)),subsetIndexState.Report);
+Check(subsetExecution is not null&&JsonNode.Parse(subsetExecution.Expected.Single(o=>o.Key.Kind==ObjectKind.Table).Definition)!["indexes"] is JsonArray {Count:2},
+    "Index auto exact existing ordinary index preserved in expected parent");
+var twoIndexPlan=SqlServerAdapter.PlanCatalog(autoIndexState,Selection(autoIndexState.Report,autoIndexObj.Id,autoIndexSrc.Single(x=>x.Key.Kind==ObjectKind.Index&&x.Id!=autoIndexObj.Id).Id));
+Check(SqlServerSimpleIndexApply.Prepare(twoIndexPlan,autoIndexState.Report)?.Expected.Length==3,"Index auto multiple exact source-only indexes atomic");
+var uniqueAutoIndex=AutoIndexHeap("ordinary_index",KeyIndexP1("IX_unique_auto","id"));
+var uniqueAutoState=State(ExtendedSnapshot(uniqueAutoIndex),ExtendedSnapshot(autoIndexDst));
+Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(uniqueAutoState,Selection(uniqueAutoState.Report,uniqueAutoIndex.Single(x=>x.Key.Kind==ObjectKind.Index).Id)),uniqueAutoState.Report) is null,"Index auto unique stays manual");
+var autoFiltered=KeyIndexP1("IX_filtered_auto","id",unique:false);autoFiltered["has_filter"]=true;autoFiltered["filter_definition"]="([id]>(0))";
+var filteredAutoState=State(ExtendedSnapshot(AutoIndexHeap("ordinary_index",autoFiltered)),ExtendedSnapshot(autoIndexDst));
+Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(filteredAutoState,Selection(filteredAutoState.Report,filteredAutoState.Report.Differences.Single(x=>x.Key.Kind==ObjectKind.Index&&x.Key.Name=="IX_filtered_auto").Id)),filteredAutoState.Report) is null,"Index auto filtered stays manual");
+var autoInclude=KeyIndexP1("IX_included_auto","id",unique:false);autoInclude["columns"]!.AsArray().Add(new JsonObject{["name"]="code",["key_ordinal"]=0,["is_descending_key"]=false,["is_included_column"]=true,["partition_ordinal"]=0});
+var includeState=State(ExtendedSnapshot(AutoIndexHeap("ordinary_index",autoInclude)),ExtendedSnapshot(autoIndexDst));
+Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(includeState,Selection(includeState.Report,includeState.Report.Differences.Single(x=>x.Key.Kind==ObjectKind.Index&&x.Key.Name=="IX_included_auto").Id)),includeState.Report) is null,"Index auto INCLUDE stays manual");
+var obscureIndexSrc=autoIndexSrc.ToArray();var obscureRoot=JsonNode.Parse(obscureIndexSrc[0].Definition)!.AsObject();obscureRoot.Remove("has_change_tracking");obscureIndexSrc[0]=obscureIndexSrc[0] with{Definition=obscureRoot.ToJsonString()};
+Check(!SqlServerSimpleIndexApply.IsAutomatic(ExtendedSnapshot(obscureIndexSrc),ExtendedSnapshot(autoIndexDst),autoIndexObj,obscureIndexSrc[0],autoIndexDst[0]),"Index auto unknown table feature metadata fails closed");
+
+Check(SqlServerSimpleIndexApply.Prepare(autoIndexPlan with{TargetFingerprint="different"},autoIndexState.Report) is null,"Index auto fingerprint mismatch rejected before execution");
