@@ -50,3 +50,28 @@ writer distintos e as permissões normais. Não usar dados ou bases reais.
 
 Os testes unitários usam observações sintéticas e não demonstram semântica de
 locks, snapshots, permissões nem garantias de unicidade dos motores.
+
+## Fixture de integração preparada — ainda não executada
+
+Após a preparação e build Release do laboratório descritos em [TESTING.md](TESTING.md):
+
+```sh
+BLUEGATE_DML_RELATION_IDENTITY_ONLY=1 python3 -u tests/security/run.py
+```
+
+O seletor executa ambos os motores, em contentores novos e etiquetados pelo
+próprio harness. Espera-se um controlo positivo e rejeições após DROP/CREATE
+de origem e destino antes e depois da revisão; os casos pós-revisão verificam
+dados de ambos os lados e rejeição da reutilização da revisão. Antes da revisão
+não existe uma revisão consumida para reutilizar: verifica-se que a revisão
+não foi emitida e que não houve escrita. Exercita ainda uma reescrita legítima
+um timeout depois de observar o writer efetivamente à espera do lock e a
+perda de visibilidade de catálogo pelo writer depois da revisão. Neste último
+caso a rejeição pode ocorrer antes de uma consulta específica de identidade;
+não demonstra isoladamente a resposta a uma identidade ausente.
+
+Este seletor **não cobre ainda** DROP/CREATE intercalado durante a aquisição
+do lock, substituição após a última leitura da origem, consulta de identidade
+isoladamente indisponível ou os casos de colisão/freeze descritos acima. O teste de timeout
+não comprova a segurança dessas corridas. Não foram executados testes reais
+nesta alteração; todos os resultados são expectativas para a bancada isolada.

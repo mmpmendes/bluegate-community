@@ -267,7 +267,8 @@ def main():
                     index_auto_only=os.environ.get("BLUEGATE_INDEX_AUTO_ONLY")=="1"
                     sql_unique_index_only=os.environ.get("BLUEGATE_SQL_UNIQUE_INDEX_ONLY")=="1"
                     pg_schema_auto_only=os.environ.get("BLUEGATE_PG_SCHEMA_AUTO_ONLY")=="1"
-                    if sum((catalog_only,modules_only,enum_only,enum_auto_only,schema_auto_only,extended_only,index_auto_only,pg_index_auto_only,pg_unique_index_only,pg_schema_auto_only,routine_only,relaxation_only,pg_check_only,pg_default_only,pg_nullability_only,pg_view_only,pg_unique_only,pg_fk_only,pg_fk_pk_only,pg_fk_index_only,sql_unique_index_only))>1:raise ValueError("Select exactly one optional fixture mode")
+                    relation_only=os.environ.get("BLUEGATE_DML_RELATION_IDENTITY_ONLY")=="1"
+                    if sum((catalog_only,modules_only,enum_only,enum_auto_only,schema_auto_only,extended_only,index_auto_only,pg_index_auto_only,pg_unique_index_only,pg_schema_auto_only,routine_only,relaxation_only,pg_check_only,pg_default_only,pg_nullability_only,pg_view_only,pg_unique_only,pg_fk_only,pg_fk_pk_only,pg_fk_index_only,sql_unique_index_only,relation_only))>1:raise ValueError("Select exactly one optional fixture mode")
                     for engine in (("PostgreSql",) if enum_only or enum_auto_only or pg_index_auto_only or pg_unique_index_only or pg_schema_auto_only or routine_only or pg_check_only or pg_default_only or pg_nullability_only or pg_view_only or pg_unique_only or pg_fk_only or pg_fk_pk_only or pg_fk_index_only else ("SqlServer",) if catalog_only or modules_only or schema_auto_only or extended_only or index_auto_only or relaxation_only or sql_unique_index_only else ("PostgreSql","SqlServer")):
                         names=[LAB+"-"+engine.lower()+"-"+side for side in ("src","dst")]
                         try:
@@ -276,6 +277,12 @@ def main():
                                 (pg_fixture if engine=="PostgreSql" else sql_fixture)(name,side)
                             # Use host-local relays to each exact container interface.
                             with relay_endpoint(engine,src,NETS[0]) as sr, relay_endpoint(engine,dst,NETS[0]) as dr:
+                                if relation_only:
+                                    import dml_relation_identity
+                                    dml_relation_identity.run(engine=engine,api_url=api_url,api_type=Api,src=src,dst=dst,
+                                        source_connection=connection(engine,sr,"dbcmp_reader",READ),target_connection=connection(engine,dr,"dbcmp_reader",READ),
+                                        writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),dbcmd=dbcmd,check=check)
+                                    continue
                                 if routine_only:
                                     import pg_routines
                                     def routine_browser():
