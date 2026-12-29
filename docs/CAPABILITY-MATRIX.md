@@ -45,7 +45,8 @@ A coluna **Capacidade esperada** é o objetivo funcional a avaliar, não uma pro
 | Funções SQL, procedures e módulos | 🟡 Manual restrito | 👁 Inventário | SQL Server assinatura/definição/referências verificáveis, incluindo EXEC estático com resolução AST/catálogo e dependências transitivas; referências dinâmicas/cross-DB não elegíveis. |
 | Triggers de tabela (DDL de definição) | 🟡 Manual restrito | 👁 Inventário | SQL Server CREATE AFTER em tabela ordinária, incluindo heap vazio de índices/constraints, parent equivalente e referências comprovadas; sem replicação/ordem especial, nunca aplicação automática. |
 | Tipos de coluna nativos ordinários | ✅ Classes tipadas elegíveis | ✅ Classes tipadas elegíveis | Apenas os tipos/configurações explicitamente provados pelo gerador DDL; não equivale a todos os tipos do motor. |
-| Criar enum/custom type independente | 👁 Inventário de tipo custom | 🟡 Manual, enum novo independente | PostgreSQL labels/ordem/escape, ACL/UTF8/schema/type verificados, coluna enum direta nova e dependências explícitas. Sem alteração/remoção de enum nem DML custom. |
+| Criar enum/custom type independente | 👁 Inventário de tipo custom | 🟡 Manual, enum novo independente | PostgreSQL labels/ordem/escape, ACL/UTF8/schema/type verificados, coluna enum direta nova e dependências explícitas. Sem remoção de enum nem DML custom. |
+| Adicionar labels a enum existente preservando ordem | 👁 Inventário | 🟡 Manual, PostgreSQL 17 | Subsequência estrita; sem remoção, rename ou reorder; sem ACL/custom defaults/event trigger e metadata não comprovada. Transação exclusiva só de ALTER TYPE, verificar identidade/backup e recomparar após commit. |
 | Tipos especiais, arrays/domain/UDT, spatial/XML/vector fora da classe provada | 👁 Inventário quando observável | 👁 Inventário quando observável | Sem declaração de export/aplicação generalizada; ampliar classe por classe. |
 | DROP schema/tabela/coluna/constraint/index/view/sequence | 👁 Inventário | 🟡 Manual, RESTRICT para classes suportadas | PostgreSQL apenas remoção suportada com opção destrutiva, revisão e dependências; sem enum DROP ou aplicação automática. SQL Server não gera DROP arbitrário. |
 | Partições, temporal, ledger, RLS, foreign/materialized e outros objetos físicos especiais | 👁 Inventário quando observável | 👁 Inventário quando observável | Estado/cobertura indeterminados quando necessário; não reconstrói estas estruturas. |
@@ -109,7 +110,7 @@ A matriz revela as áreas parcialmente implementadas: já existe um núcleo segu
 | Área esperada | Situação | Direção para evolução |
 |---|---|---|
 | Mais cobertura SQL Server DDL e dependências | 🟡 | Recuperar exportação tipada segura de mais módulos/objetos, alterações/replacements e remoções restritas; só depois considerar aplicação automática adicional. |
-| Mais cobertura de tipos e DDL PostgreSQL | 🟡 | Ampliar casos comprovados de tipos/objetos e aplicação, mantendo enum novo manual até nova prova; não inferir conversões. |
+| Mais cobertura de tipos e DDL PostgreSQL | 🟡 | Ampliar casos comprovados de tipos/objetos e aplicação, mantendo enum novo e adição de labels manuais até nova prova; não inferir conversões. |
 | DML em estruturas especiais / dependências complexas | 🟡/👁 | Provar classes específicas sem cascatas involuntárias ou efeitos invisíveis; se não verificável, manter bloqueio. |
 | Compatibilidade de versões e maiores escalas | 🟡 | Ensaiar novas versões e volumes em ambientes descartáveis, com métricas repetíveis. Limites configuráveis não são prova de desempenho de produção. |
 | UX e documentação | ✅ Núcleo; evolução contínua | Melhorar descoberta de cobertura, explicações de bloqueio, experiência de revisão e exemplos, mantendo o fluxo de aprovação. |
