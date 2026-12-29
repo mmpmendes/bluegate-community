@@ -529,3 +529,47 @@ var ppClosure=PostgreSqlAdapter.Plan(ppMissing,Select(ppMissing,true,pfKey.Id));
 Check(PostgreSqlAdapter.PrepareForeignKeyApply(ppClosure,ppMissing) is null&&PostgreSqlAdapter.PrepareUniqueApply(ppClosure,ppMissing) is null,"PG FK closure with missing PK never eligible");
 var ppOnly=PostgreSqlAdapter.Plan(ppMissing,Select(ppMissing,false,pfUnique.Id));
 Check(PostgreSqlAdapter.PrepareUniqueApply(ppOnly,ppMissing) is null&&PostgreSqlAdapter.PrepareForeignKeyApply(ppOnly,ppMissing) is null,"PG existing PK proof never enables creating PK");
+
+
+var siKey=new ObjectKey(ObjectKind.Index,"vtest","ux_heap","heap");
+var siSql="CREATE UNIQUE INDEX ux_heap ON vtest.heap USING btree (id)";
+var siEvidence=PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,"id",siSql);
+Check(siEvidence is not null,"PG standalone UNIQUE actual canonical index definition proven");
+foreach(var bad in new[]{siSql.Replace("UNIQUE ",""),siSql.Replace("(id)","(id DESC)"),siSql+" INCLUDE (code)",siSql+" WHERE id>0",siSql+" WITH (fillfactor=90)",siSql+" NULLS NOT DISTINCT",siSql.Replace("(id)","((id+1))")})
+    Check(PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,"id",bad) is null,"PG standalone UNIQUE noncanonical/native shape refused");
+Check(PostgreSqlAdapter.StandaloneUniqueIndexEvidence(new(ObjectKind.Constraint,"vtest","ux_heap","heap"),"id",siSql) is null,"PG constraint-owned index cannot become standalone");
+var siObj=Obj(siKey,new{Sql=siSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pvTable.Id,puCol.Id);
+var siIndex=PgIndexEvidence(true,true,("vtest","heap","ux_heap","dbcmp_writer",new[]{"id"},false));
+var siRel=PgRelationNames(true,("vtest","heap","r"),("vtest","ux_heap","i"));
+CatalogObject[] siS=[..puBase,siObj,siIndex,siRel];
+CatalogObject[] siT=[..puBase,puTargetIndex,puTargetRel];
+var siReport=PvReport(siS,siT,[..puContext,siEvidence!],[..puContext,..puRemoved]);
+var siPlan=PostgreSqlAdapter.Plan(siReport,Select(siReport,false,siKey.Id));
+var siSpec=PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siPlan,siReport);
+Check(siSpec is not null&&siSpec.RequiredOwner=="dbcmp_writer"&&siSpec.Table==pvTable&&siSpec.Expected.Length==3&&
+    siSpec.ExpectedCoverage.SequenceEqual([siEvidence!])&&siSpec.RemovedCoverage.ToHashSet().SetEquals(puRemoved)&&
+    siSpec.Expected.Single(o=>o.Id==siIndex.Id).Definition==siIndex.Definition&&siSpec.Expected.Single(o=>o.Id==siRel.Id).Definition==siRel.Definition&&
+    siSpec.Sql=="SET LOCAL default_tablespace = '';\nCREATE UNIQUE INDEX \"ux_heap\" ON \"vtest\".\"heap\" USING btree (\"id\");",
+    "PG standalone UNIQUE exact SQL, lock, owner, namespace/coverage, no PK/constraint");
+Check(PostgreSqlAdapter.PrepareIndexApply(siPlan,siReport) is null,"PG standalone UNIQUE cannot fall back to nonunique executor");
+Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siPlan with{Script=siPlan.Script.Replace("UNIQUE INDEX","INDEX")},siReport) is null,"PG standalone UNIQUE altered approved SQL rejected");
+Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siPlan with{TargetFingerprint="other"},siReport) is null,"PG standalone UNIQUE stale fingerprint rejected");
+foreach(var siCase in new[]{
+    PvReport(siS,siT,puContext,[..puContext,..puRemoved]),
+    PvReport(siS,siT,[..puContext,siEvidence!,siEvidence!],[..puContext,..puRemoved]),
+    PvReport(siS,siT,[..puContext,siEvidence!],[..puContext,puRemoved[0]]),
+    PvReport(siS,siT,[..puContext,siEvidence!,puRemoved[1]],[..puContext,..puRemoved]),
+    PvReport(siS,siT,[..puContext,siEvidence!],[..puContext.Where(x=>!x.StartsWith("PostgreSQL UNIQUE table outbound",StringComparison.Ordinal)),..puRemoved]),
+    PvReport(siS.Select(o=>o.Id==siIndex.Id?PgIndexEvidence(true,true,("vtest","heap","ux_heap","other",new[]{"id"},false)):o).ToArray(),siT,[..puContext,siEvidence!],[..puContext,..puRemoved]),
+    PvReport(siS.Select(o=>o.Id==siIndex.Id?PgIndexEvidence(true,true,("vtest","heap","ux_heap","dbcmp_writer",new[]{"code"},false)):o).ToArray(),siT,[..puContext,siEvidence!],[..puContext,..puRemoved]),
+    PvReport(siS.Select(o=>o.Id==siIndex.Id?PgIndexEvidence(true,true,("vtest","heap","ux_heap","dbcmp_writer",new[]{"id"},true)):o).ToArray(),siT,[..puContext,siEvidence!],[..puContext,..puRemoved]),
+    PvReport(siS,siT.Select(o=>o.Id==puTargetRel.Id?PgRelationNames(true,("vtest","heap","r"),("vtest","ux_heap","S")):o).ToArray(),[..puContext,siEvidence!],[..puContext,..puRemoved]),
+    PvReport(siS,siT.Select(o=>o.Id==puTargetIndex.Id?PgIndexEvidence(true,false):o).ToArray(),[..puContext,siEvidence!],[..puContext,..puRemoved]),
+    PvReport(siS,siT.Select(o=>o.Id==Roles().Id?Roles(createDb:true):o).ToArray(),[..puContext,siEvidence!],[..puContext,..puRemoved]),
+    PvReport(siS.Select(o=>o.Id==puCol.Id?pvId:o).ToArray(),siT.Select(o=>o.Id==puCol.Id?pvId:o).ToArray(),[..puContext,siEvidence!],[..puContext,..puRemoved]),
+    PvReport([..siS,PgCheck(pvTable,"additional")],siT,[..puContext,siEvidence!],[..puContext,..puRemoved]),
+    PvReport(siS.Select(o=>o.Id==siObj.Id?o with{Dependencies=o.Dependencies.Remove(puCol.Id)}:o).ToArray(),siT,[..puContext,siEvidence!],[..puContext,..puRemoved]),
+    PvReport(siS.Select(o=>o.Id==pvTable.Id?WithReplicaIdentity(o,"f"):o).ToArray(),siT.Select(o=>o.Id==pvTable.Id?WithReplicaIdentity(o,"f"):o).ToArray(),[..puContext,siEvidence!],[..puContext,..puRemoved])
+})
+    Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(PostgreSqlAdapter.Plan(siCase,Select(siCase,false,siKey.Id)),siCase) is null,"PG standalone UNIQUE missing proof, role, column, namespace, closure or replica identity stays manual");
+Check(PostgreSqlAdapter.ExplainIndexApply(siPlan,siReport) is null,"PG standalone UNIQUE eligible no manual-only reason");
