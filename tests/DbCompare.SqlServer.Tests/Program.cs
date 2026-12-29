@@ -483,3 +483,32 @@ Check(!DropState(emptySource,unknownDrop,fromObs,DropObs("target-instance","10.1
 
 var movingCounter=toObs with {Objects=toObs.Objects.SetItem(dropSeq.Id,toObs.Objects[dropSeq.Id] with{SequenceCurrent="12"})};
 Check(!SqlServerDropExport.SameObservation(toObs,movingCounter),"P1g live counter change invalidates destructive sequence review");
+
+// Automatic namespace creation, unlike the broader manual schema export.
+var greenOne=SchemaP1("auto]schema","writer");var greenTwo=SchemaP1("auto_other","writer");var greenSeq=SequenceP1("dbo","auto_seq");
+static CatalogSnapshot EmptyEvidence(CatalogSnapshot snap,params CatalogObject[] schemas)=>CatalogSnapshot.Create(snap.Engine,snap.Objects,snap.CoverageLimits.Concat(schemas.Select(s=>SqlServerEmptySchemaApply.Evidence(s.Id))));
+static CatalogSnapshot GreenPrincipals(CatalogSnapshot snapshot)=>CatalogSnapshot.Create(snapshot.Engine,
+    snapshot.Objects.Where(o=>o.Key.Kind!=ObjectKind.Principal).Append(new CatalogObject(new(ObjectKind.Principal,"dbo","database_principals"),
+    """[{"name":"writer","type_desc":"SQL_USER","authentication_type_desc":"INSTANCE","default_schema_name":"dbo","is_fixed_role":false,"roles":null}]""",false,null,[])),snapshot.CoverageLimits);
+var greenSource=GreenPrincipals(EmptyEvidence(DropSnap(greenOne,greenTwo,greenSeq),greenOne,greenTwo));
+var greenTarget=GreenPrincipals(DropSnap());
+var greenState=State(greenSource,greenTarget);
+var greenPlan=SqlServerAdapter.PlanCatalog(greenState,Selection(greenState.Report,greenOne.Id));
+var greenSpec=SqlServerEmptySchemaApply.Prepare(greenPlan,greenState.Report);
+Check(greenSpec is not null&&greenSpec.Expected.Length==1&&greenSpec.Expected[0].Id==greenOne.Id&&greenSpec.ExpectedCoverage.SequenceEqual([SqlServerEmptySchemaApply.Evidence(greenOne.Id)])&&greenSpec.Owner=="writer"&&greenSpec.Sql.Contains("CREATE SCHEMA [auto]]schema] AUTHORIZATION [writer]")&&!greenSpec.Sql.Contains("auto_other"),"Schema auto exact selected writer-owned namespace, evidence and SQL only");
+Check(greenPlan.Script.StartsWith("-- SQL Server reviewed empty schema creation")&&greenPlan.Script.Contains("CREATE SCHEMA [auto]]schema]"),"Schema auto approved strict quoted SQL");
+Check(SqlServerEmptySchemaApply.Prepare(greenPlan with {Script=greenPlan.Script+"DROP SCHEMA dbo;"},greenState.Report) is null,"Schema auto altered script rejected");
+var evidenceMissing=State(GreenPrincipals(DropSnap(greenOne)),greenTarget);
+Check(!evidenceMissing.Report.Differences.Single(x=>x.Id==greenOne.Id).ExportSupported,"Schema missing independent metadata blocks new owner class");
+var occupied=State(GreenPrincipals(EmptyEvidence(DropSnap(greenOne,SequenceP1(greenOne.Key.Name,"inside")),greenOne)),greenTarget);
+Check(!occupied.Report.Differences.Single(x=>x.Id==greenOne.Id).ExportSupported,"Schema known contained object independently blocks automatic");
+var mixed=SqlServerAdapter.PlanCatalog(greenState,Selection(greenState.Report,greenOne.Id,greenSeq.Id));
+Check(SqlServerEmptySchemaApply.Prepare(mixed,greenState.Report) is null,"Schema mixed sequence remains manual");
+Check(!State(greenSource,DropSnap()).Report.Differences.Single(x=>x.Id==greenOne.Id).ExportSupported,"Schema owner absent or different target principal blocked");
+var twoSchema=SqlServerAdapter.PlanCatalog(greenState,Selection(greenState.Report,greenOne.Id,greenTwo.Id));
+Check(SqlServerEmptySchemaApply.Prepare(twoSchema,greenState.Report)?.Expected.Length==2,"Schema multiple independently empty selected namespaces atomic");
+Check(SqlServerEmptySchemaApply.Prepare(greenPlan,greenState.Report with {Source=DropSnap(greenOne,greenTwo,greenSeq)}) is null,"Schema newly unproven snapshot cannot reconstruct approved auto SQL");
+var changedPrincipal=greenTarget.Objects.Single(o=>o.Key.Kind==ObjectKind.Principal);
+var differentPrincipal=changedPrincipal with {Definition=changedPrincipal.Definition.Replace("\"INSTANCE\"","\"DATABASE\"",StringComparison.Ordinal)};
+var principalMismatch=CatalogSnapshot.Create(Engine.SqlServer,greenTarget.Objects.Where(o=>o.Id!=changedPrincipal.Id).Append(differentPrincipal),greenTarget.CoverageLimits);
+Check(!State(greenSource,principalMismatch).Report.Differences.Single(x=>x.Id==greenOne.Id).ExportSupported,"Schema equivalent observed principal metadata required, name alone insufficient");

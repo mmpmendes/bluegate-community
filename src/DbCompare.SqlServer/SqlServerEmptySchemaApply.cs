@@ -1,0 +1,63 @@
+using System.Collections.Immutable;
+using DbCompare.Core;
+using System.Text.Json.Nodes;
+
+namespace DbCompare.SqlServer;
+
+public sealed record EmptySchemaExecution(string Sql,ImmutableArray<CatalogObject> Expected,ImmutableArray<string> ExpectedCoverage,string Owner);
+
+// The automatic class is much narrower than structural manual export.
+// A source-only schema must be independently empty with an equivalent SQL user owner, including
+// non-object schema contents/lifetime dependencies checked by the catalogue.
+public static class SqlServerEmptySchemaApply
+{
+    private const string Prefix="SQL Server independently empty schema: ";
+    public static string Evidence(string id)=>Prefix+id;
+    internal static string? IndependentOwner(CatalogSnapshot source,CatalogSnapshot target,CatalogObject schema)
+    {
+        var k=schema.Key;
+        if(!schema.Supported||k.Kind!=ObjectKind.Schema||k.Parent is not null||k.Name!=k.Schema||string.IsNullOrWhiteSpace(k.Name)||
+            !source.CoverageLimits.Contains(Evidence(schema.Id),StringComparer.Ordinal)||
+            source.Objects.Any(x=>x.Key.Kind==ObjectKind.Schema&&x.Id!=schema.Id&&string.Equals(x.Key.Name,k.Name,StringComparison.OrdinalIgnoreCase))||
+            source.Objects.Any(x=>x.Key.Kind is not (ObjectKind.Schema or ObjectKind.Principal or ObjectKind.Permission)&&
+                string.Equals(x.Key.Schema,k.Name,StringComparison.OrdinalIgnoreCase))||
+            target.Objects.Any(x=>string.Equals(x.Key.Schema,k.Name,StringComparison.OrdinalIgnoreCase)))return null;
+        try
+        {
+            var owner=JsonNode.Parse(schema.Definition)?["owner"]?.GetValue<string>();
+            if(string.IsNullOrWhiteSpace(owner)||owner.Length>128)return null;
+            JsonNode? Principal(CatalogSnapshot snapshot)
+            {
+                var item=snapshot.Objects.SingleOrDefault(o=>o.Key.Kind==ObjectKind.Principal&&o.Key.Name=="database_principals");
+                if(item is null||JsonNode.Parse(item.Definition) is not JsonArray rows)return null;
+                var p=rows.SingleOrDefault(n=>n?["name"]?.GetValue<string>()==owner);
+                return p?["type_desc"]?.GetValue<string>()=="SQL_USER"&&p["is_fixed_role"]?.GetValue<bool>()==false&&
+                    p["authentication_type_desc"]?.GetValue<string>() is "INSTANCE" or "DATABASE"?p:null;
+            }
+            var a=Principal(source);var b=Principal(target);
+            return a is not null&&b is not null&&JsonNode.DeepEquals(a,b)?owner:null;
+        }
+        catch(Exception e) when(e is System.Text.Json.JsonException or InvalidOperationException or ArgumentException){return null;}
+    }
+    private static bool Version(CatalogSnapshot snapshot)=>snapshot.CoverageLimits.Any(x=>x is "SQL Server catalog major version: 16" or "SQL Server catalog major version: 17");
+    public static EmptySchemaExecution? Prepare(ExportPlan plan,ComparisonReport report)
+    {
+        if(plan.Engine!=Engine.SqlServer||report.Engine!=Engine.SqlServer||plan.TargetEndpoint is null||plan.Included.Length==0||
+            !Version(report.Source)||!Version(report.Target)||plan.Changes.Any(c=>c.Key.Kind!=ObjectKind.Schema||c.Action!=ChangeAction.Add)||
+            !plan.Changes.Select(c=>c.Id).ToHashSet(StringComparer.Ordinal).SetEquals(plan.Included))return null;
+        var candidates=SqlServerStructuralExport.Build(report.Source,report.Target);
+        if(plan.Included.Any(id=>!candidates.TryGetValue(id,out var c)||!c.AutoEmptySchema||c.Dependencies.Length!=0))return null;
+        if(plan.Script!=SqlServerModuleExport.Script(plan.TargetEndpoint.Database,plan.Included,candidates))return null;
+        var selected=plan.Included.Order(StringComparer.Ordinal).ToArray();
+        var source=report.Source.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
+        var owners=selected.Select(id=>IndependentOwner(report.Source,report.Target,source[id])).Distinct(StringComparer.Ordinal).ToArray();
+        if(owners.Length!=1||owners[0] is not { } owner)return null;
+        string Literal(string value)=>"N'"+value.Replace("'","''",StringComparison.Ordinal)+"'";
+        // CREATE SCHEMA must be the first statement of its batch. Recreate the
+        // exact typed SQL in sp_executesql, inside the bound serializable fixed
+        // identity writer transaction; no raw/modified script is executed.
+        var sql="SET ANSI_NULLS ON;\nSET ANSI_PADDING ON;\nSET ANSI_WARNINGS ON;\nSET ARITHABORT ON;\nSET CONCAT_NULL_YIELDS_NULL ON;\nSET QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\n"+
+            string.Join("\n",selected.Select(id=>"EXEC sys.sp_executesql "+Literal(candidates[id].Sql)+";"));
+        return new(sql,selected.Select(id=>source[id]).ToImmutableArray(),selected.Select(Evidence).ToImmutableArray(),owner);
+    }
+}
