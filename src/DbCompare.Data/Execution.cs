@@ -50,6 +50,11 @@ public static class DatabaseGuard
 }
 public sealed class DataApply
 {
+    public static async Task LockAndCheckRelation(Func<Task> acquireLocks,Func<Task<RelationIdentity?>> observe,RelationIdentity? expected)
+    {
+        await acquireLocks();
+        RelationIdentityGuard.Check(expected,await observe());
+    }
     public static ImmutableArray<TableRef> RequiredLockTables(TableShape target,ImmutableArray<DataOperation> operations)
     {
         // The exact operations were bound to the plan hash and revalidated
@@ -92,6 +97,7 @@ public sealed class DataApply
     }
     public static string? BlockReason(DataExportPlan plan,DataManifest manifest)
     {
+        if(manifest.SourceRelation is null||manifest.TargetRelation is null)return "Table identity unavailable; automatic application blocked. Recompare with sufficient metadata visibility.";
         if(!manifest.Source.CompleteDependencyMetadata||!manifest.Target.CompleteDependencyMetadata)
             return "Incomplete dependency metadata: automatic application requires full catalog visibility (SQL Server VIEW DEFINITION). Export-only.";
         if((manifest.Source.HasSequenceDefault||manifest.Target.HasSequenceDefault)&&plan.Operations.Any(o=>o.Action==ChangeAction.Add))return "Sequence-backed defaults/serial inserts are export-only: future allocation must be reviewed, no automatic reseed.";
@@ -118,9 +124,19 @@ public sealed class DataApply
             // potentially permission-filtered foreign-key/catalog queries.
             if(!await session.DependencyMetadataVisible(token))throw new PlanBlockedException("catalog_visibility","Writer requires complete dependency metadata (SQL Server VIEW DEFINITION)");
             await session.PrepareWrite(token);
-            foreach(var t in RequiredLockTables(manifest.Target,approved.Operations))await session.LockTable(t,token);
+            await LockAndCheckRelation(async ()=>{
+                foreach(var t in RequiredLockTables(manifest.Target,approved.Operations))await session.LockTable(t,token);
+            },()=>session.ObserveRelation(approved.Table,token),manifest.TargetRelation);
             DatabaseGuard.Check(sa,tb,await session.ActualIdentity(token));
             if(await session.ActualPrincipal(token)!=principal)throw new PlanBlockedException("principal_changed","Writer login changed before execution");
+            // PostgreSQL serializable may have acquired its snapshot before
+            // the lock. A new snapshot is required to detect replacement
+            // while waiting; retain the writer's locks throughout this check.
+            await using(var current=await DataSession.Open(writer,true,token)){
+                DatabaseGuard.Check(sa,tb,await current.ActualIdentity(token));
+                if(await current.ActualPrincipal(token)!=principal)throw new PlanBlockedException("principal_changed","Writer login changed during identity check");
+                RelationIdentityGuard.Check(manifest.TargetRelation,await current.ObserveRelation(approved.Table,token));
+            }
             var shape=await session.Inspect(approved.Table,token);
             if(!shape.CompleteDependencyMetadata)throw new PlanBlockedException("catalog_visibility","Writer requires complete dependency metadata (SQL Server VIEW DEFINITION)");
             if(shape.Fingerprint!=approved.TargetSchemaFingerprint||shape.HasTriggers||shape.SpecialTable||shape.WriteRestricted)throw new PlanBlockedException("stale_schema","Destination schema changed inside write transaction");
@@ -131,6 +147,7 @@ public sealed class DataApply
             // Source is read again immediately before mutation; no distributed transaction is promised.
             await using(var read=await DataSession.Open(source,allowLockingRead,token)){
                 if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("endpoint_changed","Source changed before write");
+                RelationIdentityGuard.Check(manifest.SourceRelation,await read.ObserveRelation(approved.Table,token));
                 var shapeA=await read.Inspect(approved.Table,token);var f=await DataComparison.Fingerprint(read,shapeA,manifest.Key,token);
                 if(shapeA.Fingerprint!=approved.SourceSchemaFingerprint||f.Count!=manifest.SourceRows||f.Fingerprint!=approved.SourceFingerprint)throw new PlanBlockedException("stale_source","Source changed before write");
             }

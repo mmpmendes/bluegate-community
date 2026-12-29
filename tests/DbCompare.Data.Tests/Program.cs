@@ -100,6 +100,35 @@ Check(DataRules.Align(shape,2,a,null).State==AlignmentState.SourceOnly&&DataRule
 Check(!DataRules.Align(shape with{HasTriggers=true},1,a,otherRow).Changes.Single().Selectable,"Trigger-protected cell not selectable");
 var id1=new PhysicalDatabase(Engine.SqlServer,"server","a","1","127.0.0.1","1433");var id2=id1 with{Database="b",DatabaseId="2"};
 void BlockIdentity(Action action,string expected){try{action();throw new InvalidOperationException("Guard did not block");}catch(PlanBlockedException e){Check(e.Code==expected,"Physical identity: "+expected);}}
+foreach(var engine in new[]{Engine.SqlServer,Engine.PostgreSql})
+{
+    var relation=new RelationIdentity(engine,"123","456","catalog-version");
+    RelationIdentityGuard.Check(relation,relation);
+    Check(true,engine+" unchanged relation accepted");
+    BlockIdentity(()=>RelationIdentityGuard.Check(relation,relation with{ObjectId="124"}),"relation_changed");
+    BlockIdentity(()=>RelationIdentityGuard.Check(relation,relation with{Incarnation="457"}),"relation_changed");
+    BlockIdentity(()=>RelationIdentityGuard.Check(relation,relation with{CatalogVersion="other"}),"relation_changed");
+    BlockIdentity(()=>RelationIdentityGuard.Check(relation,null),"relation_identity_unavailable");
+    BlockIdentity(()=>RelationIdentityGuard.Check(null,relation),"relation_identity_unavailable");
+    BlockIdentity(()=>RelationIdentityGuard.Check(relation with{Incarnation=""},relation),"relation_identity_unavailable");
+}
+var sourceRelation=new RelationIdentity(Engine.PostgreSql,"10","500","(1,1)");
+var targetRelation=new RelationIdentity(Engine.PostgreSql,"20","501","(1,2)");
+var manifestIdentity=new DataManifest(Engine.PostgreSql,new("source","db"),new("target","db"),shape,shape,["id"],false,false,null,1,1,new(0,1,0,0,0),"a","b","spool",new(0,0,null,null,0,0,""),[],SourceRelation:sourceRelation,TargetRelation:targetRelation);
+Check(manifestIdentity.Id!= (manifestIdentity with{SourceRelation=sourceRelation with{ObjectId="11"}}).Id,"Source relation bound to manifest hash");
+Check(manifestIdentity.Id!= (manifestIdentity with{TargetRelation=targetRelation with{ObjectId="21"}}).Id,"Target relation bound to manifest hash");
+Check(DataRules.ShapesCompatible(manifestIdentity.Source,manifestIdentity.Target),"Independent relation identities do not affect logical compatibility");
+foreach(var engine in new[]{Engine.SqlServer,Engine.PostgreSql})
+{
+    var approvedRelation=new RelationIdentity(engine,"12","25","catalog");
+    var actualRelation=approvedRelation;var locked=false;
+    await DataApply.LockAndCheckRelation(()=>{locked=true;return Task.CompletedTask;},()=>{Check(locked,"Observation follows lock");return Task.FromResult<RelationIdentity?>(actualRelation);},approvedRelation);
+    locked=false;
+    try{
+        await DataApply.LockAndCheckRelation(()=>{actualRelation=approvedRelation with{ObjectId="13"};locked=true;return Task.CompletedTask;},()=>{Check(locked,"Replacement observed after lock");return Task.FromResult<RelationIdentity?>(actualRelation);},approvedRelation);
+        throw new Exception("Replacement while waiting for lock accepted");
+    }catch(PlanBlockedException e){Check(e.Code=="relation_changed",engine+" replacement while locking rejected");}
+}
 BlockIdentity(()=>DatabaseGuard.Check(id1,id1,id1),"same_database");BlockIdentity(()=>DatabaseGuard.Check(id1,id2,id1),"same_database");BlockIdentity(()=>DatabaseGuard.Check(id1,id2,id2 with{Address="127.0.0.2"}),"destination_identity");BlockIdentity(()=>DatabaseGuard.Check(id1,id2 with{Address=""},id2 with{Address=""}),"identity_unavailable");DatabaseGuard.Check(id1,id2,id2);Check(true,"Distinct actual destination accepted");
 BlockIdentity(()=>DatabaseGuard.Check(id1,id1 with{Address="127.0.0.2",Port="51433"},id1 with{Address="127.0.0.2",Port="51433"}),"same_database");
 BlockIdentity(()=>DatabaseGuard.Check(id1,id1 with{Server="SERVER",Address="127.0.0.2"},id1 with{Server="SERVER",Address="127.0.0.2"}),"same_database");

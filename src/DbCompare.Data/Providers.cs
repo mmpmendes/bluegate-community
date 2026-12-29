@@ -108,6 +108,21 @@ public sealed class DataSession : IAsyncDisposable
     {await using var q=Command(Engine==Engine.SqlServer?"SELECT ORIGINAL_LOGIN()":"SELECT session_user");return Convert.ToString(await q.ExecuteScalarAsync(token),CultureInfo.InvariantCulture)??throw new PlanBlockedException("principal_unavailable","Cannot establish actual login identity");}
     public async Task<string> ActualDatabasePrincipal(CancellationToken token)
     {await using var q=Command(Engine==Engine.SqlServer?"SELECT USER_NAME()":"SELECT current_user");return Convert.ToString(await q.ExecuteScalarAsync(token),CultureInfo.InvariantCulture)??throw new PlanBlockedException("principal_unavailable","Cannot establish effective database user");}
+    public async Task<RelationIdentity?> ObserveRelation(TableRef table,CancellationToken token)
+    {
+        // SQL Server's creation time reduces object_id reuse ambiguity. PG's
+        // tuple xmin and ctid detect most OID reuse without binding relfilenode,
+        // which can change during legitimate rewrites. Frozen xmin is unsafe.
+        var sql=Engine==Engine.SqlServer?
+            "SELECT CONVERT(varchar(20),t.object_id), CONVERT(varchar(33),t.create_date,126), 'table' FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id WHERE s.name=@schema AND t.name=@table":
+            "SELECT c.oid::text, c.xmin::text, c.ctid::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=@schema AND c.relname=@table AND c.relkind='r'";
+        await using var q=Command(sql,("schema",table.Schema),("table",table.Table));
+        await using var r=await q.ExecuteReaderAsync(token);
+        if(!await r.ReadAsync(token)||r.IsDBNull(0)||r.IsDBNull(1)||r.IsDBNull(2))return null;
+        var id=new RelationIdentity(Engine,r.GetString(0),r.GetString(1),r.GetString(2));
+        if(Engine==Engine.PostgreSql&&id.Incarnation is "0" or "1" or "2")return null;
+        return id;
+    }
     public async Task CheckDdlTriggerSafety(CancellationToken token)
     {
         if(Engine==Engine.SqlServer)

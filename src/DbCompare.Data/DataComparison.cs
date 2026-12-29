@@ -104,7 +104,8 @@ public sealed class DataComparison
                 source.Engine==Engine.SqlServer?"SqlClient TDS provider BytesReceived/BytesSent (both sessions)":"Npgsql OpenTelemetry db.client.operation.npgsql.bytes_read/bytes_written; null if unavailable");
             var manifest=new DataManifest(source.Engine,a.Identity,b.Identity,shapeA,shapeB,key,!mappedKey.IsEmpty,reason is not null,reason,srcCount,dstCount,
                 new(counts[(int)AlignmentState.Equal],counts[(int)AlignmentState.Different],counts[(int)AlignmentState.SourceOnly],counts[(int)AlignmentState.TargetOnly],counts[(int)AlignmentState.Indeterminate]),
-                srcHash,dstHash,spoolHash,metrics,warnings.ToImmutable(),MaxSpoolBytes:effectiveLimit,DiskReserveBytes:reserve);
+                srcHash,dstHash,spoolHash,metrics,warnings.ToImmutable(),MaxSpoolBytes:effectiveLimit,DiskReserveBytes:reserve,
+                SourceRelation:await a.ObserveRelation(table,token),TargetRelation:await b.ObserveRelation(table,token));
             token.ThrowIfCancellationRequested();RowStore.PrivateFile(Path.Combine(temp,RowStore.ManifestName),ModelJson.Serialize(manifest));
             Directory.Move(temp,full);return manifest;
         }

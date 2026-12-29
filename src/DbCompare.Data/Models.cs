@@ -10,6 +10,18 @@ using DbCompare.Core;
 namespace DbCompare.Data;
 public enum DataKind { Integer, Decimal, Boolean, Text, Binary, Guid, Date, Timestamp, OffsetTimestamp, Time, Floating, Json, Unsupported }
 public sealed record TableRef(string Schema,string Table);
+// Local evidence for one relation, never compared across databases. It is not
+// a durable globally unique ID; catalog version changes invalidate a review.
+public sealed record RelationIdentity(Engine Engine,string ObjectId,string Incarnation,string CatalogVersion);
+public static class RelationIdentityGuard
+{
+    public static void Check(RelationIdentity? expected,RelationIdentity? actual)
+    {
+        if(expected is null||actual is null||string.IsNullOrWhiteSpace(expected.ObjectId)||string.IsNullOrWhiteSpace(expected.Incarnation)||string.IsNullOrWhiteSpace(expected.CatalogVersion))
+            throw new PlanBlockedException("relation_identity_unavailable","Table identity cannot be established; recompare with sufficient metadata visibility.");
+        if(expected!=actual)throw new PlanBlockedException("relation_changed","Reviewed table identity changed; recompare before applying.");
+    }
+}
 public sealed record DataColumn(string Name,int Ordinal,DataKind Kind,string NativeType,bool Nullable,bool Identity,bool Generated,
     string? Collation,bool Supported,string? UnsupportedReason);
 public sealed record KeyCandidate(string Name,ImmutableArray<string> Columns,bool Primary,bool AllNotNull,bool Enforced);
@@ -35,7 +47,7 @@ public sealed record DataMetrics(long DurationMs,long LogicalPayloadBytes,long? 
     string ProviderMetricDescription);
 public sealed record DataManifest(Engine Engine,EndpointIdentity SourceEndpoint,EndpointIdentity TargetEndpoint,TableShape Source,TableShape Target,
     ImmutableArray<string> Key,bool UserMappedKey,bool ReportOnly,string? ReportOnlyReason,long SourceRows,long TargetRows,DataCounts Counts,
-    string SourceDataFingerprint,string TargetDataFingerprint,string SpoolSha256,DataMetrics Metrics,ImmutableArray<string> Warnings,string SpoolFormat="compact-values-v2",long MaxSpoolBytes=2L*1024*1024*1024,long DiskReserveBytes=2L*1024*1024*1024)
+    string SourceDataFingerprint,string TargetDataFingerprint,string SpoolSha256,DataMetrics Metrics,ImmutableArray<string> Warnings,string SpoolFormat="compact-values-v2",long MaxSpoolBytes=2L*1024*1024*1024,long DiskReserveBytes=2L*1024*1024*1024,RelationIdentity? SourceRelation=null,RelationIdentity? TargetRelation=null)
 {
     [JsonIgnore] public string Id=>ModelJson.Hash(ModelJson.Serialize(this));
 }
