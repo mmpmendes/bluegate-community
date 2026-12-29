@@ -52,7 +52,7 @@ WHERE o.is_ms_shipped=0 AND (o.parent_object_id=0 OR o.type IN ('TR','TA'))
         await using(var r=await q.ExecuteReaderAsync(token))
             while(await r.ReadAsync(token))
             {
-                var raw=r.GetString(0);var k=kind(raw);if(k is not (ObjectKind.Schema or ObjectKind.View or ObjectKind.Sequence or ObjectKind.Function or ObjectKind.Procedure or ObjectKind.Trigger))continue;
+                var raw=r.GetString(0);var k=kind(raw);if(k is not (ObjectKind.Schema or ObjectKind.Table or ObjectKind.View or ObjectKind.Sequence or ObjectKind.Function or ObjectKind.Procedure or ObjectKind.Trigger))continue;
                 var key=new ObjectKey(k,r.GetString(1),r.GetString(2),r.IsDBNull(3)?null:r.GetString(3));
                 if(!objects.TryAdd(key.Id,new(key,r.GetInt32(4),r.GetInt32(5),raw,r.IsDBNull(6)?null:r.GetString(6),r.IsDBNull(7)?null:r.GetString(7),r.IsDBNull(8)?null:r.GetString(8))))return new(identity,false,ImmutableDictionary<string,DropPhysicalObject>.Empty);
             }
