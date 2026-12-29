@@ -238,3 +238,45 @@ Check(PostgreSqlAdapter.PrepareSchemaApply(PostgreSqlAdapter.Plan(psContained,Se
 Check(PostgreSqlAdapter.ExplainSchemaApply(psPlan,psReport) is null&&PostgreSqlAdapter.ExplainSchemaApply(PostgreSqlAdapter.Plan(psRole,Select(psRole,false,psSchema.Id)),psRole)?.StartsWith("pg_schema_proof:",StringComparison.Ordinal)==true,"PG specific schema explanation without owner details");
 var schemaEvidenceOnly=PostgreSqlAdapter.Compare(PgSchemaSnap([Defaults(),Roles(),psSchema,psPermission],true,psKey),PgSchemaSnap([Defaults(),Roles(),psSchema,psPermission],true));
 Check(schemaEvidenceOnly.SourceFingerprint!=schemaEvidenceOnly.TargetFingerprint&&!schemaEvidenceOnly.Differences.Any(x=>x.Id==psSchema.Id),"PG empty-proof is fingerprinted without inventing an object DDL delta");
+
+// Parsed SQL-standard routine candidates remain manual, with exact signatures
+// and dependencies rather than dynamic interpretation of quoted source text.
+static CatalogObject RoutineEnv(bool defaults=false,bool events=false,int version=170000,bool strings=true,int maxIdentifier=63)=>
+    Obj(new(ObjectKind.Permission,"(engine)","PostgreSQL default routine privileges"),new{ServerVersionNum=version,ServerEncoding="UTF8",MaxIdentifierLength=maxIdentifier,HasCustomRoutineDefaults=defaults,HasActiveEventTriggers=events,StandardConformingStrings=strings},false);
+static CatalogObject Routine(ObjectKey key,string body="(a + 1)",bool eligible=true,string? acl=null,string owner="postgres",string types="integer",params string[] deps)=>
+    Obj(key,new{Kind="f",Sql="CREATE OR REPLACE FUNCTION "+key.Schema+"."+key.Name+"("+key.Parent+")\n RETURNS integer\n LANGUAGE sql IMMUTABLE\nRETURN "+body+"\n",Owner=owner,Acl=acl,IdentityTypes=types,EligibleMetadata=eligible},eligible,Schema(key.Schema).Id); // dependency helper below
+static CatalogObject WithDeps(CatalogObject x,params CatalogObject[] dependencies)=>x with {Dependencies=x.Dependencies.AddRange(dependencies.Select(o=>o.Id))};
+var rs=Schema("routine_work");var renv=RoutineEnv();
+var rbase=new[]{Obj(rs,new{Kind="schema"}),SchemaPermission(rs.Schema),renv};
+var rcallee=Routine(new(ObjectKind.Function,rs.Schema,"base","a integer"));
+var rcaller=WithDeps(Routine(new(ObjectKind.Function,rs.Schema,"caller","a integer"),"routine_work.base(a)"),rcallee);
+var rr=Report([..rbase,rcallee,rcaller],rbase);
+Check(Delta(rr,rcallee.Id).ExportSupported&&Delta(rr,rcaller.Id).ExportSupported,"PG parsed scalar functions with resolved dependency selectable");
+Block(()=>PostgreSqlAdapter.Plan(rr,Select(rr,false,rcaller.Id)),"dependencies_required","PG new callee explicitly required");
+var rp=PostgreSqlAdapter.Plan(rr,Select(rr,true,rcaller.Id));
+Check(rp.AddedDependencies.SequenceEqual([rcallee.Id]),"PG routine closure includes only required callee");
+Check(rp.Script.Contains("\nCREATE FUNCTION routine_work.base(a integer)\n")&&rp.Script.IndexOf("\nCREATE FUNCTION routine_work.base",StringComparison.Ordinal)<rp.Script.IndexOf("\nCREATE FUNCTION routine_work.caller",StringComparison.Ordinal),"PG strict CREATE and topological routine order");
+Check(rp.Script.Split('\n').All(x=>!x.StartsWith("CREATE OR REPLACE",StringComparison.Ordinal))&&rp.Script.Contains("Reviewed SQL function pre/postcondition not met"),"PG guarded strict new CREATE never replaces");
+var requal=Report([..rbase,rcallee,rcaller],[..rbase,rcallee]);
+var eqPlan=PostgreSqlAdapter.Plan(requal,Select(requal,false,rcaller.Id));
+Check(eqPlan.Script.Contains("pg_get_functiondef(p.oid)")&&!eqPlan.Script.Contains("\nCREATE FUNCTION routine_work.base"),"PG equal transitive callee guarded but not recreated");
+var changedCallee=Routine(rcallee.Key,"(a + 2)");
+Check(!Delta(Report([..rbase,rcallee,rcaller],[..rbase,changedCallee]),rcaller.Id).ExportSupported,"PG changed target callee blocks caller");
+var sameSignature=Routine(rcaller.Key with {Parent="other integer"});
+Check(!Delta(Report([..rbase,rcaller,rcallee],[..rbase,sameSignature,rcallee]),rcaller.Id).ExportSupported,"PG parameter name cannot hide identical target signature");
+var missingSignature=Obj(rcaller.Key with {Parent="other integer"},new{Kind="f",Sql="",Owner="postgres",Acl=(string?)null},false);
+Check(!Delta(Report([..rbase,rcaller,rcallee],[..rbase,missingSignature,rcallee]),rcaller.Id).ExportSupported,"PG unknown same-name target signature blocks candidate");
+var differentSignature=Routine(rcaller.Key with {Parent="a bigint"},types:"bigint");
+Check(Delta(Report([..rbase,rcaller,rcallee],[..rbase,differentSignature,rcallee]),rcaller.Id).ExportSupported,"PG distinct overload remains separate");
+var cycle1=WithDeps(rcallee,rcaller);var cycle2=WithDeps(rcaller,rcallee);
+Check(!Delta(Report([..rbase,cycle1,cycle2],rbase),cycle1.Id).ExportSupported,"PG routine cycle blocked");
+var unknown=WithDeps(rcaller,Obj(new(ObjectKind.Table,rs.Schema,"hidden"),new{Kind="r"}));
+Check(!Delta(Report([..rbase,unknown],rbase),rcaller.Id).ExportSupported,"PG unknown dependency blocks routine");
+foreach(var env in new[]{RoutineEnv(defaults:true),RoutineEnv(events:true),RoutineEnv(version:160000),RoutineEnv(strings:false),RoutineEnv(maxIdentifier:31)})
+    Check(!Delta(Report([..rbase,rcallee],[rbase[0],rbase[1],env]),rcallee.Id).ExportSupported,"PG routine destination unsafe environment blocks creation");
+foreach(var routine in new[]{Routine(rcallee.Key,eligible:false),Routine(rcallee.Key,acl:"{postgres=X/postgres}"),Routine(rcallee.Key,body:"1\nBEGIN ATOMIC SELECT 2; END"),Routine(rcallee.Key,owner:"")})
+    Check(!Delta(Report([..rbase,routine],rbase),routine.Id).ExportSupported,"PG unsupported routine metadata/form blocked");
+Check(!Delta(Report(rbase,[..rbase,rcallee]),rcallee.Id).ExportSupported,"PG routine removal remains blocked");
+Check(!Delta(Report([..rbase,rcallee],[..rbase,changedCallee]),rcallee.Id).ExportSupported,"PG existing routine replacement remains blocked");
+var rmixed=Report([..rbase,rcallee,Table(new(ObjectKind.Table,rs.Schema,"other"))],rbase);
+Block(()=>PostgreSqlAdapter.Plan(rmixed,Select(rmixed,true,rcallee.Id,new ObjectKey(ObjectKind.Table,rs.Schema,"other").Id)),"routine_separate_plan","PG routine and unrelated DDL reviewed separately");

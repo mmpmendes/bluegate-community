@@ -14,8 +14,8 @@ public sealed partial class PostgreSqlAdapter : IDdlAdapter
     public const string DdlExportHeader="-- PostgreSQL reviewed DDL export (not executed by export; separate approval required for Apply)\nBEGIN;\nSET LOCAL search_path TO pg_catalog;\nSET LOCAL lock_timeout='3s';\n";
     private static readonly string[] Limits =
     [
-        "PostgreSQL: export subset is ordinary permanent tables, selected safe columns, PK/FK/unique/check constraints, valid ordinary indexes, ordinary views, schemas, independent sequences and standalone enum creation, verified additive enum labels and verified direct enum columns. Only proven source-only independent enums may qualify for automatic application; additive labels and enum columns remain manual.",
-        "Permissions/owners, non-enum user-defined types, functions, procedures, triggers, policies, extensions, partitions, foreign/materialized tables, identity/generated columns and owned sequences are inventory-only or blocked.",
+        "PostgreSQL: export subset is ordinary permanent tables, selected safe columns, PK/FK/unique/check constraints, valid ordinary indexes, ordinary views, schemas, independent sequences and standalone enum creation, verified additive enum labels and verified direct enum columns and selected parsed SQL-standard scalar functions (manual). Only proven source-only independent enums may qualify for automatic application; additive labels and enum columns remain manual.",
+        "Permissions/owners, non-enum user-defined types, other functions, procedures, triggers, policies, extensions, partitions, foreign/materialized tables, identity/generated columns and owned sequences are inventory-only or blocked.",
         "Column type changes, non-null tightening, constraint/index replacement and other unproven changes are blocked rather than guessed. No global equality is certified."
     ];
     private sealed record TableDef(string Kind,string Persistence,bool Partition,bool Rls,bool ForceRls,string? Options,string? PartitionKey,string? PartitionBound,string? AccessMethod,string? Tablespace,string ReplicaIdentity,bool Inheritance);
@@ -140,17 +140,48 @@ ORDER BY n.nspname,c.relname
             var d=new SequenceDef(r.GetString(3),r.GetInt64(4),r.GetInt64(5),r.GetInt64(6),r.GetInt64(7),r.GetInt64(8),r.GetBoolean(9),r.GetBoolean(10));
             Add(k,d,!d.Owned,"Owned/identity sequence unsupported; sequence current value is data, not DDL",Schema(k.Schema).Id);Permission(k,r.GetString(11),S(r,12));
         });
+        RoutineEnvironment? routineEnvironment=null;
+        await Query("SELECT current_setting('server_version_num')::int,current_setting('server_encoding'),current_setting('max_identifier_length')::int,EXISTS(SELECT 1 FROM pg_default_acl WHERE defaclobjtype='f'),EXISTS(SELECT 1 FROM pg_event_trigger WHERE evtenabled <> 'D'),current_setting('standard_conforming_strings')='on'",r=>
+        {
+            routineEnvironment=new(r.GetInt32(0),r.GetString(1),r.GetInt32(2),r.GetBoolean(3),r.GetBoolean(4),r.GetBoolean(5));
+            Add(RoutineEnvironmentKey,routineEnvironment,false,"Routine creation privileges/engine metadata inventory-only");
+        });
+        // pg_proc.prosqlbody was introduced in PG14; reference it only within
+        // the PG17 catalogue profile proved by this feature.
+        var routineMetadata=RoutineEnvironmentSafe(routineEnvironment)?RoutineMetadataSql:"false";
         await Query("""
 SELECT p.oid::bigint,n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),p.prokind::text,
  CASE WHEN p.prokind<>'a' THEN pg_get_functiondef(p.oid) ELSE pg_get_function_arguments(p.oid) END,
- pg_get_userbyid(p.proowner),p.proacl::text
-FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ pg_get_userbyid(p.proowner),p.proacl::text,oidvectortypes(p.proargtypes),
+"""+routineMetadata+"""
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang
 WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
 ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)
 """,r=>{
             var k=new ObjectKey(r.GetString(4)=="p"?ObjectKind.Procedure:ObjectKind.Function,r.GetString(1),r.GetString(2),r.GetString(3));
-            procKeys.Add(r.GetInt64(0),k);Add(k,new { Kind=r.GetString(4),Sql=S(r,5),Owner=r.GetString(6),Acl=S(r,7) },false,"Function/procedure/aggregate inventory only",Schema(k.Schema).Id);
+            var definition=new RoutineDef(r.GetString(4),S(r,5),r.GetString(6),S(r,7),r.GetString(8),r.GetBoolean(9));
+            procKeys.Add(r.GetInt64(0),k);
+            Add(k,definition,RoutineFits(k,definition,routineEnvironment),"Only source-only parsed SQL-standard scalar functions with verified signatures and dependencies can be exported",Schema(k.Schema).Id);
         });
+        if(RoutineEnvironmentSafe(routineEnvironment))
+        {
+            await Query("""
+SELECT d.objid::bigint,d.refclassid::regclass::text,d.refobjid::bigint,d.objsubid,d.refobjsubid,d.deptype::text,
+ d.refclassid='pg_namespace'::regclass AND d.refobjid=p.pronamespace
+FROM pg_depend d JOIN pg_proc p ON d.classid='pg_proc'::regclass AND d.objid=p.oid
+JOIN pg_namespace n ON n.oid=p.pronamespace
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+ORDER BY d.objid,d.refclassid,d.refobjid,d.refobjsubid
+""",r=>{
+                if(!procKeys.TryGetValue(r.GetInt64(0),out var routine)||!objects[routine.Id].Supported)return;
+                if(r.GetInt32(3)!=0||r.GetInt32(4)!=0||r.GetString(5)!="n")
+                {Unsupported(routine,"Unproven routine object dependency");return;}
+                if(r.GetBoolean(6))return;
+                if(r.GetString(1)=="pg_proc"&&procKeys.TryGetValue(r.GetInt64(2),out var dependency)&&dependency.Id!=routine.Id)
+                    Link(routine,dependency);
+                else Unsupported(routine,"Unproven routine dependency (relations, custom types/operators, extensions or dynamic references are outside the verified subset)");
+            });
+        }
         // pg_default_acl can alter privileges at CREATE TYPE time. A manual
         // script may be applied by a different principal; any custom type
         // defaults are conservatively out of scope (global or per-schema).
@@ -555,6 +586,8 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         var item=source??target!;
         if(!item.Supported)
         { reason=item.UnsupportedReason;return false; }
+        if(item.Key.Kind is ObjectKind.Function or ObjectKind.Procedure)
+        {reason=source is not null&&target is null&&item.Key.Kind==ObjectKind.Function?null:"Routine replacement/removal/procedures are not proven";return reason is null;}
         if(item.Key.Kind==ObjectKind.Type)
         {
             if(source is not null&&(target is null||target.Supported&&AdditiveLabels(Parse<TypeDef>(source.Definition),Parse<TypeDef>(target.Definition)))){reason=null;return true;}
@@ -581,6 +614,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
     {
         var am=a.Objects.ToDictionary(x=>x.Id);var bm=b.Objects.ToDictionary(x=>x.Id);
         var differences=new Dictionary<string,Difference>(StringComparer.Ordinal);
+        var routines=RoutineCandidates(a,b,am,bm);
         var namespaceObserved=bm.ContainsKey(TypeNamespaceKey.Id);
         var namespaceNames=NamespaceOf(b)?.Names.ToHashSet();
         foreach(var id in am.Keys.Union(bm.Keys,StringComparer.Ordinal))
@@ -589,6 +623,8 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
             if(src?.Definition==dst?.Definition)continue;
             var item=src??dst!;var action=src is null?ChangeAction.Remove:dst is null?ChangeAction.Add:ChangeAction.Change;
             var supported=CanExport(src,dst,out var why);
+            if(supported&&item.Key.Kind==ObjectKind.Function&&!routines.Contains(id))
+            {supported=false;why="Routine creation requires an equivalent existing schema, ordinary creation defaults, unambiguous absent signature and complete static dependency closure";}
             if(supported&&src is not null&&src.Key.Kind==ObjectKind.Type&&!(dst is null?SafeEnumCreation(src,a,b,namespaceNames,namespaceObserved):SafeEnumAddition(src,dst,a,b)))
             {supported=false;why="Enum export requires known ordinary metadata/default privileges, compatible schema permissions and UTF8 capacity; additive labels require PostgreSQL 17 and no active event triggers";}
             if(supported&&src is not null&&src.Key.Kind==ObjectKind.Column&&Parse<ColumnDef>(src.Definition).TypeSchema!="pg_catalog")
@@ -630,7 +666,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
             if(action==ChangeAction.Remove)risk.Add(Risk.PossibleDataLoss);
             if(!supported)risk.Add(Risk.Unsupported);
             if(deps.Length!=0)risk.Add(Risk.Dependency);
-            if(item.Key.Kind is ObjectKind.Permission or ObjectKind.Type||item.Key.Kind==ObjectKind.Column&&Parse<ColumnDef>(item.Definition).TypeSchema!="pg_catalog")risk.Add(Risk.Security);
+            if(item.Key.Kind is ObjectKind.Permission or ObjectKind.Type or ObjectKind.Function||item.Key.Kind==ObjectKind.Column&&Parse<ColumnDef>(item.Definition).TypeSchema!="pg_catalog")risk.Add(Risk.Security);
             differences.Add(id,new(id,item.Key,action,src?.Definition,dst?.Definition,supported,why,deps,risk.ToImmutable()));
         }
         // View output-column changes are transparently shown but covered by new-view creation
@@ -710,6 +746,8 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         var included=Planning.CloseSelection(report,selection);
         var set=included.ToHashSet(StringComparer.Ordinal);
         var changes=report.Differences.Where(x=>set.Contains(x.Id)).ToArray();
+        if(changes.Any(x=>x.Key.Kind==ObjectKind.Function)&&changes.Any(x=>x.Key.Kind!=ObjectKind.Function))
+            throw new PlanBlockedException("routine_separate_plan","Review new SQL functions separately and recompare before using them in other DDL");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Type&&x.Action==ChangeAction.Change)&&changes.Any(x=>x.Key.Kind!=ObjectKind.Type||x.Action!=ChangeAction.Change))
             throw new PlanBlockedException("enum_alter_separate_plan","Review additive enum changes separately; new labels cannot be used until commit");
         var addedTables=changes.Where(x=>x.Key.Kind==ObjectKind.Table&&x.Action==ChangeAction.Add).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
@@ -717,7 +755,8 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         var addedViews=changes.Where(x=>x.Key.Kind==ObjectKind.View&&x.Action==ChangeAction.Add).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
         var removedViews=changes.Where(x=>x.Key.Kind==ObjectKind.View&&x.Action==ChangeAction.Remove).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
         var text=new StringBuilder(DdlExportHeader);
-        foreach(var d in Order(changes))
+        if(changes.Any(x=>x.Key.Kind==ObjectKind.Function))foreach(var sql in RoutinePlanGuards(report,changes))text.AppendLine(sql);
+        foreach(var d in Order(changes.Where(x=>x.Key.Kind!=ObjectKind.Function)))
         {
             var k=d.Key;var parent=(k.Schema,k.Parent??"");
             if(d.Action==ChangeAction.Remove)
@@ -788,6 +827,8 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
             warnings.Add("Only a single proven independent empty PostgreSQL schema may qualify for automatic application by the distinct reviewed owner. No existing ownership or grants are changed; other schema creation stays manual.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Index))
             warnings.Add("Only a single proven ordinary independent PostgreSQL btree index may qualify for automatic application. Exclusive table lock, owner, exact typed SQL, verified backup, namespace and catalogue postconditions are required. Index creation may change storage and query plans; special indexes stay manual.");
+
+        if(changes.Any(x=>x.Key.Kind==ObjectKind.Function))warnings.Add("SQL-standard function creation is manual only; definitions may have effects when called. Review complete definitions, verified target identity, backup, owner/default execute privileges, and exclusive maintenance window. No function is executed by Bluegate.");
         return Planning.CreatePlan(report,selection,included,text.ToString(),warnings);
     }
 }

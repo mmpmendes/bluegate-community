@@ -101,3 +101,13 @@ Gate opt-in exclusivamente PostgreSQL 17 descartável: BLUEGATE_PG_SCHEMA_AUTO_O
 ### SQL Server — relaxamento manual NOT NULL de coluna inteira
 
 Gate opcional nas instâncias descartáveis SQL Server: `BLUEGATE_SQL_RELAXATION_ONLY=1 python3 -u tests/security/run.py`. Verifica seleção individual e SQL/download exato com aplicação automática indisponível. O script manual é executado só na interface/destino físico do contentor rotulado e rejeita origem/interface errada; relaxa int/bigint sem conversão, mantém valores/objetos não escolhidos, prova NULL possível em transação revertida e recompara a definição. Negativos: índice/default/CHECK/estatística/ACL, apertar NOT NULL, seleção mista/múltipla, tipo alterado após revisão, módulo novo/dependência e trigger DDL tardio (spy zero). Fim de sessão e cleanup. Nunca usar ligações reais ou executar sem backup e janela exclusiva.
+
+### PostgreSQL — funções SQL-standard escalares
+
+Gate opt-in exclusivamente PostgreSQL 17, após preparação normal do laboratório:
+
+```sh
+BLUEGATE_PG_ROUTINE_ONLY=1 python3 -u tests/security/run.py
+```
+
+A interface Chrome verifica seleção individual, `CREATE FUNCTION` estrito, pré-visualização e download byte-exact, aplicação indisponível e fecho. A API testa fecho/ordem de dependências, execução manual exclusivamente no contentor descartável rotulado, resultados de chamadas independentes e recomparação, origem errada recusada, callee equivalente alterado após revisão, colisão tardia sem replacement, trigger event tardio (spy zero), default ACL alteradas e preservação de objetos/dados não selecionados. Casos negativos incluem parâmetros renomeados que ocultariam colisão de assinatura, default de argumento, SQL de corpo string, BEGIN ATOMIC, procedure, custom ACL, SECURITY DEFINER, dependências não comprovadas e tipos custom. Não utilizar bases reais ou copiar logs/credenciais/artefactos.
