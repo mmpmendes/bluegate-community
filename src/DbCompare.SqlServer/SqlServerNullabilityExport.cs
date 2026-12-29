@@ -92,6 +92,7 @@ internal static class SqlServerNullabilityExport
             "IF ("+SqlServerCatalogVisibility.CompleteMetadataQuery+")<>1 THROW 50000, 'Complete catalog visibility required', 1;\n"+
             "DECLARE @t int=OBJECT_ID("+L(table)+",N'U'); IF @t IS NULL THROW 50000,'Reviewed table missing',1;\n"+
             "IF NOT EXISTS(SELECT 1 FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id WHERE t.object_id=@t AND CONVERT(varbinary(512),s.name)=CONVERT(varbinary(512),"+L(source.Key.Schema)+") AND CONVERT(varbinary(512),t.name)=CONVERT(varbinary(512),"+L(source.Key.Parent!)+") AND t.principal_id IS NULL AND USER_NAME(s.principal_id)=N'dbo' AND t.temporal_type=0 AND t.ledger_type=0 AND t.is_dropped_ledger_table=0 AND t.is_memory_optimized=0 AND t.is_filetable=0 AND t.is_external=0 AND t.is_node=0 AND t.is_edge=0) THROW 50000,'Reviewed ordinary heap changed',1;\n"+
+            "IF CONVERT(nvarchar(128),DATABASEPROPERTYEX(DB_NAME(),'Collation'))<>"+L(S(q,"databaseCollation")!)+" OR NOT EXISTS(SELECT 1 FROM sys.indexes i JOIN sys.filegroups f ON i.data_space_id=f.data_space_id WHERE i.object_id=@t AND i.index_id=0 AND f.is_default=1 AND f.name="+L(S(q,"defaultTableFilegroup")!)+") OR (SELECT COUNT(*) FROM sys.columns WHERE object_id=@t)<>"+N(columns.Count)+" THROW 50000,'Reviewed heap context changed',1;\n"+
             "IF EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=@t AND index_id>0) OR EXISTS(SELECT 1 FROM sys.objects WHERE parent_object_id=@t) OR EXISTS(SELECT 1 FROM sys.foreign_keys WHERE referenced_object_id=@t OR parent_object_id=@t) OR EXISTS(SELECT 1 FROM sys.security_predicates WHERE target_object_id=@t) OR EXISTS(SELECT 1 FROM sys.sql_expression_dependencies WHERE referenced_id=@t) OR EXISTS(SELECT 1 FROM sys.database_permissions WHERE (class=1 AND major_id=@t) OR (class=3 AND major_id=SCHEMA_ID("+L(source.Key.Schema)+"))) THROW 50000,'Reviewed heap dependencies changed',1;\n"+
             "IF EXISTS(SELECT 1 FROM sys.columns c JOIN sys.types ty ON c.user_type_id=ty.user_type_id WHERE c.object_id=@t AND (ty.is_user_defined=1 OR c.is_identity=1 OR c.is_computed=1 OR c.is_sparse=1 OR c.is_hidden=1 OR c.is_rowguidcol=1 OR c.is_filestream=1 OR c.is_column_set=1 OR c.generated_always_type<>0 OR c.xml_collection_id<>0 OR c.encryption_type IS NOT NULL OR c.default_object_id<>0 OR c.rule_object_id<>0)) OR EXISTS(SELECT 1 FROM sys.stats WHERE object_id=@t AND user_created=1) OR EXISTS(SELECT 1 FROM sys.masked_columns WHERE object_id=@t AND is_masked=1) OR EXISTS(SELECT 1 FROM sys.sensitivity_classifications WHERE major_id=@t) OR EXISTS(SELECT 1 FROM sys.partitions WHERE object_id=@t AND data_compression<>0) THROW 50000,'Reviewed column features changed',1;\n"+
             "IF NOT EXISTS(SELECT 1 FROM sys.columns c JOIN sys.types ty ON c.user_type_id=ty.user_type_id WHERE c.object_id=@t AND c.column_id="+N(ordinal)+" AND CONVERT(varbinary(512),c.name)=CONVERT(varbinary(512),"+L(source.Key.Name)+") AND ty.user_type_id=ty.system_type_id AND ty.name="+L(type)+" AND c.max_length="+N(t.Length)+" AND c.precision="+N(t.Precision)+" AND c.scale=0 AND c.collation_name IS NULL AND c.is_nullable=0) THROW 50000,'Reviewed NOT NULL column changed',1;";
@@ -100,10 +101,10 @@ internal static class SqlServerNullabilityExport
         return guard+"\n"+alter+"\nIF NOT EXISTS(SELECT 1 FROM sys.columns WHERE object_id=@t AND column_id="+N(ordinal)+" AND is_nullable=1 AND max_length="+N(t.Length)+" AND precision="+N(t.Precision)+" AND scale=0) THROW 50000,'Relaxation postcondition failed',1;";
     }
 
-    internal static Dictionary<string,ModuleExport> Build(CatalogSnapshot source,CatalogSnapshot target,string? physicalGuard)
+    internal static Dictionary<string,ModuleExport> Build(CatalogSnapshot source,CatalogSnapshot target,Func<ObjectKey,string?>? guardForTable)
     {
         var result=new Dictionary<string,ModuleExport>(StringComparer.Ordinal);
-        if(string.IsNullOrWhiteSpace(physicalGuard))return result;
+        if(guardForTable is null)return result;
         var a=source.Objects.ToDictionary(x=>x.Id,StringComparer.Ordinal);var b=target.Objects.ToDictionary(x=>x.Id,StringComparer.Ordinal);
         foreach(var o in a.Values.Where(x=>x.Key.Kind==ObjectKind.Column&&x.Key.Parent is not null&&b.ContainsKey(x.Id)&&x.Definition!=b[x.Id].Definition))
         {
@@ -112,7 +113,8 @@ internal static class SqlServerNullabilityExport
             if(!a.TryGetValue(tid,out var src)||!b.TryGetValue(tid,out var dst)||!a.TryGetValue(sid,out var ss)||!b.TryGetValue(sid,out var ts)||ss.Definition!=ts.Definition)continue;
             try
             {
-                if(DboSchema(ss)&&DboSchema(ts)&&Candidate(o,b[o.Id],src,dst,source,target,physicalGuard) is { } sql)result.Add(o.Id,new(sql,[]));
+                var physicalGuard=guardForTable(dst.Key);
+                if(!string.IsNullOrWhiteSpace(physicalGuard)&&DboSchema(ss)&&DboSchema(ts)&&Candidate(o,b[o.Id],src,dst,source,target,physicalGuard) is { } sql)result.Add(o.Id,new(sql,[],RequiresPhysicalObservation:true));
             }
             catch(Exception e) when(e is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or FormatException){/* Unknown metadata: no export. */}
         }

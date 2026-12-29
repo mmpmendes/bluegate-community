@@ -6,7 +6,7 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 
 namespace DbCompare.SqlServer;
 
-internal sealed record ModuleExport(string Sql,ImmutableArray<string> Dependencies,ObjectKey? AutoViewTable=null,ObjectKey? AutoConstraintTable=null);
+internal sealed record ModuleExport(string Sql,ImmutableArray<string> Dependencies,ObjectKey? AutoViewTable=null,ObjectKey? AutoConstraintTable=null,bool RequiresPhysicalObservation=false);
 
 internal static class SqlServerModuleExport
 {
