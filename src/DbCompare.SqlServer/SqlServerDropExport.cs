@@ -145,24 +145,50 @@ internal static class SqlServerDropExport
     private static string ObjectGuard(DropPhysicalObject g)=>
         "IF NOT EXISTS(SELECT 1 FROM sys.objects WHERE object_id="+N(g.ObjectId)+" AND schema_id="+N(g.SchemaId)+" AND "+Match("name",g.Key.Name)+" AND "+Match("RTRIM(type)",g.Type)+" AND "+Match("CONVERT(nvarchar(30),modify_date,126)",g.Modified!)+
         (ValidHash(g.ModuleHash)?" AND HASHBYTES('SHA2_256',CONVERT(varbinary(max),OBJECT_DEFINITION(object_id)))=0x"+g.ModuleHash:"")+") THROW 50000, 'Reviewed object metadata changed', 1;";
-    internal static string Script(DropObservation observation,ImmutableArray<string> selected,Dictionary<string,DropCandidate> drops)
+    // Shared runtime checks for operations requiring the physical observation.
+    // These are the identical guards used by DROP; no bypass for relaxation.
+    private static List<string> ObservedRuntimeGuards(DropObservation observation)
     {
-        var i=observation.Identity??throw new PlanBlockedException("drop_identity","Destructive export requires physical destination identity");
-        if(!observation.DdlSafe||selected.Any(id=>!drops.ContainsKey(id)))throw new PlanBlockedException("drop_metadata","Destructive export requires complete metadata");
+        var i=observation.Identity??throw new PlanBlockedException("physical_identity","Physical destination identity is required");
         var statements=new List<string>{
-            "-- SQL Server reviewed DESTRUCTIVE manual drop export only; verify a current backup and exclusive maintenance window.",
-            "SET XACT_ABORT ON; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;",
-            "BEGIN TRY","BEGIN TRANSACTION;",
             "IF NOT ("+Match("SERVERPROPERTY('ServerName')",i.Server)+" AND "+Match("DB_NAME()",i.Database)+" AND ISNULL(DB_ID(),-1)="+N(i.DatabaseId)+" AND "+Match("CONNECTIONPROPERTY('local_net_address')",i.Address)+" AND ISNULL(CONVERT(int,CONNECTIONPROPERTY('local_tcp_port')),-1)="+N(i.Port)+") THROW 50000, 'Reviewed physical destination mismatch', 1;",
             "IF ("+SqlServerCatalogVisibility.CompleteMetadataQuery+")<>1 THROW 50000, 'Complete catalog visibility required', 1;",
             "IF ("+SqlServerDropObservation.CompleteServerMetadataQuery+")<>1 THROW 50000, 'Complete server trigger visibility required', 1;",
             "IF EXISTS(SELECT 1 FROM sys.triggers WHERE parent_class=0 AND is_disabled=0) OR EXISTS(SELECT 1 FROM sys.server_triggers WHERE is_disabled=0) THROW 50000, 'Enabled DDL trigger', 1;"
         };
-        // Invalidate if any known caller was added/replaced/modified since review.
         statements.Add("IF EXISTS(SELECT 1 FROM sys.objects WHERE is_ms_shipped=0 AND parent_object_id=0 AND type NOT IN ('U','V','P','PC','FN','IF','TF','FS','FT','SO','TR','TA')) THROW 50000, 'Unproven object dependencies', 1;");
         var modules=observation.Objects.Values.Where(o=>IsModule(o.Key.Kind)).OrderBy(x=>x.ObjectId).ToArray();
         statements.Add("IF (SELECT COUNT_BIG(*) FROM sys.objects WHERE is_ms_shipped=0 AND type IN ('V','P','PC','FN','IF','TF','FS','FT','TR','TA'))<>"+N(modules.Length)+" THROW 50000, 'Module inventory changed since review', 1;");
         foreach(var m in modules)statements.Add(ObjectGuard(m));
+        return statements;
+    }
+    internal static string? RelaxationGuard(CatalogSnapshot source,CatalogSnapshot target,DropObservation? src,DropObservation? dst,ObjectKey table)
+    {
+        if(src is null||dst is null||!src.DdlSafe||!dst.DdlSafe||!Distinct(src.Identity,dst.Identity)||table.Kind!=ObjectKind.Table||
+            !src.Objects.TryGetValue(table.Id,out var s)||!dst.Objects.TryGetValue(table.Id,out var t)||s.Type!="U"||t.Type!="U"||
+            s.ObjectId<=0||t.ObjectId<=0||s.SchemaId<=0||t.SchemaId<=0||string.IsNullOrWhiteSpace(s.Modified)||string.IsNullOrWhiteSpace(t.Modified))return null;
+        static bool CompleteModules(CatalogSnapshot c,DropObservation o)
+        {
+            var known=c.Objects.Where(x=>IsModule(x.Key.Kind)).Select(x=>x.Id).ToHashSet(StringComparer.Ordinal);
+            var observed=o.Objects.Values.Where(x=>IsModule(x.Key.Kind)).ToArray();
+            return known.SetEquals(observed.Select(x=>x.Key.Id))&&observed.All(x=>x.ObjectId>0&&x.SchemaId>0&&!string.IsNullOrWhiteSpace(x.Modified)&&ValidHash(x.ModuleHash));
+        }
+        if(!CompleteModules(source,src)||!CompleteModules(target,dst))return null;
+        var guard=ObservedRuntimeGuards(dst);
+        guard.Add(ObjectGuard(t));
+        return string.Join("\n",guard);
+    }
+    internal static string Script(DropObservation observation,ImmutableArray<string> selected,Dictionary<string,DropCandidate> drops)
+    {
+        if(observation.Identity is null)throw new PlanBlockedException("drop_identity","Destructive export requires physical destination identity");
+        if(!observation.DdlSafe||selected.Any(id=>!drops.ContainsKey(id)))throw new PlanBlockedException("drop_metadata","Destructive export requires complete metadata");
+        var statements=new List<string>{
+            "-- SQL Server reviewed DESTRUCTIVE manual drop export only; verify a current backup and exclusive maintenance window.",
+            "SET XACT_ABORT ON; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;",
+            "BEGIN TRY","BEGIN TRANSACTION;"
+        };
+        // Same destination, metadata, trigger and caller guards as before.
+        statements.AddRange(ObservedRuntimeGuards(observation));
         foreach(var id in selected.Order(StringComparer.Ordinal))
         {
             var g=drops[id].Guard;
