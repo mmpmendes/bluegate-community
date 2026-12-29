@@ -920,12 +920,17 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         var routines=RoutineCandidates(a,b,am,bm);
         var namespaceObserved=bm.ContainsKey(TypeNamespaceKey.Id);
         var namespaceNames=NamespaceOf(b)?.Names.ToHashSet();
+        var context=new ComparisonReport(Engine.PostgreSql,a,b,[],[]);
         foreach(var id in am.Keys.Union(bm.Keys,StringComparer.Ordinal))
         {
             am.TryGetValue(id,out var src);bm.TryGetValue(id,out var dst);
             if(src?.Definition==dst?.Definition)continue;
             var item=src??dst!;var action=src is null?ChangeAction.Remove:dst is null?ChangeAction.Add:ChangeAction.Change;
             var supported=CanExport(src,dst,out var why);
+            if(!supported&&item.Key.Kind==ObjectKind.Column&&src is {Supported:true}&&dst is {Supported:true}&&
+                Parse<ColumnDef>(src.Definition).NotNull&&!Parse<ColumnDef>(dst.Definition).NotNull&&
+                TryVerifiedNullability(context,item.Key) is {SetsNotNull:true})
+            {supported=true;why=null;}
             if(supported&&item.Key.Kind==ObjectKind.Function&&!routines.Contains(id))
             {supported=false;why="Routine creation requires an equivalent existing schema, ordinary creation defaults, unambiguous absent signature and complete static dependency closure";}
             if(supported&&src is not null&&src.Key.Kind==ObjectKind.Type&&!(dst is null?SafeEnumCreation(src,a,b,namespaceNames,namespaceObserved):SafeEnumAddition(src,dst,a,b)))
@@ -1094,6 +1099,12 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
                     var prefix="ALTER TABLE "+Parent(k)+" ALTER COLUMN "+Q(k.Name)+" ";
                     if(a.Default!=b.Default)text.AppendLine(TryIntegerDefault(report,k)?.Sql??(prefix+(a.Default is null?"DROP DEFAULT":"SET DEFAULT "+a.Default)+";"));
                     if(!a.NotNull&&b.NotNull)text.AppendLine(prefix+"DROP NOT NULL;");
+                    if(a.NotNull&&!b.NotNull)
+                    {
+                        var tighten=TryVerifiedNullability(report,k);
+                        if(tighten is not {SetsNotNull:true})throw new PlanBlockedException("pg_nullability_proof","SET NOT NULL requires an equivalent independent heap and verified dependencies");
+                        text.AppendLine(tighten.Sql);
+                    }
                     continue;
                 }
                 throw new PlanBlockedException("unsupported_change","Unsupported modification");
@@ -1139,6 +1150,9 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             warnings.Add("Only a single proven independent PostgreSQL 17 nonnegative int4 literal DEFAULT addition to an existing equivalent ordinary column may qualify for automatic application. Existing values are not changed; the default affects future INSERTs which omit the column or specify DEFAULT. Other column modifications remain manual. Verify writer owner, backup and maintenance window.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.View&&x.Action==ChangeAction.Add))
             warnings.Add("Only one proven independent PostgreSQL 17 direct integer projection view on an existing equivalent ordinary heap may qualify for automatic application. The view output columns are included as a dependency closure. No grants/owners are copied, no replacement, expressions or joins. Verify distinct writer owner, backup, maintenance window and exact namespaces.");
+        if(changes.Any(x=>x.Key.Kind==ObjectKind.Column&&x.Action==ChangeAction.Change&&
+            Parse<ColumnDef>(x.SourceDefinition!).NotNull&&!Parse<ColumnDef>(x.TargetDefinition!).NotNull))
+            warnings.Add("SET NOT NULL validates existing destination rows under an exclusive lock. PostgreSQL rolls back if any row contains NULL.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Function))warnings.Add("SQL-standard function creation is manual only; definitions may have effects when called. Review complete definitions, verified target identity, backup, owner/default execute privileges, and exclusive maintenance window. No function is executed by Bluegate.");
         return Planning.CreatePlan(report,selection,included,text.ToString(),warnings);
     }
