@@ -500,3 +500,6 @@ foreach(var legacy in new[]{"has_legacy_default","has_bound_rule"})
  var oldTable=TypedTable("legacy",old);
  Check(!State(VersionSnap(16,oldTable),VersionSnap(16)).Report.Differences.Single(x=>x.Id==oldTable[0].Id).ExportSupported,"Simple auto table also refuses discovered legacy bound column metadata");
 }
+
+var absentCollation=ChangeExtended(ex,"columns","id",c=>c.Remove("collation_name"));
+Check(!State(ExtendedSnapshot(absentCollation),ExtendedSnapshot([])).Report.Differences.Single(x=>x.Id==absentCollation[0].Id).ExportSupported,"Extended absent collation metadata fails closed");

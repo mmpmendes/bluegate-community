@@ -98,6 +98,8 @@ internal static class SqlServerExtendedTableExport
                 foreach(var c in cols)
                 {
                     if(c is not JsonObject col||Text(col,"name") is not { } name||!Named(name)||!columnNames.Add(name)||col["ordinal"]?.GetValue<int>()!=++ordinal||!PlainDefinition(col)||col["max_length"]?.GetValue<int>() is not >0||Text(col,"typeName") is not { } type||(type is "char" or "varchar" or "nchar" or "nvarchar" or "binary" or "varbinary")&&!Flag(col,"is_ansi_padded",true)||!col.ContainsKey("defaultDefinition")||!col.ContainsKey("identitySeed")||!col.ContainsKey("identityIncrement")||!col.ContainsKey("identityNotForReplication")||col["is_identity"] is not JsonValue idFlag||!idFlag.TryGetValue<bool>(out var isIdentity)||col["is_nullable"] is not JsonValue nullFlag||!nullFlag.TryGetValue<bool>(out _)){valid=false;break;}
+                    bool character=type is "char" or "nchar" or "varchar" or "nvarchar";
+                    if(!col.ContainsKey("collation_name")||(character?string.IsNullOrEmpty(Text(col,"collation_name")):col["collation_name"] is not null)){valid=false;break;}
                     if(isIdentity){if(Identity(col) is null||++identityCount!=1){valid=false;break;}}
                     else if(col["identitySeed"] is not null||col["identityIncrement"] is not null||col["identityNotForReplication"] is not null){valid=false;break;}
                     if(Text(col,"defaultDefinition") is { } d)expectedDefaults.Add(name,d);
