@@ -88,9 +88,15 @@ O índice implícito faz parte da constraint, não uma seleção independente; d
 ## Criar FK NO ACTION
 
 - **SQL Server:** FK nomeada nova trusted/enabled NO ACTION, chave referenciada equivalente e comprovada já existente, catálogo e dependências verificadas.
-- **PostgreSQL 17:** FK nova validada, imediata, MATCH SIMPLE, NO ACTION em UPDATE/DELETE, duas heaps independentes no mesmo schema e colunas `int4` já NOT NULL de cada lado. O candidato de duas ou mais colunas distintas (em validação, ainda não integrado) só aceita uma constraint PK ou UNIQUE nomeada, imediata e validada. A ordem de REFERENCES tem de coincidir com a chave e o btree implícito, sem INCLUDE. Cada posição mantém o par filha/pai, a opclass nativa e as dependências observadas. O índice autónomo só é elegível para FK simples. A UNIQUE, PK ou o btree UNIQUE autónomo referenciado já tem de existir e ser equivalente nas duas bases; prova das quatro triggers RI nativas, dependências e owner ordinário. Selecionar FK não cria nem muda essa chave ou replica identity.
+- **PostgreSQL 17:** FK nova validada, imediata, MATCH SIMPLE, NO ACTION em UPDATE/DELETE, duas heaps independentes no mesmo schema e colunas `int4` já NOT NULL de cada lado. A [FK composta](#fk-composta-postgresql-17) de duas ou mais colunas distintas só aceita uma constraint PK ou UNIQUE nomeada, imediata e validada. A ordem de REFERENCES tem de coincidir com a chave e o btree implícito, sem INCLUDE. Cada posição mantém o par filha/pai, a opclass nativa e as dependências observadas. O índice autónomo só é elegível para FK simples. A UNIQUE, PK ou o btree UNIQUE autónomo referenciado já tem de existir e ser equivalente nas duas bases; prova das quatro triggers RI nativas, dependências e owner ordinário. Selecionar FK não cria nem muda essa chave ou replica identity.
 
 Sem cascatas nem auto-referência neste recorte; bloqueia as duas tabelas e verifica órfãos. Uma violação reverte a operação. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
+
+### FK composta PostgreSQL 17
+
+**🟡 Sim, com restrições.** Aplicação automática de uma única FK nova entre heaps elegíveis com colunas `int4` distintas e já NOT NULL, sobre PK ou constraint UNIQUE preexistente, equivalente e comprovada. Os testes reais cobrem pares e trios ordenados, incluindo nomes diferentes entre filha e pai e ordem física diferente da referência. A ordem da chave pai tem de corresponder à ordem das colunas referenciadas; cada correspondência filha/pai e as dependências nativas têm de ser comprovadas. Mantém os dados, a chave referenciada e o seu índice intactos.
+
+Não inclui criação da chave referenciada, FK composta sobre índice UNIQUE autónomo, referências a colunas nullable, tipos não int4, outra forma de relação ou outra versão não retestada. Mantêm-se todas as guardas gerais de DDL e as restrições acima; variantes não comprovadas permanecem manuais ou bloqueadas. [Resultados de bancada](TESTING.md#validação-exata-de-fk-composta-postgresql-17).
 
 ## Criar índice não UNIQUE
 

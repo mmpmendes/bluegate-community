@@ -147,14 +147,28 @@ Gate opt-in exclusivamente para PostgreSQL 17 descartável: `BLUEGATE_PG_FK_AUTO
 
 Gate complementar `BLUEGATE_PG_FK_PK_AUTO_ONLY=1 python3 -u tests/security/run.py` repete os fluxos de aprovação, SQL byte-exact, duas relações bloqueadas, rollback 23503/42501/lock, mudanças obsoletas, trigger DDL tardio, clone físico e Chromium contra PK preexistentes. Oracle independente preserva os OIDs da PK e índice, definição, owner e flags de replica identity nas duas bases, incluindo depois do rollback e pelo fluxo UI. PK referenciada ausente ou diferente/DEFERRABLE, backing index com INCLUDE ou clustered, replica identity FULL, índice UNIQUE autónomo fora do recorte comprovado, outra chave/índice ou dependência ficam manuais ou bloqueados. Nem selecionar FK com dependência PK ausente nem selecionar exclusivamente essa PK autoriza criá-la automaticamente. Não criar PK numa heap existente por este caminho. A suite de FK sobre UNIQUE também cobre uma PK preexistente como caso adicional.
 
-Para o candidato de [FK compostas](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action), executar os dois cenários em clusters descartáveis com o mesmo ambiente de testes e Chromium. Provas Cloud parciais não substituem o gate exato de bancada após rebase; não declarar integração até CI e todos os checks aprovados.
+Para o recorte de [FK compostas](CAPABILITY-RESTRICTIONS.md#fk-composta-postgresql-17), executar os dois cenários em clusters descartáveis com o mesmo ambiente de testes e Chromium. Os resultados exatos de bancada estão registados abaixo.
 
 ```sh
 BLUEGATE_PG_FK_COMPOSITE=1 BLUEGATE_PG_FK_AUTO_ONLY=1 python3 -u tests/security/run.py
 BLUEGATE_PG_FK_COMPOSITE=1 BLUEGATE_PG_FK_PK_AUTO_ONLY=1 python3 -u tests/security/run.py
 ```
 
-A chave usa `(code, id)` sobre colunas físicas `(id, code)`. A variante de destino com ordem inversa bloqueia a seleção. O par órfão `(20, 1)` combina valores que existem separadamente e deve provocar 23503 sem alterar linhas, chave ou triggers. O cenário PK inclui chave em falta. Os dois repetem os testes de writer, concorrência, revisão obsoleta, rollback, SQL exato e preservação dos objetos não selecionados. O gate complementar em ambos os modos verifica uma FK de três colunas com nomes distintos entre filha e pai, ordem exata, um tuplo inválido que combina valores existentes, preservação da chave/índice e dos dados, recusa de FK composta sobre índice UNIQUE autónomo e alteração tardia de nullability da segunda coluna da filha; estes casos adicionais permanecem por executar no candidato até ao gate exato.
+A chave usa `(code, id)` sobre colunas físicas `(id, code)`. A variante de destino com ordem inversa bloqueia a seleção. O par órfão `(20, 1)` combina valores que existem separadamente e deve provocar 23503 sem alterar linhas, chave ou triggers. O cenário PK inclui chave em falta. Os dois repetem os testes de writer, concorrência, revisão obsoleta, rollback, SQL exato e preservação dos objetos não selecionados. O gate complementar em ambos os modos verifica uma FK de três colunas com nomes distintos entre filha e pai, ordem exata, um tuplo inválido que combina valores existentes, preservação da chave/índice e dos dados, recusa de FK composta sobre índice UNIQUE autónomo e alteração tardia de nullability da segunda coluna da filha; estes casos adicionais foram aprovados nos dois modos no gate exato.
+
+### Validação exata de FK composta PostgreSQL 17
+
+Revisão de produto e fixtures `ef60893891caa53135fb7171e91910157c0401f5`, árvore `676f13ff176568ea3b451b66b60128e4bf70a8bf`, com imagem Linux x86-64 congelada da mesma revisão, PostgreSQL 17, SQL Server 2022 e bases sintéticas descartáveis. A compilação Release .NET 10 terminou sem avisos ou erros.
+
+| Evidência | Resultado |
+|---|---:|
+| Testes unitários (Core, Data, PostgreSQL, SQL Server) | 762/762 |
+| Gate focado FK composta sobre UNIQUE | 398/398 |
+| Gate focado FK composta sobre PK | 435/435 |
+| Gate focado total (um executor) | 833/833, 681,332 s |
+| Regressão integral (26 modalidades; um executor PG e um SQL/base no máximo) | 6.151/6.151, 3.373,188 s |
+
+Os dois modos focados foram repetidos dentro da regressão integral. As provas positivas e negativas de ordem, correspondência assimétrica de três colunas, integridade de tuplo, preservação da chave, exclusão de índice autónomo composto e alteração tardia de nullability foram verificadas em ambos. Revisões inaplicáveis mantêm-se recusadas, sem alteração de dados. O gate preservou inputs imutáveis, comprovou isolamento dos recursos próprios e concluiu sem recursos temporários remanescentes. Resumo focal SHA256 `7b0ce654f8eea5ba2c78ee0455eb4b34802123dfc3ee7032e064d4a78aeaef5d`; resumo integral SHA256 `774038c6364d414cf55bf03d381c36c5ed1f485da0a6459ec8ed64abaa18b01c`. Estes resultados não demonstram outras variantes de FK nem encerram [limites residuais de identidade DML](dml-relation-identity-validation.md) ou [observações DDL](DDL-TRIGGER-OBSERVATION-VALIDATION.md). A regressão não demonstra continuidade absoluta nem elimina a necessidade das condições operacionais de segurança. CI e integração são verificações distintas.
 
 O gate complementar `BLUEGATE_PG_FK_INDEX_AUTO_ONLY=1 python3 -u tests/security/run.py` executa o mesmo fluxo com um btree UNIQUE autónomo preexistente. O catálogo confirma o OID do índice efetivamente referenciado pela FK, a ausência de constraint proprietária e a dependência automática na coluna pai. Os oráculos comparam OIDs, definição, owner, identidade de réplica e linhas antes e depois. O ensaio inclui índice ausente ou diferente, INCLUDE, DESC, NULLS NOT DISTINCT, clustering, replica identity explícita, outra chave candidata e alterações posteriores à revisão. Também confirma rejeições de órfãos futuros, rollback com órfãos preexistentes ou sem REFERENCES, concorrência nas duas tabelas e o percurso de aprovação em Chromium.
 
