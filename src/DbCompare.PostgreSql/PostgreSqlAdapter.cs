@@ -758,7 +758,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             {
                 fkCoverage.Add(ForeignKeyEnvironmentEvidence);
                 await Query(ForeignKeyObservationSql,r=>{
-                    if(constraints.TryGetValue(r.GetInt64(0),out var key)&&ForeignKeyEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5),r.GetString(6),r.GetString(7),r.GetString(8)) is { } proof)
+                    if(constraints.TryGetValue(r.GetInt64(0),out var key)&&ForeignKeyEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5),S(r,6),r.GetString(7),r.GetString(8)) is { } proof)
                         fkCoverage.Add(proof);
                 });
             }
