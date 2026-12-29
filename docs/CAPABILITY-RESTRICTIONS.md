@@ -88,7 +88,7 @@ O índice implícito faz parte da constraint, não uma seleção independente; d
 ## Criar FK NO ACTION
 
 - **SQL Server:** FK nomeada nova trusted/enabled NO ACTION, chave referenciada equivalente e comprovada já existente, catálogo e dependências verificadas.
-- **PostgreSQL 17:** FK nova validada, imediata, MATCH SIMPLE, NO ACTION em UPDATE/DELETE, duas heaps independentes no mesmo schema e uma coluna `int4` já NOT NULL de cada lado. A UNIQUE, PK ou o btree UNIQUE autónomo referenciado já tem de existir e ser equivalente nas duas bases; prova das quatro triggers RI nativas, dependências e owner ordinário. Selecionar FK não cria nem muda essa chave ou replica identity.
+- **PostgreSQL 17:** FK nova validada, imediata, MATCH SIMPLE, NO ACTION em UPDATE/DELETE, duas heaps independentes no mesmo schema e colunas `int4` já NOT NULL de cada lado. Para duas ou mais colunas distintas, só aceita uma constraint PK ou UNIQUE nomeada, imediata e validada. A ordem de REFERENCES tem de coincidir com a chave e o btree implícito, sem INCLUDE. Cada posição mantém o par filha/pai, a opclass nativa e as dependências observadas. O índice autónomo só é elegível para FK simples. A UNIQUE, PK ou o btree UNIQUE autónomo referenciado já tem de existir e ser equivalente nas duas bases; prova das quatro triggers RI nativas, dependências e owner ordinário. Selecionar FK não cria nem muda essa chave ou replica identity.
 
 Sem cascatas nem auto-referência neste recorte; bloqueia as duas tabelas e verifica órfãos. Uma violação reverte a operação. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
 

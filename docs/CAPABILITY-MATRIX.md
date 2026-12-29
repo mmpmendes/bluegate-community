@@ -98,7 +98,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Criar FK com chave referenciada inicialmente não comprovada (recolher prova) | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Alterar/substituir constraint existente com plano de dependências | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 
-> No PostgreSQL 17, a FK elegível referencia uma constraint UNIQUE, uma PK ou um btree UNIQUE autónomo já presente e equivalente nas duas bases. Exige colunas int4 já NOT NULL, duas heaps independentes e prova de catálogo. Selecionar a FK aplica apenas a constraint nova. As variantes por validar continuam manuais ou bloqueadas.
+> No PostgreSQL 17, a FK elegível referencia uma constraint UNIQUE, uma PK ou um btree UNIQUE autónomo já presente e equivalente nas duas bases. As [FK compostas](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) exigem PK ou constraint UNIQUE. O índice autónomo só serve para FK simples. Exige colunas int4 já NOT NULL, duas heaps independentes e prova de catálogo. Selecionar a FK aplica apenas a constraint nova. As variantes por validar continuam manuais ou bloqueadas.
 
 ### Índices autónomos (não associados a PK/constraint)
 

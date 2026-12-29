@@ -2,8 +2,13 @@
 import hashlib, urllib.parse, urllib.request, threading,time,os
 PRIMARY_MODE=os.environ.get("BLUEGATE_PG_FK_PK_AUTO_ONLY")=="1"
 STANDALONE_MODE=os.environ.get("BLUEGATE_PG_FK_INDEX_AUTO_ONLY")=="1"
+COMPOSITE=os.environ.get("BLUEGATE_PG_FK_COMPOSITE")=="1" and not STANDALONE_MODE
+def composite(t):
+    return COMPOSITE and t not in ('extra_fk','selfref','ri_drift','pk_include','pk_otherkey','pk_deferrable','multicol')
 INDEX_VARIANTS=("idx_include","idx_cluster","idx_identity","idx_otherkey","idx_desc","idx_nulls")
 TABLES=('one','other','ui','orphan','physical','noreferences','stale','source_stale','late','event','childlock','parentlock','rollback','nullable','cascade','deferred','matchfull','setnull','multicol','primary','colacl','childindex','parentindex','childcheck','rowdep','viewdep','disabled','ri_drift','selfref','commented','different_owner','parent_changed','extra_fk')+(('missing','pk_include','pk_cluster','pk_identity','pk_otherkey','pk_deferrable') if PRIMARY_MODE else ())+(('missing',)+INDEX_VARIANTS if STANDALONE_MODE else ())
+if COMPOSITE:
+    TABLES+=('reverse','mixed')
 COMMON="""
 CREATE SCHEMA p0_fkspace;
 GRANT USAGE ON SCHEMA p0_fkspace TO dbcmp_reader,dbcmp_writer,dbcmp_otherwriter;
@@ -13,6 +18,8 @@ for t in TABLES:
     childnull='' if t in ('nullable','setnull') else ' NOT NULL'
     keytype='PRIMARY KEY' if PRIMARY_MODE or t=='primary' else 'UNIQUE'
     key=keytype+'(id,code)' if t=='multicol' else keytype+'(id) INCLUDE(code)' if t=='pk_include' else keytype+'(id)'
+    if composite(t):
+        key=keytype+'(code,id)'
     if STANDALONE_MODE and t!="primary":
         columns={"multicol":"id,code","idx_desc":"id DESC"}.get(t,"id")
         options={"idx_include":" INCLUDE(code)","idx_nulls":" NULLS NOT DISTINCT"}.get(t,"")
@@ -24,7 +31,7 @@ for t in TABLES:
 CREATE TABLE p0_fkspace.{t}_parent(id int NOT NULL,code int NOT NULL);
 ALTER TABLE p0_fkspace.{t}_parent OWNER TO {owner};
 {keyddl}
-CREATE TABLE p0_fkspace.{t}_child(id int{childnull},code int);
+CREATE TABLE p0_fkspace.{t}_child(id {"bigint" if t=="mixed" else "int"}{childnull},code int{" NOT NULL" if composite(t) else ""});
 ALTER TABLE p0_fkspace.{t}_child OWNER TO dbcmp_writer;
 INSERT INTO p0_fkspace.{t}_parent VALUES(1,10),(2,20);
 INSERT INTO p0_fkspace.{t}_child VALUES(1,10),(2,20);
@@ -61,6 +68,11 @@ ALTER TABLE p0_fkspace.idx_otherkey_parent ADD CONSTRAINT extra_unique UNIQUE(co
 SOURCE=""
 for t in TABLES:
     columns='id,code' if t=='multicol' else 'id'
+    if composite(t):
+        columns='code,id'
+    if t=='reverse':
+        # Valid PostgreSQL reference in a different order than the backing key.
+        columns='id,code'
     ref=t+'_child' if t=='selfref' else t+'_parent'
     suffix={'cascade':'ON DELETE CASCADE','deferred':'DEFERRABLE INITIALLY DEFERRED','matchfull':'MATCH FULL','setnull':'ON DELETE SET NULL'}.get(t,'ON UPDATE NO ACTION ON DELETE NO ACTION')
     SOURCE+=f"ALTER TABLE p0_fkspace.{t}_child ADD CONSTRAINT fk_{t} FOREIGN KEY({columns}) REFERENCES p0_fkspace.{ref}({columns}) {suffix};\n"
@@ -90,6 +102,8 @@ ALTER TABLE p0_fkspace.missing_parent DROP CONSTRAINT uq_missing;
 ALTER TABLE p0_fkspace.pk_deferrable_parent DROP CONSTRAINT uq_pk_deferrable;
 ALTER TABLE p0_fkspace.pk_deferrable_parent ADD CONSTRAINT uq_pk_deferrable PRIMARY KEY(id) DEFERRABLE;
 """
+if COMPOSITE:
+    DEST=DEST.replace('UNIQUE(code);','UNIQUE(id,code);').replace('VALUES(3,30);','VALUES(1,20);')
 def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_connection,other_writer_connection,dbcmd,check,browser):
     engine="PostgreSql"
     def sql(name,text,query=False):return dbcmd(engine,name,text,query=query)
@@ -133,6 +147,8 @@ WHERE i.indrelid='p0_fkspace.{t}_parent'::regclass AND x.relname='uq_{t}';
         return r,p
     compare()
     unsafe=("nullable","cascade","deferred","matchfull","setnull","multicol","colacl","childindex","parentindex","childcheck","rowdep","viewdep","selfref","commented","different_owner","extra_fk")
+    if COMPOSITE:
+        unsafe+=('reverse','mixed')
     if PRIMARY_MODE:
         unsafe+=("pk_include","pk_cluster","pk_identity","pk_otherkey")
     if STANDALONE_MODE:
@@ -165,19 +181,21 @@ WHERE i.indrelid='p0_fkspace.{t}_parent'::regclass AND x.relname='uq_{t}';
     # Positive single FK referencing an existing named PK in both fixture
     # modes. The separate PK-mode repeats all guarded workflows against PK.
     pbefore=key_state("primary");psource=key_state("primary",src)
-    check("|p|true|false|true|true|false|true|d|n|CREATE UNIQUE INDEX uq_primary ON p0_fkspace.primary_parent USING btree (id)|dbcmp_writer" in pbefore,"PG FK actual PK identity/index metadata is ordinary and already present")
+    order="code, id" if COMPOSITE else "id"
+    check(f"|p|true|false|true|true|false|true|d|n|CREATE UNIQUE INDEX uq_primary ON p0_fkspace.primary_parent USING btree ({order})|dbcmp_writer" in pbefore,"PG FK actual PK identity/index metadata is ordinary and already present")
     r,p=review("primary");check("PRIMARY KEY" not in p["script"] and "REPLICA IDENTITY" not in p["script"] and "CREATE INDEX" not in p["script"],"PG FK does not create PK/index or alter replica identity")
     api.apply(r,writer_connection,"committed");compare()
     check(count("primary")=="1" and triggers("primary")=="4" and lookup("primary")["state"]=="Equal" and key_state("primary")==pbefore and key_state("primary",src)==psource and rows("primary")==rows("primary",src),"PG FK existing PK and physical backing index identity unchanged on both sides")
     r,_=review("one","other",auto=False);api.apply(r,writer_connection,"export-only")
-    r,p=review("one");check('ADD CONSTRAINT "fk_one" FOREIGN KEY ("id") REFERENCES "p0_fkspace"."one_parent" ("id") ON UPDATE NO ACTION ON DELETE NO ACTION;' in p["script"] and "fk_other" not in p["script"],"PG FK exact typed SQL selection")
+    quoted='", "'.join(order.split(", "))
+    r,p=review("one");check(f'ADD CONSTRAINT "fk_one" FOREIGN KEY ("{quoted}") REFERENCES "p0_fkspace"."one_parent" ("{quoted}") ON UPDATE NO ACTION ON DELETE NO ACTION;' in p["script"] and "fk_other" not in p["script"],"PG FK exact typed SQL selection")
     rejected=api.apply(r,other_writer_connection,"rejected");check("fk_owner" in rejected["code"] and count("one")==triggers("one")=="0","PG FK wrong owner rejected")
     before=rows("one");key_before=key_state("one");key_src_before=key_state("one",src);check(before=="1:10,2:20|1:10,2:20" and rows("one",src)==before,"PG FK both tables pre-write")
     compare();r,_=review("one");api.apply(r,writer_connection,"committed");compare()
     check(lookup("one")["state"]=="Equal" and lookup("other")["state"]=="SourceOnly","PG FK selected equal/unselected preserved")
     check(count("one")=="1" and triggers("one")=="4" and count("other")==triggers("other")=="0","PG FK constraint plus four native RI triggers atomic")
     native=sql(dst,"SET search_path=pg_catalog; SELECT c.convalidated::text||'|'||c.condeferrable::text||'|'||c.confupdtype::text||'|'||c.confdeltype::text||'|'||pg_get_constraintdef(c.oid,true)||'|'||(SELECT string_agg(g.tgfoid::text||':'||g.tgtype::text||':'||g.tgenabled::text||':'||g.tgisinternal::text,',' ORDER BY g.tgfoid) FROM pg_trigger g WHERE g.tgconstraint=c.oid) FROM pg_constraint c WHERE c.conname='fk_one' AND c.conrelid='p0_fkspace.one_child'::regclass;",query=True)
-    check(native=="true|false|a|a|FOREIGN KEY (id) REFERENCES p0_fkspace.one_parent(id)|1644:5:O:true,1645:17:O:true,1654:9:O:true,1655:17:O:true","PG FK exact native constraint and RI functions")
+    check(native==f"true|false|a|a|FOREIGN KEY ({order}) REFERENCES p0_fkspace.one_parent({order})|1644:5:O:true,1645:17:O:true,1654:9:O:true,1655:17:O:true","PG FK exact native constraint and RI functions")
     check(rows("one")==before and rows("one",src)==before,"PG FK source and both destination tables unchanged")
     check(key_state("one")==key_before and key_state("one",src)==key_src_before,"PG FK referenced key and index OID, definition, owner, replica identity unchanged")
     if STANDALONE_MODE:
@@ -219,7 +237,7 @@ AND d.refclassid='pg_class'::regclass AND d.refobjid='p0_fkspace.one_parent'::re
     finally:dbcmd(engine,dst,"ALTER DATABASE bluegate_fk_original RENAME TO dbcmp;",database="postgres")
     orphan=rows("orphan");orphan_key=key_state("orphan");compare();r,_=review("orphan");result=api.apply(r,writer_connection,"rolled_back")
     check("ddl_body:pg_23503" in result["code"] and count("orphan")==triggers("orphan")=="0" and rows("orphan")==orphan and key_state("orphan")==orphan_key,"PG FK existing orphan validation rollback, no trigger or row changes")
-    sql(dst,"DELETE FROM p0_fkspace.orphan_child WHERE id=3;")
+    sql(dst,"DELETE FROM p0_fkspace.orphan_child WHERE id=1 AND code=20;" if COMPOSITE else "DELETE FROM p0_fkspace.orphan_child WHERE id=3;")
     compare();r,_=review("orphan");api.apply(r,writer_connection,"committed");compare()
     check(count("orphan")=="1" and triggers("orphan")=="4" and lookup("orphan")["state"]=="Equal","PG FK retry after explicit disposable orphan correction")
     compare();r,_=review("stale");sql(dst,"ALTER TABLE p0_fkspace.stale_parent ADD COLUMN late int;")

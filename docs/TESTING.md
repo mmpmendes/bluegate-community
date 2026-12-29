@@ -147,6 +147,15 @@ Gate opt-in exclusivamente para PostgreSQL 17 descartável: `BLUEGATE_PG_FK_AUTO
 
 Gate complementar `BLUEGATE_PG_FK_PK_AUTO_ONLY=1 python3 -u tests/security/run.py` repete os fluxos de aprovação, SQL byte-exact, duas relações bloqueadas, rollback 23503/42501/lock, mudanças obsoletas, trigger DDL tardio, clone físico e Chromium contra PK preexistentes. Oracle independente preserva os OIDs da PK e índice, definição, owner e flags de replica identity nas duas bases, incluindo depois do rollback e pelo fluxo UI. PK referenciada ausente ou diferente/DEFERRABLE, backing index com INCLUDE ou clustered, replica identity FULL, índice UNIQUE autónomo fora do recorte comprovado, outra chave/índice ou dependência ficam manuais ou bloqueados. Nem selecionar FK com dependência PK ausente nem selecionar exclusivamente essa PK autoriza criá-la automaticamente. Não criar PK numa heap existente por este caminho. A suite de FK sobre UNIQUE também cobre uma PK preexistente como caso adicional.
 
+Para [FK compostas](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action), executar os dois cenários em clusters descartáveis com o mesmo ambiente de testes e Chromium.
+
+```sh
+BLUEGATE_PG_FK_COMPOSITE=1 BLUEGATE_PG_FK_AUTO_ONLY=1 python3 -u tests/security/run.py
+BLUEGATE_PG_FK_COMPOSITE=1 BLUEGATE_PG_FK_PK_AUTO_ONLY=1 python3 -u tests/security/run.py
+```
+
+A chave usa `(code, id)` sobre colunas físicas `(id, code)`. A variante de destino com ordem inversa bloqueia a seleção. O par órfão `(20, 1)` combina valores que existem separadamente e deve provocar 23503 sem alterar linhas, chave ou triggers. O cenário PK inclui chave em falta. Os dois repetem os testes de writer, concorrência, revisão obsoleta, rollback, SQL exato e preservação dos objetos não selecionados.
+
 O gate complementar `BLUEGATE_PG_FK_INDEX_AUTO_ONLY=1 python3 -u tests/security/run.py` executa o mesmo fluxo com um btree UNIQUE autónomo preexistente. O catálogo confirma o OID do índice efetivamente referenciado pela FK, a ausência de constraint proprietária e a dependência automática na coluna pai. Os oráculos comparam OIDs, definição, owner, identidade de réplica e linhas antes e depois. O ensaio inclui índice ausente ou diferente, INCLUDE, DESC, NULLS NOT DISTINCT, clustering, replica identity explícita, outra chave candidata e alterações posteriores à revisão. Também confirma rejeições de órfãos futuros, rollback com órfãos preexistentes ou sem REFERENCES, concorrência nas duas tabelas e o percurso de aprovação em Chromium.
 
 ## PostgreSQL 17 — índice UNIQUE autónomo independente
