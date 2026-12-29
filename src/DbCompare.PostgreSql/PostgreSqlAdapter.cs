@@ -746,7 +746,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         // PG17 observation becomes eligible for typed execution.
         if(uniqueCoverage.Contains(UniqueEnvironmentEvidence,StringComparer.Ordinal))
             await Query(StandaloneUniqueIndexObservationSql,r=>{
-                if(indexKeys.TryGetValue(r.GetInt64(0),out var key)&&StandaloneUniqueIndexEvidence(key,r.GetString(1),r.GetString(2)) is { } proof)
+                if(indexKeys.TryGetValue(r.GetInt64(0),out var key)&&StandaloneUniqueIndexEvidence(key,r.GetString(1),r.GetString(2),r.GetBoolean(3)) is { } proof)
                     uniqueCoverage.Add(proof);
             });
         var fkCoverage=new List<string>();

@@ -10,12 +10,15 @@ GRANT CREATE ON SCHEMA p0_uixspace TO dbcmp_writer;
 """
 for t in TABLES:
     typ='bigint' if t=='wrongtype' else 'int'
-    nullability='' if t=='nullable' else ' NOT NULL'
+    nullability='' if t in ('nullable','nulls','ui') else ' NOT NULL'
     code='int NOT NULL' if t in ('pk','replica') else 'int'
     default=' DEFAULT 7' if t=='defaulted' else ''
     second='20' if t in ('pk','replica') else 'NULL'
     COMMON+=f"CREATE TABLE p0_uixspace.{t}(id {typ}{nullability}{default},code {code}); ALTER TABLE p0_uixspace.{t} OWNER TO dbcmp_writer; INSERT INTO p0_uixspace.{t} VALUES(1,10),(2,{second});\n"
 COMMON+="""
+INSERT INTO p0_uixspace.nullable VALUES(NULL,41),(NULL,42);
+INSERT INTO p0_uixspace.nulls VALUES(NULL,41);
+INSERT INTO p0_uixspace.ui VALUES(NULL,41);
 CREATE INDEX other_idx ON p0_uixspace.otherindex(code);
 ALTER TABLE p0_uixspace.checked ADD CONSTRAINT base_ck CHECK(id>=0);
 ALTER TABLE p0_uixspace.pk ADD CONSTRAINT base_pk PRIMARY KEY(code);
@@ -35,7 +38,7 @@ GRANT SELECT ON ALL TABLES IN SCHEMA p0_uixspace TO dbcmp_reader,dbcmp_otherwrit
 """
 SOURCE=""
 for t in TABLES:
-    body={'multi':'(id,code)','desc':'(id DESC)','nulls':'(id) NULLS NOT DISTINCT','include':'(id) INCLUDE(code)','filter':'(id) WHERE id>0',
+    body={'multi':'(id,code)','desc':'(id DESC)','nulls':'(id) NULLS NOT DISTINCT','ui':'(id) NULLS NOT DISTINCT','include':'(id) INCLUDE(code)','filter':'(id) WHERE id>0',
           'expr':'((id+1))','fillfactor':'(id) WITH(fillfactor=90)'}.get(t,'(id)')
     SOURCE+=f"CREATE UNIQUE INDEX ux_pg_{t} ON p0_uixspace.{t} USING btree {body};\n"
 SOURCE+="""
@@ -46,6 +49,7 @@ ALTER TABLE p0_uixspace.fk_child ADD CONSTRAINT dependent_fk FOREIGN KEY(id) REF
 """
 DEST="""
 INSERT INTO p0_uixspace.duplicate VALUES(1,30);
+INSERT INTO p0_uixspace.nulls VALUES(NULL,42);
 CREATE TABLE p0_uixspace.ux_pg_collision(id int);
 CREATE UNIQUE INDEX ux_pg_existing ON p0_uixspace.existing USING btree(code);
 """
@@ -55,11 +59,17 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
     def count(t,target=dst,database="dbcmp"):
         return dbcmd(engine,target,f"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='p0_uixspace' AND c.relname='ux_pg_{t}' AND c.relkind='i';",database=database,query=True)
     def rows(t,target=dst,database="dbcmp"):
-        return dbcmd(engine,target,f"SELECT string_agg(id::text||':'||COALESCE(code::text,'NULL'),',' ORDER BY id,code) FROM p0_uixspace.{t};",database=database,query=True)
+        return dbcmd(engine,target,f"SELECT string_agg(COALESCE(id::text,'NULL')||':'||COALESCE(code::text,'NULL'),',' ORDER BY id,code) FROM p0_uixspace.{t};",database=database,query=True)
     def heap_state(t,target=dst,database="dbcmp"):
         return dbcmd(engine,target,f"SELECT t.oid::text||'|'||t.relreplident::text||'|'||pg_get_userbyid(t.relowner)||'|'||(SELECT count(*) FROM pg_constraint k WHERE k.conrelid=t.oid)::text FROM pg_class t WHERE t.oid='p0_uixspace.{t}'::regclass;",database=database,query=True)
     def index_state(t,target=dst):
         return sql(target,f"SET search_path=pg_catalog; SELECT x.oid::text||'|'||pg_get_userbyid(x.relowner)||'|'||i.indisunique::text||'|'||i.indisprimary::text||'|'||i.indisreplident::text||'|'||i.indisclustered::text||'|'||i.indisvalid::text||'|'||i.indisready::text||'|'||i.indislive::text||'|'||i.indimmediate::text||'|'||i.indcheckxmin::text||'|'||x.relreplident::text||'|'||pg_get_indexdef(x.oid)||'|'||(SELECT count(*) FROM pg_constraint c WHERE c.conindid=x.oid)::text||'|'||(SELECT count(*) FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=x.oid AND d.refclassid='pg_class'::regclass AND d.refobjid=i.indrelid AND d.refobjsubid=i.indkey[0] AND d.deptype='a')::text FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid WHERE x.oid='p0_uixspace.ux_pg_{t}'::regclass;",query=True)
+    def null_policy(t,target=dst):
+        return sql(target,f"""
+SELECT a.attnotnull::text||'|'||i.indnullsnotdistinct::text
+FROM pg_index i JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=i.indkey[0]
+WHERE i.indexrelid='p0_uixspace.ux_pg_{t}'::regclass;
+""",query=True)
     def sentinel(target):
         return sql(target,"SET search_path=pg_catalog; SELECT string_agg(c.oid::text||':'||c.relname||':'||pg_get_indexdef(c.oid),',' ORDER BY c.relname) FROM pg_class c JOIN pg_index i ON i.indexrelid=c.oid WHERE i.indrelid='p0_uixspace.untouched'::regclass;",query=True),heap_state("untouched",target),rows("untouched",target)
     sql(src,COMMON+SOURCE);sql(dst,COMMON+DEST)
@@ -85,7 +95,7 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
             check(r["ddl"]["tables"]==[{"schema":"p0_uixspace","table":n}],"PG standalone UNIQUE exclusive relation lock")
         return r,p
     compare()
-    for t in ("nullable","multi","desc","nulls","include","filter","expr","fillfactor","otherindex","checked","pk","colacl","viewdep","rowdep","commented","wrongtype","defaulted","collision","referenced"):
+    for t in ("multi","desc","include","filter","expr","fillfactor","otherindex","checked","pk","colacl","viewdep","rowdep","commented","wrongtype","defaulted","collision","referenced"):
         r,_=review(t,auto=False);check(r["reason"].startswith("pg_unique_index_proof:"),"PG standalone UNIQUE unsafe shape/metadata/dependency stays manual");api.apply(r,writer_connection,"export-only")
     for t in ("cluster","replica","existing"):
         check(not lookup(t)["selectable"],"PG standalone UNIQUE clustered/replica identity/replacement stays blocked")
@@ -105,6 +115,30 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
     except Exception as e:check("duplicate key value violates unique constraint" in str(e).lower(),"PG standalone UNIQUE rejects later duplicate INSERT")
     else:raise AssertionError("standalone UNIQUE did not enforce future uniqueness")
     check(rows("one")==before,"PG standalone UNIQUE rejected INSERT leaves existing rows intact")
+    nullable_rows=rows("nullable");nullable_heap=heap_state("nullable")
+    compare();r,p=review("nullable")
+    check('USING btree ("id");' in p["script"],"PG nullable UNIQUE uses default NULLS DISTINCT")
+    api.apply(r,writer_connection,"committed");compare()
+    check(lookup("nullable")["state"]=="Equal" and null_policy("nullable")==null_policy("nullable",src)=="false|false"
+        and rows("nullable")==rows("nullable",src)==nullable_rows=="1:10,2:NULL,NULL:41,NULL:42"
+        and heap_state("nullable")==nullable_heap,"PG NULLS DISTINCT preserves both NULL rows and the nullable column")
+    sql(dst,"BEGIN; INSERT INTO p0_uixspace.nullable VALUES(NULL,43); ROLLBACK;")
+    check(rows("nullable")==nullable_rows,"PG NULLS DISTINCT permits a new NULL and the fixture rolls it back")
+
+    nulls_rows=rows("nulls");nulls_heap=heap_state("nulls");nulls_source_index=index_state("nulls",src)
+    compare();r,p=review("nulls")
+    check('USING btree ("id") NULLS NOT DISTINCT;' in p["script"],"PG NULLS NOT DISTINCT flag present in exact reviewed SQL")
+    result=api.apply(r,writer_connection,"rolled_back")
+    check("ddl_body:pg_23505" in result["code"] and count("nulls")=="0" and rows("nulls")==nulls_rows
+        and heap_state("nulls")==nulls_heap,"PG NULLS NOT DISTINCT detects duplicate NULL and rolls back")
+    sql(dst,"DELETE FROM p0_uixspace.nulls WHERE id IS NULL AND code=42;")
+    compare();r,_=review("nulls");api.apply(r,writer_connection,"committed");compare()
+    check(lookup("nulls")["state"]=="Equal" and null_policy("nulls")==null_policy("nulls",src)=="false|true"
+        and rows("nulls")==rows("nulls",src)=="1:10,2:NULL,NULL:41" and heap_state("nulls")==nulls_heap
+        and index_state("nulls",src)==nulls_source_index,"PG NULLS NOT DISTINCT matches source and preserves rows after fresh review")
+    try:sql(dst,"INSERT INTO p0_uixspace.nulls VALUES(NULL,43);")
+    except Exception as e:check("duplicate key value violates unique constraint" in str(e).lower(),"PG NULLS NOT DISTINCT rejects a future duplicate NULL")
+    else:raise AssertionError("NULLS NOT DISTINCT allowed a second NULL")
     duplicate=rows("duplicate");dup_heap=heap_state("duplicate");compare();r,_=review("duplicate");result=api.apply(r,writer_connection,"rolled_back")
     check("ddl_body:pg_23505" in result["code"] and count("duplicate")=="0" and rows("duplicate")==duplicate and heap_state("duplicate")==dup_heap,"PG standalone UNIQUE real duplicate rollback, no index/constraint/row/identity mutation")
     sql(dst,"DELETE FROM p0_uixspace.duplicate WHERE id=1 AND code=30;")
@@ -124,7 +158,7 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
         finally:dbcmd(engine,dst,"DROP DATABASE dbcmp;",database="postgres")
     finally:dbcmd(engine,dst,"ALTER DATABASE bluegate_uix_original RENAME TO dbcmp;",database="postgres")
     for t,ddl in (
-        ("stale","ALTER TABLE p0_uixspace.stale ADD COLUMN late int;"),
+        ("stale","ALTER TABLE p0_uixspace.stale ALTER COLUMN id DROP NOT NULL;"),
         ("owner","ALTER TABLE p0_uixspace.owner OWNER TO dbcmp_otherwriter;"),
         ("acl","GRANT SELECT(id) ON p0_uixspace.acl TO dbcmp_reader;"),
         ("late","CREATE SEQUENCE p0_uixspace.ux_pg_late;"),
@@ -161,5 +195,5 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
         check(count("event")=="0" and sql(dst,"SELECT count(*) FROM p0_uixspace.spy;",query=True)=="0","PG standalone UNIQUE late event trigger blocked")
     finally:sql(dst,"DROP EVENT TRIGGER p0_uix_spy; DROP FUNCTION public.p0_uix_event();")
     api.close();ui_heap=heap_state("ui");browser()
-    check(count("ui")=="1" and heap_state("ui")==ui_heap and rows("ui")==rows("ui",src)=="1:10,2:NULL" and count("other")=="0" and count("other",src)=="1","PG standalone UNIQUE UI source/unselected/rows and heap identity preserved")
+    check(count("ui")=="1" and heap_state("ui")==ui_heap and rows("ui")==rows("ui",src)=="1:10,2:NULL,NULL:41" and null_policy("ui")=="false|true" and count("other")=="0" and count("other",src)=="1","PG standalone UNIQUE UI source/unselected/rows and heap identity preserved")
     check(sentinel(src)==src_sentinel and sentinel(dst)==dst_sentinel,"PG standalone UNIQUE unrelated existing PK, CHECK, index OIDs, rows and identity unchanged")
