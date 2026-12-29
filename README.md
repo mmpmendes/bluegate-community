@@ -13,6 +13,8 @@ Bluegate Community is the clean, source-only edition. It uses a restricted, cata
 
 A cobertura SQL Server inclui exportação manual de criação de schemas/sequências independentes, chaves, índices e widening restrito. A aplicação automática é possível para classes provadas, incluindo DEFAULT literal nomeado e CHECK confiável restrito, sujeitas a todas as guardas de segurança.
 
+A edição PostgreSQL também inclui exportação manual de criação de enum independente e colunas enum diretas novas, com dependência explícita e limites de permissões/metadata; não sincroniza dados de tipos custom.
+
 O âmbito desta edição **não inclui DacFx** nem a geração nativa de alterações DDL complexas SQL Server. A aplicação automática é deliberadamente restrita; há objetos apenas inventariados, exportações manuais e diferenças não selecionáveis. A igualdade global da base de dados não é certificada. A versão efetivamente ensaiada com dados sintéticos foi SQL Server 2022 e PostgreSQL 17. O catálogo SQL Server 2025 é reconhecido pelo código, mas não está validado nesta evolução. Consultar a [matriz de cobertura](docs/DOCKER-CATALOG-SUPPORT.md).
 
 ## Utilização local
@@ -43,7 +45,7 @@ Requisitos: SDK .NET 10 (versão em `global.json`), Git; Python 3.11+ para os ut
 ```sh
 dotnet restore DbCompare.slnx --locked-mode
 dotnet build DbCompare.slnx -c Release --no-restore
-for suite in Core Data SqlServer; do
+for suite in Core Data SqlServer PostgreSql; do
   dotnet run --project "tests/DbCompare.$suite.Tests" -c Release --no-build --no-restore
 done
 ```

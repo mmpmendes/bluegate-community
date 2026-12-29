@@ -30,3 +30,4 @@ jobs:
       - run: dotnet run --project tests/DbCompare.Core.Tests --configuration Release --no-build --no-restore
       - run: dotnet run --project tests/DbCompare.Data.Tests --configuration Release --no-build --no-restore
       - run: dotnet run --project tests/DbCompare.SqlServer.Tests --configuration Release --no-build --no-restore
+      - run: dotnet run --project tests/DbCompare.PostgreSql.Tests --configuration Release --no-build --no-restore
