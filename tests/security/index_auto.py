@@ -12,7 +12,7 @@ INSERT dbo.p0_index_roll_a VALUES(10),(10);
 INSERT dbo.p0_index_roll_b VALUES(20),(20);
 CREATE TABLE dbo.p0_index_stale(id int NOT NULL);
 CREATE TABLE dbo.p0_index_trigger(id int NOT NULL);
-CREATE TABLE dbo.p0_index_unique(id int NOT NULL);
+CREATE TABLE dbo.p0_index_unique(id int NULL); -- nullable UNIQUE remains manual
 CREATE TABLE dbo.p0_index_filtered(id int NOT NULL);
 CREATE TABLE dbo.p0_index_included(id int NOT NULL,code int NULL);
 GO

@@ -161,6 +161,7 @@ GO
 CREATE SCHEMA p1_heap_schema AUTHORIZATION dbo;
 GO
 GRANT ALTER ON dbo.p1_cross_check TO dbcmp_writer;
+GRANT ALTER ON dbo.p1_index TO dbcmp_writer;
 
 GRANT ALTER ON dbo.p1_keys TO dbcmp_writer;
 GRANT ALTER ON dbo.p1_ui_key TO dbcmp_writer;
@@ -291,8 +292,8 @@ GO
     sql(dst,"ALTER TABLE dbo.p1_ref_parent ADD unrelated_probe int NULL;")
     api.apply(plan["executionReview"],writer_connection,"rejected");compare()
     check(not lookup("FK_p1_stale")["row"]["selectable"] and sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.foreign_keys WHERE name=N'FK_p1_stale';",query=True)=="0","P1f referred parent schema mutation rejects stale FK plan")
-    plan=preview("IX_p1_index");check("CREATE UNIQUE NONCLUSTERED INDEX [IX_p1_index]" in plan["script"],"P1 unique ordinary index on heap")
-    sql(dst,plan["script"]);compare();check(lookup("IX_p1_index")["row"]["state"]=="Equal","P1 independent index recompare equal")
+    plan=preview("IX_p1_index",automatic=True);check("CREATE UNIQUE NONCLUSTERED INDEX [IX_p1_index]" in plan["script"] and "IGNORE_DUP_KEY=OFF" in plan["script"],"P1 unique ordinary index on heap now eligible")
+    api.apply(plan["executionReview"],writer_connection,"committed");compare();check(lookup("IX_p1_index")["row"]["state"]=="Equal","P1 independent index recompare equal")
     def column(table):
         rr=[x for x in rows(table) if x["row"]["key"]["kind"]=="Column" and x["row"]["key"]["name"]=="label"]
         assert len(rr)==1;return rr[0]
