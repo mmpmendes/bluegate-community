@@ -9,7 +9,7 @@ static CatalogObject Obj(ObjectKey key,object definition,bool supported=true,par
 static ObjectKey Schema(string s)=>new(ObjectKind.Schema,s,s);
 static CatalogObject SchemaPermission(string s,string owner="postgres",string? acl=null)=>
     Obj(new(ObjectKind.Permission,s,"Schema:"+s),new{Kind="Schema",Owner=owner,Acl=acl},false,Schema(s).Id);
-static CatalogObject Defaults(bool custom=false,string encoding="UTF8",int max=63)=>Obj(new(ObjectKind.Permission,"(engine)","PostgreSQL default type privileges"),new{HasCustomTypeDefaults=custom,ServerEncoding=encoding,MaxIdentifierLength=max},false);
+static CatalogObject Defaults(bool custom=false,string encoding="UTF8",int max=63,int version=170000,bool eventTriggers=false)=>Obj(new(ObjectKind.Permission,"(engine)","PostgreSQL default type privileges"),new{HasCustomTypeDefaults=custom,ServerEncoding=encoding,MaxIdentifierLength=max,ServerVersionNum=version,HasActiveEventTriggers=eventTriggers},false);
 static CatalogObject Enum(ObjectKey key,string[] labels,bool ext=false,string? acl=null,string owner="postgres",bool support=true,bool otherDeps=false)=>
     Obj(key,new{Kind="e",Base=(string?)null,Enum=ModelJson.Serialize(labels),NotNull=false,Default=(string?)null,Owner=owner,Acl=acl,ExtensionOwned=ext,HasOtherDependencies=otherDeps},support,Schema(key.Schema).Id);
 static CatalogObject Table(ObjectKey table)=>Obj(table,new{Kind="r"},true,Schema(table.Schema).Id);
@@ -80,6 +80,26 @@ var removeColumn=Report([..baseline,type,Table(table)],[..baseline,type,Table(ta
 Check(!Delta(removeColumn,column.Id).ExportSupported,"PG direct enum column removal remains blocked");
 var changeColumn=Report([..baseline,type,Table(table),column],[..baseline,type,Table(table),withRequired]);
 Check(!Delta(changeColumn,column.Id).ExportSupported,"PG direct enum column modification remains blocked");
+
+var previous=Enum(enumKey,["queued","line\\break"]);
+var additive=Report([..baseline,type],[..baseline,previous]);
+Check(Delta(additive,type.Id).ExportSupported,"PG strictly additive enum labels are selectable");
+var enumAlter=PostgreSqlAdapter.Plan(additive,Select(additive,false,type.Id));
+Check(enumAlter.Script.Contains("ADD VALUE E'O''Reilly' BEFORE E'line\\\\break';")&&enumAlter.Script.IndexOf("ADD VALUE E'' AFTER",StringComparison.Ordinal)<enumAlter.Script.IndexOf("ADD VALUE E'x''); DROP TABLE victim;--' AFTER",StringComparison.Ordinal),"PG middle and trailing labels exact; only old anchors");
+Check(enumAlter.Script.Contains("DO LANGUAGE plpgsql")&&enumAlter.Script.Contains("Reviewed enum pre/postcondition not met")&&!enumAlter.Script.Contains("IF NOT EXISTS"),"PG exact stale guard and no silent collision skip");
+Check(enumAlter.Warnings.Any(x=>x.Contains("until the ALTER TYPE transaction commits")),"PG enum alteration commit warning");
+var prepend=Report([..baseline,Enum(enumKey,["a","b","c","z"])],[..baseline,Enum(enumKey,["c","z"])]);
+var prependSql=PostgreSqlAdapter.Plan(prepend,Select(prepend,false,type.Id)).Script;
+Check(prependSql.IndexOf("ADD VALUE E'a' BEFORE E'c'",StringComparison.Ordinal)<prependSql.IndexOf("ADD VALUE E'b' BEFORE E'c'",StringComparison.Ordinal),"PG prepend ordered to old anchor");
+foreach(var before in new[]{Enum(enumKey,["line\\break","queued"]),Enum(enumKey,["queued","removed"]),Enum(enumKey,["queued"],owner:"other"),Enum(enumKey,["queued"],acl:"{postgres=U/postgres}"),Enum(enumKey,["queued"],ext:true),Enum(enumKey,["queued"],otherDeps:true)})
+    Check(!Delta(Report([..baseline,type],[..baseline,before]),type.Id).ExportSupported,"PG reorder/removal/renaming/metadata mutation rejected");
+foreach(var badEnv in new[]{Defaults(true),Defaults(version:160000),Defaults(eventTriggers:true),Defaults(max:10)})
+    Check(!Delta(Report([..baseline,type],[baseline[0],baseline[1],badEnv,previous]),type.Id).ExportSupported,"PG additive enum metadata/encoding capacity/version/event trigger blocks");
+var otherTable=new ObjectKey(ObjectKind.Table,schema.Schema,"other_table");
+var mixed=Report([..baseline,type,Table(otherTable)],[..baseline,previous]);
+Block(()=>PostgreSqlAdapter.Plan(mixed,Select(mixed,true,type.Id,otherTable.Id)),"enum_alter_separate_plan","PG additive enum cannot mix any other DDL in one transaction");
+var additiveColumn=Report([..baseline,type,Table(table),column],[..baseline,previous,Table(table)]);
+Check(!Delta(additiveColumn,column.Id).ExportSupported,"PG enum column must wait until enum alteration commits and recompare");
 
 // Parsed SQL-standard routine candidates remain manual, with exact signatures
 // and dependencies rather than dynamic interpretation of quoted source text.

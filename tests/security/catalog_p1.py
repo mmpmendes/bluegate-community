@@ -175,6 +175,28 @@ GRANT ALTER ON SCHEMA::p1_heap_schema TO dbcmp_writer;
 GO
 """)
 
+    sql(dst,"""
+CREATE SCHEMA p1_drop_empty AUTHORIZATION dbo;
+GO
+CREATE SCHEMA p1_drop_nonempty AUTHORIZATION dbo;
+GO
+CREATE TABLE p1_drop_nonempty.keep(n int NULL);
+GO
+CREATE SCHEMA p1_drop_user_schema AUTHORIZATION dbo;
+GO
+CREATE USER p1_default_user WITHOUT LOGIN WITH DEFAULT_SCHEMA=p1_drop_user_schema;
+CREATE SEQUENCE dbo.p1_drop_seq AS int START WITH 1 INCREMENT BY 1 NO CACHE;
+CREATE SEQUENCE dbo.p1_drop_used_seq AS int START WITH 1 INCREMENT BY 1 NO CACHE;
+CREATE TABLE dbo.p1_drop_consumer(n int DEFAULT NEXT VALUE FOR dbo.p1_drop_used_seq);
+SET ANSI_NULLS ON; SET QUOTED_IDENTIFIER ON;
+GO
+CREATE VIEW dbo.p1_drop_view AS SELECT 1 AS n;
+GO
+CREATE VIEW dbo.p1_drop_used_view AS SELECT 2 AS n;
+GO
+CREATE VIEW dbo.p1_drop_consumer_view AS SELECT n FROM dbo.p1_drop_used_view;
+GO
+""")
     dbcmd(engine,dst,"BACKUP DATABASE dbcmp TO DISK=N'/var/opt/mssql/data/p1before.bak' WITH INIT,CHECKSUM; RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/p1before.bak' WITH CHECKSUM; RESTORE DATABASE p1_restore FROM DISK=N'/var/opt/mssql/data/p1before.bak' WITH MOVE N'dbcmp' TO N'/var/opt/mssql/data/p1_restore.mdf', MOVE N'dbcmp_log' TO N'/var/opt/mssql/data/p1_restore_log.ldf', CHECKSUM;",database="master")
     check(dbcmd(engine,dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.p1_ui WHERE n=1;",database="p1_restore",query=True)=="1","P1 backup restored independent pre-apply fixture row")
     check(dbcmd(engine,dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.check_constraints WHERE name=N'CK_p1_ui';",database="p1_restore",query=True)=="0","P1 backup contains pre-apply catalog")
@@ -333,4 +355,58 @@ GO
         check(sql(side,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.p1_keys WHERE (id=1 AND code=11) OR (id=2 AND code=22);",query=True)=="2","P1 key synchronization preserves both fixture rows")
         check(sql(side,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.p1_widen WHERE label=N'old';",query=True)=="1","P1 widening preserves data")
         check(sql(side,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.p1_ref_child WHERE rid=1;",query=True)=="1","P1 FK preserves rows")
+    # Destructive export deliberately separate and never eligible in product.
+    compare()
+    for n in ("p1_drop_nonempty","p1_drop_user_schema","p1_drop_used_seq","p1_drop_used_view"):
+        check(not lookup(n)["row"]["selectable"],"P1g dependent or nonempty drop blocked "+n)
+    r=lookup("p1_drop_seq");check(r["row"]["selectable"],"P1g isolated target-only sequence destructive candidate")
+    status,_=api.req("preview",{"mode":"ddl","selected":[r["row"]["differenceId"]],"includeDependencies":True,"allowDestructive":False})
+    if status==202:
+        outcome=api.wait();check(outcome["state"]=="blocked" and not outcome.get("hasPreview"),"P1g no destructive SQL without opt-in")
+    else:check(status==409,"P1g no destructive SQL without opt-in")
+    compare()
+    def drop_plan(name):
+        review=api.review("ddl",choose(name),True);check(not review["eligible"] and review["destructive"],"P1g destructive manual only")
+        status,plan=api.req("preview");assert status==200
+        request=urllib.request.Request(api.url+"/api/export/sql?hash="+plan["planSha256"],headers={"X-DbCompare-Client":"web-v1","X-DbCompare-Token":api.token})
+        with api.op.open(request,timeout=10) as response:exact=response.read()
+        check(exact==plan["script"].encode() and hashlib.sha256(exact).hexdigest()==plan["scriptSha256"],"P1g exact approved destructive export SHA-256")
+        api.apply(review,writer_connection,"export-only")
+        return plan["script"]
+    def rejected_drop(side,script,expected,interface=True):
+        error=""
+        try:dbcmd(engine,side,script,observed_interface=interface)
+        except RuntimeError as exc:error=str(exc)
+        check(any(e in error for e in expected.split("|")),"P1g wrong or stale destructive script rejected: "+expected)
+    def execute_drop(script):return dbcmd(engine,dst,script,observed_interface=True)
+    script=drop_plan("p1_drop_seq")
+    check("DROP SEQUENCE [dbo].[p1_drop_seq]" in script and "DROP SCHEMA" not in script,"P1g individual destructive sequence only")
+    rejected_drop(src,script,"Reviewed physical destination mismatch")
+    rejected_drop(dst,script,"Reviewed physical destination mismatch",interface=False)
+    sql(dst,"SELECT NEXT VALUE FOR dbo.p1_drop_seq;")
+    compare();script=drop_plan("p1_drop_seq")
+    sql(dst,"SELECT NEXT VALUE FOR dbo.p1_drop_seq;")
+    rejected_drop(dst,script,"Reviewed sequence configuration or counter changed")
+    compare();script=drop_plan("p1_drop_seq")
+    sql(dst,"ALTER SEQUENCE dbo.p1_drop_seq INCREMENT BY 2;")
+    rejected_drop(dst,script,"Reviewed object metadata changed|Reviewed sequence configuration or counter changed")
+    compare();script=drop_plan("p1_drop_seq");execute_drop(script);compare()
+    check(not rows("p1_drop_seq"),"P1g verified sequence drop recompare absent")
+    script=drop_plan("p1_drop_view")
+    sql(dst,"SET ANSI_NULLS ON; SET QUOTED_IDENTIFIER ON;\nGO\nCREATE VIEW dbo.p1_new_caller AS SELECT 3 AS n;")
+    rejected_drop(dst,script,"Module inventory changed since review")
+    compare();script=drop_plan("p1_drop_view")
+    dbcmd(engine,dst,"CREATE TRIGGER bluegate_p1_drop ON ALL SERVER FOR DROP_VIEW AS BEGIN SET NOCOUNT ON; INSERT dbcmp.dbo.audit_probe VALUES(1); END;\nGO\n",database="master")
+    try:
+        rejected_drop(dst,script,"Enabled DDL trigger")
+        check(sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.audit_probe;",query=True)=="0","P1g destructive guard never fires DDL trigger")
+    finally:
+        dbcmd(engine,dst,"DROP TRIGGER bluegate_p1_drop ON ALL SERVER;\nGO\n",database="master")
+    compare();script=drop_plan("p1_drop_view");execute_drop(script);compare()
+    check(not rows("p1_drop_view") and lookup("p1_new_caller")["row"]["state"]=="TargetOnly","P1g view drop recompare absent and new unselected view preserved")
+    script=drop_plan("p1_drop_empty");execute_drop(script);compare()
+    check(not rows("p1_drop_empty"),"P1g empty schema drop recompare absent")
+    check(sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.schemas WHERE name IN (N'p1_drop_nonempty',N'p1_drop_user_schema');",query=True)=="2","P1g unselected schemas independently preserved")
+    check(sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.sequences WHERE object_id=OBJECT_ID(N'dbo.p1_drop_used_seq');",query=True)=="1","P1g dependent sequence independently preserved")
+    check(sql(dst,"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.views WHERE name IN (N'p1_drop_used_view',N'p1_drop_consumer_view',N'p1_new_caller');",query=True)=="3","P1g dependent/unselected views independently preserved")
     api.close()
