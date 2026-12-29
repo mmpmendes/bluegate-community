@@ -40,18 +40,39 @@ INSERT INTO p0_uixspace.untouched VALUES(1,11),(2,22);
 CREATE TABLE p0_uixspace.spy(id int);
 GRANT SELECT ON ALL TABLES IN SCHEMA p0_uixspace TO dbcmp_reader,dbcmp_otherwriter;
 """
+# Native UUID keys: no random/default expressions in the eligible heaps.
+UUID_A="00000000-0000-0000-0000-000000000000"
+UUID_B="ffffffff-ffff-ffff-ffff-ffffffffffff"
+UUID_TABLES=("uuid_one","uuid_other","uuid_ui","uuid_duplicate","uuid_late","uuid_source_stale",
+             "uuid_nullable","uuid_desc","uuid_nnd","uuid_composite","uuid_defaulted","uuid_include")
+for t in UUID_TABLES:
+    nullable="" if t=="uuid_nullable" else " NOT NULL"
+    default=f" DEFAULT '{UUID_A}'::uuid" if t=="uuid_defaulted" else ""
+    COMMON+=f"CREATE TABLE p0_uixspace.{t}(id uuid{nullable}{default},code int); ALTER TABLE p0_uixspace.{t} OWNER TO dbcmp_writer; INSERT INTO p0_uixspace.{t} VALUES('{UUID_A}',10),('{UUID_B}',NULL);\n"
+COMMON+=f"""
+CREATE TABLE p0_uixspace.uuid_payload(id int NOT NULL,code uuid NOT NULL);
+ALTER TABLE p0_uixspace.uuid_payload OWNER TO dbcmp_writer;
+INSERT INTO p0_uixspace.uuid_payload VALUES(1,'{UUID_A}'),(2,'{UUID_B}');
+GRANT SELECT ON ALL TABLES IN SCHEMA p0_uixspace TO dbcmp_reader,dbcmp_otherwriter;
+"""
 SOURCE=""
 for t in TABLES:
     body={'mixed_key':'(code,id)','multi':'(code,id)','multi_blocked':'(id,code) NULLS NOT DISTINCT','descending_key':'(id DESC NULLS LAST)','sorted':'(id DESC,code NULLS FIRST)','nulls':'(id) NULLS NOT DISTINCT','ui':'(code DESC NULLS LAST,id NULLS FIRST) NULLS NOT DISTINCT','include':'(id) INCLUDE(code)','filter':'(id) WHERE id>0',
           'expr':'((id+1))','fillfactor':'(id) WITH(fillfactor=90)'}.get(t,'(id)')
     SOURCE+=f"CREATE UNIQUE INDEX ux_pg_{t} ON p0_uixspace.{t} USING btree {body};\n"
+for t in UUID_TABLES:
+    body={"uuid_desc":"(id DESC)","uuid_nnd":"(id) NULLS NOT DISTINCT","uuid_composite":"(id,code)",
+          "uuid_include":"(id) INCLUDE(code)"}.get(t,"(id)")
+    SOURCE+=f"CREATE UNIQUE INDEX ux_pg_{t} ON p0_uixspace.{t} USING btree {body};\n"
 SOURCE+="""
+CREATE UNIQUE INDEX ux_pg_uuid_payload ON p0_uixspace.uuid_payload USING btree (id);
 CLUSTER p0_uixspace.cluster USING ux_pg_cluster;
 ALTER TABLE p0_uixspace.replica REPLICA IDENTITY USING INDEX ux_pg_replica;
 COMMENT ON INDEX p0_uixspace.ux_pg_commented IS 'synthetic comment not copied';
 ALTER TABLE p0_uixspace.fk_child ADD CONSTRAINT dependent_fk FOREIGN KEY(id) REFERENCES p0_uixspace.referenced(id);
 """
-DEST="""
+DEST=f"""
+INSERT INTO p0_uixspace.uuid_duplicate VALUES('{UUID_A}',99);
 INSERT INTO p0_uixspace.duplicate VALUES(1,30);
 INSERT INTO p0_uixspace.nulls VALUES(NULL,42);
 INSERT INTO p0_uixspace.multi_blocked VALUES(2,NULL);
@@ -193,6 +214,58 @@ WHERE i.indexrelid='p0_uixspace.ux_pg_{t}'::regclass;
         native=sql(dst,f"SELECT indoption::text FROM pg_index WHERE indexrelid='p0_uixspace.ux_pg_{t}'::regclass;",query=True)
         check(native==options and lookup(t)["state"]=="Equal" and rows(t)==rows(t,src)==before
             and heap_state(t)==heap and index_state(t,src)==source_index,"PG UNIQUE verifies native sort flags and preserves data: "+t)
+    for t in ("uuid_nullable","uuid_desc","uuid_nnd","uuid_composite","uuid_defaulted","uuid_include","uuid_payload"):
+        compare();r,_=review(t,auto=False)
+        check(r["reason"].startswith("pg_unique_index_proof:"),"PG UUID standalone UNIQUE outside single ordinary NOT NULL key remains manual: "+t)
+        api.apply(r,writer_connection,"export-only")
+        check(count(t)=="0","PG UUID refused variant did not create an index")
+    compare();r,p=review("uuid_one")
+    typed='CREATE UNIQUE INDEX "ux_pg_uuid_one" ON "p0_uixspace"."uuid_one" USING btree ("id");'
+    check(typed in p["script"] and all(x not in p["script"] for x in ("ux_pg_uuid_other","PRIMARY KEY","ADD CONSTRAINT","REPLICA IDENTITY","NULLS NOT DISTINCT")),
+          "PG UUID single selection exact reviewed SQL and default opclass without any constraint/replica identity change")
+    wrong=api.apply(r,other_writer_connection,"rejected")
+    check("index_owner" in wrong["code"] and count("uuid_one")=="0","PG UUID distinct wrong owner rejected")
+    uuid_rows=rows("uuid_one");uuid_heap=heap_state("uuid_one");uuid_src_heap=heap_state("uuid_one",src);uuid_src_ix=index_state("uuid_one",src)
+    check(uuid_rows==f"{UUID_A}:10,{UUID_B}:NULL" and rows("uuid_one",src)==uuid_rows,"PG UUID exact native values before write")
+    compare();r,_=review("uuid_one");api.apply(r,writer_connection,"committed");compare()
+    def uuid_native(t,target=dst):
+        return sql(target,f"""
+SELECT ons.nspname||'|'||op.opcname||'|'||op.opcdefault::text||'|'||(op.opcintype='pg_catalog.uuid'::regtype)::text||
+       '|'||(op.opcmethod=x.relam)::text||'|'||(op.oid<16384)::text||'|'||(a.atttypid='pg_catalog.uuid'::regtype)::text||
+       '|'||a.attnotnull::text||'|'||a.atttypmod::text||'|'||i.indnkeyatts::text||'|'||i.indnatts::text||
+       '|'||i.indoption[0]::text||'|'||i.indcollation[0]::text||'|'||i.indnullsnotdistinct::text
+FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=i.indkey[0]
+JOIN pg_opclass op ON op.oid=i.indclass[0] JOIN pg_namespace ons ON ons.oid=op.opcnamespace
+WHERE i.indexrelid='p0_uixspace.ux_pg_{t}'::regclass;
+""",query=True)
+    check(uuid_native("uuid_one")==uuid_native("uuid_one",src)=="pg_catalog|uuid_ops|true|true|true|true|true|true|-1|1|1|0|0|false",
+          "PG UUID exact native built-in default uuid_ops identity, NOT NULL, no collation/alternate key option")
+    check(index_state("uuid_one").split("|",1)[1]=="dbcmp_writer|true|false|false|false|true|true|true|true|false|n|CREATE UNIQUE INDEX ux_pg_uuid_one ON p0_uixspace.uuid_one USING btree (id)|0|1",
+          "PG UUID native standalone index flags and one automatic attribute dependency, no constraint")
+    check(lookup("uuid_one")["state"]=="Equal" and lookup("uuid_other")["state"]=="SourceOnly" and count("uuid_other")=="0"
+          and rows("uuid_one")==rows("uuid_one",src)==uuid_rows and heap_state("uuid_one")==uuid_heap and heap_state("uuid_one",src)==uuid_src_heap
+          and index_state("uuid_one",src)==uuid_src_ix,"PG UUID preserves source and unselected index, heap identities and all native values")
+    try:sql(dst,f"INSERT INTO p0_uixspace.uuid_one VALUES('{UUID_A}',123);")
+    except Exception as e:check("duplicate key value violates unique constraint" in str(e).lower(),"PG UUID index rejects future duplicate UUID")
+    else:raise AssertionError("standalone UUID UNIQUE allowed a duplicate")
+    check(rows("uuid_one")==uuid_rows,"PG UUID duplicate future INSERT did not change rows")
+    uuid_dup_rows=rows("uuid_duplicate");uuid_dup_heap=heap_state("uuid_duplicate");uuid_dup_src=rows("uuid_duplicate",src);uuid_dup_ix=index_state("uuid_duplicate",src)
+    compare();r,_=review("uuid_duplicate");rolled=api.apply(r,writer_connection,"rolled_back")
+    check("ddl_body:pg_23505" in rolled["code"] and count("uuid_duplicate")=="0" and rows("uuid_duplicate")==uuid_dup_rows and heap_state("uuid_duplicate")==uuid_dup_heap
+          and rows("uuid_duplicate",src)==uuid_dup_src and index_state("uuid_duplicate",src)==uuid_dup_ix,"PG UUID duplicate preexisting data fails with full rollback and preserves both endpoints")
+    sql(dst,"DELETE FROM p0_uixspace.uuid_duplicate WHERE code=99;")
+    compare();r,_=review("uuid_duplicate");api.apply(r,writer_connection,"committed");compare()
+    check(lookup("uuid_duplicate")["state"]=="Equal" and uuid_native("uuid_duplicate")==uuid_native("uuid_duplicate",src)
+          and rows("uuid_duplicate")==uuid_dup_src and heap_state("uuid_duplicate")==uuid_dup_heap,"PG UUID fresh review after explicit fixture repair")
+    compare();r,_=review("uuid_late");uuid_late_rows=rows("uuid_late")
+    sql(dst,"ALTER TABLE p0_uixspace.uuid_late ALTER COLUMN id DROP NOT NULL;")
+    api.apply(r,writer_connection,"rejected")
+    check(count("uuid_late")=="0" and rows("uuid_late")==uuid_late_rows,"PG UUID late destination nullability drift rejected")
+    compare();r,_=review("uuid_source_stale");uuid_stale_rows=rows("uuid_source_stale")
+    sql(src,"DROP INDEX p0_uixspace.ux_pg_uuid_source_stale; CREATE UNIQUE INDEX ux_pg_uuid_source_stale ON p0_uixspace.uuid_source_stale(id DESC);")
+    api.apply(r,writer_connection,"rejected")
+    check(count("uuid_source_stale")=="0" and rows("uuid_source_stale")==uuid_stale_rows,"PG UUID late source ordering drift rejected")
+
     duplicate=rows("duplicate");dup_heap=heap_state("duplicate");compare();r,_=review("duplicate");result=api.apply(r,writer_connection,"rolled_back")
     check("ddl_body:pg_23505" in result["code"] and count("duplicate")=="0" and rows("duplicate")==duplicate and heap_state("duplicate")==dup_heap,"PG standalone UNIQUE real duplicate rollback, no index/constraint/row/identity mutation")
     sql(dst,"DELETE FROM p0_uixspace.duplicate WHERE id=1 AND code=30;")
@@ -248,6 +321,10 @@ WHERE i.indexrelid='p0_uixspace.ux_pg_{t}'::regclass;
         api.apply(r,writer_connection,"rejected")
         check(count("event")=="0" and sql(dst,"SELECT count(*) FROM p0_uixspace.spy;",query=True)=="0","PG standalone UNIQUE late event trigger blocked")
     finally:sql(dst,"DROP EVENT TRIGGER p0_uix_spy; DROP FUNCTION public.p0_uix_event();")
-    api.close();ui_heap=heap_state("ui");browser()
+    api.close();ui_heap=heap_state("ui");uuid_ui_heap=heap_state("uuid_ui");uuid_ui_src_ix=index_state("uuid_ui",src);browser()
+    check(count("uuid_ui")=="1" and count("uuid_other")=="0" and count("uuid_other",src)=="1"
+          and heap_state("uuid_ui")==uuid_ui_heap and rows("uuid_ui")==rows("uuid_ui",src)==uuid_rows
+          and uuid_native("uuid_ui")==uuid_native("uuid_ui",src) and index_state("uuid_ui",src)==uuid_ui_src_ix,
+          "PG UUID real UI applied only approved index and preserved native keys, heap and source")
     check(count("ui")=="1" and heap_state("ui")==ui_heap and rows("ui")==rows("ui",src)=="1:10,2:NULL,NULL:41" and null_policy("ui")=="false|true" and count("other")=="0" and count("other",src)=="1","PG standalone UNIQUE UI source/unselected/rows and heap identity preserved")
     check(sentinel(src)==src_sentinel and sentinel(dst)==dst_sentinel,"PG standalone UNIQUE unrelated existing PK, CHECK, index OIDs, rows and identity unchanged")

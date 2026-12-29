@@ -704,7 +704,55 @@ Check(siSortedSpec is not null&&siSortedSpec.Sql.Contains("(\"code\" DESC NULLS 
 Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siSortedPlan with{Script=siSortedPlan.Script.Replace(" NULLS LAST","")},siSortedReport) is null,
     "PG UNIQUE rejects changed NULL placement after review");
 
-var fkIndexKey=new ObjectKey(ObjectKind.Index,"vtest","uq_parent","parent");
+// UUID: exactly one existing NOT NULL key, default ordering/NULL behaviour.
+// The destination-specific proof may not be replaced by an integer marker.
+var siUuidCol=WithDefault(PgIndexColumn(pvTable,"id",1,"uuid"),null,false);
+var siUuidBase=puBase.Select(o=>o.Id==puCol.Id?siUuidCol:o).ToArray();
+var siUuidMarker="PostgreSQL independent standalone UUID index column: "+siUuidCol.Id;
+var siUuidRemoved=puRemoved.Select(m=>m==puRemoved[1]?siUuidMarker:m).ToArray();
+CatalogObject[] siUuidSource=[..siUuidBase,siObj,siIndex,siRel];
+CatalogObject[] siUuidTarget=[..siUuidBase,puTargetIndex,puTargetRel];
+var siUuidReport=PvReport(siUuidSource,siUuidTarget,[..puContext,siEvidence!],[..puContext,..siUuidRemoved]);
+var siUuidPlan=PostgreSqlAdapter.Plan(siUuidReport,Select(siUuidReport,false,siKey.Id));
+var siUuidSpec=PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siUuidPlan,siUuidReport);
+Check(siUuidSpec is not null&&siUuidSpec.Sql==siSpec!.Sql&&siUuidSpec.Table==pvTable&&siUuidSpec.RequiredOwner=="dbcmp_writer"&&
+    siUuidSpec.Expected.Length==3&&siUuidSpec.ExpectedCoverage.SequenceEqual([siEvidence!])&&
+    siUuidSpec.RemovedCoverage.ToHashSet().SetEquals(siUuidRemoved)&&!siUuidSpec.RemovedCoverage.Contains(puRemoved[1]),
+    "PG standalone UUID UNIQUE exact isolated SQL, owner, namespace and dedicated dependency evidence");
+Check(PostgreSqlAdapter.PrepareIndexApply(siUuidPlan,siUuidReport) is null&&
+    PostgreSqlAdapter.ExplainStandaloneUniqueIndexApply(siUuidPlan,siUuidReport) is null,"PG standalone UUID UNIQUE cannot use ordinary nonunique path");
+Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siUuidPlan with{Script=siUuidPlan.Script.Replace("UNIQUE INDEX","INDEX")},siUuidReport) is null,
+    "PG standalone UUID UNIQUE rejects altered SQL after review");
+Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siUuidPlan with{TargetFingerprint="stale"},siUuidReport) is null,
+    "PG standalone UUID UNIQUE rejects stale fingerprint");
+bool UuidEligible(ComparisonReport report)=>PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(PostgreSqlAdapter.Plan(report,Select(report,false,siKey.Id)),report) is not null;
+foreach(var uuidCase in new[]{
+    PvReport(siUuidSource,siUuidTarget,[..puContext,siEvidence!],[..puContext,..puRemoved]),
+    PvReport(siUuidSource,siUuidTarget,[..puContext,siEvidence!,siUuidMarker],[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource,siUuidTarget,[..puContext,siEvidence!],[..puContext,..siUuidRemoved.Where(m=>m!=siUuidMarker)]),
+    PvReport(siUuidSource,siUuidTarget,puContext,[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource.Select(o=>o.Id==siUuidCol.Id?WithDefault(siUuidCol,null,true):o).ToArray(),
+        siUuidTarget.Select(o=>o.Id==siUuidCol.Id?WithDefault(siUuidCol,null,true):o).ToArray(),[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource.Select(o=>o.Id==siUuidCol.Id?WithDefault(siUuidCol,"gen_random_uuid()"):o).ToArray(),
+        siUuidTarget.Select(o=>o.Id==siUuidCol.Id?WithDefault(siUuidCol,"gen_random_uuid()"):o).ToArray(),[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource.Select(o=>o.Id==siObj.Id?o with{Dependencies=o.Dependencies.Remove(siUuidCol.Id)}:o).ToArray(),
+        siUuidTarget,[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource,siUuidTarget.Select(o=>o.Id==pvTable.Id?WithReplicaIdentity(o,"f"):o).ToArray(),[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource.Select(o=>o.Id==pvCode.Id?WithDefault(PgIndexColumn(pvTable,"code",2,"uuid"),null,false):o).ToArray(),
+        siUuidTarget.Select(o=>o.Id==pvCode.Id?WithDefault(PgIndexColumn(pvTable,"code",2,"uuid"),null,false):o).ToArray(),[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
+    PvReport([..siUuidBase,siCompositeObject,siCompositeIndex,siRel],siUuidTarget,
+        [..puContext,siCompositeEvidence!],[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource.Select(o=>o.Id==siKey.Id?siNndObject:o).ToArray(),siUuidTarget,
+        [..puContext,siNndEvidence!],[..puContext,..siUuidRemoved])
+})
+    Check(!UuidEligible(uuidCase),"PG standalone UUID UNIQUE missing exact marker, nullable/default, dependency, replica identity, payload UUID, composite or alternate NULL policy stays manual");
+var uuidDescSql=siSql.Replace("(id)","(id DESC)");
+var uuidDescEvidence=PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,[new PostgreSqlAdapter.StandaloneUniqueIndexKey("id",3)],uuidDescSql,false);
+var uuidDescObj=Obj(siKey,new{Sql=uuidDescSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pvTable.Id,puCol.Id);
+Check(uuidDescEvidence is not null&&!UuidEligible(PvReport([..siUuidBase,uuidDescObj,siIndex,siRel],siUuidTarget,
+    [..puContext,uuidDescEvidence!],[..puContext,..siUuidRemoved])),"PG standalone UUID UNIQUE refuses descending order in this recorte");
+
+
 var fkIndex=Obj(fkIndexKey,new{Sql=pfUniqueSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pfParent.Id,pfParentId.Id);
 var fkIndexProof=PostgreSqlAdapter.StandaloneUniqueIndexEvidence(fkIndexKey,"id",pfUniqueSql)!;
 var fkIndexFkProof=PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",pfSql,null,pfUniqueSql,"i");

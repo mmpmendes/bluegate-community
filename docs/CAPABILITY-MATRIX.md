@@ -106,6 +106,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 |---|---|---|---|
 | Criar índice ordinário não único (nonclustered/btree; sem filtro ou INCLUDE) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-não-unique) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-não-unique) | F1 |
 | Criar índice UNIQUE autónomo numa coluna int já NOT NULL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
+| Criar índice UNIQUE autónomo numa coluna GUID/UUID nativa já NOT NULL | ❌ Não — só gera SQL | ❌ Não — só gera SQL (candidato em validação) | F1 |
 | Criar índice UNIQUE autónomo de uma coluna int nullable com política de NULL verificada | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
 | Criar índice UNIQUE autónomo composto em colunas int com ordenação padrão | ❌ Não — só gera SQL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
 | Criar índice UNIQUE autónomo em smallint ou bigint com ordenação padrão | ❌ Não — só gera SQL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
