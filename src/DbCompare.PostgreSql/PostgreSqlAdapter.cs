@@ -431,12 +431,14 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE d.classoid='pg_constraint'::reg
                 // a CHECK does not remove unrelated coverage evidence; the
                 // DEFAULT planner independently refuses every constraint and
                 // every other column default.
+                // Index creation also consumes this context for smallint and bigint.
+                // Literal DEFAULT execution still requires the separate int4 proof.
                 await Query("""
 SELECT a.attrelid::bigint,a.attnum::int
 FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace n ON n.oid=t.relnamespace
 JOIN pg_type rt ON rt.oid=t.reltype JOIN pg_type ar ON ar.oid=rt.typarray
 WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_' AND t.relkind='r'
-AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid='int4'::regtype AND a.atttypmod=-1 AND a.attidentity='' AND a.attgenerated='' AND a.attacl IS NULL
+AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid IN ('int2'::regtype,'int4'::regtype,'int8'::regtype) AND a.atttypmod=-1 AND a.attidentity='' AND a.attgenerated='' AND a.attacl IS NULL
 AND rt.typtype='c' AND rt.typrelid=t.oid AND ar.typelem=rt.oid AND ar.typnamespace=rt.typnamespace
 AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=rt.oid AND d.objsubid=0
  AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid=0 AND d.deptype='i')

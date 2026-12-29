@@ -171,8 +171,8 @@ Check(PostgreSqlAdapter.ExplainEnumApply(PostgreSqlAdapter.Plan(explainInbound,S
 Check(PostgreSqlAdapter.ExplainEnumApply(PostgreSqlAdapter.Plan(autoAlter,Select(autoAlter,false,autoType.Id)),autoAlter)?.StartsWith("pg_enum_scope:",StringComparison.Ordinal)==true,"PG additive enum explanation remains manual scope");
 
 static CatalogObject PgIndexTable(ObjectKey table)=>Obj(table,new{Kind="r",Persistence="p",Partition=false,Rls=false,ForceRls=false,Options=(string?)null,PartitionKey=(string?)null,PartitionBound=(string?)null,AccessMethod="heap",Tablespace=(string?)null,ReplicaIdentity="d",Inheritance=false},true,Schema(table.Schema).Id);
-static CatalogObject PgIndexColumn(ObjectKey table,string name="id",int pos=1)=>Obj(new(ObjectKind.Column,table.Schema,name,table.Name),new
-{Position=pos,Type="integer",TypeSchema="pg_catalog",NotNull=false,Default=(string?)null,Identity="",Generated="",CollationSchema=(string?)null,Collation=(string?)null,OwnedSequence=false,Storage="p",TypeStorage="p",Compression="",StatisticsTarget=-1,Options=(string?)null,IsLocal=true,InheritanceCount=0},true,table.Id);
+static CatalogObject PgIndexColumn(ObjectKey table,string name="id",int pos=1,string type="integer")=>Obj(new(ObjectKind.Column,table.Schema,name,table.Name),new
+{Position=pos,Type=type,TypeSchema="pg_catalog",NotNull=false,Default=(string?)null,Identity="",Generated="",CollationSchema=(string?)null,Collation=(string?)null,OwnedSequence=false,Storage="p",TypeStorage="p",Compression="",StatisticsTarget=-1,Options=(string?)null,IsLocal=true,InheritanceCount=0},true,table.Id);
 static CatalogObject PgIndexPermission(ObjectKey table,string owner="dbcmp_writer")=>Obj(new(ObjectKind.Permission,table.Schema,"Table:"+table.Name),new{Kind="Table",Owner=owner,Acl=(string?)null},false,table.Id);
 static CatalogObject PgIndex(ObjectKey table,string name,string key="id")
 {var k=new ObjectKey(ObjectKind.Index,table.Schema,name,table.Name);var column=new ObjectKey(ObjectKind.Column,table.Schema,key,table.Name);return Obj(k,new{Sql="CREATE INDEX "+name+" ON "+table.Schema+"."+table.Name+" USING btree ("+key+")",Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,table.Id,column.Id);}
@@ -618,6 +618,18 @@ var siCompositeMissingDependency=PvReport([..puBase,siCompositeObject with{Depen
 foreach(var compositeCase in new[]{siCompositeWrongOrder,siCompositeMissingDependency})
     Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(PostgreSqlAdapter.Plan(compositeCase,Select(compositeCase,false,siKey.Id)),compositeCase) is null,
         "PG standalone composite UNIQUE refuses mismatched native dependencies or key order");
+
+var siAlternateTypes=puBase
+    .Select(o=>o.Id==puCol.Id?PgIndexColumn(pvTable,"id",1,"smallint"):o.Id==pvCode.Id?PgIndexColumn(pvTable,"code",2,"bigint"):o).ToArray();
+var siIntegerReport=PvReport([..siAlternateTypes,siCompositeObject,siCompositeIndex,siRel],
+    [..siAlternateTypes,puTargetIndex,puTargetRel],[..puContext,siCompositeEvidence!],[..puContext,..puRemoved]);
+var siIntegerSpec=PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(PostgreSqlAdapter.Plan(siIntegerReport,Select(siIntegerReport,false,siKey.Id)),siIntegerReport);
+Check(siIntegerSpec is not null&&siIntegerSpec.Sql==siCompositeSpec!.Sql,"PG UNIQUE accepts exact composite int2 and int8 keys");
+var siNumeric=siAlternateTypes.Select(o=>o.Id==puCol.Id?PgIndexColumn(pvTable,"id",1,"numeric"):o).ToArray();
+var siNumericReport=PvReport([..siNumeric,siCompositeObject,siCompositeIndex,siRel],
+    [..siNumeric,puTargetIndex,puTargetRel],[..puContext,siCompositeEvidence!],[..puContext,..puRemoved]);
+Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(PostgreSqlAdapter.Plan(siNumericReport,Select(siNumericReport,false,siKey.Id)),siNumericReport) is null,
+    "PG UNIQUE refuses unproved numeric key types");
 
 var fkIndexKey=new ObjectKey(ObjectKind.Index,"vtest","uq_parent","parent");
 var fkIndex=Obj(fkIndexKey,new{Sql=pfUniqueSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pfParent.Id,pfParentId.Id);

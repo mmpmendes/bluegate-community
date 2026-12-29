@@ -25,9 +25,9 @@ JOIN pg_am am ON am.oid=x.relam
 JOIN LATERAL (
  SELECT jsonb_agg(a.attname::text ORDER BY k.ordinal)::text AS columns,
         count(*) AS observed, count(DISTINCT a.attnum) AS distinct_columns,
-        bool_and((a.attnum>0 AND NOT a.attisdropped AND a.atttypid='int4'::regtype AND a.atttypmod=-1
+        bool_and((a.attnum>0 AND NOT a.attisdropped AND a.atttypid IN ('int2'::regtype,'int4'::regtype,'int8'::regtype) AND a.atttypmod=-1
           AND quote_ident(a.attname)=a.attname::text
-          AND op.opcname='int4_ops' AND op.oid<16384 AND ons.nspname='pg_catalog'
+          AND op.opcname=CASE a.atttypid WHEN 'int2'::regtype THEN 'int2_ops' WHEN 'int4'::regtype THEN 'int4_ops' WHEN 'int8'::regtype THEN 'int8_ops' END AND op.oid<16384 AND ons.nspname='pg_catalog'
           AND op.opcdefault AND op.opcintype=a.atttypid AND op.opcmethod=x.relam
           AND i.indcollation[k.ordinal]=0::oid AND i.indoption[k.ordinal]=0::smallint) IS TRUE) AS ordinary
  FROM generate_series(0,i.indnkeyatts-1) k(ordinal)
@@ -47,7 +47,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_trigger g WHERE g.tgrelid=t.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_constraint k WHERE k.conrelid=t.oid OR k.confrelid=t.oid OR k.conindid=x.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_index q WHERE q.indrelid=t.oid AND q.indexrelid<>x.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_attribute z WHERE z.attrelid=t.oid AND z.attnum>0 AND
- (z.attisdropped OR z.atttypid<>'int4'::regtype OR z.atttypmod<>-1 OR z.attacl IS NOT NULL OR z.attidentity<>'' OR z.attgenerated<>'' OR z.atthasdef))
+ (z.attisdropped OR z.atttypid NOT IN ('int2'::regtype,'int4'::regtype,'int8'::regtype) OR z.atttypmod<>-1 OR z.attacl IS NOT NULL OR z.attidentity<>'' OR z.attgenerated<>'' OR z.atthasdef))
 AND x.relkind='i' AND x.relpersistence='p' AND x.relnamespace=t.relnamespace AND x.relowner=t.relowner
 AND x.relacl IS NULL AND x.reloptions IS NULL AND x.reltablespace=0 AND x.relreplident='n' AND NOT x.relispartition AND NOT x.relhasrules AND NOT x.relhastriggers
 AND am.amname='btree' AND am.oid<16384
@@ -129,7 +129,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
             foreach(var o in ac.Values)
             {
                 var c=Parse<ColumnDef>(o.Definition);
-                if(!OrdinaryDefaultColumn(c)||c.Default is not null||!o.Dependencies.ToHashSet(StringComparer.Ordinal).SetEquals([tk.Id]))return null;
+                if(!OrdinaryIntegerIndexColumn(c)||c.Default is not null||!o.Dependencies.ToHashSet(StringComparer.Ordinal).SetEquals([tk.Id]))return null;
                 var marker=IndependentDefaultColumnEvidence(o.Key);
                 if(!report.Target.CoverageLimits.Contains(marker,StringComparer.Ordinal)||report.Source.CoverageLimits.Contains(marker,StringComparer.Ordinal))return null;
                 removed.Add(marker);
