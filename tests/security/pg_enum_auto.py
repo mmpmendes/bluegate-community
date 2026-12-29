@@ -109,6 +109,13 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
     check(absent("pg_enum_auto_unselected"),"PG unselected type and implicit array remain absent")
     r,_=preview("pg_enum_auto_wrong_owner")
     outcome=api.apply(r,other_writer_connection,"rejected");check("enum_owner" in outcome["code"] and absent("pg_enum_auto_wrong_owner"),"PG different actual writer owner rejected before mutation")
+    compare();r,_=preview("pg_enum_auto_wrong_owner")
+    sql(dst,"ALTER ROLE dbcmp_writer NOINHERIT;")
+    try:
+        api.apply(r,writer_connection,"rejected")
+        check(absent("pg_enum_auto_wrong_owner"),"PG changed writer role metadata rejects stale owner review before mutation")
+        compare();r,_=preview("pg_enum_auto_wrong_owner",eligible=False);api.apply(r,writer_connection,"export-only")
+    finally:sql(dst,"ALTER ROLE dbcmp_writer INHERIT;")
     compare();r,_=preview("locked_type")
     outcome=api.apply(r,writer_connection,"rolled_back");check("42501" in outcome["code"] and absent("locked_type","enum_auto_locked"),"PG insufficient actual writer CREATE permission rolls back type and array")
     compare();r,_=preview("pg_enum_auto_stale")
