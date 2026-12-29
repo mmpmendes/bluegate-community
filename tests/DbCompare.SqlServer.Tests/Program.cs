@@ -503,3 +503,53 @@ foreach(var legacy in new[]{"has_legacy_default","has_bound_rule"})
 
 var absentCollation=ChangeExtended(ex,"columns","id",c=>c.Remove("collation_name"));
 Check(!State(ExtendedSnapshot(absentCollation),ExtendedSnapshot([])).Report.Differences.Single(x=>x.Id==absentCollation[0].Id).ExportSupported,"Extended absent collation metadata fails closed");
+
+static CatalogSnapshot DropSnap(params CatalogObject[] objects)=>CatalogSnapshot.Create(Engine.SqlServer,
+    objects.Prepend(SchemaP1("dbo")).Append(PermissionsP1()).Append(new(new(ObjectKind.Principal,"dbo","database_principals"),"[]",false,null,[])),
+    ["SQL Server catalog major version: 16"]);
+static CatalogObject DropView(string name,string sql,JsonObject? meta=null)
+{
+    var v=View(name,sql,meta);var root=JsonNode.Parse(v.Definition)!.AsObject();root["has_explicit_owner"]=false;root["has_security_policy"]=false;
+    return v with {Definition=root.ToJsonString()};
+}
+static DropObservation DropObs(string server,string addr,CatalogSnapshot catalog,bool safe=true)
+{
+    var objects=ImmutableDictionary.CreateBuilder<string,DropPhysicalObject>(StringComparer.Ordinal);var i=100;
+    foreach(var o in catalog.Objects.Where(o=>o.Key.Kind is ObjectKind.Schema or ObjectKind.Sequence or ObjectKind.View or ObjectKind.Procedure or ObjectKind.Function or ObjectKind.Trigger))
+    {
+        var type=o.Key.Kind switch{ObjectKind.Schema=>"SCHEMA",ObjectKind.Sequence=>"SO",ObjectKind.View=>"V",ObjectKind.Procedure=>"P",ObjectKind.Function=>"FN",_=>"TR"};
+        objects.Add(o.Id,new(o.Key,o.Key.Schema=="dbo"?1:7,o.Key.Kind==ObjectKind.Schema?0:i++,type,o.Key.Kind==ObjectKind.Schema?null:"2026-01-01T00:00:00.000",o.Key.Kind is ObjectKind.View or ObjectKind.Procedure or ObjectKind.Function or ObjectKind.Trigger?new string('A',64):null,o.Key.Kind==ObjectKind.Sequence?"11":null));
+    }
+    return new(new(server,"fixture",5,addr,1433),safe,objects.ToImmutable());
+}
+var dropSchema=SchemaP1("drop_empty");var dropSeq=SequenceP1("dbo","drop_seq");var dropView=DropView("drop_v","CREATE VIEW dbo.drop_v AS SELECT 1 AS n;");
+var emptySource=DropSnap();var dropTarget=DropSnap(dropSchema,dropSeq,dropView);
+var fromObs=DropObs("source-instance","10.1.1.2",emptySource);var toObs=DropObs("target-instance","10.1.1.3",dropTarget);
+static SqlServerAdapter.State DropState(CatalogSnapshot a,CatalogSnapshot b,DropObservation? sa,DropObservation? sb)=>SqlServerAdapter.CatalogOnly(a,b,"Server=fixture-src;Database=fixture","Server=fixture-dst;Database=fixture",sa,sb);
+var drops=DropState(emptySource,dropTarget,fromObs,toObs);
+Check(drops.Report.Differences.Count(x=>x.ExportSupported)==3&&drops.Report.Differences.Where(x=>x.ExportSupported).All(x=>x.Action==ChangeAction.Remove&&x.Risks.Contains(Risk.PossibleDataLoss)),"P1g only proven target-only independent drop candidates destructive");
+try{SqlServerAdapter.PlanCatalog(drops,Selection(drops.Report,dropSeq.Id));throw new Exception("DROP exported without destructive approval");}
+catch(PlanBlockedException e){Check(e.Code=="destructive_not_approved","P1g explicit destructive selection required");}
+var dpDrop=SqlServerAdapter.PlanCatalog(drops,Selection(drops.Report,dropSeq.Id) with{AllowDestructive=true});
+Check(dpDrop.Script.Contains("DROP SEQUENCE [dbo].[drop_seq]")&&!dpDrop.Script.Contains("DROP VIEW")&&dpDrop.Script.Contains("SERVERPROPERTY('ServerName')")&&dpDrop.Script.Contains("target-instance")&&dpDrop.Script.Contains("CONNECTIONPROPERTY('local_net_address')")&&dpDrop.Script.Contains("Reviewed object metadata changed")&&dpDrop.Script.Contains("Reviewed sequence configuration or counter changed")&&dpDrop.Script.Contains("VIEW ANY DEFINITION")&&dpDrop.Script.Contains("sys.server_triggers"),"P1g exact selected DROP with target identity, object and metadata/trigger guards");
+Check(SqlServerSimpleConstraintApply.Prepare(dpDrop,drops.Report) is null,"P1g destructive drop never eligible automatic apply");
+Check(!DropState(emptySource,dropTarget,fromObs,toObs with{Identity=fromObs.Identity}).Report.Differences.Any(x=>x.ExportSupported),"P1g same physical identity blocked");
+Check(!DropState(emptySource,dropTarget,fromObs,toObs with{DdlSafe=false}).Report.Differences.Any(x=>x.ExportSupported),"P1g server metadata/trigger safety unproven blocked");
+Check(!DropState(emptySource,dropTarget,fromObs,null).Report.Differences.Any(x=>x.ExportSupported),"P1g absent physical observation blocked");
+var nonemptyTarget=DropSnap(dropSchema,SequenceP1(dropSchema.Key.Name,"existing"));
+Check(!DropState(emptySource,nonemptyTarget,fromObs,DropObs("target-instance","10.1.1.3",nonemptyTarget)).Report.Differences.Single(x=>x.Id==dropSchema.Id).ExportSupported,"P1g nonempty schema blocked");
+var dependentSeq=DropSnap(SequenceP1("dbo","drop_seq",dependent:true));
+Check(!DropState(emptySource,dependentSeq,fromObs,DropObs("target-instance","10.1.1.3",dependentSeq)).Report.Differences.Any(x=>x.ExportSupported),"P1g referenced sequence blocked");
+var dependentView=DropSnap(dropView,DropView("consumer","CREATE VIEW dbo.consumer AS SELECT * FROM dbo.drop_v;",Meta(Ref("drop_v"))));
+Check(!DropState(emptySource,dependentView,fromObs,DropObs("target-instance","10.1.1.3",dependentView)).Report.Differences.Single(x=>x.Id==dropView.Id).ExportSupported,"P1g dependent view blocks removal");
+var unknownCaller=DropSnap(dropView,DropView("unknown","CREATE VIEW dbo.unknown AS SELECT * FROM table_unqualified;"));
+Check(!DropState(emptySource,unknownCaller,fromObs,DropObs("target-instance","10.1.1.3",unknownCaller)).Report.Differences.Any(x=>x.ExportSupported),"P1g unproven module dependencies block drop");
+var changedGuard=toObs with {Objects=toObs.Objects.SetItem(dropSeq.Id,toObs.Objects[dropSeq.Id] with{Modified="2026-01-02T00:00:00.000"})};
+Check(!SqlServerDropExport.SameObservation(toObs,changedGuard),"P1g changed physical object invalidates destructive review");
+
+var unknownFamily=new CatalogObject(new(ObjectKind.Other,"dbo","some_synonym","SN"),"{}",false,"Inventory only",[]);
+var unknownDrop=DropSnap(dropSeq,unknownFamily);
+Check(!DropState(emptySource,unknownDrop,fromObs,DropObs("target-instance","10.1.1.3",unknownDrop)).Report.Differences.Any(x=>x.ExportSupported),"P1g unmodelled synonym/object dependencies block destructive candidates");
+
+var movingCounter=toObs with {Objects=toObs.Objects.SetItem(dropSeq.Id,toObs.Objects[dropSeq.Id] with{SequenceCurrent="12"})};
+Check(!SqlServerDropExport.SameObservation(toObs,movingCounter),"P1g live counter change invalidates destructive sequence review");

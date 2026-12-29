@@ -32,6 +32,8 @@ O mesmo laboratório dispõe de um gate adicional, isolado, sem ligar a bases re
 BLUEGATE_CATALOG_P1_ONLY=1 python3 -u tests/security/run.py
 ```
 
+O gate inclui ainda DROP manual restrito de schema vazio, sequência independente e view ordinária apenas no destino. Testa opt-in destrutivo, SQL descarregado correspondente ao SHA-256 revisto, aplicação automática recusada, destino físico diferente ou interface não revista recusada, alteração tardia de configuração/contador e objeto recusada, módulo novo após revisão e trigger DDL tardio recusados, dependências/objetos não elegíveis preservados e nova comparação após DROP manual. Os scripts de teste apenas executam no destino descartável demonstrado; nenhuma garantia de concorrência externa ou consumidores externos é inferida.
+
 Sem a variável, a suite defensiva habitual dos dois motores mantém-se inalterada. O laboratório aceita opcionalmente DB_SECURITY_APP apontado para o DLL da publicação Docker Linux-x64 extraída localmente para testar os mesmos binários do contentor. Não publicar os binários, logs, credenciais ou cópias de imagens. O âmbito e os pré-requisitos de licença dos motores descartáveis acima mantêm-se.
 
 
