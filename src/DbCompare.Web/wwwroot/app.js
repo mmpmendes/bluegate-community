@@ -27,6 +27,9 @@ function safetyTranslation(text='',code=''){
  if(code.includes('ddl_triggers')||text.includes('DDL or event triggers'))return 'Existem triggers DDL/eventos ativos que podem executar alterações não selecionadas. Apenas exportação para revisão manual.';
  if(code.includes('cascade_unproven')||text.includes('Inbound foreign key cascade'))return 'Uma chave estrangeira pode alterar registos não selecionados (cascata, SET NULL, SET DEFAULT ou ação desconhecida). Apenas exportação para revisão manual.';
  if(code.includes('dependency_visibility')||text.includes('Related foreign-key table visibility')||text.includes('Related FK table visibility'))return 'A visibilidade ou segurança das tabelas relacionadas não está comprovada, incluindo políticas RLS. Podem existir registos ocultos ou efeitos não selecionados. Apenas exportação para revisão manual.';
+ if(text.startsWith('pg_schema_scope:'))return 'A aplicação automática suporta apenas um schema novo, vazio e independente numa seleção isolada. As restantes seleções continuam em exportação manual.';
+ if(text.startsWith('pg_schema_proof:'))return 'Não estão comprovados o namespace vazio, proprietário ordinário, privilégios predefinidos e segurança de resolução de nomes (search_path). Apenas exportação manual.';
+ if(text.startsWith('pg_schema_sql:'))return 'Não foi possível reconstruir a revisão exata do schema. Apenas exportação manual.';
  if(text.startsWith('pg_index_scope:'))return 'A aplicação automática suporta apenas um índice novo, simples e independente numa seleção isolada. As restantes seleções continuam em exportação manual.';
  if(text.startsWith('pg_index_proof:'))return 'Não estão comprovados todos os requisitos do índice btree simples, tabela e proprietário equivalentes, namespace, dependências e tablespace padrão. Apenas exportação manual.';
  if(text.startsWith('pg_index_sql:'))return 'Não foi possível reconstruir a revisão exata do índice. Apenas exportação manual.';
