@@ -31,5 +31,33 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
   assert.equal(await page.locator('#writer').inputValue(),'','writer cleared after commit');
   await page.locator('#close').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('encerrada'));
   console.log('PASS PG automatic standalone UNIQUE index UI single selection, owner review, exact SQL, guarded approval/commit and close');
+  // Separately prove the UUID narrow scope through the normal UI, retaining
+  // the existing integer ordering/nulls and INCLUDE workflow above.
+  await page.reload();await page.waitForFunction(()=>!document.querySelector('#labLabel').hidden);
+  await page.locator('#engine').selectOption('PostgreSql');await page.locator('#source').fill(process.env.DB_SECURITY_SOURCE);await page.locator('#target').fill(process.env.DB_SECURITY_TARGET);
+  await page.locator('#lab').check();await page.locator('#connect').click();await page.waitForFunction(()=>!document.querySelector('#ddl').disabled);
+  await page.locator('#ddl').click();await page.locator('#results:not([hidden])').waitFor({timeout:90000});
+  await page.locator('#search').fill('ux_pg_uuid_nullable');await page.locator('#rows input[aria-label*="ux_pg_uuid_nullable"]:not(:disabled)').check();
+  await page.locator('#preview').click();await page.locator('#executionReview:not([hidden])').waitFor({timeout:90000});
+  assert(await page.locator('#approvalFields').isHidden(),'nullable UUID still export-only');
+  assert((await page.locator('#executionInfo').textContent()).includes('uuid NOT NULL ASC'),'Portuguese UUID narrow scope is explicit');
+  await page.locator('#rows input[aria-label*="ux_pg_uuid_nullable"]:not(:disabled)').uncheck();await page.locator('#executionReview').waitFor({state:'hidden',timeout:90000});
+  await page.locator('#search').fill('ux_pg_uuid_ui');await page.locator('#rows input[aria-label*="ux_pg_uuid_ui"]:not(:disabled)').check();
+  await page.locator('#preview').click();await page.locator('#executionReview:not([hidden])').waitFor({timeout:90000});
+  assert(!await page.locator('#approvalFields').isHidden(),'UUID automatic approval expected: '+await page.locator('#executionInfo').textContent());
+  const uuidSql=await page.locator('#sql').textContent(),typedUuid='CREATE UNIQUE INDEX "ux_pg_uuid_ui" ON "p0_uixspace"."uuid_ui" USING btree ("id");';
+  assert(uuidSql.includes(typedUuid)&&!uuidSql.includes('ux_pg_uuid_other')&&!uuidSql.includes('NULLS NOT DISTINCT'));
+  assert((await page.locator('#executionInfo').textContent()).includes('dbcmp_writer'),'UUID review shows required owner');
+  const uuidPending=page.waitForEvent('download');await page.locator('#exportSql').click();const uuidChunks=[];
+  for await(const chunk of await (await uuidPending).createReadStream())uuidChunks.push(chunk);
+  assert(Buffer.concat(uuidChunks).equals(Buffer.from(uuidSql,'utf8')));
+  await page.locator('#planCommandsTab').click();assert((await page.locator('#executionSql').textContent()).includes(typedUuid));
+  await page.locator('#reviewed').check();await page.locator('#backup').check();await page.locator('#maintenance').check();
+  await page.locator('#confirm').fill(await page.locator('#confirmInstruction').textContent());await page.locator('#writer').fill(process.env.DB_SECURITY_WRITER);await page.locator('#apply').click();
+  await page.waitForFunction(()=>['committed','rolled_back','rejected','unknown'].some(x=>document.querySelector('#applyState').classList.contains(x)),{},{timeout:90000});
+  assert(await page.locator('#applyState').evaluate(x=>x.classList.contains('committed')),'expected committed UUID index: '+await page.locator('#applyResult').textContent());
+  assert.equal(await page.locator('#writer').inputValue(),'','UUID writer cleared after commit');
+  await page.locator('#close').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('encerrada'));
+  console.log('PASS PG automatic standalone UUID UNIQUE index UI narrow scope, reviewed SQL and commit');
  }finally{await browser.close();}
 })().catch(e=>{let msg=String(e.message);for(const secret of [process.env.DB_SECURITY_SOURCE,process.env.DB_SECURITY_TARGET,process.env.DB_SECURITY_WRITER])if(secret)msg=msg.replaceAll(secret,'[redacted]');console.error('FAIL PG index auto UI fixture:',msg);process.exit(1);});

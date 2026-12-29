@@ -111,6 +111,19 @@ ORDER BY s.name;
         // definition: an existing schema's ownership does not differ merely
         // because one of its objects is missing. No evidence means manual only.
         var schemaEvidence=new List<string>();
+        if(major==16)
+        {
+            await using var owner=db.CreateCommand();owner.Transaction=transaction;owner.CommandTimeout=45;
+            owner.CommandText="""
+SELECT CASE WHEN EXISTS(SELECT 1 FROM sys.database_principals p
+ JOIN sys.databases d ON d.database_id=DB_ID() AND d.owner_sid=p.sid
+ WHERE p.principal_id=1 AND p.name=N'dbo' AND p.type='S' AND p.is_fixed_role=0)
+ AND HAS_PERMS_BY_NAME('sys.sql_expression_dependencies','OBJECT','SELECT')=1
+ THEN 1 ELSE 0 END;
+""";
+            if(await owner.ExecuteScalarAsync(token) is int proof&&proof==1)
+                schemaEvidence.Add(SqlServerEmptySchemaApply.DboPrincipalEvidence);
+        }
         if(major is 16 or 17)
         {
             await using var q=db.CreateCommand();q.Transaction=transaction;q.CommandTimeout=45;
@@ -129,6 +142,29 @@ ORDER BY s.name
             while(await r.ReadAsync(token))
             {
                 var name=r.GetString(0);schemaEvidence.Add(SqlServerEmptySchemaApply.Evidence(new ObjectKey(ObjectKind.Schema,name,name).Id));
+            }
+        }
+        // Keep the ordinary writer-owned schema observation unchanged. The dbo candidate needs
+        // a separate positive observation with the additional dependency metadata predicate.
+        if(schemaEvidence.Contains(SqlServerEmptySchemaApply.DboPrincipalEvidence,StringComparer.Ordinal))
+        {
+            await using var q=db.CreateCommand();q.Transaction=transaction;q.CommandTimeout=45;
+            q.CommandText="""
+SELECT s.name FROM sys.schemas s JOIN sys.database_principals ownerp ON ownerp.principal_id=s.principal_id
+WHERE ownerp.principal_id=1 AND ownerp.name=N'dbo' AND s.name NOT IN (N'dbo',N'sys',N'INFORMATION_SCHEMA')
+ AND NOT EXISTS(SELECT 1 FROM sys.objects o WHERE o.schema_id=s.schema_id)
+ AND NOT EXISTS(SELECT 1 FROM sys.types t WHERE t.schema_id=s.schema_id)
+ AND NOT EXISTS(SELECT 1 FROM sys.xml_schema_collections x WHERE x.schema_id=s.schema_id)
+ AND NOT EXISTS(SELECT 1 FROM sys.database_permissions p WHERE p.class=3 AND p.major_id=s.schema_id)
+ AND NOT EXISTS(SELECT 1 FROM sys.database_principals p WHERE p.default_schema_name=s.name)
+ AND NOT EXISTS(SELECT 1 FROM sys.extended_properties p WHERE p.class=3 AND p.major_id=s.schema_id)
+ AND NOT EXISTS(SELECT 1 FROM sys.sql_expression_dependencies p WHERE p.referenced_schema_name=s.name)
+ORDER BY s.name;
+""";
+            await using var r=await q.ExecuteReaderAsync(token);
+            while(await r.ReadAsync(token))
+            {
+                var name=r.GetString(0);schemaEvidence.Add(SqlServerEmptySchemaApply.DboIndependenceEvidence(new ObjectKey(ObjectKind.Schema,name,name).Id));
             }
         }
         await Read($"""
@@ -416,7 +452,7 @@ ORDER BY s.name,t.name;
             if(modules.TryGetValue(id,out var module))
             {
                 diffs.Add(new(id,key,action,module.Sql,b?.Definition,true,null,module.Dependencies,
-                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":module.AutoEmptySchema?"Independent reviewed empty schema creation":module.AutoIndexTable is not null?(module.AutoUniqueIndex?"Independent reviewed UNIQUE index creation":"Independent reviewed nonunique index creation"):key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?(module.AutoNullabilityTable is not null?"Independent reviewed integer nullability relaxation":module.RequiresPhysicalObservation?"Catalog-verified integer nullability relaxation (manual review)":"Catalog-verified lossless widening export only (manual review)"):"Catalog-verified module export only (manual review)"));
+                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":module.AutoEmptySchema?"Independent reviewed empty schema creation":module.AutoIndexTable is not null?(module.AutoUniqueIndex?"Independent reviewed UNIQUE index creation":"Independent reviewed nonunique index creation"):key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?(module.AutoNullabilityTable is not null?(module.AutoNullabilityTighten?"Independent reviewed integer nullability tightening":"Independent reviewed integer nullability relaxation"):module.RequiresPhysicalObservation?"Catalog-verified integer nullability relaxation (manual review)":"Catalog-verified lossless widening export only (manual review)"):"Catalog-verified module export only (manual review)"));
                 continue;
             }
             var exportable=typed.TryGetValue(id,out var sql);
@@ -467,9 +503,11 @@ ORDER BY s.name,t.name;
         string[] warnings;
         if(selected.Any(id=>state.ModuleSql.TryGetValue(id,out var m)&&m.RequiresPhysicalObservation))
         {
-            if(selected.Length!=1)throw new PlanBlockedException("mixed_guarded_relaxation","Review each guarded nullability relaxation separately");
+            if(selected.Length!=1)throw new PlanBlockedException("mixed_guarded_relaxation","Review each guarded nullability change separately");
             script=SqlServerModuleExport.Script(state.Report.TargetEndpoint!.Database,selected,state.ModuleSql);
-            warnings=state.ModuleSql[selected[0]].AutoNullabilityTable is not null
+            warnings=state.ModuleSql[selected[0]].AutoNullabilityTighten
+                ?["Reviewed single-column SQL Server 2022 int/bigint NULL to NOT NULL tightening only. Automatic execution requires a distinct legitimate writer, reviewed physical identity, backup and maintenance approval.","Native SQL Server tightening requires existing effective UPDATE permission on the selected table, in addition to the legitimate SELECT and ALTER rights. Bluegate never grants permissions. Existing NULL values reject the operation under the exclusive table lock; native ALTER validates the column again. No values are filled or converted by Bluegate. Future NULL writes will fail; external callers remain the operator’s responsibility.","Exclusive table locks, complete metadata, no enabled DDL triggers, physical object/dependency revalidation and selected/unselected catalog postconditions are required before commit."]
+                :state.ModuleSql[selected[0]].AutoNullabilityTable is not null
                 ?["Reviewed single-column SQL Server 2022 int/bigint NOT NULL to NULL relaxation only. Automatic execution requires a distinct legitimate writer, reviewed physical identity, backup and maintenance approval.","The exact existing type and rows are preserved; NULL becomes permitted for future writes. No permission grants, type conversion or nullability tightening. External callers remain the operator's responsibility.","Exclusive table locks, complete metadata, no enabled DDL triggers, physical object/dependency revalidation and selected/unselected catalog postconditions are required before commit."]
                 :["Manual single-column NOT NULL to NULL relaxation only. Verify current backup, exclusive maintenance window and exact physical destination; no automatic execution.",
                 "Only native integers on a verified independent ordinary heap. No type conversion, data rewrite or tightening; external application callers remain operator responsibility.",
@@ -496,9 +534,13 @@ ORDER BY s.name,t.name;
                 :selected.All(id=>state.ModuleSql[id].AutoConstraintTable is not null)
                     ?["Only reviewed independent named DEFAULT literal, trusted CHECK, exact nonclustered key or trusted NO ACTION FK creation on ordinary existing tables. Existing rows are not backfilled; key/FK/CHECK validate current rows. Nonclustered key includes its backing index; FK referenced table is locked.", "Destination table locks, complete metadata, writer identity, trigger checks and exact selected/unselected catalogue postconditions required; review backup and locking."]
                     :selected.All(id=>state.ModuleSql[id].AutoEmptySchema)
-                        ?["Only source-only independently empty schemas with a matching observed SQL user owner; the existing destination writer must already be that effective database user. CREATE SCHEMA never replaces a namespace; no grants, users or objects copied.", "Reviewed writer, identity, complete metadata, namespace locking, no DDL triggers and exact selected/unselected catalogue postconditions are required. Review backup and maintenance window."]
+                        ?(selected.Any(id=>state.ModuleSql[id].Sql.EndsWith(" AUTHORIZATION [dbo];",StringComparison.Ordinal))
+                            ?["Only source-only independently empty schemas with a matching observed SQL user owner; the existing destination writer must already be that effective database user. CREATE SCHEMA never replaces a namespace; no grants, users or objects copied.", "SQL Server 2022 dbo-owned candidate requires the existing authenticated database owner SQL login, neither sysadmin nor CONTROL SERVER, and effective dbo with CREATE SCHEMA; no application role switch, impersonation or permission changes. Automatic dbo-owned creation applies to exactly one independently empty schema; a grouped selection remains manual export only.", "Reviewed writer, identity, complete metadata, namespace locking, no DDL triggers and exact selected/unselected catalogue postconditions are required. Review backup and maintenance window."]
+                            :["Only source-only independently empty schemas with a matching observed SQL user owner; the existing destination writer must already be that effective database user. CREATE SCHEMA never replaces a namespace; no grants, users or objects copied.", "Reviewed writer, identity, complete metadata, namespace locking, no DDL triggers and exact selected/unselected catalogue postconditions are required. Review backup and maintenance window."])
+                    :selected.Length==1&&state.ModuleSql[selected[0]].AutoUniqueIndexComposite
+                        ?["Only one standalone source-only ordinary unfiltered UNIQUE nonclustered index on exactly two distinct existing NOT NULL int columns of a matching independent SQL Server 2022 heap, preserving ASC key order. IGNORE_DUP_KEY is explicitly OFF; duplicate tuples roll back, no row or nullability is changed.","Existing writer needs legitimate ALTER, reviewed SQL and exclusive lock, complete metadata, trigger checks, backup/maintenance and exact selected/unselected catalogue and dependency evidence postconditions."]
                     :selected.Length==1&&state.ModuleSql[selected[0]].AutoUniqueIndex
-                        ?["Only one standalone source-only ordinary unfiltered UNIQUE nonclustered index on an existing NOT NULL int column of a matching independent SQL Server 2022 heap. IGNORE_DUP_KEY is explicitly OFF; duplicates roll back, no row or nullability is changed.","Existing writer needs legitimate ALTER, reviewed SQL and exclusive lock, complete metadata, trigger checks, backup/maintenance and exact selected/unselected catalogue and dependency evidence postconditions."]
+                        ?["Only one standalone source-only ordinary unfiltered UNIQUE nonclustered index on an existing native NOT NULL int, smallint or bigint column of a matching independent SQL Server 2022 heap, preserving observed ASC or DESC order. IGNORE_DUP_KEY is explicitly OFF; duplicates roll back, no row or nullability is changed.","Existing writer needs legitimate ALTER, reviewed SQL and exclusive lock, complete metadata, trigger checks, backup/maintenance and exact selected/unselected catalogue and dependency evidence postconditions."]
                     :selected.All(id=>state.ModuleSql[id].AutoIndexTable is not null&&!state.ModuleSql[id].AutoUniqueIndex)
                         ?["Only standalone source-only ordinary unfiltered nonunique nonclustered indexes on matching simple heaps; no INCLUDE, constraints, expressions, uniqueness or special index options.", "Creating indexes changes physical storage and optimiser choices; exclusive table lock, exact DDL, verified backup/maintenance and selected/unselected catalogue postconditions required."]
                     :["Catalog-derived SQL structural/module/index export only; review dependencies, effects, permissions and backup before manual execution. No automatic execution by Bluegate.","Existing database objects are not dropped; ALTER can change behaviour of callers. Transactions do not validate application semantics. New sequences start at the configured START WITH, not the live source counter. ALTER SEQUENCE only changes verified configuration, never RESTART, and can change future numbering cadence/cache. Key constraints include their backing index and trusted constraints validate existing rows. Clustered keys on an untouched heap can rearrange pages; widening can still lock or depend on application callers. No grants or owners are copied."];

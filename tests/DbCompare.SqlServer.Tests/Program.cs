@@ -528,7 +528,7 @@ Check(relax.TryGetValue(relaxA[1].Id,out var relaxExport)&&relaxExport.AutoViewT
     relaxExport.Sql.Contains("ALTER TABLE [dbo].[odd]]table] ALTER COLUMN [n] int NULL;")&&relaxExport.Sql.Contains("Reviewed NOT NULL column changed")&&
     relaxExport.Sql.Contains("Relaxation postcondition failed")&&relaxExport.Sql.StartsWith(relaxPhysical),"SQL Server manual integer NOT NULL relaxation guarded and exact quoted table");
 Check(SqlServerNullabilityExport.Build(RelaxSnap(relaxA),RelaxSnap(relaxB),null).Count==0,"Relaxation without physical observation rejected");
-Check(SqlServerNullabilityExport.Build(RelaxSnap(relaxB),RelaxSnap(relaxA),_=>relaxPhysical).Count==0,"Nullability tightening rejected");
+Check(SqlServerNullabilityExport.Build(RelaxSnap(relaxB),RelaxSnap(relaxA),_=>relaxPhysical).Count==0,"Nullability tightening without native evidence rejected");
 foreach(var tuple in new[]{("tinyint",1,3),("smallint",2,5),("bigint",8,19)})
 {
     var x=RelaxSet("ints",true,tuple.Item1,tuple.Item2,tuple.Item3);var y=RelaxSet("ints",false,tuple.Item1,tuple.Item2,tuple.Item3);
@@ -655,7 +655,53 @@ Check(!State(greenSource,reservedTarget).Report.Differences.Single(x=>x.Id==gree
 
 var dboManual=SchemaP1("dbo_owned_manual");
 var dboState=State(GreenPrincipals(EmptyEvidence(DropSnap(dboManual),dboManual)),greenTarget);
-Check(dboState.Report.Differences.Single(x=>x.Id==dboManual.Id).ExportSupported&&SqlServerEmptySchemaApply.Prepare(SqlServerAdapter.PlanCatalog(dboState,Selection(dboState.Report,dboManual.Id)),dboState.Report) is null,"Schema existing dbo export stays manual");
+Check(dboState.Report.Differences.Single(x=>x.Id==dboManual.Id).ExportSupported&&SqlServerEmptySchemaApply.Prepare(SqlServerAdapter.PlanCatalog(dboState,Selection(dboState.Report,dboManual.Id)),dboState.Report) is null,"Schema dbo without built-in owner evidence stays manual");
+var dboOne=SchemaP1("dbo]own");var dboTwo=SchemaP1("dbo_other");
+static CatalogSnapshot DboPrincipals(CatalogSnapshot snapshot,bool observe=true,bool independent=true)=>CatalogSnapshot.Create(snapshot.Engine,
+    snapshot.Objects.Where(o=>o.Key.Kind!=ObjectKind.Principal).Append(new CatalogObject(new(ObjectKind.Principal,"dbo","database_principals"),
+    """[{"name":"writer","type_desc":"SQL_USER","authentication_type_desc":"INSTANCE","default_schema_name":"dbo","is_fixed_role":false,"roles":null},{"name":"dbo","type_desc":"SQL_USER","authentication_type_desc":"INSTANCE","default_schema_name":"dbo","is_fixed_role":false,"roles":null}]""",false,null,[])),
+    observe?snapshot.CoverageLimits.Append(SqlServerEmptySchemaApply.DboPrincipalEvidence).Concat(independent?
+        snapshot.Objects.Where(o=>o.Key.Kind==ObjectKind.Schema&&snapshot.CoverageLimits.Contains(SqlServerEmptySchemaApply.Evidence(o.Id))&&
+            JsonNode.Parse(o.Definition)?["owner"]?.GetValue<string>()=="dbo").Select(o=>SqlServerEmptySchemaApply.DboIndependenceEvidence(o.Id)):[]):snapshot.CoverageLimits);
+var dboSource=DboPrincipals(EmptyEvidence(DropSnap(dboOne,dboTwo),dboOne,dboTwo));
+var dboTarget=DboPrincipals(DropSnap());
+var dboEligible=State(dboSource,dboTarget);
+var dboPlan=SqlServerAdapter.PlanCatalog(dboEligible,Selection(dboEligible.Report,dboOne.Id));
+var dboSpec=SqlServerEmptySchemaApply.Prepare(dboPlan,dboEligible.Report);
+Check(dboSpec is not null&&dboSpec.Owner=="dbo"&&dboSpec.Expected.Length==1&&dboSpec.Expected[0].Id==dboOne.Id&&
+    dboSpec.ExpectedCoverage.SequenceEqual([SqlServerEmptySchemaApply.Evidence(dboOne.Id),SqlServerEmptySchemaApply.DboIndependenceEvidence(dboOne.Id)])&&dboSpec.Sql.Contains("CREATE SCHEMA [dbo]]own] AUTHORIZATION [dbo]")&&
+    !dboSpec.Sql.Contains("dbo_other")&&!dboSpec.Sql.Contains("EXECUTE AS"),"Schema dbo candidate exact independently empty typed selection, built-in owner and no elevation");
+Check(SqlServerEmptySchemaApply.Prepare(dboPlan with{Script=dboPlan.Script+"SELECT 1;"},dboEligible.Report) is null,"Schema dbo altered reviewed SQL rejected");
+var dboBoth=SqlServerAdapter.PlanCatalog(dboEligible,Selection(dboEligible.Report,dboOne.Id,dboTwo.Id));
+Check(SqlServerEmptySchemaApply.Prepare(dboBoth,dboEligible.Report) is null,"Schema dbo grouped creation remains manual; multi-command rollback is not proven");
+Check(SqlServerEmptySchemaApply.Prepare(dboPlan with{Requested=[dboTwo.Id]},dboEligible.Report) is null,"Schema dbo requires the exact explicitly selected namespace");
+static bool DboAutomatic(CatalogSnapshot source,CatalogSnapshot target,CatalogObject s)
+{
+    var state=State(source,target);
+    if(state.Report.Differences.SingleOrDefault(x=>x.Id==s.Id)?.ExportSupported!=true)return false;
+    return SqlServerEmptySchemaApply.Prepare(SqlServerAdapter.PlanCatalog(state,Selection(state.Report,s.Id)),state.Report) is not null;
+}
+Check(!DboAutomatic(DboPrincipals(EmptyEvidence(DropSnap(dboOne),dboOne),observe:false),dboTarget,dboOne),"Schema dbo missing source built-in evidence stays manual");
+Check(!DboAutomatic(dboSource,DboPrincipals(DropSnap(),observe:false),dboOne),"Schema dbo missing destination built-in evidence stays manual");
+Check(!DboAutomatic(DboPrincipals(DropSnap(dboOne)),dboTarget,dboOne),"Schema dbo missing independent empty evidence stays manual");
+Check(!DboAutomatic(DboPrincipals(EmptyEvidence(DropSnap(dboOne),dboOne),independent:false),dboTarget,dboOne),"Schema dbo generic empty evidence alone is insufficient");
+Check(!DboAutomatic(DboPrincipals(EmptyEvidence(DropSnap(dboOne,SequenceP1(dboOne.Key.Name,"inside")),dboOne)),dboTarget,dboOne),"Schema dbo contained object stays manual");
+var dboDep=new CatalogObject(new(ObjectKind.Procedure,"dbo","future_ref"),"{\"moduleMeta\":{\"refs\":[{\"refSchema\":\"dbo]own\",\"refName\":\"future\"}]}}",false,null,[]);
+Check(!DboAutomatic(dboSource,DboPrincipals(DropSnap(dboDep)),dboOne),"Schema dbo destination statically named dependency blocked");
+Check(!DboAutomatic(DboPrincipals(EmptyEvidence(DropSnap(dboOne,dboDep),dboOne)),dboTarget,dboOne),"Schema dbo source statically named dependency blocked");
+var dboAcl=PermissionsP1("[{\"class_desc\":\"SCHEMA\",\"objectName\":\"dbo]own\"}]");
+var dboAclSource=CatalogSnapshot.Create(dboSource.Engine,dboSource.Objects.Where(o=>o.Key.Kind!=ObjectKind.Permission).Append(dboAcl),dboSource.CoverageLimits);
+Check(!DboAutomatic(dboAclSource,dboTarget,dboOne),"Schema dbo explicit schema grant remains outside automatic scope");
+var dboP=dboTarget.Objects.Single(o=>o.Key.Kind==ObjectKind.Principal);
+var dboPrincipalMismatch=CatalogSnapshot.Create(dboTarget.Engine,dboTarget.Objects.Where(o=>o.Id!=dboP.Id).Append(dboP with{Definition=dboP.Definition.Replace("\"authentication_type_desc\":\"INSTANCE\"","\"authentication_type_desc\":\"DATABASE\"",StringComparison.Ordinal)}),dboTarget.CoverageLimits);
+Check(!DboAutomatic(dboSource,dboPrincipalMismatch,dboOne),"Schema dbo principal metadata mismatch remains manual even with built-in marker");
+var dboReserved=CatalogSnapshot.Create(dboTarget.Engine,dboTarget.Objects.Where(o=>o.Id!=dboP.Id).Append(dboP with{Definition=dboP.Definition.Replace("\"default_schema_name\":\"dbo\"","\"default_schema_name\":\"dbo]own\"",StringComparison.Ordinal)}),dboTarget.CoverageLimits);
+Check(!DboAutomatic(dboSource,dboReserved,dboOne),"Schema dbo destination default namespace reservation blocked");
+var dboV17=CatalogSnapshot.Create(dboSource.Engine,dboSource.Objects,dboSource.CoverageLimits.Select(x=>x=="SQL Server catalog major version: 16"?"SQL Server catalog major version: 17":x));
+Check(!DboAutomatic(dboV17,dboTarget,dboOne),"Schema dbo SQL Server 2025 remains manual even with forged 2022 marker");
+var mixedOwnerSource=DboPrincipals(EmptyEvidence(DropSnap(dboOne,greenOne),dboOne,greenOne));
+var mixedOwnerState=State(mixedOwnerSource,dboTarget);
+Check(SqlServerEmptySchemaApply.Prepare(SqlServerAdapter.PlanCatalog(mixedOwnerState,Selection(mixedOwnerState.Report,dboOne.Id,greenOne.Id)),mixedOwnerState.Report) is null,"Schema mixed dbo and ordinary owner selections remain manual");
 
 static CatalogObject[] AutoIndexHeap(string name,params JsonObject[] indexes)
 {
@@ -739,6 +785,32 @@ Check(SqlServerNullabilityApply.Prepare(SqlServerAdapter.PlanCatalog(autoTinySta
 var auto17State=AutoRelaxState(AutoRelaxSnap(relaxA,17),AutoRelaxSnap(relaxB,17));
 Check(SqlServerNullabilityApply.Prepare(SqlServerAdapter.PlanCatalog(auto17State,Selection(auto17State.Report,relaxA[1].Id)),auto17State.Report) is null,"SQL relaxation SQL Server 2025 manual only until real validation");
 
+// Tightening uses the same independently observed physical table and metadata proof;
+// only an int/bigint nullability change with no other difference may be selected.
+var tightenState=AutoRelaxState(autoRelaxB,autoRelaxA);
+var tightenPlan=SqlServerAdapter.PlanCatalog(tightenState,Selection(tightenState.Report,relaxB[1].Id));
+var tightenSpec=SqlServerNullabilityApply.Prepare(tightenPlan,tightenState.Report);
+Check(tightenSpec is not null&&tightenSpec.Tightening&&tightenSpec.Expected.Select(o=>o.Id).ToHashSet().SetEquals(relaxB.Select(o=>o.Id))&&
+    tightenSpec.Sql.Contains("ALTER TABLE [dbo].[odd]]table] ALTER COLUMN [n] int NOT NULL;")&&tightenSpec.Sql.Contains("Existing NULL values prevent tightening")&&
+    tightenSpec.Sql.Contains("Reviewed NULL column changed")&&tightenSpec.Sql.Contains("Tightening postcondition failed")&&
+    tightenSpec.Sql.IndexOf("WHERE [n] IS NULL",StringComparison.Ordinal)<tightenSpec.Sql.IndexOf("ALTER TABLE [dbo].[odd]]table] ALTER COLUMN",StringComparison.Ordinal)&&
+    tightenSpec.Sql.Contains("TABLOCKX,HOLDLOCK")&&tightenSpec.Sql.Contains("Reviewed physical destination mismatch")&&
+    tightenSpec.Sql.Contains("HAS_PERMS_BY_NAME(N''[dbo].[odd]]table]'',N''OBJECT'',N''UPDATE'')")&&
+    tightenSpec.Sql.Contains("Existing UPDATE permission is required")&&
+    !tightenSpec.Sql.Contains("BEGIN TRANSACTION;")&&!tightenSpec.Sql.Contains("UPDATE [dbo]"),"SQL tightening exact locked null validation, native ALTER and postconditions, no data rewriting");
+Check(tightenPlan.Script.StartsWith("-- SQL Server reviewed independent integer NULL to NOT NULL tightening",StringComparison.Ordinal)&&
+    tightenPlan.Warnings.Any(w=>w.Contains("Future NULL writes will fail")&&w.Contains("existing effective UPDATE permission")),"SQL tightening reviewed direction and future-write warning");
+Check(SqlServerNullabilityApply.Prepare(tightenPlan with{Script=tightenPlan.Script.Replace("n] int NOT NULL;","n] bigint NOT NULL;",StringComparison.Ordinal)},tightenState.Report) is null,"SQL tightening altered native type refused");
+Check(SqlServerNullabilityApply.Prepare(tightenPlan with{Requested=[relaxB[0].Id]},tightenState.Report) is null,"SQL tightening implicit selection refused");
+Check(SqlServerNullabilityApply.Prepare(tightenPlan,tightenState.Report with{Filter=AlignmentFilter.Different}) is null,"SQL tightening copied observation refused");
+var tightenBig=AutoRelaxState(AutoRelaxSnap(autoBigB),AutoRelaxSnap(autoBigA));
+Check(SqlServerNullabilityApply.Prepare(SqlServerAdapter.PlanCatalog(tightenBig,Selection(tightenBig.Report,autoBigB[1].Id)),tightenBig.Report)?.Sql.Contains("ALTER COLUMN [n] bigint NOT NULL;")==true,"SQL tightening bigint preserves exact native type");
+Check(SqlServerNullabilityExport.Build(AutoRelaxSnap(autoTinyB),AutoRelaxSnap(autoTinyA),_=>relaxPhysical).Count==0,"SQL tightening tinyint remains out of scope");
+Check(SqlServerNullabilityExport.Build(AutoRelaxSnap(relaxB,17),AutoRelaxSnap(relaxA,17),_=>relaxPhysical).Count==0,"SQL tightening server 2025 remains out of scope");
+Check(SqlServerNullabilityExport.Build(AutoRelaxSnap(RelaxSet("ints",false,"int")),AutoRelaxSnap(RelaxSet("ints",true,"bigint",8,19)),_=>relaxPhysical).Count==0,"SQL tightening type conversion refused");
+Check(SqlServerNullabilityExport.Build(AutoRelaxSnap(relaxIndexB),AutoRelaxSnap(relaxIndexA),_=>relaxPhysical).Count==0,"SQL tightening indexed column refused");
+Check(SqlServerNullabilityExport.Build(AutoRelaxSnap(relaxDefaultB),AutoRelaxSnap(relaxDefaultA),_=>relaxPhysical).Count==0,"SQL tightening default refused");
+
 Check(!DropState(rSource,rTarget,rSrcObs,null).Report.Differences.Any(x=>x.ExportSupported),"Relaxation unavailable without physical target");
 Check(!DropState(rSource,rTarget,rSrcObs,rDstObs with{Identity=rSrcObs.Identity}).Report.Differences.Any(x=>x.ExportSupported),"Relaxation same physical database blocked");
 Check(!DropState(rSource,rTarget,rSrcObs,rDstObs with{DdlSafe=false}).Report.Differences.Any(x=>x.ExportSupported),"Relaxation missing DDL trigger evidence blocked");
@@ -784,6 +856,20 @@ foreach(var uniqueCase in new[]{
 })
     Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(uniqueCase,Selection(uniqueCase.Report,standaloneUniqueObj.Id)),uniqueCase.Report) is null,
         "SQL UNIQUE missing evidence, unsupported edition/owner or other indexes remain manual");
+foreach(var (kind,length,precision) in new[]{("smallint",2,5),("bigint",8,19)})
+{
+    Action<JsonObject> native=c=>{c["typeName"]=kind;c["max_length"]=length;c["precision"]=precision;};
+    var a=MutateIndexColumn(standaloneUnique,"id",native);var b=MutateIndexColumn(standaloneUniqueTarget,"id",native);
+    var state=State(UniqueSnap(a),UniqueSnap(b));var plan=SqlServerAdapter.PlanCatalog(state,Selection(state.Report,standaloneUniqueObj.Id));
+    var spec=SqlServerSimpleIndexApply.Prepare(plan,state.Report);
+    Check(spec is not null&&spec.RequireCoverageUnchanged&&spec.Sql.Contains("([id] ASC)")&&spec.Sql.Contains("IGNORE_DUP_KEY=OFF")&&
+        spec.Expected.Single(o=>o.Key.Kind==ObjectKind.Index).Definition==standaloneUniqueObj.Definition,"SQL UNIQUE native "+kind+" NOT NULL ASC proof");
+    foreach(var alter in new Action<JsonObject>[]{c=>c["is_nullable"]=true,c=>c["max_length"]=4,c=>c["scale"]=1,c=>c["typeSchema"]="dbo",c=>c["defaultDefinition"]="(7)"})
+    {
+        var aa=MutateIndexColumn(a,"id",alter);var bb=MutateIndexColumn(b,"id",alter);
+        Check(!SqlServerSimpleIndexApply.IsAutomatic(UniqueSnap(aa),UniqueSnap(bb),aa.Single(o=>o.Key.Kind==ObjectKind.Index),aa[0],bb[0]),"SQL UNIQUE new type unsupported shape rejected");
+    }
+}
 var nullableUnique=AutoIndexHeap("unique_index",KeyIndexP1("IX_unique]id","code"));
 var nullableUniqueObj=nullableUnique.Single(o=>o.Key.Kind==ObjectKind.Index);
 var nullableUniqueState=State(UniqueSnap(nullableUnique),UniqueSnap(standaloneUniqueTarget));
@@ -835,7 +921,19 @@ foreach(var variant in new[]{nullableFilter,nullableIncl,nullableDesc,nullableMu
         "SQL UNIQUE nullable filtered/INCLUDE/DESC/composite variant remains manual");
 var uniqueDesc=KeyIndexP1("IX_unique]id","id");uniqueDesc["columns"]!.AsArray()[0]!["is_descending_key"]=true;
 var uniqueDescState=State(UniqueSnap(AutoIndexHeap("unique_index",uniqueDesc)),UniqueSnap(standaloneUniqueTarget));
-Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(uniqueDescState,Selection(uniqueDescState.Report,standaloneUniqueObj.Id)),uniqueDescState.Report) is null,"SQL UNIQUE DESC remains manual");
+var uniqueDescPlan=SqlServerAdapter.PlanCatalog(uniqueDescState,Selection(uniqueDescState.Report,standaloneUniqueObj.Id));
+var uniqueDescSpec=SqlServerSimpleIndexApply.Prepare(uniqueDescPlan,uniqueDescState.Report);
+Check(uniqueDescSpec is not null&&uniqueDescSpec.RequireCoverageUnchanged&&uniqueDescSpec.Sql.Contains("([id] DESC)")&&uniqueDescSpec.Sql.Contains("IGNORE_DUP_KEY=OFF"),
+    "SQL UNIQUE single NOT NULL DESC preserves observed native key direction");
+Check(SqlServerSimpleIndexApply.Prepare(uniqueDescPlan with{Script=uniqueDescPlan.Script.Replace("[id] DESC","[id] ASC")},uniqueDescState.Report) is null,
+    "SQL UNIQUE tampered reviewed DESC direction rejected");
+foreach(var (kind,length,precision) in new[]{("smallint",2,5),("bigint",8,19)})
+{
+    Action<JsonObject> native=c=>{c["typeName"]=kind;c["max_length"]=length;c["precision"]=precision;};
+    var a=MutateIndexColumn(AutoIndexHeap("unique_index",uniqueDesc),"id",native);var b=MutateIndexColumn(standaloneUniqueTarget,"id",native);
+    var state=State(UniqueSnap(a),UniqueSnap(b));var plan=SqlServerAdapter.PlanCatalog(state,Selection(state.Report,standaloneUniqueObj.Id));
+    Check(SqlServerSimpleIndexApply.Prepare(plan,state.Report) is { } spec&&spec.Sql.Contains("([id] DESC)"),"SQL UNIQUE native "+kind+" DESC preserved");
+}
 var uniqueMulti=KeyIndexP1("IX_unique]id","id");uniqueMulti["columns"]!.AsArray().Add(new JsonObject{["name"]="code",["key_ordinal"]=2,["is_descending_key"]=false,["is_included_column"]=false,["partition_ordinal"]=0});
 var uniqueMultiState=State(UniqueSnap(AutoIndexHeap("unique_index",uniqueMulti)),UniqueSnap(standaloneUniqueTarget));
 Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(uniqueMultiState,Selection(uniqueMultiState.Report,standaloneUniqueObj.Id)),uniqueMultiState.Report) is null,"SQL UNIQUE multiple key columns remains manual");
@@ -847,3 +945,47 @@ var uniqueOtherTarget=AutoIndexHeap("second_unique");
 var uniqueMixed=State(UniqueSnap([..standaloneUnique,..uniqueOther]),UniqueSnap([..standaloneUniqueTarget,..uniqueOtherTarget]));
 var mixedUniquePlan=SqlServerAdapter.PlanCatalog(uniqueMixed,Selection(uniqueMixed.Report,standaloneUniqueObj.Id,uniqueOther.Single(o=>o.Key.Kind==ObjectKind.Index).Id));
 Check(SqlServerSimpleIndexApply.Prepare(mixedUniquePlan,uniqueMixed.Report) is null,"SQL UNIQUE multiple selected indexes remain manual");
+
+// A two-column standalone UNIQUE must prove native ordered distinct int keys,
+// both explicitly NOT NULL on both endpoints. No single-column nullable policy
+// is inherited by a compound key.
+static JsonObject CompositeIndex(string name="IX_compound]id",string first="code",string second="id")
+{
+    var result=KeyIndexP1(name,first);
+    result["columns"]!.AsArray().Add(new JsonObject{["name"]=second,["key_ordinal"]=2,["is_descending_key"]=false,["is_included_column"]=false,["partition_ordinal"]=0});
+    return result;
+}
+var compoundUnique=MutateIndexColumn(AutoIndexHeap("compound_heap",CompositeIndex()),"code",c=>c["is_nullable"]=false);
+var compoundTarget=MutateIndexColumn(AutoIndexHeap("compound_heap"),"code",c=>c["is_nullable"]=false);
+var compoundIndex=compoundUnique.Single(o=>o.Key.Kind==ObjectKind.Index);
+var compoundState=State(UniqueSnap(compoundUnique),UniqueSnap(compoundTarget));
+var compoundPlan=SqlServerAdapter.PlanCatalog(compoundState,Selection(compoundState.Report,compoundIndex.Id));
+var compoundSpec=SqlServerSimpleIndexApply.Prepare(compoundPlan,compoundState.Report);
+Check(compoundSpec is not null&&compoundSpec.RequireCoverageUnchanged&&compoundSpec.Tables.SequenceEqual([compoundTarget[0].Key])&&compoundSpec.Expected.Length==2&&
+    compoundSpec.Expected.Single(o=>o.Key.Kind==ObjectKind.Index).Definition==compoundIndex.Definition&&
+    compoundSpec.Sql.Contains("CREATE UNIQUE NONCLUSTERED INDEX [IX_compound]]id] ON [dbo].[compound_heap] ([code] ASC, [id] ASC)")&&
+    compoundSpec.Sql.Contains("IGNORE_DUP_KEY=OFF")&&!compoundSpec.Sql.Contains("ALTER COLUMN")&&
+    compoundPlan.Script.Contains("two-column UNIQUE validates the ordered tuple")&&!compoundPlan.Script.Contains("at most one NULL"),
+    "SQL UNIQUE compound exact reviewed order, owner-independent heap, locks and selected catalogue postconditions");
+Check(compoundSpec is not null&&JsonNode.DeepEquals(JsonNode.Parse(compoundUnique[0].Definition),JsonNode.Parse(compoundSpec.Expected.Single(o=>o.Key.Kind==ObjectKind.Table).Definition)),
+    "SQL UNIQUE compound exact table definition with both nullable flags unchanged");
+Check(SqlServerSimpleIndexApply.Prepare(compoundPlan with{Script=compoundPlan.Script.Replace("[code] ASC, [id] ASC","[id] ASC, [code] ASC")},compoundState.Report) is null&&
+    SqlServerSimpleIndexApply.Prepare(compoundPlan with{Script=compoundPlan.Script.Replace("IGNORE_DUP_KEY=OFF","IGNORE_DUP_KEY=ON")},compoundState.Report) is null&&
+    SqlServerSimpleIndexApply.Prepare(compoundPlan with{TargetFingerprint="different"},compoundState.Report) is null,
+    "SQL UNIQUE compound changed ordered SQL, duplicate semantics or fingerprint blocked");
+bool CompoundAutomatic(CatalogObject[] a,CatalogObject[] b,bool sourceEvidence=true,bool targetEvidence=true)=>
+    SqlServerSimpleIndexApply.IsAutomatic(UniqueSnap(a,sourceEvidence),UniqueSnap(b,targetEvidence),
+        a.Single(o=>o.Key.Kind==ObjectKind.Index),a.Single(o=>o.Key.Kind==ObjectKind.Table),b.Single(o=>o.Key.Kind==ObjectKind.Table));
+Check(!CompoundAutomatic(compoundUnique,compoundTarget,false,true)&&!CompoundAutomatic(compoundUnique,compoundTarget,true,false),"SQL UNIQUE compound both dependency observations required");
+foreach(var change in new Action<JsonObject>[]{c=>c.Remove("is_nullable"),c=>c["is_nullable"]=true,c=>c["is_nullable"]=null,c=>c["is_nullable"]="false",c=>c["typeName"]="bigint",c=>c["defaultDefinition"]="(2)"})
+    Check(!CompoundAutomatic(MutateIndexColumn(compoundUnique,"code",change),MutateIndexColumn(compoundTarget,"code",change)),"SQL UNIQUE compound unknown/nullable/non-int/default key stays manual");
+Check(!CompoundAutomatic(compoundUnique,MutateIndexColumn(compoundTarget,"code",c=>c["is_nullable"]=true)),"SQL UNIQUE compound target nullability drift rejected");
+foreach(var change in new Action<JsonObject>[]{i=>i["columns"]!.AsArray()[1]!["is_descending_key"]=true,i=>i["columns"]!.AsArray()[1]!["key_ordinal"]=3,i=>i["columns"]!.AsArray()[1]!["name"]="code",i=>i["columns"]!.AsArray()[1]!["is_included_column"]=true,i=>i["ignore_dup_key"]=true,i=>i["fill_factor"]=90})
+{
+    var candidate=CompositeIndex();change(candidate);
+    Check(!CompoundAutomatic(MutateIndexColumn(AutoIndexHeap("compound_heap",candidate),"code",c=>c["is_nullable"]=false),compoundTarget),
+        "SQL UNIQUE compound direction, ordinal, duplicate key, INCLUDE or options remain manual");
+}
+var compoundMixed=State(UniqueSnap([..compoundUnique,..standaloneUnique]),UniqueSnap([..compoundTarget,..standaloneUniqueTarget]));
+var compoundMixedPlan=SqlServerAdapter.PlanCatalog(compoundMixed,Selection(compoundMixed.Report,compoundIndex.Id,standaloneUniqueObj.Id));
+Check(SqlServerSimpleIndexApply.Prepare(compoundMixedPlan,compoundMixed.Report) is null,"SQL UNIQUE compound mixed selection remains manual");

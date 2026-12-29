@@ -584,7 +584,7 @@ Block(()=>PostgreSqlAdapter.Plan(ppMissing,Select(ppMissing,false,pfKey.Id)),"de
 var ppClosure=PostgreSqlAdapter.Plan(ppMissing,Select(ppMissing,true,pfKey.Id));
 Check(PostgreSqlAdapter.PrepareForeignKeyApply(ppClosure,ppMissing) is null&&PostgreSqlAdapter.PrepareUniqueApply(ppClosure,ppMissing) is null,"PG FK closure with missing PK never eligible");
 var ppOnly=PostgreSqlAdapter.Plan(ppMissing,Select(ppMissing,false,pfUnique.Id));
-Check(PostgreSqlAdapter.PrepareUniqueApply(ppOnly,ppMissing) is null&&PostgreSqlAdapter.PrepareForeignKeyApply(ppOnly,ppMissing) is null,"PG existing PK proof never enables creating PK");
+Check(PostgreSqlAdapter.PrepareUniqueApply(ppOnly,ppMissing) is null&&PostgreSqlAdapter.PrepareForeignKeyApply(ppOnly,ppMissing) is null&&PostgreSqlAdapter.PreparePrimaryKeyApply(ppOnly,ppMissing) is null,"PG existing PK proof alone never enables creating PK");
 
 
 var siKey=new ObjectKey(ObjectKind.Index,"vtest","ux_heap","heap");
@@ -704,6 +704,56 @@ Check(siSortedSpec is not null&&siSortedSpec.Sql.Contains("(\"code\" DESC NULLS 
 Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siSortedPlan with{Script=siSortedPlan.Script.Replace(" NULLS LAST","")},siSortedReport) is null,
     "PG UNIQUE rejects changed NULL placement after review");
 
+// UUID: exactly one existing NOT NULL key, default ordering/NULL behaviour.
+// The destination-specific proof may not be replaced by an integer marker.
+var siUuidCol=WithDefault(PgIndexColumn(pvTable,"id",1,"uuid"),null,false);
+var siUuidBase=puBase.Select(o=>o.Id==puCol.Id?siUuidCol:o).ToArray();
+var siUuidMarker="PostgreSQL independent standalone UUID index column: "+siUuidCol.Id;
+var siUuidRemoved=puRemoved.Select(m=>m==puRemoved[1]?siUuidMarker:m).ToArray();
+CatalogObject[] siUuidSource=[..siUuidBase,siObj,siIndex,siRel];
+CatalogObject[] siUuidTarget=[..siUuidBase,puTargetIndex,puTargetRel];
+var siUuidReport=PvReport(siUuidSource,siUuidTarget,[..puContext,siEvidence!],[..puContext,..siUuidRemoved]);
+var siUuidPlan=PostgreSqlAdapter.Plan(siUuidReport,Select(siUuidReport,false,siKey.Id));
+var siUuidSpec=PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siUuidPlan,siUuidReport);
+Check(siUuidSpec is not null&&siUuidSpec.Sql==siSpec!.Sql&&siUuidSpec.Table==pvTable&&siUuidSpec.RequiredOwner=="dbcmp_writer"&&
+    siUuidSpec.Expected.Length==3&&siUuidSpec.ExpectedCoverage.SequenceEqual([siEvidence!])&&
+    siUuidSpec.RemovedCoverage.ToHashSet().SetEquals(siUuidRemoved)&&!siUuidSpec.RemovedCoverage.Contains(puRemoved[1]),
+    "PG standalone UUID UNIQUE exact isolated SQL, owner, namespace and dedicated dependency evidence");
+Check(PostgreSqlAdapter.PrepareIndexApply(siUuidPlan,siUuidReport) is null&&
+    PostgreSqlAdapter.ExplainStandaloneUniqueIndexApply(siUuidPlan,siUuidReport) is null,"PG standalone UUID UNIQUE cannot use ordinary nonunique path");
+Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siUuidPlan with{Script=siUuidPlan.Script.Replace("UNIQUE INDEX","INDEX")},siUuidReport) is null,
+    "PG standalone UUID UNIQUE rejects altered SQL after review");
+Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siUuidPlan with{TargetFingerprint="stale"},siUuidReport) is null,
+    "PG standalone UUID UNIQUE rejects stale fingerprint");
+bool UuidEligible(ComparisonReport report)=>PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(PostgreSqlAdapter.Plan(report,Select(report,false,siKey.Id)),report) is not null;
+foreach(var uuidCase in new[]{
+    PvReport(siUuidSource,siUuidTarget,[..puContext,siEvidence!],[..puContext,..puRemoved]),
+    PvReport(siUuidSource,siUuidTarget,[..puContext,siEvidence!,siUuidMarker],[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource,siUuidTarget,[..puContext,siEvidence!],[..puContext,..siUuidRemoved.Where(m=>m!=siUuidMarker)]),
+    PvReport(siUuidSource,siUuidTarget,puContext,[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource.Select(o=>o.Id==siUuidCol.Id?WithDefault(siUuidCol,null,true):o).ToArray(),
+        siUuidTarget.Select(o=>o.Id==siUuidCol.Id?WithDefault(siUuidCol,null,true):o).ToArray(),[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource.Select(o=>o.Id==siUuidCol.Id?WithDefault(siUuidCol,"gen_random_uuid()"):o).ToArray(),
+        siUuidTarget.Select(o=>o.Id==siUuidCol.Id?WithDefault(siUuidCol,"gen_random_uuid()"):o).ToArray(),[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource.Select(o=>o.Id==siObj.Id?o with{Dependencies=o.Dependencies.Remove(siUuidCol.Id)}:o).ToArray(),
+        siUuidTarget,[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource.Select(o=>o.Id==pvTable.Id?WithReplicaIdentity(o,"f"):o).ToArray(),
+        siUuidTarget.Select(o=>o.Id==pvTable.Id?WithReplicaIdentity(o,"f"):o).ToArray(),[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource.Select(o=>o.Id==pvCode.Id?WithDefault(PgIndexColumn(pvTable,"code",2,"uuid"),null,false):o).ToArray(),
+        siUuidTarget.Select(o=>o.Id==pvCode.Id?WithDefault(PgIndexColumn(pvTable,"code",2,"uuid"),null,false):o).ToArray(),[..puContext,siEvidence!],[..puContext,..siUuidRemoved]),
+    PvReport([..siUuidBase,siCompositeObject,siCompositeIndex,siRel],siUuidTarget,
+        [..puContext,siCompositeEvidence!],[..puContext,..siUuidRemoved]),
+    PvReport(siUuidSource.Select(o=>o.Id==siKey.Id?siNndObject:o).ToArray(),siUuidTarget,
+        [..puContext,siNndEvidence!],[..puContext,..siUuidRemoved])
+})
+    Check(!UuidEligible(uuidCase),"PG standalone UUID UNIQUE missing exact marker, nullable/default, dependency, replica identity, payload UUID, composite or alternate NULL policy stays manual");
+var uuidDescSql=siSql.Replace("(id)","(id DESC)");
+var uuidDescEvidence=PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,[new PostgreSqlAdapter.StandaloneUniqueIndexKey("id",3)],uuidDescSql,false);
+var uuidDescObj=Obj(siKey,new{Sql=uuidDescSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pvTable.Id,puCol.Id);
+Check(uuidDescEvidence is not null&&!UuidEligible(PvReport([..siUuidBase,uuidDescObj,siIndex,siRel],siUuidTarget,
+    [..puContext,uuidDescEvidence!],[..puContext,..siUuidRemoved])),"PG standalone UUID UNIQUE refuses descending order in this recorte");
+
+
 var fkIndexKey=new ObjectKey(ObjectKind.Index,"vtest","uq_parent","parent");
 var fkIndex=Obj(fkIndexKey,new{Sql=pfUniqueSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pfParent.Id,pfParentId.Id);
 var fkIndexProof=PostgreSqlAdapter.StandaloneUniqueIndexEvidence(fkIndexKey,"id",pfUniqueSql)!;
@@ -742,3 +792,38 @@ Block(()=>PostgreSqlAdapter.Plan(fkIndexMissing,Select(fkIndexMissing,false,pfKe
 var fkIndexClosure=PostgreSqlAdapter.Plan(fkIndexMissing,Select(fkIndexMissing,true,pfKey.Id));
 Check(PostgreSqlAdapter.PrepareForeignKeyApply(fkIndexClosure,fkIndexMissing) is null&&PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(fkIndexClosure,fkIndexMissing) is null,
     "PG FK with missing standalone index remains manual even when the dependency is selected");
+
+// A new PK is distinct from an existing reference, even if its native index is
+// identical. DEFAULT replica identity changes effectively when PK appears.
+var pcKey=new ObjectKey(ObjectKind.Constraint,"vtest","pk_id","heap");
+var pcObj=Obj(pcKey,new{Type="p",Sql="PRIMARY KEY (id)",Valid=true},true,pvTable.Id,puCol.Id);
+var pcEvidence=PostgreSqlAdapter.ReferenceKeyEvidence(pcKey,"id","pk_id","PRIMARY KEY (id)","CREATE UNIQUE INDEX pk_id ON vtest.heap USING btree (id)","p")!;
+var pcIndex=PgIndexEvidence(true,true,("vtest","heap","pk_id","dbcmp_writer",new[]{"id"},false));
+var pcNames=PgRelationNames(true,("vtest","heap","r"),("vtest","pk_id","i"));
+CatalogObject[] pcSource=[..puBase,pcObj,pcIndex,pcNames];
+string[] pcContext=[..puContext,PostgreSqlAdapter.PrimaryCreationEnvironmentEvidence];
+var pcReport=PvReport(pcSource,puT,[..pcContext,pcEvidence],[..pcContext,..puRemoved]);
+var pcPlan=PostgreSqlAdapter.Plan(pcReport,Select(pcReport,false,pcKey.Id));
+var pcSpec=PostgreSqlAdapter.PreparePrimaryKeyApply(pcPlan,pcReport);
+Check(pcSpec is not null&&pcSpec.RequiredOwner=="dbcmp_writer"&&pcSpec.Table==pvTable&&pcSpec.Expected.Length==3&&
+    pcSpec.ExpectedCoverage.SequenceEqual([pcEvidence])&&pcSpec.RemovedCoverage.ToHashSet().SetEquals(puRemoved)&&
+    pcSpec.Expected.Single(o=>o.Id==pcIndex.Id).Definition==pcIndex.Definition&&pcSpec.Expected.Single(o=>o.Id==pcNames.Id).Definition==pcNames.Definition&&
+    pcSpec.Sql=="SET LOCAL default_tablespace = '';\nALTER TABLE \"vtest\".\"heap\" ADD CONSTRAINT \"pk_id\" PRIMARY KEY (\"id\");",
+    "PG PK exact logical SQL, lock, owner, constraint/backing index/namespace and coverage delta");
+Check(pcPlan.Warnings.Any(x=>x.Contains("DEFAULT replica identity"))&&!pcPlan.Script.Contains("SET NOT NULL")&&!pcPlan.Script.Contains("REPLICA IDENTITY"),"PG PK explicit effective identity warning without config/nullability changes");
+Check(PostgreSqlAdapter.PrepareUniqueApply(pcPlan,pcReport) is null&&PostgreSqlAdapter.PreparePrimaryKeyApply(puPlan,puReport) is null,"PG PK and UNIQUE require distinct policies");
+Check(PostgreSqlAdapter.PreparePrimaryKeyApply(pcPlan with {Script=pcPlan.Script.Replace("PRIMARY KEY","UNIQUE")},pcReport) is null,"PG PK changed approved SQL blocked");
+Check(PostgreSqlAdapter.PreparePrimaryKeyApply(pcPlan with {TargetFingerprint="other"},pcReport) is null,"PG PK stale fingerprint blocked");
+foreach(var pcCase in new[]{
+    PvReport(pcSource,puT,[..puContext,pcEvidence],[..pcContext,..puRemoved]),
+    PvReport(pcSource,puT,[..pcContext,pcEvidence],[..puContext,..puRemoved]),
+    PvReport(pcSource,puT,[..pcContext,pcEvidence],[..pcContext.Where(x=>x!=PostgreSqlAdapter.CheckEnvironmentEvidence),..puRemoved]),
+    PvReport(pcSource,puT,pcContext,[..pcContext,..puRemoved]),
+    PvReport(pcSource,puT,[..pcContext,pcEvidence],[..pcContext,puRemoved[0]]),
+    PvReport(pcSource.Select(o=>o.Id==pcIndex.Id?PgIndexEvidence(true,true,("vtest","heap","pk_id","other",new[]{"id"},false)):o).ToArray(),puT,[..pcContext,pcEvidence],[..pcContext,..puRemoved]),
+    PvReport(pcSource,puT.Select(o=>o.Id==puTargetRel.Id?PgRelationNames(true,("vtest","heap","r"),("vtest","pk_id","S")):o).ToArray(),[..pcContext,pcEvidence],[..pcContext,..puRemoved]),
+    PvReport(pcSource.Select(o=>o.Id==pvTable.Id?WithReplicaIdentity(o,"f"):o).ToArray(),puT.Select(o=>o.Id==pvTable.Id?WithReplicaIdentity(o,"f"):o).ToArray(),[..pcContext,pcEvidence],[..pcContext,..puRemoved]),
+    PvReport(pcSource.Select(o=>o.Id==puCol.Id?pvId:o).ToArray(),puT.Select(o=>o.Id==puCol.Id?pvId:o).ToArray(),[..pcContext,pcEvidence],[..pcContext,..puRemoved]),
+    PvReport([..pcSource,PgCheck(pvTable,"another_check")],puT,[..pcContext,pcEvidence],[..pcContext,..puRemoved])
+})
+    Check(PostgreSqlAdapter.PreparePrimaryKeyApply(PostgreSqlAdapter.Plan(pcCase,Select(pcCase,false,pcKey.Id)),pcCase) is null,"PG PK incomplete replication/dependency/index/nullability proof remains manual");

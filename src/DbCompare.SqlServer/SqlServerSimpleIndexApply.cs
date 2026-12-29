@@ -10,9 +10,11 @@ public sealed record SimpleIndexExecution(string Sql,ImmutableArray<ObjectKey> T
 // Narrow auto-apply subset of the existing manual index generator. Existing
 // nonunique NC additions keep their original policy. A separate single
 // standalone UNIQUE class requires a completely independent existing heap
-// with one existing int key whose nullability is explicitly known. No row,
-// ownership or grant is changed. SQL Server permits at most one NULL in a
-// single-column unfiltered UNIQUE index; IGNORE_DUP_KEY stays OFF.
+// with one existing int key of explicitly known nullability, or exactly
+// two distinct existing int keys both already NOT NULL. No row, ownership
+// or grant is changed. Single-column nullable UNIQUE keeps its native
+// one-NULL policy; compound uniqueness is on the ordered tuple.
+// IGNORE_DUP_KEY always stays OFF.
 public static class SqlServerSimpleIndexApply
 {
     internal static string UniqueTableEvidence(ObjectKey key)=>"SQL Server 2022 independent UNIQUE index table context: "+key.Id;
@@ -45,12 +47,12 @@ public static class SqlServerSimpleIndexApply
         if(node is not JsonObject i||Text(i,"type_desc")!="NONCLUSTERED"||Text(i,"name") is not {Length:>0}||
             !Flag(i,"is_unique",unique)||!new[]{"is_primary_key","is_unique_constraint","is_disabled","has_filter"}.All(n=>Flag(i,n,false))||
             !Null(i,"filter_definition")||!Zero(i,"serverDefaultFillFactor")||Text(i,"defaultFilegroup")!=filegroup||
-            !SqlServerIndexExport.DefaultOptions(JsonSerializer.SerializeToElement(i))||i["columns"] is not JsonArray keys||keys.Count==0||unique&&keys.Count!=1)return false;
+            !SqlServerIndexExport.DefaultOptions(JsonSerializer.SerializeToElement(i))||i["columns"] is not JsonArray keys||keys.Count==0||(unique&&keys.Count is not (1 or 2)))return false;
         var names=new HashSet<string>(StringComparer.Ordinal);int ordinal=0;
         foreach(var c in keys.OrderBy(c=>c?["key_ordinal"]?.GetValue<int>()??0))
             if(Text(c,"name") is not { } name||!columns.Contains(name)||!names.Add(name)||!Flag(c,"is_included_column",false)||
                 !Zero(c,"partition_ordinal")||c?["key_ordinal"]?.GetValue<int>()!=++ordinal||
-                c?["is_descending_key"] is not JsonValue d||!d.TryGetValue<bool>(out var desc)||unique&&desc)return false;
+                c?["is_descending_key"] is not JsonValue d||!d.TryGetValue<bool>(out var desc)||unique&&desc&&keys.Count!=1)return false;
         return true;
     }
     internal static bool IsAutomatic(CatalogSnapshot source,CatalogSnapshot target,CatalogObject index,CatalogObject src,CatalogObject dst)
@@ -71,8 +73,8 @@ public static class SqlServerSimpleIndexApply
             {
                 // Unique is not just a nonunique flag flip: allow only a
                 // single selected standalone index on an otherwise untouched
-                // heap, with an existing int key of explicitly observed
-                // nullability (equal at both endpoints), and complete static
+                // heap, with one observed nullable or NOT NULL int key, or
+                // two distinct existing NOT NULL int keys, and complete static
                 // independence evidence. No other index or constraint is
                 // allowed on either side, and ownership remains inherited.
                 if(!source.CoverageLimits.Contains(UniqueTableEvidence(src.Key),StringComparer.Ordinal)||
@@ -80,15 +82,35 @@ public static class SqlServerSimpleIndexApply
                     !source.CoverageLimits.Contains("SQL Server catalog major version: 16",StringComparer.Ordinal)||
                     !target.CoverageLimits.Contains("SQL Server catalog major version: 16",StringComparer.Ordinal)||
                     Text(JsonNode.Parse(sa.Definition),"owner")!="dbo"||ai.Count!=1||bi.Count!=0||
-                    columnRows.Any(c=>Text(c,"typeName")!="int"||Text(c,"typeSchema")!="sys")||
+
                     !SimpleIndex(candidate,columns,filegroup,true))return false;
-                var keyName=Text(candidate!["columns"]!.AsArray()[0],"name");
-                var key=columnRows.SingleOrDefault(c=>Text(c,"name")==keyName);
-                // Both nullable and NOT NULL are supported only if the
-                // observation is an explicit boolean. The full table equality
-                // below preserves the exact type and nullability on both sides.
-                // The native CREATE must reject any duplicate, including NULL.
-                if(key is null||!(Flag(key,"is_nullable",false)||Flag(key,"is_nullable",true)))return false;
+                var keys=candidate!["columns"]!.AsArray();
+                // Single-column nullable remains the previously reviewed policy.
+                // A compound key is admitted only when both columns are already
+                // and explicitly NOT NULL on the equivalent tables. No NULL
+                // policy extension or nullability modification is inferred.
+                if(Text(candidate,"name")!=index.Key.Name)return false;
+                var singleKey=keys.Count==1?Text(keys[0],"name"):null;
+                foreach(var c in columnRows)
+                {
+                    if(Text(c,"typeSchema")!="sys")return false;
+                    if(Text(c,"typeName")=="int")continue;
+                    // The only new type is the selected single native integer
+                    // key, already NOT NULL; no wider table or NULL policy.
+                    if(singleKey is null||Text(c,"name")!=singleKey||!Flag(c,"is_nullable",false))return false;
+                    var shape=Text(c,"typeName") switch {"smallint"=>(2,5),"bigint"=>(8,19),_=>(0,0)};
+                    if(shape.Item1==0||c?["max_length"]?.GetValue<int>()!=shape.Item1||
+                        c?["precision"]?.GetValue<int>()!=shape.Item2||!Zero(c,"scale"))return false;
+                }
+                foreach(var k in keys)
+                {
+                    var key=columnRows.SingleOrDefault(c=>Text(c,"name")==Text(k,"name"));
+                    if(key is null||!(Flag(key,"is_nullable",false)||keys.Count==1&&Flag(key,"is_nullable",true)))return false;
+                    // DESC is enabled only for one already NOT NULL key.
+                    // SQL Server has no separate NULL positioning syntax.
+                    // The exporter emits the observed native key direction.
+                    if(Flag(k,"is_descending_key",true)&&!Flag(key,"is_nullable",false))return false;
+                }
             }
             else if(ai.Any(i=>!SimpleIndex(i,columns,filegroup))||bi.Any(i=>!SimpleIndex(i,columns,filegroup))||
                 !bi.All(x=>ai.Any(y=>JsonNode.DeepEquals(x,y))))return false;

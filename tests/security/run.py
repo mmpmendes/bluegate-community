@@ -171,7 +171,15 @@ class Api:
         status,_=self.req("apply",{"revisionId":r["revisionId"],"reviewHash":r["reviewHash"],"planHash":r["planHash"],"confirmation":r["confirmation"],"destructiveConfirmation":r.get("destructiveConfirmation"),"reviewed":True,"backupConfirmed":True,"maintenanceConfirmed":True,"writer":writer})
         if expected=="export-only":check(status==409,"export-only apply rejected");return None
         check(status==202,"apply accepted")
-        outcome=self.wait()["applyOutcome"];check(outcome["state"]==expected,"apply terminal "+expected);return outcome
+        outcome=self.wait()["applyOutcome"]
+        if outcome["state"]!=expected:
+            # Keep test failures diagnosable without printing raw driver messages or secrets.
+            import re
+            state=outcome.get("state");code=outcome.get("code")
+            state=state if state in {"committed","rejected","rolled_back","unknown"} else "unrecognised"
+            code=code if isinstance(code,str) and re.fullmatch(r"[a-zA-Z0-9_:]{1,128}",code) else "redacted"
+            print(f"DIAGNOSTIC terminal expected={expected} actual={state} code={code}",flush=True)
+        check(outcome["state"]==expected,"apply terminal "+expected);return outcome
     def assert_consumed(self,r,writer):
         status,error=self.req("apply",{"revisionId":r["revisionId"],"reviewHash":r["reviewHash"],"planHash":r["planHash"],"confirmation":r["confirmation"],"destructiveConfirmation":r.get("destructiveConfirmation"),"reviewed":True,"backupConfirmed":True,"maintenanceConfirmed":True,"writer":writer})
         check(status==409 and error.get("code")=="approval_invalid","consumed revision cannot be submitted again")
@@ -296,18 +304,20 @@ def main():
                     pg_nullability_only=os.environ.get("BLUEGATE_PG_NULLABILITY_AUTO_ONLY")=="1"
                     pg_view_only=os.environ.get("BLUEGATE_PG_VIEW_AUTO_ONLY")=="1"
                     pg_unique_only=os.environ.get("BLUEGATE_PG_UNIQUE_AUTO_ONLY")=="1"
+                    pg_primary_only=os.environ.get("BLUEGATE_PG_PRIMARY_AUTO_ONLY")=="1"
                     pg_fk_only=os.environ.get("BLUEGATE_PG_FK_AUTO_ONLY")=="1"
                     pg_fk_pk_only=os.environ.get("BLUEGATE_PG_FK_PK_AUTO_ONLY")=="1"
                     pg_fk_index_only=os.environ.get("BLUEGATE_PG_FK_INDEX_AUTO_ONLY")=="1"
                     index_auto_only=os.environ.get("BLUEGATE_INDEX_AUTO_ONLY")=="1"
                     sql_unique_index_only=os.environ.get("BLUEGATE_SQL_UNIQUE_INDEX_ONLY")=="1"
+                    sql_unique_composite_only=os.environ.get("BLUEGATE_SQL_UNIQUE_COMPOSITE_ONLY")=="1"
                     pg_schema_auto_only=os.environ.get("BLUEGATE_PG_SCHEMA_AUTO_ONLY")=="1"
                     relation_only=os.environ.get("BLUEGATE_DML_RELATION_IDENTITY_ONLY")=="1"
                     relation_engine=os.environ.get("BLUEGATE_DML_IDENTITY_ENGINE","")
                     if relation_engine not in ("", "PostgreSql", "SqlServer") or relation_engine and not relation_only:
                         raise ValueError("BLUEGATE_DML_IDENTITY_ENGINE requires the relation identity selector and PostgreSql or SqlServer")
-                    if sum((catalog_only,modules_only,enum_only,enum_auto_only,schema_auto_only,extended_only,index_auto_only,pg_index_auto_only,pg_unique_index_only,pg_schema_auto_only,routine_only,relaxation_only,pg_check_only,pg_default_only,pg_nullability_only,pg_view_only,pg_unique_only,pg_fk_only,pg_fk_pk_only,pg_fk_index_only,sql_unique_index_only,relation_only))>1:raise ValueError("Select exactly one optional fixture mode")
-                    for engine in ((relation_engine,) if relation_only and relation_engine else ("PostgreSql",) if enum_only or enum_auto_only or pg_index_auto_only or pg_unique_index_only or pg_schema_auto_only or routine_only or pg_check_only or pg_default_only or pg_nullability_only or pg_view_only or pg_unique_only or pg_fk_only or pg_fk_pk_only or pg_fk_index_only else ("SqlServer",) if catalog_only or modules_only or schema_auto_only or extended_only or index_auto_only or relaxation_only or sql_unique_index_only else ("PostgreSql","SqlServer")):
+                    if sum((catalog_only,modules_only,enum_only,enum_auto_only,schema_auto_only,extended_only,index_auto_only,pg_index_auto_only,pg_unique_index_only,pg_schema_auto_only,routine_only,relaxation_only,pg_check_only,pg_default_only,pg_nullability_only,pg_view_only,pg_unique_only,pg_primary_only,pg_fk_only,pg_fk_pk_only,pg_fk_index_only,sql_unique_index_only,sql_unique_composite_only,relation_only))>1:raise ValueError("Select exactly one optional fixture mode")
+                    for engine in ((relation_engine,) if relation_only and relation_engine else ("PostgreSql",) if enum_only or enum_auto_only or pg_index_auto_only or pg_unique_index_only or pg_schema_auto_only or routine_only or pg_check_only or pg_default_only or pg_nullability_only or pg_view_only or pg_unique_only or pg_primary_only or pg_fk_only or pg_fk_pk_only or pg_fk_index_only else ("SqlServer",) if catalog_only or modules_only or schema_auto_only or extended_only or index_auto_only or relaxation_only or sql_unique_index_only or sql_unique_composite_only else ("PostgreSql","SqlServer")):
                         names=[LAB+"-"+engine.lower()+"-"+side for side in ("src","dst")]
                         try:
                             src,sr=launch(engine,"src");dst,dr=launch(engine,"dst")
@@ -334,12 +344,28 @@ def main():
                                     continue
                                 if relaxation_only:
                                     import catalog_nullability
-                                    def relaxation_browser():
+                                    # Synthetic setup only: a separate authenticated positive writer
+                                    # already has the native ALTER, SELECT and UPDATE rights. The
+                                    # normal dbcmp_writer remains the ALTER-only negative control.
+                                    for side in (src,dst):
+                                        dbcmd(engine,side,f"CREATE LOGIN dbcmp_tightenwriter WITH PASSWORD='{WRITE}',CHECK_POLICY=OFF; GRANT VIEW ANY DEFINITION TO dbcmp_tightenwriter;",database="master")
+                                        dbcmd(engine,side,"CREATE USER dbcmp_tightenwriter FOR LOGIN dbcmp_tightenwriter; GRANT SELECT, VIEW DEFINITION, ALTER, UPDATE TO dbcmp_tightenwriter; GRANT SELECT ON OBJECT::sys.sql_expression_dependencies TO dbcmp_tightenwriter; GRANT SELECT ON OBJECT::sys.synonyms TO dbcmp_tightenwriter;")
+                                    def relaxation_browser(tighten=False):
                                         output=cmd(["node",str(ROOT/"tests/security/catalog_nullability_ui.cjs")],env={**os.environ,"DB_SECURITY_URL":api_url,
-                                            "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ),"DB_SECURITY_WRITER":connection(engine,dr,"dbcmp_writer",WRITE)})
+                                            "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ),"DB_SECURITY_WRITER":connection(engine,dr,"dbcmp_tightenwriter" if tighten else "dbcmp_writer",WRITE),"DB_SECURITY_NULLABILITY_TIGHTEN":"1" if tighten else "0"})
                                         print(output,flush=True);check("PASS nullability real UI" in output,"Relaxation browser workflow")
                                     catalog_nullability.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
-                                        target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),source_writer_connection=connection(engine,sr,"dbcmp_writer",WRITE),low_writer_connection=connection(engine,dr,"dbcmp_lowwriter",WRITE),dbcmd=dbcmd,check=check,browser=relaxation_browser)
+                                        target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),source_writer_connection=connection(engine,sr,"dbcmp_writer",WRITE),low_writer_connection=connection(engine,dr,"dbcmp_lowwriter",WRITE),tighten_writer_connection=connection(engine,dr,"dbcmp_tightenwriter",WRITE),dbcmd=dbcmd,check=check,browser=relaxation_browser)
+                                    continue
+                                if sql_unique_composite_only:
+                                    import sql_unique_composite
+                                    def unique_composite_browser():
+                                        output=cmd(["node",str(ROOT/"tests/security/sql_unique_composite_ui.cjs")],env={**os.environ,"DB_SECURITY_URL":api_url,
+                                            "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ),
+                                            "DB_SECURITY_WRITER":connection(engine,dr,"dbcmp_writer",WRITE)})
+                                        print(output,flush=True);check("PASS SQL UNIQUE composite UI" in output,"SQL UNIQUE composite automatic browser workflow")
+                                    sql_unique_composite.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
+                                        target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),source_writer_connection=connection(engine,sr,"dbcmp_writer",WRITE),low_writer_connection=connection(engine,dr,"dbcmp_lowwriter",WRITE),dbcmd=dbcmd,check=check,browser=unique_composite_browser)
                                     continue
                                 if sql_unique_index_only:
                                     import sql_unique_index
@@ -363,6 +389,11 @@ def main():
                                     continue
                                 if schema_auto_only:
                                     import schema_auto
+                                    # Provision a genuine database owner only in this disposable fixture before
+                                    # any comparison. The product never assigns ownership or grants permissions.
+                                    # This dedicated login is not a server sysadmin; only existing metadata
+                                    # visibility is provisioned (same as the ordinary fixture writer).
+                                    dbcmd(engine,dst,f"CREATE LOGIN dbcmp_dbo_writer WITH PASSWORD='{WRITE}',CHECK_POLICY=OFF; GRANT VIEW ANY DEFINITION TO dbcmp_dbo_writer; ALTER AUTHORIZATION ON DATABASE::dbcmp TO dbcmp_dbo_writer;",database="master")
                                     def schema_browser():
                                         output=cmd(["node",str(ROOT/"tests/security/schema_auto_ui.cjs")],env={**os.environ,"DB_SECURITY_URL":api_url,
                                             "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ),
@@ -370,7 +401,7 @@ def main():
                                         print(output,flush=True);check("PASS schema auto UI" in output,"schema automatic browser workflow")
                                     schema_auto.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
                                         target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),
-                                        wrong_writer_connection=connection(engine,dr,"dbcmp_lowwriter",WRITE),dbcmd=dbcmd,check=check,browser=schema_browser)
+                                        wrong_writer_connection=connection(engine,dr,"dbcmp_lowwriter",WRITE),dbo_writer_connection=connection(engine,dr,"dbcmp_dbo_writer",WRITE),dbcmd=dbcmd,check=check,browser=schema_browser)
                                     continue
                                 if extended_only:
                                     import extended_tables
@@ -409,6 +440,16 @@ def main():
                                         print(output,flush=True);check("PASS PG automatic FK UI" in output,"PG automatic FK browser workflow")
                                     pg_fk_auto.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
                                         target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),other_writer_connection=connection(engine,dr,"dbcmp_otherwriter",WRITE),dbcmd=dbcmd,check=check,browser=fk_auto_browser)
+                                    continue
+                                if pg_primary_only:
+                                    import pg_primary_auto
+                                    for side in (src,dst):dbcmd(engine,side,f"CREATE ROLE dbcmp_otherwriter LOGIN PASSWORD '{WRITE}'; GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO dbcmp_otherwriter;")
+                                    def primary_auto_browser():
+                                        output=cmd(["node",str(ROOT/"tests/security/pg_primary_auto_ui.cjs")],env={**os.environ,"DB_SECURITY_URL":api_url,
+                                            "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ),"DB_SECURITY_WRITER":connection(engine,dr,"dbcmp_writer",WRITE)})
+                                        print(output,flush=True);check("PASS PG automatic PRIMARY KEY UI" in output,"PG automatic PRIMARY KEY browser workflow")
+                                    pg_primary_auto.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
+                                        target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),other_writer_connection=connection(engine,dr,"dbcmp_otherwriter",WRITE),dbcmd=dbcmd,check=check,browser=primary_auto_browser)
                                     continue
                                 if pg_unique_only:
                                     import pg_unique_auto
@@ -522,6 +563,6 @@ def main():
         for net in NETS:
             if cmd(["docker","network","inspect",net,"--format",'{{index .Labels "bluegate.security"}}'])==LAB:cmd(["docker","network","rm",net])
         check(not cmd(["docker","network","ls","--filter","label="+LABEL,"--format","{{.Name}}"]),"all own fixture networks removed")
-    label="SQL Server automatic standalone UNIQUE index checks" if os.environ.get("BLUEGATE_SQL_UNIQUE_INDEX_ONLY")=="1" else "PostgreSQL automatic FK on standalone UNIQUE index checks" if os.environ.get("BLUEGATE_PG_FK_INDEX_AUTO_ONLY")=="1" else "PostgreSQL automatic FK existing PK checks" if os.environ.get("BLUEGATE_PG_FK_PK_AUTO_ONLY")=="1" else "PostgreSQL automatic FK checks" if os.environ.get("BLUEGATE_PG_FK_AUTO_ONLY")=="1" else "PostgreSQL automatic UNIQUE checks" if os.environ.get("BLUEGATE_PG_UNIQUE_AUTO_ONLY")=="1" else "PostgreSQL automatic direct view checks" if os.environ.get("BLUEGATE_PG_VIEW_AUTO_ONLY")=="1" else "PostgreSQL nullability checks" if os.environ.get("BLUEGATE_PG_NULLABILITY_AUTO_ONLY")=="1" else "PostgreSQL automatic DEFAULT checks" if os.environ.get("BLUEGATE_PG_DEFAULT_AUTO_ONLY")=="1" else "PostgreSQL automatic CHECK checks" if os.environ.get("BLUEGATE_PG_CHECK_AUTO_ONLY")=="1" else "SQL nullability fixture checks" if os.environ.get("BLUEGATE_SQL_RELAXATION_ONLY")=="1" else "PostgreSQL routine fixture checks" if os.environ.get("BLUEGATE_PG_ROUTINE_ONLY")=="1" else "PostgreSQL automatic schema checks" if os.environ.get("BLUEGATE_PG_SCHEMA_AUTO_ONLY")=="1" else "PostgreSQL standalone UNIQUE index checks" if os.environ.get("BLUEGATE_PG_UNIQUE_INDEX_AUTO_ONLY")=="1" else "PostgreSQL automatic index checks" if os.environ.get("BLUEGATE_PG_INDEX_AUTO_ONLY")=="1" else "PostgreSQL automatic enum checks" if os.environ.get("BLUEGATE_PG_ENUM_AUTO_ONLY")=="1" else "SQL Server automatic index fixture checks" if os.environ.get("BLUEGATE_INDEX_AUTO_ONLY")=="1" else "SQL Server automatic schema fixture checks" if os.environ.get("BLUEGATE_SCHEMA_AUTO_ONLY")=="1" else "SQL Server extended table fixture checks" if os.environ.get("BLUEGATE_EXTENDED_TABLE_ONLY")=="1" else "SQL module coverage fixture checks" if os.environ.get("BLUEGATE_SQL_MODULES_ONLY")=="1" else "PostgreSQL enum fixture checks" if os.environ.get("BLUEGATE_PG_ENUM_ONLY")=="1" else "Catalog coverage fixture checks" if os.environ.get("BLUEGATE_CATALOG_P1_ONLY")=="1" else "Security defensive fixture checks"
+    label="SQL Server automatic composite UNIQUE index checks" if os.environ.get("BLUEGATE_SQL_UNIQUE_COMPOSITE_ONLY")=="1" else "PostgreSQL automatic PRIMARY KEY checks" if os.environ.get("BLUEGATE_PG_PRIMARY_AUTO_ONLY")=="1" else "SQL Server automatic standalone UNIQUE index checks" if os.environ.get("BLUEGATE_SQL_UNIQUE_INDEX_ONLY")=="1" else "PostgreSQL automatic FK on standalone UNIQUE index checks" if os.environ.get("BLUEGATE_PG_FK_INDEX_AUTO_ONLY")=="1" else "PostgreSQL automatic FK existing PK checks" if os.environ.get("BLUEGATE_PG_FK_PK_AUTO_ONLY")=="1" else "PostgreSQL automatic FK checks" if os.environ.get("BLUEGATE_PG_FK_AUTO_ONLY")=="1" else "PostgreSQL automatic UNIQUE checks" if os.environ.get("BLUEGATE_PG_UNIQUE_AUTO_ONLY")=="1" else "PostgreSQL automatic direct view checks" if os.environ.get("BLUEGATE_PG_VIEW_AUTO_ONLY")=="1" else "PostgreSQL nullability checks" if os.environ.get("BLUEGATE_PG_NULLABILITY_AUTO_ONLY")=="1" else "PostgreSQL automatic DEFAULT checks" if os.environ.get("BLUEGATE_PG_DEFAULT_AUTO_ONLY")=="1" else "PostgreSQL automatic CHECK checks" if os.environ.get("BLUEGATE_PG_CHECK_AUTO_ONLY")=="1" else "SQL nullability fixture checks" if os.environ.get("BLUEGATE_SQL_RELAXATION_ONLY")=="1" else "PostgreSQL routine fixture checks" if os.environ.get("BLUEGATE_PG_ROUTINE_ONLY")=="1" else "PostgreSQL automatic schema checks" if os.environ.get("BLUEGATE_PG_SCHEMA_AUTO_ONLY")=="1" else "PostgreSQL standalone UNIQUE index checks" if os.environ.get("BLUEGATE_PG_UNIQUE_INDEX_AUTO_ONLY")=="1" else "PostgreSQL automatic index checks" if os.environ.get("BLUEGATE_PG_INDEX_AUTO_ONLY")=="1" else "PostgreSQL automatic enum checks" if os.environ.get("BLUEGATE_PG_ENUM_AUTO_ONLY")=="1" else "SQL Server automatic index fixture checks" if os.environ.get("BLUEGATE_INDEX_AUTO_ONLY")=="1" else "SQL Server automatic schema fixture checks" if os.environ.get("BLUEGATE_SCHEMA_AUTO_ONLY")=="1" else "SQL Server extended table fixture checks" if os.environ.get("BLUEGATE_EXTENDED_TABLE_ONLY")=="1" else "SQL module coverage fixture checks" if os.environ.get("BLUEGATE_SQL_MODULES_ONLY")=="1" else "PostgreSQL enum fixture checks" if os.environ.get("BLUEGATE_PG_ENUM_ONLY")=="1" else "Catalog coverage fixture checks" if os.environ.get("BLUEGATE_CATALOG_P1_ONLY")=="1" else "Security defensive fixture checks"
     print(f"{label}: {N}",flush=True)
 if __name__=="__main__":main()

@@ -6,9 +6,15 @@ using DbCompare.Core;
 namespace DbCompare.PostgreSql;
 
 public sealed record PostgreSqlUniqueExecution(string Sql,ObjectKey Table,string RequiredOwner,ImmutableArray<CatalogObject> Expected,ImmutableArray<string> ExpectedCoverage,ImmutableArray<string> RemovedCoverage);
+public sealed record PostgreSqlPrimaryKeyExecution(string Sql,ObjectKey Table,string RequiredOwner,ImmutableArray<CatalogObject> Expected,ImmutableArray<string> ExpectedCoverage,ImmutableArray<string> RemovedCoverage);
 
 public sealed partial class PostgreSqlAdapter
 {
+    // PK activates the DEFAULT replica identity. Only nonlogical WAL and no
+    // publications (CheckEnvironmentEvidence) are eligible. No configuration
+    // or identity flag is changed; a future logical replication setup must
+    // review the new effective primary-key identity.
+    internal const string PrimaryCreationEnvironmentEvidence="PostgreSQL 17 primary key creation observed with nonlogical WAL and origin role";
     internal const string UniqueEnvironmentEvidence="PostgreSQL 17 independent UNIQUE metadata observed";
     private static string UniqueTableEvidence(ObjectKey k)=>"PostgreSQL UNIQUE table outbound context: "+k.Id;
     private const string UniqueProofPrefix="PostgreSQL independent UNIQUE proof: ";
@@ -21,14 +27,14 @@ public sealed partial class PostgreSqlAdapter
         if(constraintSql!="UNIQUE ("+column+")"||indexSql!=canonical)return null;
         return UniqueProofPrefix+ModelJson.Serialize(new UniqueProof(k.Id,column,indexName,canonical));
     }
-    private static UniqueCandidate? TrySimpleUnique(ComparisonReport report,ObjectKey k)
+    private static UniqueCandidate? TrySimpleUnique(ComparisonReport report,ObjectKey k,bool primary=false)
     {
         try
         {
             if(k.Kind!=ObjectKind.Constraint||k.Parent is null)return null;
             var a=report.Source.Objects.ToDictionary(x=>x.Id,StringComparer.Ordinal);var b=report.Target.Objects.ToDictionary(x=>x.Id,StringComparer.Ordinal);
             if(!a.TryGetValue(k.Id,out var ck)||!ck.Supported||b.ContainsKey(k.Id))return null;
-            var def=Parse<ConstraintDef>(ck.Definition);if(def.Type!="u"||!def.Valid)return null;
+            var def=Parse<ConstraintDef>(ck.Definition);if(def.Type!=(primary?"p":"u")||!def.Valid)return null;
             var src=SafeTypeEnvironment(report.Source);var dst=SafeTypeEnvironment(report.Target);
             if(src is null||dst is null||src.ServerVersionNum is not (>=170000 and <180000)||dst.ServerVersionNum is not (>=170000 and <180000)||
                 src.HasActiveEventTriggers!=false||dst.HasActiveEventTriggers!=false||src.ServerEncoding!="UTF8"||dst.ServerEncoding!="UTF8")return null;
@@ -37,11 +43,16 @@ public sealed partial class PostgreSqlAdapter
                 if(!snap.CoverageLimits.Contains(UniqueEnvironmentEvidence,StringComparer.Ordinal)||!snap.CoverageLimits.Contains(CheckEnvironmentEvidence,StringComparer.Ordinal)||
                     !snap.CoverageLimits.Contains(DefaultEnvironmentEvidence,StringComparer.Ordinal)||!snap.CoverageLimits.Contains(ViewEnvironmentEvidence,StringComparer.Ordinal)||
                     !snap.CoverageLimits.Contains(ViewBaseEvidence(tk),StringComparer.Ordinal)||!snap.CoverageLimits.Contains(UniqueTableEvidence(tk),StringComparer.Ordinal))return null;
-            UniqueProof[] Proofs(CatalogSnapshot snap)=>snap.CoverageLimits.Where(s=>s.StartsWith(UniqueProofPrefix,StringComparison.Ordinal))
-                .Select(s=>Parse<UniqueProof>(s[UniqueProofPrefix.Length..])).Where(s=>s.Id==k.Id).ToArray();
+            // Existing FK reference evidence is not sufficient by itself.
+            // A PK additionally needs observed nonlogical WAL on both endpoints.
+            if(primary&&(!report.Source.CoverageLimits.Contains(PrimaryCreationEnvironmentEvidence,StringComparer.Ordinal)||
+                !report.Target.CoverageLimits.Contains(PrimaryCreationEnvironmentEvidence,StringComparer.Ordinal)))return null;
+            var prefix=primary?PrimaryReferenceProofPrefix:UniqueProofPrefix;
+            UniqueProof[] Proofs(CatalogSnapshot snap)=>snap.CoverageLimits.Where(s=>s.StartsWith(prefix,StringComparison.Ordinal))
+                .Select(s=>Parse<UniqueProof>(s[prefix.Length..])).Where(s=>s.Id==k.Id).ToArray();
             var matches=Proofs(report.Source);if(matches.Length!=1||Proofs(report.Target).Length!=0)return null;
-            var proof=matches[0];var evidence=UniqueEvidence(k,proof.Column,proof.IndexName,def.Sql,proof.IndexSql);
-            if(evidence is null||!report.Source.CoverageLimits.Contains(evidence,StringComparer.Ordinal))return null;
+            var proof=matches[0];var evidence=primary?ReferenceKeyEvidence(k,proof.Column,proof.IndexName,def.Sql,proof.IndexSql,"p"):UniqueEvidence(k,proof.Column,proof.IndexName,def.Sql,proof.IndexSql);
+            if(evidence is null||!PlainViewName(proof.Column)||!report.Source.CoverageLimits.Contains(evidence,StringComparer.Ordinal))return null;
             if(src.MaxIdentifierLength is not >0||dst.MaxIdentifierLength is not >0||
                 new[]{k.Schema,k.Name,k.Parent,proof.Column}.Any(n=>n.Length>src.MaxIdentifierLength||n.Length>dst.MaxIdentifierLength))return null;
             if(!a.TryGetValue(tk.Id,out var at)||!b.TryGetValue(tk.Id,out var bt)||!at.Supported||!bt.Supported||at.Definition!=bt.Definition||
@@ -93,35 +104,45 @@ public sealed partial class PostgreSqlAdapter
             var expectedNames=b[RelationNamespaceKey.Id] with{Definition=ModelJson.Serialize(bn with{Names=OrderRelationNamespace(bn.Names.Add(new RelationNamespaceName(k.Schema,proof.IndexName,"i")))})};
             // CREATE uses the default tablespace, which was independently
             // verified as pg_default on both endpoints.
-            return new("SET LOCAL default_tablespace = '';\nALTER TABLE "+Name(tk)+" ADD CONSTRAINT "+Q(k.Name)+" UNIQUE ("+Q(proof.Column)+");",
+            return new("SET LOCAL default_tablespace = '';\nALTER TABLE "+Name(tk)+" ADD CONSTRAINT "+Q(k.Name)+(primary?" PRIMARY KEY (":" UNIQUE (")+Q(proof.Column)+");",
                 tk,owner,[ck,expectedProof,expectedNames],evidence,removed.ToImmutable());
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return null;}
     }
-    private static bool IsUniqueChange(PlanChange change,ComparisonReport report)
+    private static bool IsUniqueChange(PlanChange change,ComparisonReport report,bool primary=false)
     {
         if(change.Key.Kind!=ObjectKind.Constraint||change.Action!=ChangeAction.Add)return false;
         try
         {
             var c=report.Source.Objects.SingleOrDefault(x=>x.Id==change.Id);
-            return c is not null&&Parse<ConstraintDef>(c.Definition).Type=="u";
+            return c is not null&&Parse<ConstraintDef>(c.Definition).Type==(primary?"p":"u");
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException){return false;}
     }
     public static bool IsUniqueScope(ExportPlan plan,ComparisonReport report)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&IsUniqueChange(plan.Changes[0],report);
+    public static bool IsPrimaryKeyScope(ExportPlan plan,ComparisonReport report)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&IsUniqueChange(plan.Changes[0],report,true);
     public static string? ExplainConstraintApply(ExportPlan plan,ComparisonReport report)=>plan.Changes.Any(c=>IsUniqueChange(c,report))?
-        ExplainUniqueApply(plan,report):plan.Changes.Any(c=>IsForeignKeyChange(c,report))?ExplainForeignKeyApply(plan,report):ExplainCheckApply(plan,report);
+        ExplainUniqueApply(plan,report):plan.Changes.Any(c=>IsUniqueChange(c,report,true))?
+        ExplainPrimaryKeyApply(plan,report):plan.Changes.Any(c=>IsForeignKeyChange(c,report))?ExplainForeignKeyApply(plan,report):ExplainCheckApply(plan,report);
     public static string? ExplainUniqueApply(ExportPlan plan,ComparisonReport report)
     {
         if(PrepareUniqueApply(plan,report) is not null)return null;
         return "pg_unique_proof: Only one new independent validated UNIQUE on an existing NOT NULL integer column, with exact ordinary backing index, equivalent heap, owner, namespace and dependencies proven, may apply automatically.";
     }
-    public static PostgreSqlUniqueExecution? PrepareUniqueApply(ExportPlan plan,ComparisonReport report)
+    public static string? ExplainPrimaryKeyApply(ExportPlan plan,ComparisonReport report)=>PreparePrimaryKeyApply(plan,report) is not null?null:
+        "pg_primary_key_proof: Only one new ordinary PRIMARY KEY on an existing NOT NULL integer column may apply automatically with exact backing index, ownership, namespace and dependencies, DEFAULT replica identity, no publications and nonlogical WAL on both endpoints.";
+    public static PostgreSqlPrimaryKeyExecution? PreparePrimaryKeyApply(ExportPlan plan,ComparisonReport report)
     {
-        if(!IsUniqueScope(plan,report)||report.Engine!=Engine.PostgreSql||plan.SourceFingerprint!=report.SourceFingerprint||plan.TargetFingerprint!=report.TargetFingerprint||
+        var spec=PrepareKeyApply(plan,report,true);
+        return spec is null?null:new(spec.Sql,spec.Table,spec.RequiredOwner,spec.Expected,spec.ExpectedCoverage,spec.RemovedCoverage);
+    }
+    public static PostgreSqlUniqueExecution? PrepareUniqueApply(ExportPlan plan,ComparisonReport report)=>PrepareKeyApply(plan,report,false);
+    private static PostgreSqlUniqueExecution? PrepareKeyApply(ExportPlan plan,ComparisonReport report,bool primary)
+    {
+        if(!(primary?IsPrimaryKeyScope(plan,report):IsUniqueScope(plan,report))||report.Engine!=Engine.PostgreSql||plan.SourceFingerprint!=report.SourceFingerprint||plan.TargetFingerprint!=report.TargetFingerprint||
             plan.SourceEndpoint!=report.SourceEndpoint||plan.TargetEndpoint!=report.TargetEndpoint||plan.Requested.Length!=1||plan.Included.Length!=1||!plan.AddedDependencies.IsEmpty)return null;
         var d=plan.Changes[0];if(d.Id!=d.Key.Id||plan.Requested[0]!=d.Id||plan.Included[0]!=d.Id||d.Risks.Contains(Risk.PossibleDataLoss))return null;
-        var candidate=TrySimpleUnique(report,d.Key);var actual=report.Differences.SingleOrDefault(x=>x.Id==d.Id);
+        var candidate=TrySimpleUnique(report,d.Key,primary);var actual=report.Differences.SingleOrDefault(x=>x.Id==d.Id);
         if(candidate is null||actual is null||!actual.ExportSupported||actual.Action!=ChangeAction.Add||actual.SourceDefinition!=candidate.Expected[0].Definition||actual.TargetDefinition is not null)return null;
         if(plan.Script!=new StringBuilder(DdlExportHeader).AppendLine(candidate.Sql).AppendLine("COMMIT;").ToString())return null;
         return new(candidate.Sql,candidate.Table,candidate.Owner,candidate.Expected,[candidate.Evidence],candidate.RemovedCoverage);

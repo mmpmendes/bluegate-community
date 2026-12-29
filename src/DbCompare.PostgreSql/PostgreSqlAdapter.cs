@@ -670,6 +670,9 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
         if(checkObserved&&defaultObserved&&viewObserved&&indexProofObserved&&defaultIndexTablespace)
         {
             uniqueCoverage.Add(UniqueEnvironmentEvidence);
+            bool primaryCreationObserved=false;
+            await Query("SELECT current_setting('wal_level') IN ('minimal','replica') AND current_setting('session_replication_role')='origin'",r=>primaryCreationObserved=r.GetBoolean(0));
+            if(primaryCreationObserved)uniqueCoverage.Add(PrimaryCreationEnvironmentEvidence);
             // Stable outgoing context for both endpoints. Native table
             // metadata must depend only on its namespace; row/array types
             // only on their own internal table/type. Incoming constraint
@@ -755,10 +758,16 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         // an implicit constraint-owned index. Only the exact independent
         // PG17 observation becomes eligible for typed execution.
         if(uniqueCoverage.Contains(UniqueEnvironmentEvidence,StringComparer.Ordinal))
+        {
+            await Query(StandaloneUuidIndexTargetObservationSql,r=>{
+                if(columnKeys.TryGetValue((r.GetInt64(0),r.GetInt32(1)),out var columnKey))
+                    uniqueCoverage.Add(StandaloneUuidIndexTargetEvidence(columnKey));
+            });
             await Query(StandaloneUniqueIndexObservationSql,r=>{
                 if(indexKeys.TryGetValue(r.GetInt64(0),out var key)&&StandaloneUniqueIndexEvidence(key,Parse<ImmutableArray<StandaloneUniqueIndexKey>>(r.GetString(1)),r.GetString(2),r.GetBoolean(3)) is { } proof)
                     uniqueCoverage.Add(proof);
             });
+        }
         var fkCoverage=new List<string>();
         if(uniqueCoverage.Contains(UniqueEnvironmentEvidence,StringComparer.Ordinal))
         {
@@ -1134,7 +1143,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
                 case ObjectKind.Column:
                     if(!addedTables.Contains(parent)&&!addedViews.Contains(parent))text.AppendLine("ALTER TABLE "+Parent(k)+" ADD COLUMN "+ColumnSql(k,Parse<ColumnDef>(definition))+";");break;
                 case ObjectKind.Constraint:
-                    text.AppendLine(TrySimpleCheck(report,k)?.Sql??TrySimpleUnique(report,k)?.Sql??TrySimpleForeignKey(report,k)?.Sql??("ALTER TABLE "+Parent(k)+" ADD CONSTRAINT "+Q(k.Name)+" "+Parse<ConstraintDef>(definition).Sql+";"));break;
+                    text.AppendLine(TrySimpleCheck(report,k)?.Sql??TrySimpleUnique(report,k)?.Sql??TrySimpleUnique(report,k,true)?.Sql??TrySimpleForeignKey(report,k)?.Sql??("ALTER TABLE "+Parent(k)+" ADD CONSTRAINT "+Q(k.Name)+" "+Parse<ConstraintDef>(definition).Sql+";"));break;
                 case ObjectKind.Index:
                     text.AppendLine(TryStandaloneUniqueIndex(report,k)?.Sql??TryOrdinaryIndex(report,k)?.Sql??(Parse<IndexDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
                 case ObjectKind.View:text.AppendLine(TryDirectView(report,k)?.Sql??("CREATE VIEW "+Name(k)+" AS "+Parse<ViewDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
@@ -1152,6 +1161,8 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
 
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Constraint&&x.Action==ChangeAction.Add&&x.SourceDefinition is not null&&Parse<ConstraintDef>(x.SourceDefinition).Type=="u"))
             warnings.Add("Only one proven independent PostgreSQL 17 UNIQUE addition on an already NOT NULL ordinary integer column may qualify for automatic application. The backing btree index is part of the constraint, with exact namespace and ownership. Duplicate rows cause transaction rollback; no data or nullability changes. Other UNIQUE constraints remain manual.");
+        if(changes.Any(x=>x.Key.Kind==ObjectKind.Constraint&&x.Action==ChangeAction.Add&&x.SourceDefinition is not null&&Parse<ConstraintDef>(x.SourceDefinition).Type=="p"&&!addedTables.Contains((x.Key.Schema,x.Key.Parent!))))
+            warnings.Add("Adding a PostgreSQL PRIMARY KEY activates the key under DEFAULT replica identity even without changing the configured identity flag. For an existing table, automatic application requires the single ordinary NOT NULL integer column, proven ownership/dependencies, no publications and nonlogical WAL on both endpoints. No replica identity or WAL setting is changed. Review future logical replication setup, backup and exclusive maintenance. Duplicate rows cause rollback.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Constraint&&x.Action==ChangeAction.Add&&x.SourceDefinition is not null&&Parse<ConstraintDef>(x.SourceDefinition).Type=="c"))
             warnings.Add("Only explicitly selected proven independent PostgreSQL 17 CHECK additions comparing an ordinary integer column >= a nonnegative integer literal may qualify for automatic application. Existing rows are validated under exclusive table locks; a violation rolls back all changes. Verify backup, exact writer owner and maintenance window. Other CHECKs remain manual.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Column&&x.Action==ChangeAction.Change))
