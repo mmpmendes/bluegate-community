@@ -1,7 +1,7 @@
 """Disposable PostgreSQL 17 independent standalone UNIQUE btree, not a PK/constraint."""
 import hashlib, urllib.parse, urllib.request, threading,time
 TABLES=('one','other','ui','duplicate','stale','source_stale','locked','rollback','event','physical','owner','acl','late','tabletrigger',
-        'nullable','multi','desc','nulls','include','filter','expr','fillfactor','cluster','replica','otherindex','checked','pk','colacl',
+        'nullable','multi','multi_blocked','desc','nulls','include','filter','expr','fillfactor','cluster','replica','otherindex','checked','pk','colacl',
         'viewdep','rowdep','commented','wrongtype','defaulted','collision','referenced','existing')
 COMMON="""
 CREATE SCHEMA p0_uixspace;
@@ -16,6 +16,7 @@ for t in TABLES:
     second='20' if t in ('pk','replica') else 'NULL'
     COMMON+=f"CREATE TABLE p0_uixspace.{t}(id {typ}{nullability}{default},code {code}); ALTER TABLE p0_uixspace.{t} OWNER TO dbcmp_writer; INSERT INTO p0_uixspace.{t} VALUES(1,10),(2,{second});\n"
 COMMON+="""
+INSERT INTO p0_uixspace.multi VALUES(1,20),(2,NULL);
 INSERT INTO p0_uixspace.nullable VALUES(NULL,41),(NULL,42);
 INSERT INTO p0_uixspace.nulls VALUES(NULL,41);
 INSERT INTO p0_uixspace.ui VALUES(NULL,41);
@@ -38,7 +39,7 @@ GRANT SELECT ON ALL TABLES IN SCHEMA p0_uixspace TO dbcmp_reader,dbcmp_otherwrit
 """
 SOURCE=""
 for t in TABLES:
-    body={'multi':'(id,code)','desc':'(id DESC)','nulls':'(id) NULLS NOT DISTINCT','ui':'(id) NULLS NOT DISTINCT','include':'(id) INCLUDE(code)','filter':'(id) WHERE id>0',
+    body={'multi':'(code,id)','multi_blocked':'(id,code) NULLS NOT DISTINCT','desc':'(id DESC)','nulls':'(id) NULLS NOT DISTINCT','ui':'(code,id) NULLS NOT DISTINCT','include':'(id) INCLUDE(code)','filter':'(id) WHERE id>0',
           'expr':'((id+1))','fillfactor':'(id) WITH(fillfactor=90)'}.get(t,'(id)')
     SOURCE+=f"CREATE UNIQUE INDEX ux_pg_{t} ON p0_uixspace.{t} USING btree {body};\n"
 SOURCE+="""
@@ -50,6 +51,7 @@ ALTER TABLE p0_uixspace.fk_child ADD CONSTRAINT dependent_fk FOREIGN KEY(id) REF
 DEST="""
 INSERT INTO p0_uixspace.duplicate VALUES(1,30);
 INSERT INTO p0_uixspace.nulls VALUES(NULL,42);
+INSERT INTO p0_uixspace.multi_blocked VALUES(2,NULL);
 CREATE TABLE p0_uixspace.ux_pg_collision(id int);
 CREATE UNIQUE INDEX ux_pg_existing ON p0_uixspace.existing USING btree(code);
 """
@@ -95,7 +97,7 @@ WHERE i.indexrelid='p0_uixspace.ux_pg_{t}'::regclass;
             check(r["ddl"]["tables"]==[{"schema":"p0_uixspace","table":n}],"PG standalone UNIQUE exclusive relation lock")
         return r,p
     compare()
-    for t in ("multi","desc","include","filter","expr","fillfactor","otherindex","checked","pk","colacl","viewdep","rowdep","commented","wrongtype","defaulted","collision","referenced"):
+    for t in ("desc","include","filter","expr","fillfactor","otherindex","checked","pk","colacl","viewdep","rowdep","commented","wrongtype","defaulted","collision","referenced"):
         r,_=review(t,auto=False);check(r["reason"].startswith("pg_unique_index_proof:"),"PG standalone UNIQUE unsafe shape/metadata/dependency stays manual");api.apply(r,writer_connection,"export-only")
     for t in ("cluster","replica","existing"):
         check(not lookup(t)["selectable"],"PG standalone UNIQUE clustered/replica identity/replacement stays blocked")
@@ -139,6 +141,29 @@ WHERE i.indexrelid='p0_uixspace.ux_pg_{t}'::regclass;
     try:sql(dst,"INSERT INTO p0_uixspace.nulls VALUES(NULL,43);")
     except Exception as e:check("duplicate key value violates unique constraint" in str(e).lower(),"PG NULLS NOT DISTINCT rejects a future duplicate NULL")
     else:raise AssertionError("NULLS NOT DISTINCT allowed a second NULL")
+    multi_heap=heap_state("multi");multi_rows=rows("multi")
+    compare();r,p=review("multi")
+    check('USING btree ("code", "id");' in p["script"],"PG composite UNIQUE reviews the source key order")
+    api.apply(r,writer_connection,"committed");compare()
+    check(lookup("multi")["state"]=="Equal" and rows("multi")==rows("multi",src)==multi_rows
+        and heap_state("multi")==multi_heap,"PG composite UNIQUE permits repeated individual keys and preserves heap and rows")
+    observed=sql(dst,"""
+SELECT string_agg(d.refobjsubid::text,',' ORDER BY d.refobjsubid)
+FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid='p0_uixspace.ux_pg_multi'::regclass
+AND d.refclassid='pg_class'::regclass AND d.refobjid='p0_uixspace.multi'::regclass AND d.deptype='a';
+""",query=True)
+    check(observed=="1,2","PG composite UNIQUE has one native dependency per key column")
+    try:sql(dst,"INSERT INTO p0_uixspace.multi VALUES(1,10);")
+    except Exception as e:check("duplicate key value violates unique constraint" in str(e).lower(),"PG composite UNIQUE rejects a duplicate full tuple")
+    else:raise AssertionError("Composite UNIQUE allowed a duplicate tuple")
+    check(rows("multi")==multi_rows,"PG composite UNIQUE leaves previous rows intact after duplicate rejection")
+
+    blocked_rows=rows("multi_blocked");blocked_heap=heap_state("multi_blocked")
+    compare();r,p=review("multi_blocked")
+    check('USING btree ("id", "code") NULLS NOT DISTINCT;' in p["script"],"PG composite NULLS NOT DISTINCT uses exact reviewed tuple definition")
+    result=api.apply(r,writer_connection,"rolled_back")
+    check("ddl_body:pg_23505" in result["code"] and count("multi_blocked")=="0" and rows("multi_blocked")==blocked_rows
+        and heap_state("multi_blocked")==blocked_heap,"PG composite NULLS NOT DISTINCT rolls back on duplicated tuple with NULL")
     duplicate=rows("duplicate");dup_heap=heap_state("duplicate");compare();r,_=review("duplicate");result=api.apply(r,writer_connection,"rolled_back")
     check("ddl_body:pg_23505" in result["code"] and count("duplicate")=="0" and rows("duplicate")==duplicate and heap_state("duplicate")==dup_heap,"PG standalone UNIQUE real duplicate rollback, no index/constraint/row/identity mutation")
     sql(dst,"DELETE FROM p0_uixspace.duplicate WHERE id=1 AND code=30;")

@@ -581,8 +581,8 @@ Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siNullPlan,siNullRepor
     "PG standalone UNIQUE preserves the default NULLS DISTINCT on a nullable key");
 
 var siNndSql=siSql+" NULLS NOT DISTINCT";
-var siNndEvidence=PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,"id",siNndSql,true);
-Check(siNndEvidence is not null&&PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,"id",siSql,true) is null,
+var siNndEvidence=PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,["id"],siNndSql,true);
+Check(siNndEvidence is not null&&PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,["id"],siSql,true) is null,
     "PG standalone UNIQUE requires matching native NULLS NOT DISTINCT flag and canonical SQL");
 var siNndObject=Obj(siKey,new{Sql=siNndSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pvTable.Id,puCol.Id);
 var siNndSource=siNullSource.Select(o=>o.Id==siKey.Id?siNndObject:o).ToArray();
@@ -596,6 +596,28 @@ Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siNndPlan with{Script=
 var siMismatchedPolicy=PvReport(siNndSource,siNullTarget,[..puContext,siEvidence!],[..puContext,..puRemoved]);
 Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(PostgreSqlAdapter.Plan(siMismatchedPolicy,Select(siMismatchedPolicy,false,siKey.Id)),siMismatchedPolicy) is null,
     "PG standalone UNIQUE refuses mismatched NULL policy metadata");
+
+var siCompositeSql=siSql.Replace("(id)","(code, id)");
+var siCompositeEvidence=PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,["code","id"],siCompositeSql,false);
+Check(siCompositeEvidence is not null&&PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,["id","code"],siCompositeSql,false) is null,
+    "PG standalone composite UNIQUE observes native key order");
+Check(PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,["id","id"],siSql.Replace("(id)","(id, id)"),false) is null,
+    "PG standalone composite UNIQUE refuses repeated key columns");
+var siCompositeObject=Obj(siKey,new{Sql=siCompositeSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pvTable.Id,puCol.Id,pvCode.Id);
+var siCompositeIndex=PgIndexEvidence(true,true,("vtest","heap","ux_heap","dbcmp_writer",new[]{"code","id"},false));
+CatalogObject[] siCompositeSource=[..puBase,siCompositeObject,siCompositeIndex,siRel];
+var siCompositeReport=PvReport(siCompositeSource,siT,[..puContext,siCompositeEvidence!],[..puContext,..puRemoved]);
+var siCompositePlan=PostgreSqlAdapter.Plan(siCompositeReport,Select(siCompositeReport,false,siKey.Id));
+var siCompositeSpec=PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siCompositePlan,siCompositeReport);
+Check(siCompositeSpec is not null&&siCompositeSpec.Sql.Contains("(\"code\", \"id\");",StringComparison.Ordinal)
+    &&siCompositeSpec.ExpectedCoverage.SequenceEqual([siCompositeEvidence!]),"PG standalone composite UNIQUE preserves reviewed native key order");
+var siCompositeWrongOrder=PvReport([..puBase,siCompositeObject,PgIndexEvidence(true,true,("vtest","heap","ux_heap","dbcmp_writer",new[]{"id","code"},false)),siRel],
+    siT,[..puContext,siCompositeEvidence!],[..puContext,..puRemoved]);
+var siCompositeMissingDependency=PvReport([..puBase,siCompositeObject with{Dependencies=siCompositeObject.Dependencies.Remove(pvCode.Id)},siCompositeIndex,siRel],
+    siT,[..puContext,siCompositeEvidence!],[..puContext,..puRemoved]);
+foreach(var compositeCase in new[]{siCompositeWrongOrder,siCompositeMissingDependency})
+    Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(PostgreSqlAdapter.Plan(compositeCase,Select(compositeCase,false,siKey.Id)),compositeCase) is null,
+        "PG standalone composite UNIQUE refuses mismatched native dependencies or key order");
 
 var fkIndexKey=new ObjectKey(ObjectKind.Index,"vtest","uq_parent","parent");
 var fkIndex=Obj(fkIndexKey,new{Sql=pfUniqueSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pfParent.Id,pfParentId.Id);
