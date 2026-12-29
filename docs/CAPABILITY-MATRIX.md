@@ -71,7 +71,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Converter tipo de coluna com estratégia de conversão revista | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Alterar collation com validação de valores e dependências | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Relaxar NOT NULL → NULL sem converter tipo | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#relaxar-not-null) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#relaxar-not-null) | F1 |
-| Apertar NULL → NOT NULL em coluna existente | ❌ Não — só deteta | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#apertar-not-null) | F1 |
+| Apertar NULL → NOT NULL em coluna existente | ❌ Não — só deteta ([candidato int/bigint em validação](CAPABILITY-RESTRICTIONS.md#apertar-not-null)) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#apertar-not-null) | F1 |
 | Usar tipos de coluna nativos ordinários em DDL tipado | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#tipos-nativos-em-ddl) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#tipos-nativos-em-ddl) | F1 |
 
 ### Defaults e chaves (tabelas existentes)

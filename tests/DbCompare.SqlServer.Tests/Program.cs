@@ -528,7 +528,7 @@ Check(relax.TryGetValue(relaxA[1].Id,out var relaxExport)&&relaxExport.AutoViewT
     relaxExport.Sql.Contains("ALTER TABLE [dbo].[odd]]table] ALTER COLUMN [n] int NULL;")&&relaxExport.Sql.Contains("Reviewed NOT NULL column changed")&&
     relaxExport.Sql.Contains("Relaxation postcondition failed")&&relaxExport.Sql.StartsWith(relaxPhysical),"SQL Server manual integer NOT NULL relaxation guarded and exact quoted table");
 Check(SqlServerNullabilityExport.Build(RelaxSnap(relaxA),RelaxSnap(relaxB),null).Count==0,"Relaxation without physical observation rejected");
-Check(SqlServerNullabilityExport.Build(RelaxSnap(relaxB),RelaxSnap(relaxA),_=>relaxPhysical).Count==0,"Nullability tightening rejected");
+Check(SqlServerNullabilityExport.Build(RelaxSnap(relaxB),RelaxSnap(relaxA),_=>relaxPhysical).Count==0,"Nullability tightening without native evidence rejected");
 foreach(var tuple in new[]{("tinyint",1,3),("smallint",2,5),("bigint",8,19)})
 {
     var x=RelaxSet("ints",true,tuple.Item1,tuple.Item2,tuple.Item3);var y=RelaxSet("ints",false,tuple.Item1,tuple.Item2,tuple.Item3);
@@ -738,6 +738,30 @@ var autoTinyState=AutoRelaxState(AutoRelaxSnap(autoTinyA),AutoRelaxSnap(autoTiny
 Check(SqlServerNullabilityApply.Prepare(SqlServerAdapter.PlanCatalog(autoTinyState,Selection(autoTinyState.Report,autoTinyA[1].Id)),autoTinyState.Report) is null,"SQL relaxation tinyint manual only");
 var auto17State=AutoRelaxState(AutoRelaxSnap(relaxA,17),AutoRelaxSnap(relaxB,17));
 Check(SqlServerNullabilityApply.Prepare(SqlServerAdapter.PlanCatalog(auto17State,Selection(auto17State.Report,relaxA[1].Id)),auto17State.Report) is null,"SQL relaxation SQL Server 2025 manual only until real validation");
+
+// Tightening uses the same independently observed physical table and metadata proof;
+// only an int/bigint nullability change with no other difference may be selected.
+var tightenState=AutoRelaxState(autoRelaxB,autoRelaxA);
+var tightenPlan=SqlServerAdapter.PlanCatalog(tightenState,Selection(tightenState.Report,relaxB[1].Id));
+var tightenSpec=SqlServerNullabilityApply.Prepare(tightenPlan,tightenState.Report);
+Check(tightenSpec is not null&&tightenSpec.Expected.Select(o=>o.Id).ToHashSet().SetEquals(relaxB.Select(o=>o.Id))&&
+    tightenSpec.Sql.Contains("ALTER TABLE [dbo].[odd]]table] ALTER COLUMN [n] int NOT NULL;")&&tightenSpec.Sql.Contains("Existing NULL values prevent tightening")&&
+    tightenSpec.Sql.Contains("Reviewed NULL column changed")&&tightenSpec.Sql.Contains("Tightening postcondition failed")&&
+    tightenSpec.Sql.IndexOf("WHERE [n] IS NULL",StringComparison.Ordinal)<tightenSpec.Sql.IndexOf("ALTER TABLE [dbo].[odd]]table] ALTER COLUMN",StringComparison.Ordinal)&&
+    tightenSpec.Sql.Contains("TABLOCKX,HOLDLOCK")&&tightenSpec.Sql.Contains("Reviewed physical destination mismatch")&&
+    !tightenSpec.Sql.Contains("BEGIN TRANSACTION;")&&!tightenSpec.Sql.Contains("UPDATE [dbo]"),"SQL tightening exact locked null validation, native ALTER and postconditions, no data rewriting");
+Check(tightenPlan.Script.StartsWith("-- SQL Server reviewed independent integer NULL to NOT NULL tightening",StringComparison.Ordinal)&&
+    tightenPlan.Warnings.Any(w=>w.Contains("Future NULL writes will fail")),"SQL tightening reviewed direction and future-write warning");
+Check(SqlServerNullabilityApply.Prepare(tightenPlan with{Script=tightenPlan.Script.Replace("n] int NOT NULL;","n] bigint NOT NULL;",StringComparison.Ordinal)},tightenState.Report) is null,"SQL tightening altered native type refused");
+Check(SqlServerNullabilityApply.Prepare(tightenPlan with{Requested=[relaxB[0].Id]},tightenState.Report) is null,"SQL tightening implicit selection refused");
+Check(SqlServerNullabilityApply.Prepare(tightenPlan,tightenState.Report with{Filter=AlignmentFilter.Different}) is null,"SQL tightening copied observation refused");
+var tightenBig=AutoRelaxState(AutoRelaxSnap(autoBigB),AutoRelaxSnap(autoBigA));
+Check(SqlServerNullabilityApply.Prepare(SqlServerAdapter.PlanCatalog(tightenBig,Selection(tightenBig.Report,autoBigB[1].Id)),tightenBig.Report)?.Sql.Contains("ALTER COLUMN [n] bigint NOT NULL;")==true,"SQL tightening bigint preserves exact native type");
+Check(SqlServerNullabilityExport.Build(AutoRelaxSnap(autoTinyB),AutoRelaxSnap(autoTinyA),_=>relaxPhysical).Count==0,"SQL tightening tinyint remains out of scope");
+Check(SqlServerNullabilityExport.Build(AutoRelaxSnap(relaxB,17),AutoRelaxSnap(relaxA,17),_=>relaxPhysical).Count==0,"SQL tightening server 2025 remains out of scope");
+Check(SqlServerNullabilityExport.Build(AutoRelaxSnap(RelaxSet("ints",false,"int")),AutoRelaxSnap(RelaxSet("ints",true,"bigint",8,19)),_=>relaxPhysical).Count==0,"SQL tightening type conversion refused");
+Check(SqlServerNullabilityExport.Build(AutoRelaxSnap(relaxIndexB),AutoRelaxSnap(relaxIndexA),_=>relaxPhysical).Count==0,"SQL tightening indexed column refused");
+Check(SqlServerNullabilityExport.Build(AutoRelaxSnap(relaxDefaultB),AutoRelaxSnap(relaxDefaultA),_=>relaxPhysical).Count==0,"SQL tightening default refused");
 
 Check(!DropState(rSource,rTarget,rSrcObs,null).Report.Differences.Any(x=>x.ExportSupported),"Relaxation unavailable without physical target");
 Check(!DropState(rSource,rTarget,rSrcObs,rDstObs with{Identity=rSrcObs.Identity}).Report.Differences.Any(x=>x.ExportSupported),"Relaxation same physical database blocked");

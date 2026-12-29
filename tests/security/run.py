@@ -334,9 +334,9 @@ def main():
                                     continue
                                 if relaxation_only:
                                     import catalog_nullability
-                                    def relaxation_browser():
+                                    def relaxation_browser(tighten=False):
                                         output=cmd(["node",str(ROOT/"tests/security/catalog_nullability_ui.cjs")],env={**os.environ,"DB_SECURITY_URL":api_url,
-                                            "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ),"DB_SECURITY_WRITER":connection(engine,dr,"dbcmp_writer",WRITE)})
+                                            "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ),"DB_SECURITY_WRITER":connection(engine,dr,"dbcmp_writer",WRITE),"DB_SECURITY_NULLABILITY_TIGHTEN":"1" if tighten else "0"})
                                         print(output,flush=True);check("PASS nullability real UI" in output,"Relaxation browser workflow")
                                     catalog_nullability.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
                                         target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),source_writer_connection=connection(engine,sr,"dbcmp_writer",WRITE),low_writer_connection=connection(engine,dr,"dbcmp_lowwriter",WRITE),dbcmd=dbcmd,check=check,browser=relaxation_browser)
