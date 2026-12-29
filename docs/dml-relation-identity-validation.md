@@ -10,11 +10,14 @@ observada antes da mutação. Esta última leitura não protege a origem até ao
 commit; continuam a existir snapshots independentes.
 
 SQL Server usa object_id e create_date. PostgreSQL usa OID e a versão física
-da tupla de pg_class (xmin e ctid), rejeitando xmin inválido ou frozen. Não
+da tupla de pg_class (xmin e ctid), rejeitando valores visíveis de xmin 0, 1
+ou 2. **Isto não deteta todas as tuplas frozen:** no PostgreSQL 17 o freeze
+normalmente altera uma flag e preserva o xmin visível. Não
 usa relfilenode: uma reescrita legítima de armazenamento não é por si só
 prova de substituição. Alterações à tupla de catálogo, incluindo manutenção,
 podem invalidar a revisão mesmo que a tabela lógica seja a mesma. Voltar a
-comparar é necessário; xmin frozen ou metadata invisível impedem o plano.
+comparar é necessário; xmin visível 0, 1 ou 2 ou metadata invisível impedem
+o plano. A flag de freeze não é inspecionada pela proteção atual.
 
 Estas observações **não são identificadores globais nem prova absoluta de
 continuidade**. SQL Server pode reutilizar object_id e create_date tem
@@ -59,11 +62,21 @@ Após a preparação e build Release do laboratório descritos em [TESTING.md](T
 BLUEGATE_DML_RELATION_IDENTITY_ONLY=1 python3 -u tests/security/run.py
 ```
 
+Para executar um só motor, incluindo quando o cenário de concorrência do outro
+termina inconclusivo, acrescentar `BLUEGATE_DML_IDENTITY_ENGINE=SqlServer` ou
+`BLUEGATE_DML_IDENTITY_ENGINE=PostgreSql` ao mesmo comando. O seletor continua
+a criar e limpar exclusivamente recursos próprios etiquetados.
+
+A classificação da evidência SQL tem cinco testes offline, sem motor ou
+Docker: `PYTHONDONTWRITEBYTECODE=1 python3 tests/security/test_dml_relation_evidence.py`.
+Estes testes validam a decisão perante entradas sintéticas e não demonstram
+que os locks ou a substituição tenham ocorrido numa base real.
+
 O seletor executa ambos os motores em contentores novos e etiquetados pelo
-próprio harness. Estão previstos **10 cenários por motor**, identificados por
+próprio harness. Estão previstos **11 cenários por motor**, identificados por
 `CASE START`: `identity_unavailable`, `positive`, `before_source`,
 `before_target`, `after_source`, `after_target`, `source_drift`, `rewrite`,
-`visibility` e `locked`. PostgreSQL tem um **11.º cenário**, `race`. Estas
+`visibility` e `locked`. O 11.º é `race` em PostgreSQL ou `sql_race` em SQL Server. Estas
 contagens são de cenários, não do número de asserções `PASS`.
 
 Os casos pós-revisão verificam os dados de ambos os lados, um objeto não
@@ -88,12 +101,25 @@ nesse caso não se infere o seu SQLSTATE. A fixture ainda não foi executada:
 as regras de upgrade/fila de locks do motor podem tornar a interleaving
 impossível com esta sequência, e uma falha não é prova de vulnerabilidade.
 
-No SQL Server, `locked` observa o bloqueio com `sys.dm_tran_locks` e
-`sys.dm_exec_sessions`, mas não prova substituição durante a espera. A
-conversão do lock da tabela para `Sch-M` para DROP/CREATE pode competir com o
-writer e com locks de estabilidade de esquema; não foi estabelecida uma
-ordem verificável que garanta que o replacement termina enquanto o writer
-espera. Essa corrida fica pendente, sem introduzir um hook na aplicação.
+No SQL Server, `sql_race` identifica o SPID do detentor de X e o SPID do writer
+à espera de X, regista separadamente o `Sch-S` concedido ao writer e observa
+pedidos `Sch-M` do detentor com estado `WAIT` ou `CONVERT`. Tenta o DROP/CREATE
+na transação detentora com timeout limitado e regista separadamente timeout
+1222 e deadlock 1205. Só conta a substituição como prova se tiver sido
+confirmada, o objeto tiver outro ID e o mesmo writer continuar visivelmente
+à espera no objeto antigo após o commit; o resultado do writer deve ainda ser
+rejeição. A observação da espera antes do commit não basta. Caso contrário, o
+cenário termina inconclusivo **sem apresentar timeout como prova**.
+
+A sequência pode não produzir a interleaving desejada: o writer mantém
+`Sch-S` durante a consulta, compatível com X, mas o DROP exige `Sch-M`, que
+conflita com `Sch-S`. Se o writer espera pelo X do detentor e este espera pelo
+`Sch-S` do writer, há um ciclo; o motor pode escolher uma vítima de deadlock
+ou um timeout pode terminar uma espera. A presença e o estado de cada lock
+têm de ser observados, não presumidos. Consultar a [documentação de locks de
+esquema](https://learn.microsoft.com/en-us/sql/relational-databases/sql-server-transaction-locking-and-row-versioning-guide?view=sql-server-ver16#schema-locks)
+e os estados `WAIT`/`CONVERT` em [sys.dm_tran_locks](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-tran-locks-transact-sql?view=sql-server-ver16).
+Sem execução real, não há prova de que a tentativa consiga a interleaving.
 
 `source_drift` altera a origem antes de iniciar a aplicação e deve ser
 rejeitado na revalidação. O contrato é aplicar o **snapshot revisto**: a
@@ -102,6 +128,17 @@ ou promessa de frescura até ao commit. A alteração exatamente posterior à
 última leitura não está testada: observar a libertação do lock de leitura não
 impede que o writer avance ou faça commit antes da sessão concorrente alterar
 a origem. Falta uma barreira externa comprovável que não altere o produto.
-Continuam também pendentes uma rejeição Web especificamente por identidade
-indisponível e cenários de colisão/freeze. Não foram executados testes reais
-nesta alteração; os resultados acima são expectativas para a bancada isolada.
+Continua pendente uma rejeição Web especificamente por identidade indisponível.
+No fluxo de preview, `Inspect` precede `ObserveRelation`: se a tabela já não
+existe ou não está visível, a inspeção pode falhar antes do guard. A remoção de
+privilégios de catálogo pode produzir erro de permissão ou `catalog_visibility`,
+que não são o código procurado. No PostgreSQL 17, [VACUUM FREEZE preserva o
+xmin visível](https://www.postgresql.org/docs/17/routine-vacuuming.html), pelo
+que não garante fabricar xmin 2. Não foi identificada uma sequência nativa,
+determinística e segura que force a condição exata entre as duas consultas sem
+hooks ou manipular catálogos; o probe direto existente não substitui esse teste
+Web. A distinção entre valores especiais e a flag de freeze é também uma
+limitação material da proteção que exige investigação própria, não uma
+correção incluída neste commit. Cenários de colisão/freeze permanecem pendentes.
+Não foram executados testes reais nesta alteração; os resultados acima são
+expectativas para a bancada isolada.

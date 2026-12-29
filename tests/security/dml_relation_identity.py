@@ -1,12 +1,22 @@
 """DML relation-identity fixtures, called only by the labelled disposable lab."""
+import re
 import time
+
+
+def sql_race_proven(after_commit, report, new_id, old_id, writer_pid):
+    """Only accept evidence of the same waiter and a different committed object."""
+    parts = after_commit.split("|")
+    return (len(parts) == 3 and parts[0] == str(writer_pid) and
+            parts[1] in ("WAIT", "CONVERT") and parts[2] == "X" and
+            re.search(r"(?m)^WRITER_WAIT_BEFORE_COMMIT=1\s*$", report) is not None and
+            new_id.isdigit() and new_id != old_id)
 
 
 def run(*, engine, api_url, api_type, src, dst, source_connection,
         target_connection, writer_connection, dbcmd, check, actor, identity_probe):
     pg = engine == "PostgreSql"
     schema = "public" if pg else "dbo"
-    names = ("positive", "before_source", "before_target", "after_source", "after_target", "rewrite", "locked", "visibility", "race", "source_drift", "unavailable", "sentinel")
+    names = ("positive", "before_source", "before_target", "after_source", "after_target", "rewrite", "locked", "visibility", "race", "sql_race", "source_drift", "unavailable", "sentinel")
 
     def sql(side, statement, query=False):
         return dbcmd(engine, side, statement, query=query)
@@ -274,5 +284,95 @@ COMMIT;
         assert_consumed(r, "race", expected_src, resulting)
         check(race_confirmed, "PG replacement completed while writer was still waiting; otherwise race unproven")
         check(result["state"]=="rejected", "PG replacement did not commit reviewed DML")
+
+    if not pg:
+        r = api.review("data", compare("sql_race"))
+        expected_src, expected_dst = rows("sql_race", src), rows("sql_race", dst)
+        objid = sql(dst, f"SET NOCOUNT ON; SELECT OBJECT_ID('{name('sql_race')}');", query=True)
+        check(objid.isdigit(), "SQL race reviewed object ID observed")
+        with actor() as holder:
+            holder.send(f"SET NOCOUNT ON; BEGIN TRAN; SELECT COUNT_BIG(*) FROM {name('sql_race')} WITH (TABLOCKX,HOLDLOCK); PRINT 'HOLDER_SPID='+CONVERT(varchar(20),@@SPID); PRINT 'HOLDER_READY';\nGO\n")
+            text = holder.until("HOLDER_READY")
+            match = re.search(r"HOLDER_SPID=(\d+)", text)
+            check(match is not None, "SQL race holder SPID observed")
+            holder_pid = int(match.group(1))
+            lock_scope = f"resource_database_id=DB_ID() AND resource_type='OBJECT' AND resource_associated_entity_id={objid}"
+            held = f"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.dm_tran_locks WHERE {lock_scope} AND request_session_id={holder_pid} AND request_mode='X' AND request_status='GRANT';"
+            check(sql(dst, held, query=True) == "1", "SQL race holder X lock granted")
+            check(api.req("apply", request(r))[0] == 202, "SQL race apply dispatched")
+            writer_wait = ("SET NOCOUNT ON; SELECT TOP(1) CONCAT(l.request_session_id,'|',l.request_status,'|',l.request_mode) "
+                           "FROM sys.dm_tran_locks l JOIN sys.dm_exec_sessions s ON s.session_id=l.request_session_id "
+                           f"WHERE l.resource_database_id=DB_ID() AND l.resource_type='OBJECT' AND l.resource_associated_entity_id={objid} "
+                           "AND l.request_mode='X' AND l.request_status IN ('WAIT','CONVERT') AND s.login_name='dbcmp_writer';")
+            deadline=time.monotonic()+15
+            observed=""
+            while time.monotonic()<deadline:
+                observed=sql(dst, writer_wait, query=True)
+                if observed:break
+                if api.req("status")[1]["state"]!="running":break
+                time.sleep(.025)  # Only DMV state establishes the barrier.
+            if not observed:
+                holder.send("ROLLBACK; PRINT 'HOLDER_RELEASED';\nGO\n")
+                holder.until("HOLDER_RELEASED")
+                result=api.wait()["applyOutcome"]
+                resulting="1:20:100\n2:30:200" if result["state"]=="committed" else expected_dst
+                check(rows("sql_race",src)==expected_src and rows("sql_race",dst)==resulting,"SQL no-wait outcome preserved expected rows")
+                assert_consumed(r,"sql_race",expected_src,resulting)
+                raise AssertionError("SQL writer X wait not observed; DROP/CREATE race unproven")
+            parts=observed.split("|")
+            check(len(parts)==3 and parts[0].isdigit(), "SQL race writer session and X wait identified")
+            writer_pid=int(parts[0])
+            print("CASE SQL writer_x_request="+parts[1]+"/"+parts[2],flush=True)
+            schs = f"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.dm_tran_locks WHERE {lock_scope} AND request_session_id={writer_pid} AND request_mode='Sch-S' AND request_status='GRANT';"
+            has_schs=sql(dst, schs, query=True)!="0"
+            print("CASE SQL writer_Sch-S_granted="+str(has_schs).lower(),flush=True)
+            # A bounded native conversion attempt; neither conversion wait nor
+            # timeout counts as a successful replacement during the wait.
+            holder.send(f"""SET LOCK_TIMEOUT 1500;
+BEGIN TRY
+DROP TABLE {name('sql_race')};
+CREATE TABLE {name('sql_race')}(id int NOT NULL PRIMARY KEY, payload int NOT NULL, untouched int NOT NULL);
+INSERT INTO {name('sql_race')} VALUES(1,10,100),(2,30,200);
+GRANT UPDATE ON {name('sql_race')} TO dbcmp_writer;
+DECLARE @waiting int=(SELECT COUNT(*) FROM sys.dm_tran_locks WHERE {lock_scope} AND request_session_id={writer_pid} AND request_mode='X' AND request_status IN ('WAIT','CONVERT'));
+PRINT 'WRITER_WAIT_BEFORE_COMMIT='+CONVERT(varchar(20),@waiting);
+COMMIT; PRINT 'REPLACEMENT_COMMITTED';
+END TRY
+BEGIN CATCH
+PRINT 'REPLACE_ERROR='+CONVERT(varchar(20),ERROR_NUMBER());
+IF @@TRANCOUNT>0 ROLLBACK;
+END CATCH;
+PRINT 'RACE_DONE';
+GO
+""")
+            upgrade_query=f"SET NOCOUNT ON; SELECT TOP(1) CONCAT(request_status,'|',request_mode) FROM sys.dm_tran_locks WHERE {lock_scope} AND request_session_id={holder_pid} AND request_mode='Sch-M' AND request_status IN ('WAIT','CONVERT');"
+            upgrade=""
+            deadline=time.monotonic()+2
+            while time.monotonic()<deadline:
+                upgrade=sql(dst,upgrade_query,query=True)
+                if upgrade:break
+                time.sleep(.025)
+            report=holder.until("RACE_DONE",seconds=10)
+            print("CASE SQL holder_Sch-M_request="+(upgrade or "not_observed"),flush=True)
+            print("CASE SQL replacement_timeout="+str("REPLACE_ERROR=1222" in report).lower(),flush=True)
+            print("CASE SQL replacement_deadlock="+str("REPLACE_ERROR=1205" in report).lower(),flush=True)
+            replaced="REPLACEMENT_COMMITTED" in report
+            print("CASE SQL replacement_committed="+str(replaced).lower(),flush=True)
+            if replaced:
+                after_commit=sql(dst,writer_wait,query=True)
+                new_id=sql(dst, f"SET NOCOUNT ON; SELECT OBJECT_ID('{name('sql_race')}');",query=True)
+                proof=sql_race_proven(after_commit,report,new_id,objid,writer_pid)
+            else:
+                proof=False
+            result=api.wait()["applyOutcome"]
+            print("CASE SQL writer="+result["state"]+":"+result["code"],flush=True)
+            print("CASE SQL identity_rejection="+str(result["code"]=="relation_changed").lower(),flush=True)
+            if result["code"]=="database_error":print("CASE SQL writer_cause=unclassified_database_error",flush=True)
+        resulting=expected_dst if replaced or result["state"]!="committed" else "1:20:100\n2:30:200"
+        check(rows("sql_race",src)==expected_src and rows("sql_race",dst)==resulting,"SQL race matches observed writes and replacement")
+        check(sql(dst,f"SET NOCOUNT ON; SELECT COUNT(*) FROM sys.dm_tran_locks WHERE {lock_scope} AND request_session_id IN ({holder_pid},{writer_pid});",query=True)=="0","SQL race released relation locks")
+        assert_consumed(r,"sql_race",expected_src,resulting)
+        check(proof,"SQL replacement committed with same writer still waiting on original object; otherwise race unproven")
+        check(result["state"]=="rejected","SQL replacement did not commit reviewed DML")
 
     api.close()

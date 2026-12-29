@@ -296,8 +296,11 @@ def main():
                     sql_unique_index_only=os.environ.get("BLUEGATE_SQL_UNIQUE_INDEX_ONLY")=="1"
                     pg_schema_auto_only=os.environ.get("BLUEGATE_PG_SCHEMA_AUTO_ONLY")=="1"
                     relation_only=os.environ.get("BLUEGATE_DML_RELATION_IDENTITY_ONLY")=="1"
+                    relation_engine=os.environ.get("BLUEGATE_DML_IDENTITY_ENGINE","")
+                    if relation_engine not in ("", "PostgreSql", "SqlServer") or relation_engine and not relation_only:
+                        raise ValueError("BLUEGATE_DML_IDENTITY_ENGINE requires the relation identity selector and PostgreSql or SqlServer")
                     if sum((catalog_only,modules_only,enum_only,enum_auto_only,schema_auto_only,extended_only,index_auto_only,pg_index_auto_only,pg_unique_index_only,pg_schema_auto_only,routine_only,relaxation_only,pg_check_only,pg_default_only,pg_nullability_only,pg_view_only,pg_unique_only,pg_fk_only,pg_fk_pk_only,pg_fk_index_only,sql_unique_index_only,relation_only))>1:raise ValueError("Select exactly one optional fixture mode")
-                    for engine in (("PostgreSql",) if enum_only or enum_auto_only or pg_index_auto_only or pg_unique_index_only or pg_schema_auto_only or routine_only or pg_check_only or pg_default_only or pg_nullability_only or pg_view_only or pg_unique_only or pg_fk_only or pg_fk_pk_only or pg_fk_index_only else ("SqlServer",) if catalog_only or modules_only or schema_auto_only or extended_only or index_auto_only or relaxation_only or sql_unique_index_only else ("PostgreSql","SqlServer")):
+                    for engine in ((relation_engine,) if relation_only and relation_engine else ("PostgreSql",) if enum_only or enum_auto_only or pg_index_auto_only or pg_unique_index_only or pg_schema_auto_only or routine_only or pg_check_only or pg_default_only or pg_nullability_only or pg_view_only or pg_unique_only or pg_fk_only or pg_fk_pk_only or pg_fk_index_only else ("SqlServer",) if catalog_only or modules_only or schema_auto_only or extended_only or index_auto_only or relaxation_only or sql_unique_index_only else ("PostgreSql","SqlServer")):
                         names=[LAB+"-"+engine.lower()+"-"+side for side in ("src","dst")]
                         try:
                             src,sr=launch(engine,"src");dst,dr=launch(engine,"dst")
