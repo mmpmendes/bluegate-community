@@ -124,12 +124,14 @@ SELECT RTRIM(o.type),s.name,o.name,
       JSON_QUERY((SELECT p.parameter_id,p.name,TYPE_NAME(p.user_type_id) AS typeName,SCHEMA_NAME(ty.schema_id) AS typeSchema,p.max_length,p.precision,p.scale,p.is_output,p.is_readonly,p.is_cursor_ref,p.has_default_value
         FROM sys.parameters p JOIN sys.types ty ON ty.user_type_id=p.user_type_id WHERE p.object_id=o.object_id ORDER BY p.parameter_id FOR JSON PATH,INCLUDE_NULL_VALUES)) AS parameters
       FROM sys.sql_modules m WHERE m.object_id=o.object_id FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER)) AS moduleMeta,
-    JSON_QUERY((SELECT c.column_id AS ordinal,c.name,(SELECT SCHEMA_NAME(t2.schema_id) FROM sys.types t2 WHERE t2.user_type_id=c.user_type_id) AS typeSchema,TYPE_NAME(c.user_type_id) AS typeName,c.max_length,c.precision,c.scale,c.is_nullable,c.is_identity,c.is_computed,c.collation_name,c.is_sparse,c.generated_always_type,c.is_hidden,c.is_rowguidcol,c.is_filestream,c.is_column_set,c.encryption_type,c.xml_collection_id,
+    JSON_QUERY((SELECT c.column_id AS ordinal,c.name,(SELECT SCHEMA_NAME(t2.schema_id) FROM sys.types t2 WHERE t2.user_type_id=c.user_type_id) AS typeSchema,TYPE_NAME(c.user_type_id) AS typeName,c.max_length,c.precision,c.scale,c.is_nullable,c.is_identity,c.is_computed,c.collation_name,c.is_sparse,c.generated_always_type,c.is_hidden,c.is_rowguidcol,c.is_filestream,c.is_column_set,c.is_ansi_padded,c.encryption_type,c.xml_collection_id,
       CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.masked_columns mc WHERE mc.object_id=c.object_id AND mc.column_id=c.column_id AND mc.is_masked=1) THEN 1 ELSE 0 END AS bit) AS is_masked,
       CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.sensitivity_classifications sc WHERE sc.major_id=c.object_id AND sc.minor_id=c.column_id) THEN 1 ELSE 0 END AS bit) AS is_sensitive,
       CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.stats_columns sc JOIN sys.stats st ON st.object_id=sc.object_id AND st.stats_id=sc.stats_id WHERE sc.object_id=c.object_id AND sc.column_id=c.column_id AND st.user_created=1) THEN 1 ELSE 0 END AS bit) AS has_user_statistics,
       dc.definition AS defaultDefinition, cc.definition AS computedDefinition,cc.is_persisted,
-      CONVERT(nvarchar(128),ic.seed_value) AS identitySeed,CONVERT(nvarchar(128),ic.increment_value) AS identityIncrement
+      CAST(CASE WHEN c.default_object_id<>0 AND dc.object_id IS NULL THEN 1 ELSE 0 END AS bit) AS has_legacy_default,
+      CAST(CASE WHEN c.rule_object_id<>0 THEN 1 ELSE 0 END AS bit) AS has_bound_rule,
+      CONVERT(nvarchar(128),ic.seed_value) AS identitySeed,CONVERT(nvarchar(128),ic.increment_value) AS identityIncrement,ic.is_not_for_replication AS identityNotForReplication
       FROM sys.columns c LEFT JOIN sys.default_constraints dc ON dc.object_id=c.default_object_id
       LEFT JOIN sys.computed_columns cc ON cc.object_id=c.object_id AND cc.column_id=c.column_id
       LEFT JOIN sys.identity_columns ic ON ic.object_id=c.object_id AND ic.column_id=c.column_id
@@ -160,7 +162,10 @@ SELECT RTRIM(o.type),s.name,o.name,
     CASE WHEN t.object_id IS NOT NULL THEN CONVERT(nvarchar(128),DATABASEPROPERTYEX(DB_NAME(),'Collation')) END AS databaseCollation,
     (SELECT TOP(1) fg.name FROM sys.indexes hi JOIN sys.filegroups fg ON fg.data_space_id=hi.data_space_id AND fg.is_default=1 WHERE hi.object_id=t.object_id AND hi.index_id IN (0,1) ORDER BY hi.index_id) AS defaultTableFilegroup,
     CASE WHEN t.object_id IS NOT NULL THEN (SELECT CONVERT(int,c.value_in_use) FROM sys.configurations c WHERE c.name=N'fill factor (%)') END AS serverDefaultFillFactor,
-    t.temporal_type,t.is_memory_optimized,t.is_filetable,t.is_external,t.is_node,t.is_edge,{ledgerMetadata}
+    t.temporal_type,t.is_memory_optimized,t.is_filetable,t.is_external,t.is_node,t.is_edge,t.is_replicated,t.is_merge_published,t.is_sync_tran_subscribed,t.has_replication_filter,t.is_tracked_by_cdc,t.uses_ansi_nulls,t.lock_escalation_desc,t.large_value_types_out_of_row,t.text_in_row_limit,t.durability,t.is_remote_data_archive_enabled,{ledgerMetadata},
+    CASE WHEN t.object_id IS NOT NULL THEN CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.change_tracking_tables ct WHERE ct.object_id=t.object_id) THEN 1 ELSE 0 END AS bit) END AS has_change_tracking,
+    CASE WHEN t.object_id IS NOT NULL THEN CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.fulltext_indexes ft WHERE ft.object_id=t.object_id) THEN 1 ELSE 0 END AS bit) END AS has_fulltext_index,
+    CASE WHEN t.object_id IS NOT NULL THEN CAST(CASE WHEN EXISTS(SELECT 1 FROM sys.extended_properties ep WHERE ep.class IN (1,7) AND (ep.major_id=t.object_id OR EXISTS(SELECT 1 FROM sys.objects child WHERE child.parent_object_id=t.object_id AND child.object_id=ep.major_id))) THEN 1 ELSE 0 END AS bit) END AS has_extended_properties
   FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER),
  CAST(CASE WHEN t.object_id IS NOT NULL AND (t.temporal_type<>0 OR t.is_memory_optimized=1 OR t.is_filetable=1 OR t.is_external=1 OR t.is_node=1 OR t.is_edge=1{ledgerGuard}) THEN 0
  WHEN EXISTS(SELECT 1 FROM sys.columns c JOIN sys.types ty ON c.user_type_id=ty.user_type_id WHERE c.object_id=o.object_id AND ty.is_user_defined=1) THEN 0

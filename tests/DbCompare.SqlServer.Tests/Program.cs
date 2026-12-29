@@ -439,12 +439,12 @@ foreach(var targetSequence in new[]{SeqConfig(seq,"minValue",JsonValue.Create("-
 static CatalogObject[] RelaxSet(string name,bool nullable,string type="int",int length=4,int precision=10,Action<JsonObject>? mutColumn=null,Action<JsonObject>? mutParent=null)
 {
     var c=TypedColumn("n",1,nullable,type);c["max_length"]=length;c["precision"]=precision;
-    c["has_bound_rule"]=false;c["has_legacy_default"]=false;c["computedDefinition"]=null;c["identitySeed"]=null;c["identityIncrement"]=null;c["is_persisted"]=null;
+    c["has_bound_rule"]=false;c["has_legacy_default"]=false;c["is_ansi_padded"]=false;c["identityNotForReplication"]=null;c["computedDefinition"]=null;c["identitySeed"]=null;c["identityIncrement"]=null;c["is_persisted"]=null;
     mutColumn?.Invoke(c);
     var set=PhysicalTableP1(name,[c],[]);
     var p=JsonNode.Parse(set[0].Definition)!.AsObject();
-    foreach(var flag in new[]{"is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","has_change_tracking","has_fulltext_index"})p[flag]=false;
-    p["temporal_type"]=0;p["ledger_type"]=0;
+    foreach(var flag in new[]{"is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","has_change_tracking","has_fulltext_index","has_extended_properties","large_value_types_out_of_row","is_remote_data_archive_enabled"})p[flag]=false;
+    p["temporal_type"]=0;p["ledger_type"]=0;p["text_in_row_limit"]=0;p["uses_ansi_nulls"]=true;p["lock_escalation_desc"]="TABLE";p["durability"]="SCHEMA_AND_DATA";
     mutParent?.Invoke(p);
     set[0]=set[0] with{Definition=p.ToJsonString()};
     return set;
