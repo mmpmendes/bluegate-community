@@ -107,7 +107,41 @@ try {
    check(offset===25 && ddlRequests.join(',')==='0,25,25' && $('page').textContent.startsWith('26–'),'DDL retry advances once');
    await $('prev').onclick();
    check(offset===0 && $('page').textContent.startsWith('1–'),'DDL previous returns to first page');
+   const failures=[],expect=(ok,message)=>{if(!ok)failures.push(message);};
+   const chosen={row:{id:'chosen',key:{kind:'Table',schema:'dbo',name:'chosen'},source:{definition:'{}'},target:{definition:'{}'},state:'Different',selectable:true}};
+   const equal={row:{...chosen.row,id:'equal',key:{kind:'Table',schema:'dbo',name:'equal'},state:'Equal',selectable:false}};
+   let pendingFilter,filterFailure=false,holdFilter=false;
+   window.fetch=async url=>{
+    if(!url.startsWith('/api/ddl/page?'))return originalFetch(url);
+    const f=new URL(url,'https://fixture.invalid').searchParams.get('filter');
+    const response=()=>filterFailure?new Response(JSON.stringify({message:'Synthetic filter failure'}),{status:500}):new Response(JSON.stringify({rows:[f==='Equal'?equal:chosen],total:1}));
+    return holdFilter?new Promise(resolve=>{pendingFilter=()=>resolve(response());}):response();
+   };
+   filter='Different';resetPage();selection.set('chosen','Tabela · dbo.chosen');reviewHash='synthetic-review';executionReview={eligible:false,expiresUtc:new Date(Date.now()+60000).toISOString()};updateSelection();await loadPage();
+   expect(!!document.querySelector('#rows input[data-selection-id="chosen"]:checked'),'fixture selection visible');
+   holdFilter=true;const filterRequest=document.querySelector('[data-filter=Equal]').onclick();await Promise.resolve();
+   expect(!document.querySelector('#rows input[data-selection-id="chosen"]'),'old row is not shown under pending filter');
+   holdFilter=false;filterFailure=true;pendingFilter();await filterRequest;
+   expect(!document.querySelector('#rows input[data-selection-id="chosen"]') && $('page').textContent.includes('indisponíveis'),'failed new filter does not leave old rows or pagination');
+   expect(selection.has('chosen') && reviewHash==='synthetic-review' && !executionReview.eligible,'filter error preserves explicit selection and export-only review');
+   filterFailure=false;await document.querySelector('[data-filter=Equal]').onclick();
+   expect($('rows').textContent.includes('dbo.equal') && selection.has('chosen') && $('hiddenSelection').textContent.startsWith('1 ') && reviewHash==='synthetic-review' && $('apply').disabled,'retry shows new filter and preserves hidden selection and review restrictions');
+   filterFailure=true;$('search').value='different search';await $('search').oninput();
+   expect(!$('rows').querySelector('.ddl-row') && $('page').textContent.includes('indisponíveis'),'failed search also clears old rows');
+   filterFailure=false;await $('search').oninput();
+   expect($('rows').textContent.includes('dbo.equal'),'search retry restores rows');
+   selection.clear();invalidateLocal();updateSelection();
+   mode='data';setUiMode('data');statusData={data:{source:{columns:[column]},key:['id']}};
+   const longValue='x'.repeat(5000);row.source.cells[0]=cell(longValue);
+   renderDataGrid({rows:[row]});document.querySelector('.grid-cell .small-action').click();
+   const expand=$('detailBody').querySelector('button'),valuePre=$('detailBody').querySelector('pre');
+   expand.focus();expand.click();
+   expect(valuePre.textContent===longValue && document.activeElement===valuePre,'expanded integral value retains focus on actual text');
+   $('detailJson').click();const jsonButton=$('detailBody').querySelector('button'),jsonPre=$('detailBody').querySelector('pre');
+   jsonButton.focus();jsonButton.click();
+   expect(!jsonPre.hidden && jsonPre.textContent.includes(longValue) && document.activeElement===jsonPre,'expanded diagnostic JSON retains focus on actual text');
    window.fetch=originalFetch;
+   check(!failures.length,failures.join('; '));
    result.textContent='PASS';
   }catch(e){result.textContent='FAIL: '+e.message;}
  });
@@ -127,5 +161,5 @@ try {
  assert.equal(run.status,0,'Chromium exited unsuccessfully');
  const outcome=run.stdout.match(/<output id="ux-test">([^<]*)<\/output>/)?.[1];
  assert.equal(outcome,'PASS');
- console.log('PASS offline UI: catalog identity, blocked reason, visible keyboard tabs, review focus and pagination');
+ console.log('PASS offline UI: catalog identity, blocked reason, visible keyboard tabs, review focus, pagination, filter consistency and expanded text focus');
 } finally {fs.rmSync(temp,{recursive:true,force:true});}
