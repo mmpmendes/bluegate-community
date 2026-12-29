@@ -294,8 +294,8 @@ SELECT n.nspname,t.relname,x.relname,pg_get_userbyid(x.relowner),
    LEFT JOIN pg_opclass op ON op.oid=i.indclass[k]
    LEFT JOIN pg_namespace ons ON ons.oid=op.opcnamespace
    WHERE a.attnum IS NULL OR a.attnum<=0 OR a.attisdropped OR a.atttypid NOT IN ('int2'::regtype,'int4'::regtype,'int8'::regtype)
-    OR op.oid IS NULL OR NOT op.opcdefault OR op.opcintype<>a.atttypid OR op.opcmethod<>x.relam OR ons.nspname<>'pg_catalog'
-    OR i.indcollation[k]<>0 OR i.indoption[k]<>0)
+    OR op.oid IS NULL OR op.opcdefault IS DISTINCT FROM true OR op.opcintype IS DISTINCT FROM a.atttypid OR op.opcmethod IS DISTINCT FROM x.relam OR ons.nspname IS DISTINCT FROM 'pg_catalog'
+    OR i.indcollation[k] IS DISTINCT FROM 0::oid OR i.indoption[k] IS DISTINCT FROM 0::smallint)
   AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_class'::regclass AND d.refobjid=x.oid)
   AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=x.oid
     AND NOT (d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.deptype IN ('a','n') AND (d.refobjsubid=0 OR d.refobjsubid=ANY(i.indkey::smallint[]))))
