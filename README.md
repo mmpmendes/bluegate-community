@@ -17,6 +17,27 @@ A edição PostgreSQL também inclui exportação manual de criação de enum in
 
 O âmbito desta edição **não inclui DacFx** nem a geração nativa de alterações DDL complexas SQL Server. A aplicação automática é deliberadamente restrita; há objetos apenas inventariados, exportações manuais e diferenças não selecionáveis. A igualdade global da base de dados não é certificada. A versão efetivamente ensaiada com dados sintéticos foi SQL Server 2022 e PostgreSQL 17. O catálogo SQL Server 2025 é reconhecido pelo código, mas não está validado nesta evolução. Consultar a [matriz de cobertura](docs/DOCKER-CATALOG-SUPPORT.md).
 
+## Capacidades — implementado vs esperado
+
+✅ Implementado (em escrita: aplicação comprovada quando elegível) · 🟡 Parcial/exportação manual · 👁 Inventário/relatório · ❌ Não suportado.
+
+| Capacidade | SQL Server | PostgreSQL |
+|---|---|---|
+| Comparação DDL e de dados, filtros, seleção individual | ✅ | ✅ |
+| Criar tabela simples e adicionar coluna nullable independente | ✅ Aplicação | ✅ Aplicação |
+| Schema e sequence independentes | 🟡 Exportação manual | 🟡 Exportação manual |
+| DEFAULT/CHECK e PK/UNIQUE/FK independentes | ✅ Subconjunto estrito | 🟡 Manual (PK/unique de nova tabela simples: ✅) |
+| Índices ordinários, widening/alterações de coluna | 🟡 Índices e widening manual | 🟡 Índices e DEFAULT/relaxar NOT NULL manual |
+| Views e outros módulos | ✅ View simples; 🟡 módulos restritos | 🟡 Views ordinárias; 👁 outros módulos |
+| Enum e outros tipos custom | 👁 Inventário | 🟡 Enum novo manual; 👁 demais tipos |
+| Remoções DDL e estruturas complexas | 👁 Inventário | 🟡 DROP RESTRICT suportado manual; 👁 restantes |
+| INSERT / UPDATE / DELETE seletivos | ✅ Aplicação elegível | ✅ Aplicação elegível |
+| Sem chave estável, tipos/efeitos especiais não comprovados | 👁 Relatório ou bloqueio | 👁 Relatório ou bloqueio |
+| Revisão SQL, guardas de segurança e Docker local | ✅ | ✅ |
+| Conversão entre motores ou sincronização global automática | ❌ | ❌ |
+
+A **[matriz detalhada de capacidades e evolução esperada](docs/CAPABILITY-MATRIX.md)** discrimina cada classe de DDL, dados, interface e instalação, com os limites implementados. A [matriz técnica de cobertura](docs/DOCKER-CATALOG-SUPPORT.md) define as condições exatas de exportação e aplicação. Não se promete igualdade global, migração arbitrária nem uma percentagem de cobertura.
+
 ## Guia ilustrado
 
 O [guia de instalação e utilização](docs/USAGE.md) explica o fluxo completo em SQL Server e PostgreSQL, desde configurar ligações e comparar até selecionar, pré-visualizar e rever a aplicação. Inclui exemplos reproduzíveis em bases descartáveis e capturas reais com dados sintéticos.
