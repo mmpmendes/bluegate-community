@@ -631,6 +631,23 @@ var siNumericReport=PvReport([..siNumeric,siCompositeObject,siCompositeIndex,siR
 Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(PostgreSqlAdapter.Plan(siNumericReport,Select(siNumericReport,false,siKey.Id)),siNumericReport) is null,
     "PG UNIQUE refuses unproved numeric key types");
 
+var siSortedSql=siSql.Replace("(id)","(code DESC NULLS LAST, id NULLS FIRST)");
+var siSortedKeys=System.Collections.Immutable.ImmutableArray.Create(new PostgreSqlAdapter.StandaloneUniqueIndexKey("code",1),
+    new PostgreSqlAdapter.StandaloneUniqueIndexKey("id",2));
+var siSortedEvidence=PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,siSortedKeys,siSortedSql,false);
+Check(siSortedEvidence is not null&&PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,siSortedKeys,siCompositeSql,false) is null,
+    "PG UNIQUE verifies each native order option against canonical SQL");
+Check(PostgreSqlAdapter.StandaloneUniqueIndexEvidence(siKey,siSortedKeys.SetItem(0,new("code",4)),siSortedSql,false) is null,
+    "PG UNIQUE rejects an unproved key option");
+var siSortedObject=Obj(siKey,new{Sql=siSortedSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pvTable.Id,puCol.Id,pvCode.Id);
+var siSortedReport=PvReport([..puBase,siSortedObject,siCompositeIndex,siRel],siT,[..puContext,siSortedEvidence!],[..puContext,..puRemoved]);
+var siSortedPlan=PostgreSqlAdapter.Plan(siSortedReport,Select(siSortedReport,false,siKey.Id));
+var siSortedSpec=PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siSortedPlan,siSortedReport);
+Check(siSortedSpec is not null&&siSortedSpec.Sql.Contains("(\"code\" DESC NULLS LAST, \"id\" NULLS FIRST);",StringComparison.Ordinal)
+    &&siSortedSpec.ExpectedCoverage.SequenceEqual([siSortedEvidence!]),"PG UNIQUE preserves direction and NULL placement per key");
+Check(PostgreSqlAdapter.PrepareStandaloneUniqueIndexApply(siSortedPlan with{Script=siSortedPlan.Script.Replace(" NULLS LAST","")},siSortedReport) is null,
+    "PG UNIQUE rejects changed NULL placement after review");
+
 var fkIndexKey=new ObjectKey(ObjectKind.Index,"vtest","uq_parent","parent");
 var fkIndex=Obj(fkIndexKey,new{Sql=pfUniqueSql,Valid=true,Method="btree",Clustered=false,ReplicaIdentity=false},true,pfParent.Id,pfParentId.Id);
 var fkIndexProof=PostgreSqlAdapter.StandaloneUniqueIndexEvidence(fkIndexKey,"id",pfUniqueSql)!;
