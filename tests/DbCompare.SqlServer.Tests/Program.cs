@@ -779,12 +779,60 @@ foreach(var uniqueCase in new[]{
     State(UniqueSnap(standaloneUnique),UniqueSnap(standaloneUniqueTarget,false)),
     State(UniqueSnap(standaloneUnique,major:17),UniqueSnap(standaloneUniqueTarget,major:17)),
     State(UniqueSnap(standaloneUnique,schemaOwner:"other"),UniqueSnap(standaloneUniqueTarget,schemaOwner:"other")),
-    State(UniqueSnap(AutoIndexHeap("unique_index",KeyIndexP1("IX_unique]id","code"))),UniqueSnap(standaloneUniqueTarget)),
     State(UniqueSnap(AutoIndexHeap("unique_index",KeyIndexP1("IX_unique]id","id"),KeyIndexP1("IX_other","code",unique:false))),UniqueSnap(standaloneUniqueTarget)),
     State(UniqueSnap(AutoIndexHeap("unique_index",KeyIndexP1("IX_unique]id","id"),KeyIndexP1("IX_other","code",unique:false))),UniqueSnap(AutoIndexHeap("unique_index",KeyIndexP1("IX_other","code",unique:false))))
 })
     Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(uniqueCase,Selection(uniqueCase.Report,standaloneUniqueObj.Id)),uniqueCase.Report) is null,
-        "SQL UNIQUE missing evidence, unsupported edition/owner, nullable or other indexes remain manual");
+        "SQL UNIQUE missing evidence, unsupported edition/owner or other indexes remain manual");
+var nullableUnique=AutoIndexHeap("unique_index",KeyIndexP1("IX_unique]id","code"));
+var nullableUniqueObj=nullableUnique.Single(o=>o.Key.Kind==ObjectKind.Index);
+var nullableUniqueState=State(UniqueSnap(nullableUnique),UniqueSnap(standaloneUniqueTarget));
+var nullableUniquePlan=SqlServerAdapter.PlanCatalog(nullableUniqueState,Selection(nullableUniqueState.Report,nullableUniqueObj.Id));
+var nullableUniqueSpec=SqlServerSimpleIndexApply.Prepare(nullableUniquePlan,nullableUniqueState.Report);
+Check(nullableUniqueSpec is not null&&nullableUniqueSpec.RequireCoverageUnchanged&&nullableUniqueSpec.Tables.SequenceEqual([nullableUnique[0].Key])&&
+    nullableUniqueSpec.Expected.Length==2&&nullableUniqueSpec.Sql.Contains("CREATE UNIQUE NONCLUSTERED INDEX [IX_unique]]id] ON [dbo].[unique_index] ([code] ASC)")&&
+    nullableUniqueSpec.Sql.Contains("IGNORE_DUP_KEY=OFF")&&!nullableUniqueSpec.Sql.Contains("ALTER COLUMN")&&
+    JsonNode.Parse(nullableUniqueSpec.Expected.Single(o=>o.Key.Kind==ObjectKind.Table).Definition)!["columns"]!.AsArray()
+        .Single(c=>c?["name"]?.GetValue<string>()=="code")!["is_nullable"]!.GetValue<bool>(),
+    "SQL UNIQUE single nullable int key exact typed SQL, lock, expected parent/index and unchanged nullability");
+Check(nullableUniquePlan.Script.Contains("at most one NULL")&&nullableUniquePlan.Script.Contains("IGNORE_DUP_KEY=OFF")&&
+    !standaloneUniquePlan.Script.Contains("at most one NULL"),"SQL UNIQUE nullable review explicitly explains native single NULL policy only for this recorte");
+Check(SqlServerSimpleIndexApply.Prepare(nullableUniquePlan with{Script=nullableUniquePlan.Script.Replace("at most one NULL","any number of NULLs")},nullableUniqueState.Report) is null,
+    "SQL UNIQUE altered NULL warning bound to exact reviewed script");
+Check(SqlServerSimpleIndexApply.Prepare(nullableUniquePlan with{Script=nullableUniquePlan.Script.Replace("IGNORE_DUP_KEY=OFF","IGNORE_DUP_KEY=ON")},nullableUniqueState.Report) is null,
+    "SQL UNIQUE nullable changed duplicate handling rejected");
+Check(SqlServerSimpleIndexApply.Prepare(nullableUniquePlan with{TargetFingerprint="different"},nullableUniqueState.Report) is null,
+    "SQL UNIQUE nullable stale fingerprint rejected");
+
+static CatalogObject[] MutateIndexColumn(CatalogObject[] objects,string name,Action<JsonObject> change)
+{
+    var result=objects.ToArray();var table=Array.FindIndex(result,o=>o.Key.Kind==ObjectKind.Table);
+    var root=JsonNode.Parse(result[table].Definition)!.AsObject();
+    var col=root["columns"]!.AsArray().Single(x=>x?["name"]?.GetValue<string>()==name)!.AsObject();
+    change(col);result[table]=result[table] with{Definition=root.ToJsonString()};
+    var column=Array.FindIndex(result,o=>o.Key.Kind==ObjectKind.Column&&o.Key.Name==name);
+    result[column]=result[column] with{Definition=col.ToJsonString()};return result;
+}
+bool NullableUniqueAutomatic(CatalogObject[] a,CatalogObject[] b,bool sourceEvidence=true,bool targetEvidence=true)=>
+    SqlServerSimpleIndexApply.IsAutomatic(UniqueSnap(a,sourceEvidence),UniqueSnap(b,targetEvidence),
+        a.Single(o=>o.Key.Kind==ObjectKind.Index),a.Single(o=>o.Key.Kind==ObjectKind.Table),b.Single(o=>o.Key.Kind==ObjectKind.Table));
+Check(!NullableUniqueAutomatic(nullableUnique,standaloneUniqueTarget,false,true)&&
+    !NullableUniqueAutomatic(nullableUnique,standaloneUniqueTarget,true,false),"SQL UNIQUE nullable complete static independence proof required at both endpoints");
+foreach(var change in new Action<JsonObject>[]{
+    o=>o.Remove("is_nullable"),o=>o["is_nullable"]="true",o=>o["is_nullable"]=null,
+    o=>o["defaultDefinition"]="(7)",o=>o["is_computed"]=true,o=>o["typeName"]="bigint",o=>o["has_legacy_default"]=true
+})
+    Check(!NullableUniqueAutomatic(MutateIndexColumn(nullableUnique,"code",change),MutateIndexColumn(standaloneUniqueTarget,"code",change)),
+        "SQL UNIQUE nullable unknown key nullability, non-int/default/computed remains manual");
+Check(!NullableUniqueAutomatic(nullableUnique,MutateIndexColumn(standaloneUniqueTarget,"code",x=>x["is_nullable"]=false)),
+    "SQL UNIQUE nullable mismatched destination nullability rejected, not changed by CREATE");
+var nullableFilter=KeyIndexP1("IX_unique]id","code");nullableFilter["has_filter"]=true;nullableFilter["filter_definition"]="([code] IS NOT NULL)";
+var nullableIncl=KeyIndexP1("IX_unique]id","code");nullableIncl["columns"]!.AsArray().Add(new JsonObject{["name"]="id",["key_ordinal"]=0,["is_descending_key"]=false,["is_included_column"]=true,["partition_ordinal"]=0});
+var nullableDesc=KeyIndexP1("IX_unique]id","code");nullableDesc["columns"]!.AsArray()[0]!["is_descending_key"]=true;
+var nullableMulti=KeyIndexP1("IX_unique]id","code");nullableMulti["columns"]!.AsArray().Add(new JsonObject{["name"]="id",["key_ordinal"]=2,["is_descending_key"]=false,["is_included_column"]=false,["partition_ordinal"]=0});
+foreach(var variant in new[]{nullableFilter,nullableIncl,nullableDesc,nullableMulti})
+    Check(!NullableUniqueAutomatic(AutoIndexHeap("unique_index",variant),standaloneUniqueTarget),
+        "SQL UNIQUE nullable filtered/INCLUDE/DESC/composite variant remains manual");
 var uniqueDesc=KeyIndexP1("IX_unique]id","id");uniqueDesc["columns"]!.AsArray()[0]!["is_descending_key"]=true;
 var uniqueDescState=State(UniqueSnap(AutoIndexHeap("unique_index",uniqueDesc)),UniqueSnap(standaloneUniqueTarget));
 Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(uniqueDescState,Selection(uniqueDescState.Report,standaloneUniqueObj.Id)),uniqueDescState.Report) is null,"SQL UNIQUE DESC remains manual");

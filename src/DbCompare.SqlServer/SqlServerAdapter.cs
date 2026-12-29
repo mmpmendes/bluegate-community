@@ -15,7 +15,7 @@ public sealed class SqlServerAdapter : IDdlAdapter
     private static readonly string[] Limits =
     [
         "SQL Server catalog-only: typed safe simple table and independent nullable-column additions; source-only dbo-owned schemas and independent integer sequence creation/safe configuration for manual export; verified independent named literal DEFAULT, trusted CHECK, nonclustered keys and trusted NO ACTION FK additions may be eligible for reviewed application; no native DacFx atomic groups or arbitrary complex table alterations.",
-        "Restricted catalog-verified module/index exports are mostly manual. Proven source-only direct projection views, independent empty writer-owned schemas, ordinary nonunique indexes and the narrow SQL Server 2022 standalone UNIQUE int NOT NULL index class may qualify for reviewed application; permissions, principals, specialized features and unproven modules remain inventory-only. No global equality is certified.",
+        "Restricted catalog-verified module/index exports are mostly manual. Proven source-only direct projection views, independent empty writer-owned schemas, ordinary nonunique indexes and the narrow SQL Server 2022 standalone UNIQUE single-column int index class with observed nullability may qualify for reviewed application; permissions, principals, specialized features and unproven modules remain inventory-only. No global equality is certified.",
         "Restricted catalog scripts are not a universal rollback guarantee; review warnings and target environment. SQL Server 2022/2025 catalog families only for typed exports; other versions are inventory-only if their catalogs can be read."
     ];
     private static string ConnectionString(Endpoint endpoint)

@@ -10,7 +10,9 @@ public sealed record SimpleIndexExecution(string Sql,ImmutableArray<ObjectKey> T
 // Narrow auto-apply subset of the existing manual index generator. Existing
 // nonunique NC additions keep their original policy. A separate single
 // standalone UNIQUE class requires a completely independent existing heap
-// with one already NOT NULL int key. No row, ownership or grant is changed.
+// with one existing int key whose nullability is explicitly known. No row,
+// ownership or grant is changed. SQL Server permits at most one NULL in a
+// single-column unfiltered UNIQUE index; IGNORE_DUP_KEY stays OFF.
 public static class SqlServerSimpleIndexApply
 {
     internal static string UniqueTableEvidence(ObjectKey key)=>"SQL Server 2022 independent UNIQUE index table context: "+key.Id;
@@ -69,7 +71,8 @@ public static class SqlServerSimpleIndexApply
             {
                 // Unique is not just a nonunique flag flip: allow only a
                 // single selected standalone index on an otherwise untouched
-                // heap, with existing NOT NULL int key and complete static
+                // heap, with an existing int key of explicitly observed
+                // nullability (equal at both endpoints), and complete static
                 // independence evidence. No other index or constraint is
                 // allowed on either side, and ownership remains inherited.
                 if(!source.CoverageLimits.Contains(UniqueTableEvidence(src.Key),StringComparer.Ordinal)||
@@ -81,7 +84,11 @@ public static class SqlServerSimpleIndexApply
                     !SimpleIndex(candidate,columns,filegroup,true))return false;
                 var keyName=Text(candidate!["columns"]!.AsArray()[0],"name");
                 var key=columnRows.SingleOrDefault(c=>Text(c,"name")==keyName);
-                if(key is null||!Flag(key,"is_nullable",false))return false;
+                // Both nullable and NOT NULL are supported only if the
+                // observation is an explicit boolean. The full table equality
+                // below preserves the exact type and nullability on both sides.
+                // The native CREATE must reject any duplicate, including NULL.
+                if(key is null||!(Flag(key,"is_nullable",false)||Flag(key,"is_nullable",true)))return false;
             }
             else if(ai.Any(i=>!SimpleIndex(i,columns,filegroup))||bi.Any(i=>!SimpleIndex(i,columns,filegroup))||
                 !bi.All(x=>ai.Any(y=>JsonNode.DeepEquals(x,y))))return false;
