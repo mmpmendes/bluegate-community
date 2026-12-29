@@ -386,7 +386,16 @@ GO
             if replaced:
                 after_commit=sql(dst,writer_wait,query=True)
                 new_id=sql(dst, f"SET NOCOUNT ON; SELECT OBJECT_ID('{name('sql_race')}');",query=True)
+                # Diagnostics are deliberately separate from the strict assertion.
+                # No raw session IDs, SQL text, credentials, or data are recorded.
+                before_count=re.search(r"(?m)^WRITER_WAIT_BEFORE_COMMIT=(\d+)\s*$",report)
+                print("CASE SQL before_commit_wait_count="+(before_count.group(1) if before_count else "not_observed"),flush=True)
+                observed=after_commit.split("|")
+                after_same=(len(observed)==3 and observed[0]==str(writer_pid) and observed[1] in ("WAIT","CONVERT") and observed[2]=="X")
+                print("CASE SQL after_commit_same_writer_wait="+str(after_same).lower(),flush=True)
+                print("CASE SQL committed_object_identity_changed="+str(new_id.isdigit() and new_id!=objid).lower(),flush=True)
                 proof=sql_race_proven(after_commit,report,new_id,objid,writer_pid)
+                print("CASE SQL strict_race_proven="+str(proof).lower(),flush=True)
             else:
                 proof=False
             result=api.wait()["applyOutcome"]
