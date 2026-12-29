@@ -443,6 +443,20 @@ foreach(var pnCase in new[]{
         "PG DROP NOT NULL refuses missing dependency proof, owner mismatch or extra dependencies and explains why");
 }
 
+var pnTightenReport=PvReport(pnTarget,pvBase,pnCoverage,pnCoverage);
+var pnTightenPlan=PostgreSqlAdapter.Plan(pnTightenReport,Select(pnTightenReport,false,pvId.Id));
+var pnTightenSpec=PostgreSqlAdapter.PrepareNullabilityApply(pnTightenPlan,pnTightenReport);
+Check(pnTightenSpec is {SetsNotNull:true}&&pnTightenSpec.Sql=="ALTER TABLE \"vtest\".\"heap\" ALTER COLUMN \"id\" SET NOT NULL;"
+    &&pnTightenSpec.Expected.Id==pvId.Id&&pnTightenSpec.Table==pvTable&&pnTightenSpec.RequiredOwner=="dbcmp_writer",
+    "PG SET NOT NULL exact typed plan after native metadata proof");
+Check(PostgreSqlAdapter.PrepareRelaxNullabilityApply(pnTightenPlan,pnTightenReport) is null,
+    "PG SET NOT NULL never takes the relaxation-only entry point");
+Check(PostgreSqlAdapter.PrepareNullabilityApply(pnTightenPlan with{Script=pnTightenPlan.Script.Replace("SET NOT NULL","DROP NOT NULL")},pnTightenReport) is null,
+    "PG SET NOT NULL rejects changed reviewed direction");
+var pnTightenUnproven=PvReport(pnTarget,pvBase,pnCoverage,pnCoverage.Where(s=>s!=PostgreSqlAdapter.UniqueEnvironmentEvidence).ToArray());
+Block(()=>PostgreSqlAdapter.Plan(pnTightenUnproven,Select(pnTightenUnproven,false,pvId.Id)),"unsupported_difference",
+    "PG SET NOT NULL is unavailable without native outgoing context");
+
 var puReport=PvReport(puS,puT,[..puContext,puEvidence!],[..puContext,..puRemoved]);
 var puPlan=PostgreSqlAdapter.Plan(puReport,Select(puReport,false,puKey.Id));var puSpec=PostgreSqlAdapter.PrepareUniqueApply(puPlan,puReport);
 Check(puSpec is not null&&puSpec.RequiredOwner=="dbcmp_writer"&&puSpec.Table==pvTable&&puSpec.Expected.Length==3&&

@@ -1,4 +1,4 @@
-"""Disposable PostgreSQL 17 DROP NOT NULL approval and native catalog checks."""
+"""Disposable PostgreSQL 17 nullability approval and native catalog checks."""
 import hashlib
 import threading
 import time
@@ -8,7 +8,7 @@ import urllib.request
 TABLES = (
     "one", "other", "ui", "stale", "source_stale", "locked", "rollback",
     "event_case", "indexed", "checked", "referenced", "colacl", "defaulted",
-    "big", "tightening",
+    "big", "tightening", "tightening_nulls", "tightening_indexed", "tightening_ui",
 )
 COMMON = """
 CREATE SCHEMA p0_nullspace;
@@ -23,6 +23,7 @@ INSERT INTO p0_nullspace.{table} VALUES (1,10),(2,20);
 """
 COMMON += """
 CREATE INDEX special_idx ON p0_nullspace.indexed(id);
+CREATE INDEX tightening_idx ON p0_nullspace.tightening_indexed(id);
 ALTER TABLE p0_nullspace.checked ADD CONSTRAINT base_check CHECK(value_checked>=0);
 CREATE VIEW p0_nullspace.dep_view AS SELECT id FROM p0_nullspace.referenced;
 GRANT SELECT(value_colacl) ON p0_nullspace.colacl TO dbcmp_otherwriter;
@@ -32,9 +33,12 @@ GRANT SELECT ON ALL TABLES IN SCHEMA p0_nullspace TO dbcmp_reader,dbcmp_otherwri
 """
 SOURCE = "\n".join(
     f"ALTER TABLE p0_nullspace.{table} ALTER COLUMN value_{table} DROP NOT NULL;"
-    for table in TABLES if table != "tightening"
+    for table in TABLES if not table.startswith("tightening")
 )
-DESTINATION = "ALTER TABLE p0_nullspace.tightening ALTER COLUMN value_tightening DROP NOT NULL;"
+DESTINATION = "\n".join(
+    f"ALTER TABLE p0_nullspace.{table} ALTER COLUMN value_{table} DROP NOT NULL;"
+    for table in TABLES if table.startswith("tightening")
+) + "\nINSERT INTO p0_nullspace.tightening_nulls VALUES (3,NULL);"
 
 
 def run(*, api_url, api_type, src, dst, source_connection, target_connection, writer_connection,
@@ -85,8 +89,9 @@ WHERE c.oid='p0_nullspace.{table}'::regclass AND a.attname='value_{table}';
               "PG DROP NOT NULL exact reviewed/download SQL")
         if auto:
             table = tables[0]
-            check(result["ddl"]["sql"]==f'ALTER TABLE "p0_nullspace"."{table}" ALTER COLUMN "value_{table}" DROP NOT NULL;',
-                  "PG DROP NOT NULL exact typed command")
+            action = "SET NOT NULL" if table.startswith("tightening") else "DROP NOT NULL"
+            check(result["ddl"]["sql"]==f'ALTER TABLE "p0_nullspace"."{table}" ALTER COLUMN "value_{table}" {action};',
+                  "PG nullability exact typed command: "+action)
             check(result["ddl"]["requiredDatabasePrincipal"]=="dbcmp_writer" and result["ddl"]["tables"]==[{"schema":"p0_nullspace","table":table}],
                   "PG DROP NOT NULL requires distinct owner and one exclusive table lock")
             check(len(plan["requested"])==len(plan["included"])==1 and not plan["addedDependencies"],
@@ -102,7 +107,7 @@ WHERE c.oid='p0_nullspace.{table}'::regclass AND a.attname='value_{table}';
             api.apply(result,writer_connection,"export-only")
         else:
             check(not row["selectable"],"PG unsafe DROP NOT NULL remains blocked")
-    check(not lookup("tightening")["selectable"],"PG tightening nullability is outside the verified scope")
+    check(not lookup("tightening_indexed")["selectable"],"PG SET NOT NULL refuses an indexed destination outside the verified scope")
     api.apply(review("one","other",auto=False),writer_connection,"export-only")
     result = api.apply(review("one"),other_writer_connection,"rejected")
     check("nullability_owner" in result["code"] and still_required("one"),"PG DROP NOT NULL rejects the wrong owner")
@@ -119,6 +124,33 @@ WHERE c.oid='p0_nullspace.{table}'::regclass AND a.attname='value_{table}';
           and rows("one")==rows("one",src)==initial_rows=="1:10,2:20","PG DROP NOT NULL preserves heap OID, physical file, replica identity and all rows")
     sql(dst,"BEGIN; INSERT INTO p0_nullspace.one VALUES (3,NULL); ROLLBACK;")
     check(rows("one")==initial_rows,"PG DROP NOT NULL permits future NULL and the fixture rolls it back")
+
+    before_required = state("tightening")
+    before_rows = rows("tightening")
+    api.compare("ddl")
+    api.apply(review("tightening"),writer_connection,"committed")
+    api.compare("ddl")
+    check(lookup("tightening")["state"]=="Equal" and state("tightening")==before_required.removesuffix("|false")+"|true"
+          and rows("tightening")==rows("tightening",src)==before_rows,"PG SET NOT NULL preserves heap identity and rows after validation")
+    try:
+        sql(dst,"INSERT INTO p0_nullspace.tightening VALUES (3,NULL);")
+    except Exception as error:
+        check("violates not-null constraint" in str(error).lower(),"PG SET NOT NULL rejects future NULL")
+    else:
+        raise AssertionError("SET NOT NULL permitted a future NULL")
+    check(rows("tightening")==before_rows,"PG SET NOT NULL rejection preserves the existing rows")
+
+    blocked_state = state("tightening_nulls")
+    blocked_rows = rows("tightening_nulls")
+    api.compare("ddl")
+    result = api.apply(review("tightening_nulls"),writer_connection,"rolled_back")
+    check("ddl_body:pg_23502" in result["code"] and state("tightening_nulls")==blocked_state
+          and rows("tightening_nulls")==blocked_rows=="1:10,2:20,3:NULL","PG SET NOT NULL rolls back when destination contains NULL")
+    sql(dst,"DELETE FROM p0_nullspace.tightening_nulls WHERE id=3;")
+    api.compare("ddl")
+    api.apply(review("tightening_nulls"),writer_connection,"committed")
+    check(state("tightening_nulls")==blocked_state.removesuffix("|false")+"|true" and rows("tightening_nulls")==rows("tightening_nulls",src),
+          "PG SET NOT NULL requires correction and fresh approval after validation rollback")
 
     for table, target in (("stale",dst),("source_stale",src)):
         api.compare("ddl")
@@ -178,6 +210,9 @@ CREATE EVENT TRIGGER p0_null_spy ON ddl_command_end WHEN TAG IN ('ALTER TABLE') 
 
     api.close()
     ui_before = state("ui")
+    tightening_ui_before = state("tightening_ui")
     browser()
     check(state("ui")==ui_before.removesuffix("|true")+"|false" and rows("ui")==rows("ui",src)=="1:10,2:20" and still_required("other"),
           "PG DROP NOT NULL browser applies only its selected column and preserves rows")
+    check(state("tightening_ui")==tightening_ui_before.removesuffix("|false")+"|true" and rows("tightening_ui")==rows("tightening_ui",src)=="1:10,2:20",
+          "PG SET NOT NULL browser validates and preserves existing destination rows")
