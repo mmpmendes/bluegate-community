@@ -17,6 +17,12 @@ A edição PostgreSQL também inclui exportação manual de criação de enum in
 
 O âmbito desta edição **não inclui DacFx** nem a geração nativa de alterações DDL complexas SQL Server. A aplicação automática é deliberadamente restrita; há objetos apenas inventariados, exportações manuais e diferenças não selecionáveis. A igualdade global da base de dados não é certificada. A versão efetivamente ensaiada com dados sintéticos foi SQL Server 2022 e PostgreSQL 17. O catálogo SQL Server 2025 é reconhecido pelo código, mas não está validado nesta evolução. Consultar a [matriz de cobertura](docs/DOCKER-CATALOG-SUPPORT.md).
 
+## Guia ilustrado
+
+O [guia de instalação e utilização](docs/USAGE.md) explica o fluxo completo em SQL Server e PostgreSQL, desde configurar ligações e comparar até selecionar, pré-visualizar e rever a aplicação. Inclui exemplos reproduzíveis em bases descartáveis e capturas reais com dados sintéticos.
+
+[![Exemplo Bluegate: comparação DDL e seleção individual de uma coluna](docs/images/schema-selection.png)](docs/USAGE.md#3-comparar-estrutura-ddl)
+
 ## Utilização local
 
 **Docker Compose, Linux x86-64 (amd64)**, com os SDK/runtime .NET 10 fixados por digest. A imagem é construída localmente a partir deste código, numa publicação framework-dependent com RID `linux-x64`.
