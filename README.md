@@ -26,7 +26,7 @@ O âmbito desta edição **não inclui DacFx** nem a geração nativa de altera�
 | Comparação DDL e de dados, filtros, seleção individual | ✅ | ✅ |
 | Criar tabela simples e adicionar coluna nullable independente | ✅ Aplicação | ✅ Aplicação |
 | Criar tabela nova com IDENTITY inteiro, DEFAULT/CHECK nomeados e chaves ordinárias comprovadas | 🟡 Manual restrito, grupo atómico, sem dados/contador vivo | 👁 Fora do subconjunto existente |
-| Schema e sequence independentes | ✅ Schema vazio do writer elegível; 🟡 dbo/sequence manual | 🟡 Exportação manual |
+| Schema e sequence independentes | ✅ Schema vazio do writer elegível; 🟡 dbo/sequence manual | ✅ Schema vazio independente/writer elegível; 🟡 restantes/sequence manual |
 | DEFAULT/CHECK e PK/UNIQUE/FK independentes | ✅ Subconjunto estrito | 🟡 Manual (PK/unique de nova tabela simples: ✅) |
 | Índices ordinários, widening/alterações de coluna | ✅ Índice nonunique ordinário; 🟡 UNIQUE, outros índices e widening manual | ✅ Índice btree nonunique simples; 🟡 outros índices e DEFAULT/relaxar NOT NULL manual |
 | Views e outros módulos | ✅ View simples; 🟡 módulos, EXEC estático e trigger AFTER restritos | 🟡 Views ordinárias e funções SQL-standard escalares restritas; 👁 restantes |

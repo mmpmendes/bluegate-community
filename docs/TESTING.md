@@ -94,6 +94,10 @@ A interface Chrome verifica motivo de exportação manual em PT-PT para propriet
 
 Gate opt-in exclusivamente PostgreSQL 17 descartável: `BLUEGATE_PG_INDEX_AUTO_ONLY=1 python3 -u tests/security/run.py`. Compara heaps ordinárias inteiras, owner e role já autorizados, API/Chrome com SQL e download exatos, writer distinto, lock de tabela e novo índice separado, recomparação igual, origem/índices não selecionados e linhas duplicadas preservados. UNIQUE, filtro, INCLUDE, expressão e seleção múltipla permanecem manuais, com explicações UI. Writer errado é recusado antes de locks exclusivos; alteração de tabela e event trigger tardio são recusados. Para provar rollback de DDL realmente tentado, apenas no contentor destino de teste, uma sessão administrativa mantém SHARE lock temporário em pg_class: permite leitura de catálogo mas bloqueia CREATE INDEX, provoca lock timeout no comando, ausência do índice e rollback, seguido de libertação do lock. Não utilizar bases reais, publicar artefactos/logs ou elevar writer para contornar guardas.
 
+### PostgreSQL — criação automática de schema vazio independente
+
+Gate opt-in exclusivamente PostgreSQL 17 descartável: BLUEGATE_PG_SCHEMA_AUTO_ONLY=1 python3 -u tests/security/run.py. Prova SQL revisto/download byte-exact, seleção individual, owner efetivo exigido, aplicação via API/Chrome por writer ordinário com CREATE na base (não superuser, CREATEDB ou CREATEROLE), novo namespace vazio/owner/ACL e recomparação, origem e restantes schemas intactos. Writer sem CREATE provoca rollback; owner diferente é recusado; schema com tabela/tipo/função, grants/comentário/default ACL, nome de papel reservado por $user, atributos elevados/mismatch ou seleções múltiplas ficam manuais. Alteração de search_path/default privilégios após preview, colisão e event trigger tardio rejeitam sem mutação; retirar configuração especial recupera elegibilidade comprovada. Cleanup total. Não usar bases reais, logs privados ou elevação de permissões.
+
 ### PostgreSQL — funções SQL-standard escalares
 
 Gate opt-in exclusivamente PostgreSQL 17, após preparação normal do laboratório:
