@@ -4,6 +4,8 @@ import urllib.parse
 import urllib.request
 
 COMMON = """
+SET ANSI_NULLS ON; SET QUOTED_IDENTIFIER ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET NUMERIC_ROUNDABORT OFF;
+GO
 CREATE TABLE dbo.relax_index(n int {nullable});
 CREATE INDEX IX_relax ON dbo.relax_index(n);
 CREATE TABLE dbo.relax_default(n int {nullable} CONSTRAINT DF_relax DEFAULT 3);
