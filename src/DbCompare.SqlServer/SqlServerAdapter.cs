@@ -74,6 +74,18 @@ public sealed class SqlServerAdapter : IDdlAdapter
             version.Transaction=transaction;version.CommandText="SELECT CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))";
             major=Convert.ToInt32(await version.ExecuteScalarAsync(token));
         }
+        string ddlContext;
+        await using(var context=db.CreateCommand()){
+            context.Transaction=transaction;
+            context.CommandText="""
+SELECT CONVERT(nvarchar(128),DATABASEPROPERTYEX(DB_NAME(),'Collation')) AS databaseCollation,
+ (SELECT name FROM sys.filegroups WHERE is_default=1 AND type='FG') AS defaultTableFilegroup,
+ (SELECT CONVERT(int,value_in_use) FROM sys.configurations WHERE name=N'fill factor (%)') AS serverDefaultFillFactor,
+ (SELECT compatibility_level FROM sys.databases WHERE database_id=DB_ID()) AS compatibilityLevel
+FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER;
+""";
+            ddlContext=(await context.ExecuteScalarAsync(token)) as string??"{}";
+        }
         var ledgerGuard=major>=16?" OR t.ledger_type<>0 OR t.is_dropped_ledger_table=1":"";
         var ledgerMetadata=major>=16?"t.ledger_type,t.is_dropped_ledger_table":"CAST(NULL AS tinyint) AS ledger_type,CAST(NULL AS bit) AS is_dropped_ledger_table";
         async Task Read(string query)
@@ -95,6 +107,30 @@ SELECT 'Schema',s.name,s.name,NULL,
 FROM sys.schemas s WHERE s.name NOT IN ('sys','INFORMATION_SCHEMA','guest','db_owner','db_accessadmin','db_securityadmin','db_ddladmin','db_backupoperator','db_datareader','db_datawriter','db_denydatareader','db_denydatawriter')
 ORDER BY s.name;
 """);
+        // This fingerprinted evidence is deliberately separate from the schema
+        // definition: an existing schema's ownership does not differ merely
+        // because one of its objects is missing. No evidence means manual only.
+        var schemaEvidence=new List<string>();
+        if(major is 16 or 17)
+        {
+            await using var q=db.CreateCommand();q.Transaction=transaction;q.CommandTimeout=45;
+            q.CommandText="""
+SELECT s.name FROM sys.schemas s JOIN sys.database_principals ownerp ON ownerp.principal_id=s.principal_id
+WHERE ownerp.type='S' AND s.name NOT IN (N'dbo',N'sys',N'INFORMATION_SCHEMA')
+ AND NOT EXISTS(SELECT 1 FROM sys.objects o WHERE o.schema_id=s.schema_id)
+ AND NOT EXISTS(SELECT 1 FROM sys.types t WHERE t.schema_id=s.schema_id)
+ AND NOT EXISTS(SELECT 1 FROM sys.xml_schema_collections x WHERE x.schema_id=s.schema_id)
+ AND NOT EXISTS(SELECT 1 FROM sys.database_permissions p WHERE p.class=3 AND p.major_id=s.schema_id)
+ AND NOT EXISTS(SELECT 1 FROM sys.database_principals p WHERE p.default_schema_name=s.name)
+ AND NOT EXISTS(SELECT 1 FROM sys.extended_properties p WHERE p.class=3 AND p.major_id=s.schema_id)
+ORDER BY s.name
+""";
+            await using var r=await q.ExecuteReaderAsync(token);
+            while(await r.ReadAsync(token))
+            {
+                var name=r.GetString(0);schemaEvidence.Add(SqlServerEmptySchemaApply.Evidence(new ObjectKey(ObjectKind.Schema,name,name).Id));
+            }
+        }
         await Read($"""
 SELECT RTRIM(o.type),s.name,o.name,
  CASE WHEN o.parent_object_id<>0 THEN OBJECT_NAME(o.parent_object_id) END,
@@ -222,7 +258,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
                 }
             }
         }
-        return CatalogSnapshot.Create(Engine.SqlServer,objects,Limits.Append("SQL Server catalog major version: "+major));
+        return CatalogSnapshot.Create(Engine.SqlServer,objects,Limits.Append("SQL Server catalog major version: "+major).Append(SqlServerExtendedTableExport.ContextPrefix+ddlContext).Concat(schemaEvidence));
     }
     internal sealed record State(ComparisonReport Report,Dictionary<string,string> TypedColumnSql,Dictionary<string,ModuleExport> ModuleSql,Dictionary<string,DropCandidate> DropSql,DropObservation? SourceDrop,DropObservation? TargetDrop);
     private static int ColumnOrdinal(CatalogObject column){using var json=JsonDocument.Parse(column.Definition);return json.RootElement.GetProperty("ordinal").GetInt32();}
@@ -234,7 +270,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
         using var json=JsonDocument.Parse(column.Definition);var p=json.RootElement;
         bool Flag(string n)=>p.TryGetProperty(n,out var v)&&v.ValueKind==JsonValueKind.True;
         bool Null(string n)=>!p.TryGetProperty(n,out var v)||v.ValueKind==JsonValueKind.Null;
-        if(nullableOnly&&!Flag("is_nullable")||Flag("is_identity")||Flag("is_computed")||Flag("is_sparse")||Flag("is_hidden")||Flag("is_rowguidcol")||Flag("is_filestream")||Flag("is_column_set")||Flag("is_masked")||Flag("is_sensitive")||Flag("has_user_statistics")||
+        if(nullableOnly&&!Flag("is_nullable")||Flag("is_identity")||Flag("is_computed")||Flag("is_sparse")||Flag("is_hidden")||Flag("is_rowguidcol")||Flag("is_filestream")||Flag("is_column_set")||Flag("is_masked")||Flag("is_sensitive")||Flag("has_user_statistics")||Flag("has_legacy_default")||Flag("has_bound_rule")||
             p.GetProperty("generated_always_type").GetInt32()!=0||p.GetProperty("xml_collection_id").GetInt32()!=0||!Null("encryption_type")||!Null("defaultDefinition")||p.GetProperty("typeSchema").GetString()!="sys")return null;
         var n=p.GetProperty("typeName").GetString()!.ToLowerInvariant();var length=p.GetProperty("max_length").GetInt32();var precision=p.GetProperty("precision").GetInt32();var scale=p.GetProperty("scale").GetInt32();
         var type=n switch {
@@ -259,7 +295,8 @@ SELECT 'Principal','dbo','database_principals',NULL,
     {
         if(table is null||!table.Supported||table.Key.Kind!=ObjectKind.Table||target.Objects.Any(o=>o.Id==table.Id)||!target.Objects.Any(o=>o.Key.Kind==ObjectKind.Schema&&o.Key.Schema==table.Key.Schema&&o.Supported))return null;
         using var json=JsonDocument.Parse(table.Definition);var d=json.RootElement;
-        if(d.GetProperty("objectType").GetString()!="USER_TABLE"||d.GetProperty("has_explicit_owner").GetBoolean()||d.GetProperty("has_security_policy").GetBoolean())return null;
+        if(d.GetProperty("objectType").GetString()!="USER_TABLE"||d.GetProperty("has_explicit_owner").GetBoolean()||d.GetProperty("has_security_policy").GetBoolean()||
+            new[]{"has_change_tracking","has_fulltext_index","has_extended_properties","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled"}.Any(n=>d.TryGetProperty(n,out var v)&&v.ValueKind==JsonValueKind.True))return null;
         var cols=source.Objects.Where(o=>o.Key.Kind==ObjectKind.Column&&o.Key.Schema==table.Key.Schema&&o.Key.Parent==table.Key.Name).OrderBy(ColumnOrdinal).ToArray();
         if(cols.Length==0)return null;var definitions=cols.Select(c=>SafeColumnDefinition(c,false)).ToList();if(definitions.Any(x=>x is null))return null;
         JsonElement[]? Known(string property)=>!d.TryGetProperty(property,out var value)?null:value.ValueKind==JsonValueKind.Null?[]:value.ValueKind==JsonValueKind.Array?value.EnumerateArray().ToArray():null;
@@ -313,6 +350,13 @@ SELECT 'Principal','dbo','database_principals',NULL,
         if(proven)foreach(var pair in SqlServerConstraintExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
         if(proven)foreach(var pair in SqlServerWideningExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
         if(proven)foreach(var pair in SqlServerNullabilityExport.Build(ac,bc,key=>SqlServerDropExport.RelaxationGuard(ac,bc,sourceDrop,targetDrop,key)))modules.Add(pair.Key,pair.Value);
+        var extended=proven?SqlServerExtendedTableExport.Build(ac,bc,typed.Keys.ToHashSet(StringComparer.Ordinal)):new Dictionary<string,ModuleExport>(StringComparer.Ordinal);
+        foreach(var pair in extended)
+        {
+            modules.Add(pair.Key,pair.Value);
+            var key=am[pair.Key].Key;
+            foreach(var child in am.Values.Where(o=>o.Key.Schema==key.Schema&&o.Key.Parent==key.Name&&o.Key.Kind is ObjectKind.Column or ObjectKind.Constraint or ObjectKind.Index))explained.Add(child.Id);
+        }
         var drops=proven?SqlServerDropExport.Build(ac,bc,sourceDrop,targetDrop):new Dictionary<string,DropCandidate>(StringComparer.Ordinal);
         var diffs=new List<Difference>();
         foreach(var id in am.Keys.Union(bm.Keys,StringComparer.Ordinal).Where(id=>!explained.Contains(id)))
@@ -320,6 +364,11 @@ SELECT 'Principal','dbo','database_principals',NULL,
             am.TryGetValue(id,out var a);bm.TryGetValue(id,out var b);
             if(a?.Definition==b?.Definition)continue;
             var key=(a??b!).Key;var action=a is null?ChangeAction.Remove:b is null?ChangeAction.Add:ChangeAction.Change;
+            if(extended.TryGetValue(id,out var grouped))
+            {
+                diffs.Add(new(id,key,action,grouped.Sql,b?.Definition,true,null,grouped.Dependencies,[Risk.Locking,Risk.Dependency,Risk.Security],TableComponents(ac,key),"Catalog-verified extended table creation (atomic columns, defaults, checks, identity configuration and keys; manual review only)"));
+                continue;
+            }
             if(drops.ContainsKey(id))
             {
                 diffs.Add(new(id,key,action,null,b?.Definition,true,null,[],[Risk.Locking,Risk.Dependency,Risk.Security,Risk.PossibleDataLoss],null,"Verified independent DESTRUCTIVE drop export only (manual review)"));
@@ -328,7 +377,7 @@ SELECT 'Principal','dbo','database_principals',NULL,
             if(modules.TryGetValue(id,out var module))
             {
                 diffs.Add(new(id,key,action,module.Sql,b?.Definition,true,null,module.Dependencies,
-                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?(module.RequiresPhysicalObservation?"Catalog-verified integer nullability relaxation (manual review)":"Catalog-verified lossless widening export only (manual review)"):"Catalog-verified module export only (manual review)"));
+                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":module.AutoEmptySchema?"Independent reviewed empty schema creation":module.AutoIndexTable is not null?"Independent reviewed nonunique index creation":key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?(module.RequiresPhysicalObservation?"Catalog-verified integer nullability relaxation (manual review)":"Catalog-verified lossless widening export only (manual review)"):"Catalog-verified module export only (manual review)"));
                 continue;
             }
             var exportable=typed.TryGetValue(id,out var sql);
@@ -398,10 +447,16 @@ SELECT 'Principal','dbo','database_principals',NULL,
             if(selected.Any(id=>!state.ModuleSql.ContainsKey(id)))throw new PlanBlockedException("mixed_catalog_export","Export module/index changes separately from structural changes; recompare before selecting further changes");
             var dbName=state.Report.TargetEndpoint!.Database;
             script=SqlServerModuleExport.Script(dbName,selected,state.ModuleSql);
-            warnings=selected.All(id=>state.ModuleSql[id].AutoViewTable is not null)
+            warnings=selected.Any(id=>state.Report.Differences.Any(d=>d.Id==id&&d.SelectionGranularity?.StartsWith("Catalog-verified extended table creation",StringComparison.Ordinal)==true))
+                ?["Manual extended table creation is atomic: all shown columns and proven named literal DEFAULT/CHECK/PK/UNIQUE constraints and identity seed/increment configuration are created together. No data or live identity allocator state is copied.","Recheck SQL, backup and exclusive maintenance window. Script checks target DB context, schema ownership/permissions, metadata visibility and absence of enabled DDL triggers. Never automatically applied. No grants copied."]
+                :selected.All(id=>state.ModuleSql[id].AutoViewTable is not null)
                 ?["Only source-only direct projection views over identical ordinary tables; CREATE (never ALTER), reviewed destination, table locks and postcondition required before commit.","DDL can expose data to principals; review permissions, backup and maintenance window. No grants copied."]
                 :selected.All(id=>state.ModuleSql[id].AutoConstraintTable is not null)
                     ?["Only reviewed independent named DEFAULT literal, trusted CHECK, exact nonclustered key or trusted NO ACTION FK creation on ordinary existing tables. Existing rows are not backfilled; key/FK/CHECK validate current rows. Nonclustered key includes its backing index; FK referenced table is locked.", "Destination table locks, complete metadata, writer identity, trigger checks and exact selected/unselected catalogue postconditions required; review backup and locking."]
+                    :selected.All(id=>state.ModuleSql[id].AutoEmptySchema)
+                        ?["Only source-only independently empty schemas with a matching observed SQL user owner; the existing destination writer must already be that effective database user. CREATE SCHEMA never replaces a namespace; no grants, users or objects copied.", "Reviewed writer, identity, complete metadata, namespace locking, no DDL triggers and exact selected/unselected catalogue postconditions are required. Review backup and maintenance window."]
+                    :selected.All(id=>state.ModuleSql[id].AutoIndexTable is not null)
+                        ?["Only standalone source-only ordinary unfiltered nonunique nonclustered indexes on matching simple heaps; no INCLUDE, constraints, expressions, uniqueness or special index options.", "Creating indexes changes physical storage and optimiser choices; exclusive table lock, exact DDL, verified backup/maintenance and selected/unselected catalogue postconditions required."]
                     :["Catalog-derived SQL structural/module/index export only; review dependencies, effects, permissions and backup before manual execution. No automatic execution by Bluegate.","Existing database objects are not dropped; ALTER can change behaviour of callers. Transactions do not validate application semantics. New sequences start at the configured START WITH, not the live source counter. ALTER SEQUENCE only changes verified configuration, never RESTART, and can change future numbering cadence/cache. Key constraints include their backing index and trusted constraints validate existing rows. Clustered keys on an untouched heap can rearrange pages; widening can still lock or depend on application callers. No grants or owners are copied."];
         }
         else if(selected.All(id=>state.TypedColumnSql.ContainsKey(id)))

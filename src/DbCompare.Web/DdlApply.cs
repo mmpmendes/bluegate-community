@@ -11,12 +11,26 @@ using Endpoint=DbCompare.Core.Endpoint;
 
 // A deliberately narrow DDL execution policy. The wider M1 catalogue remains exportable.
 sealed record ExpectedDefinition(string Id,string Definition,bool IgnoreOrdinal=false,[property:System.Text.Json.Serialization.JsonIgnore] bool CompareJson=false);
-sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false);
+sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,[property:System.Text.Json.Serialization.JsonIgnore] string? RequiredDatabasePrincipal=null);
 static class DdlApply
 {
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report)
     {
         if(plan.Changes.Length==0||plan.Changes.Any(c=>c.Action!=ChangeAction.Add||c.Risks.Contains(Risk.PossibleDataLoss)))return null;
+        if(plan.Engine==Engine.SqlServer&&plan.Changes.All(c=>c.Key.Kind==ObjectKind.Schema))
+        {
+            var spec=SqlServerEmptySchemaApply.Prepare(plan,report);
+            if(spec is null)return null;
+            return new(spec.Sql,[],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
+                RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:spec.ExpectedCoverage,RequiredDatabasePrincipal:spec.Owner);
+        }
+        if(plan.Engine==Engine.SqlServer&&plan.Changes.All(c=>c.Key.Kind==ObjectKind.Index))
+        {
+            var spec=SqlServerSimpleIndexApply.Prepare(plan,report);
+            if(spec is null)return null;
+            return new(spec.Sql,spec.Tables.Select(t=>new TableRef(t.Schema,t.Name)).ToImmutableArray(),
+                spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),RequireUnselectedCatalogUnchanged:true);
+        }
         if(plan.Engine==Engine.SqlServer&&plan.Changes.All(c=>c.Key.Kind==ObjectKind.View))
         {
             var spec=SqlServerSimpleViewApply.Prepare(plan,report);
@@ -92,6 +106,8 @@ static class DdlApply
             // Verify the actual writer sees all database and server trigger
             // metadata, then reject enabled triggers before executing DDL.
             await session.CheckDdlTriggerSafety(token);
+            if(spec.RequiredDatabasePrincipal is { } owner&&await session.ActualDatabasePrincipal(token)!=owner)
+                throw new PlanBlockedException("schema_owner","Existing writer must already be the observed schema owner");
             stage="catalog_pre";var current=await Catalog(session,token);if(current.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","Destination catalog changed inside write transaction");
             stage="source_pre";await using(var read=await DataSession.Open(source,true,token)){if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before apply");}
             stage="ddl_body";token.ThrowIfCancellationRequested();sent=true;await session.ExecuteApproved(spec.Sql,[],token);
@@ -103,8 +119,11 @@ static class DdlApply
                 if(beforeById.Values.Where(o=>!allowed.Contains(o.Id)).Any(o=>!afterById.TryGetValue(o.Id,out var actual)||
                     o.Definition!=actual.Definition||o.Supported!=actual.Supported||o.UnsupportedReason!=actual.UnsupportedReason||!o.Dependencies.SequenceEqual(actual.Dependencies))||
                     afterById.Keys.Any(id=>!beforeById.ContainsKey(id)&&!allowed.Contains(id)))
-                    throw new PlanBlockedException("unselected_postcondition","Unselected catalog object changed during constraint DDL");
+                    throw new PlanBlockedException("unselected_postcondition","Unselected catalog object changed during reviewed DDL");
             }
+            if(!spec.ExpectedAddedCoverage.IsDefaultOrEmpty&&
+                !current.CoverageLimits.Concat(spec.ExpectedAddedCoverage).ToHashSet(StringComparer.Ordinal).SetEquals(after.CoverageLimits))
+                throw new PlanBlockedException("schema_postcondition","Reviewed namespace is not empty or unselected catalog evidence changed");
             token.ThrowIfCancellationRequested();commitStarted=true;await session.Commit(CancellationToken.None);return new("committed",plan.Included.Length,"ok","Committed. Recompare the destination to verify the result.");
         }catch(Exception ex){var code=ex is SqlException se?"sql_"+se.Number:ex is PostgresException pg?"pg_"+pg.SqlState:ex is PlanBlockedException pbx?pbx.Code:ex is OperationCanceledException?"cancelled":ex.GetType().Name;code=stage+":"+code;if(commitStarted)return new("unknown",0,"commit_unknown","Commit acknowledgement unavailable. Do not retry; inspect destination and recompare.");try{await session.Rollback(CancellationToken.None);}catch{return new(sent?"unknown":"rejected",0,"rollback_unconfirmed:"+code,"Rollback acknowledgement unavailable; inspect destination before retrying.");}return new(sent?"rolled_back":"rejected",0,code,"Transaction rolled back. Recompare before another attempt.");}
     }

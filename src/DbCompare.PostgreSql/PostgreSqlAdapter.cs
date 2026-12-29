@@ -13,7 +13,7 @@ public sealed class PostgreSqlAdapter : IDdlAdapter
     public Engine Engine => Engine.PostgreSql;
     private static readonly string[] Limits =
     [
-        "PostgreSQL: export subset is ordinary permanent tables, selected safe columns, PK/FK/unique/check constraints, valid ordinary indexes, ordinary views, schemas, independent sequences and standalone enum creation with verified direct enum columns (manual only).",
+        "PostgreSQL: export subset is ordinary permanent tables, selected safe columns, PK/FK/unique/check constraints, valid ordinary indexes, ordinary views, schemas, independent sequences and standalone enum creation, verified additive enum labels, and verified direct enum columns (manual only).",
         "Permissions/owners, non-enum user-defined types, functions, procedures, triggers, policies, extensions, partitions, foreign/materialized tables, identity/generated columns and owned sequences are inventory-only or blocked.",
         "Column type changes, non-null tightening, constraint/index replacement and other unproven changes are blocked rather than guessed. No global equality is certified."
     ];
@@ -25,7 +25,7 @@ public sealed class PostgreSqlAdapter : IDdlAdapter
     private sealed record SequenceDef(string Type,long Start,long Increment,long Min,long Max,long Cache,bool Cycle,bool Owned);
     private sealed record PermissionDef(string Kind,string Owner,string? Acl);
     private sealed record TypeDef(string Kind,string? Base,string? Enum,bool NotNull,string? Default,string Owner,string? Acl,bool? ExtensionOwned,bool? HasOtherDependencies);
-    private sealed record TypeDefaultsDef(bool? HasCustomTypeDefaults,string? ServerEncoding,int? MaxIdentifierLength);
+    private sealed record TypeDefaultsDef(bool? HasCustomTypeDefaults,string? ServerEncoding,int? MaxIdentifierLength,int? ServerVersionNum,bool? HasActiveEventTriggers);
     private static readonly ObjectKey TypeDefaultsKey=new(ObjectKind.Permission,"(engine)","PostgreSQL default type privileges");
     private sealed record SchemaDef(string Kind);
     private static string Q(string value) => "\"" + value.Replace("\"","\"\"") + "\"";
@@ -154,9 +154,9 @@ ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)
         // script may be applied by a different principal; any custom type
         // defaults are conservatively out of scope (global or per-schema).
         TypeDefaultsDef? typeEnvironment=null;
-        await Query("SELECT EXISTS(SELECT 1 FROM pg_default_acl WHERE defaclobjtype='T'), current_setting('server_encoding'), current_setting('max_identifier_length')::int",r=>
+        await Query("SELECT EXISTS(SELECT 1 FROM pg_default_acl WHERE defaclobjtype='T'), current_setting('server_encoding'), current_setting('max_identifier_length')::int,current_setting('server_version_num')::int,EXISTS(SELECT 1 FROM pg_event_trigger WHERE evtenabled <> 'D')",r=>
         {
-            typeEnvironment=new(r.GetBoolean(0),r.GetString(1),r.GetInt32(2));
+            typeEnvironment=new(r.GetBoolean(0),r.GetString(1),r.GetInt32(2),r.GetInt32(3),r.GetBoolean(4));
             Add(TypeDefaultsKey,typeEnvironment,false,"Default type privileges/encoding are inventory-only");
         });
         await Query("""
@@ -333,21 +333,82 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         if(target.Objects.Any(o=>o.Id==schema.Id))return tp is not null&&sp.Definition==tp.Definition;
         return Parse<PermissionDef>(sp.Definition).Acl is null;
     }
+    // Explicit E strings independent of standard_conforming_strings; quoted
+    // identifiers and labels are never interpreted as an expression.
+    private static string Literal(string value)=>"E'"+value.Replace("\\","\\\\",StringComparison.Ordinal).Replace("'","''",StringComparison.Ordinal)+"'";
     private static string EnumSql(ObjectKey k,TypeDef d)
     {
         var labels=EnumLabels(d)??throw new PlanBlockedException("enum_metadata","Unproven enum definition");
-        // Explicit E strings are independent of standard_conforming_strings.
-        // SQL string quotes and backslashes are doubled; no dynamic code.
-        string Literal(string value)=>"E'"+value.Replace("\\","\\\\",StringComparison.Ordinal).Replace("'","''",StringComparison.Ordinal)+"'";
         return "CREATE TYPE "+Name(k)+" AS ENUM ("+string.Join(", ",labels.Select(Literal))+");";
+    }
+    private static bool AdditiveLabels(TypeDef source,TypeDef target)
+    {
+        var a=EnumLabels(source);var b=EnumLabels(target);
+        if(a is null||b is null||a.Length<=b.Length||source with {Enum=target.Enum}!=target)return false;
+        var next=0;
+        foreach(var label in a)if(next<b.Length&&label==b[next])next++;
+        return next==b.Length;
+    }
+    private static bool SafeEnumAddition(CatalogObject source,CatalogObject target,CatalogSnapshot a,CatalogSnapshot b)
+    {
+        var src=SafeTypeEnvironment(a);var dst=SafeTypeEnvironment(b);
+        var x=Parse<TypeDef>(source.Definition);var y=Parse<TypeDef>(target.Definition);
+        // Transactional ADD VALUE is proven here only for the tested PG17
+        // family. Older/other versions retain inventory and existing coverage.
+        if(src is null||dst is null||src.ServerVersionNum is not (>=170000 and <180000)||dst.ServerVersionNum is not (>=170000 and <180000)||
+            src.HasActiveEventTriggers!=false||dst.HasActiveEventTriggers!=false||!target.Supported||!AdditiveLabels(x,y)||
+            !EnumFits(x,source.Key,src)||!EnumFits(x,source.Key,dst)||!EnumFits(y,target.Key,dst))return false;
+        var schema=new ObjectKey(ObjectKind.Schema,source.Key.Schema,source.Key.Schema);
+        var permission=new ObjectKey(ObjectKind.Permission,schema.Schema,"Schema:"+schema.Name);
+        var sp=a.Objects.SingleOrDefault(o=>o.Id==permission.Id);var tp=b.Objects.SingleOrDefault(o=>o.Id==permission.Id);
+        return a.Objects.Any(o=>o.Id==schema.Id)&&b.Objects.Any(o=>o.Id==schema.Id)&&sp is not null&&tp is not null&&sp.Definition==tp.Definition;
+    }
+    private static string EnumGuard(ObjectKey k,TypeDef expected,PermissionDef schemaPermission)
+    {
+        var labels=EnumLabels(expected)??throw new PlanBlockedException("enum_metadata","Unproven enum labels");
+        // Read exact catalogue labels as text, never cast a new enum value in
+        // the transaction which creates it. Fail if the reviewed destination
+        // drifted; manual operator still needs a verified exclusive window.
+        var predicate="EXISTS(SELECT 1 FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname::text COLLATE pg_catalog.\"C\"="+Literal(k.Schema)+" AND t.typname::text COLLATE pg_catalog.\"C\"="+Literal(k.Name)+
+            " AND pg_catalog.pg_get_userbyid(n.nspowner)::text COLLATE pg_catalog.\"C\"="+Literal(schemaPermission.Owner)+" AND "+(schemaPermission.Acl is null?"n.nspacl IS NULL":"n.nspacl::text COLLATE pg_catalog.\"C\"="+Literal(schemaPermission.Acl))+
+            " AND t.typtype='e' AND NOT t.typnotnull AND t.typdefault IS NULL AND t.typacl IS NULL AND pg_catalog.pg_get_userbyid(t.typowner)::text COLLATE pg_catalog.\"C\"="+Literal(expected.Owner)+
+            " AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid='pg_catalog.pg_type'::regclass AND d.objid=t.oid AND NOT (d.refclassid='pg_catalog.pg_namespace'::regclass AND d.refobjid=t.typnamespace))"+
+            " AND (SELECT pg_catalog.jsonb_agg(e.enumlabel::text ORDER BY e.enumsortorder) FROM pg_catalog.pg_enum e WHERE e.enumtypid=t.oid)=pg_catalog.to_jsonb(ARRAY["+string.Join(",",labels.Select(Literal))+"]::text[]))";
+        var body="BEGIN IF NOT ("+predicate+") OR EXISTS(SELECT 1 FROM pg_catalog.pg_default_acl WHERE defaclobjtype='T') OR EXISTS(SELECT 1 FROM pg_catalog.pg_event_trigger WHERE evtenabled <> 'D') OR pg_catalog.current_setting('server_encoding')<>'UTF8' OR pg_catalog.current_setting('server_version_num')::int NOT BETWEEN 170000 AND 179999 THEN RAISE EXCEPTION 'Reviewed enum pre/postcondition not met'; END IF; END;";
+        return "DO LANGUAGE plpgsql "+Literal(body)+";";
+    }
+    private static IEnumerable<string> EnumAlterSql(ObjectKey k,TypeDef source,TypeDef target,PermissionDef schemaPermission)
+    {
+        if(!AdditiveLabels(source,target))throw new PlanBlockedException("enum_metadata","Unproven enum modification");
+        var a=EnumLabels(source)!;var b=EnumLabels(target)!;
+        // Add left-to-right before the next old anchor. Insert trailing labels
+        // in reverse AFTER the last old anchor. No newly created enum
+        // value is named as an anchor in this transaction.
+        // No IF NOT EXISTS: stale collisions must fail instead of disappearing.
+        var next=0;
+        yield return EnumGuard(k,target,schemaPermission);
+        for(var i=0;i<a.Length;i++)
+        {
+            if(next<b.Length&&a[i]==b[next]){next++;continue;}
+            if(next==b.Length)
+            {
+                for(var j=a.Length-1;j>=i;j--)yield return "ALTER TYPE "+Name(k)+" ADD VALUE "+Literal(a[j])+" AFTER "+Literal(b[^1])+";";
+                break;
+            }
+            yield return "ALTER TYPE "+Name(k)+" ADD VALUE "+Literal(a[i])+" BEFORE "+Literal(b[next])+";";
+        }
+        yield return EnumGuard(k,source,schemaPermission);
     }
     private static bool CanExport(CatalogObject? source,CatalogObject? target,out string? reason)
     {
         var item=source??target!;
         if(!item.Supported)
         { reason=item.UnsupportedReason;return false; }
-        if(item.Key.Kind==ObjectKind.Type&&(source is null||target is not null))
-        {reason="Enum modification/removal and other user-defined type changes are not proven";return false;}
+        if(item.Key.Kind==ObjectKind.Type)
+        {
+            if(source is not null&&(target is null||target.Supported&&AdditiveLabels(Parse<TypeDef>(source.Definition),Parse<TypeDef>(target.Definition)))){reason=null;return true;}
+            reason="Only standalone enum creation and strictly additive labels are proven; enum removal/reorder/replacement is blocked";return false;
+        }
         if(item.Key.Kind==ObjectKind.Column&&Parse<ColumnDef>(item.Definition).TypeSchema!="pg_catalog"&&(source is null||target is not null))
         {reason="Only source-only direct enum column creation is proven; modifying/removing custom-type columns is blocked";return false;}
         if(source is not null&&target is not null)
@@ -375,8 +436,8 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
             if(src?.Definition==dst?.Definition)continue;
             var item=src??dst!;var action=src is null?ChangeAction.Remove:dst is null?ChangeAction.Add:ChangeAction.Change;
             var supported=CanExport(src,dst,out var why);
-            if(supported&&src is not null&&src.Key.Kind==ObjectKind.Type&&!SafeEnumCreation(src,a,b))
-            {supported=false;why="Enum creation requires known ordinary default privileges, verified UTF8 label/identifier capacity, compatible schema permissions and no target namespace collision";}
+            if(supported&&src is not null&&src.Key.Kind==ObjectKind.Type&&!(dst is null?SafeEnumCreation(src,a,b):SafeEnumAddition(src,dst,a,b)))
+            {supported=false;why="Enum export requires known ordinary metadata/default privileges, compatible schema permissions and UTF8 capacity; additive labels require PostgreSQL 17 and no active event triggers";}
             if(supported&&src is not null&&src.Key.Kind==ObjectKind.Column&&Parse<ColumnDef>(src.Definition).TypeSchema!="pg_catalog")
             {
                 var types=src.Dependencies.Where(am.ContainsKey).Select(id=>am[id]).Where(x=>x.Key.Kind==ObjectKind.Type).DistinctBy(x=>x.Id).ToArray();
@@ -496,6 +557,8 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         var included=Planning.CloseSelection(report,selection);
         var set=included.ToHashSet(StringComparer.Ordinal);
         var changes=report.Differences.Where(x=>set.Contains(x.Id)).ToArray();
+        if(changes.Any(x=>x.Key.Kind==ObjectKind.Type&&x.Action==ChangeAction.Change)&&changes.Any(x=>x.Key.Kind!=ObjectKind.Type||x.Action!=ChangeAction.Change))
+            throw new PlanBlockedException("enum_alter_separate_plan","Review additive enum changes separately; new labels cannot be used until commit");
         var addedTables=changes.Where(x=>x.Key.Kind==ObjectKind.Table&&x.Action==ChangeAction.Add).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
         var removedTables=changes.Where(x=>x.Key.Kind==ObjectKind.Table&&x.Action==ChangeAction.Remove).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
         var addedViews=changes.Where(x=>x.Key.Kind==ObjectKind.View&&x.Action==ChangeAction.Add).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
@@ -522,6 +585,13 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
             }
             if(d.Action==ChangeAction.Change)
             {
+                if(k.Kind==ObjectKind.Type)
+                {
+                    var permission=new ObjectKey(ObjectKind.Permission,k.Schema,"Schema:"+k.Schema);
+                    var observed=report.Target.Objects.SingleOrDefault(x=>x.Id==permission.Id)??throw new PlanBlockedException("enum_metadata","Reviewed destination schema permission is missing");
+                    foreach(var sql in EnumAlterSql(k,Parse<TypeDef>(d.SourceDefinition!),Parse<TypeDef>(d.TargetDefinition!),Parse<PermissionDef>(observed.Definition)))text.AppendLine(sql);
+                    continue;
+                }
                 if(k.Kind==ObjectKind.View){text.AppendLine("CREATE OR REPLACE VIEW "+Name(k)+" AS "+Parse<ViewDef>(d.SourceDefinition!).Sql.TrimEnd().TrimEnd(';')+";");continue;}
                 if(k.Kind==ObjectKind.Column)
                 {
@@ -559,7 +629,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         text.AppendLine("COMMIT;");
         var warnings=new List<string>{"Review the script; no changes have been applied.","Ordinary DDL transaction only. Locking, privileges and preconditions require review.","Selecting appended columns out of source ordinal order can leave ordinal drift; no rebuild is attempted."};
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Type||x.Key.Kind==ObjectKind.Column&&x.SourceDefinition is not null&&Parse<ColumnDef>(x.SourceDefinition).TypeSchema!="pg_catalog"))
-            warnings.Add("Enum creation and direct enum columns are manual DDL only. Owners/ACLs are not copied; review the destination creation principal and verify resulting definitions.");
+            warnings.Add("Enum creation, additive labels and direct enum columns are manual DDL only. Owners/ACLs are not copied; verify the destination identity/principal and backup, use an exclusive maintenance window, and verify resulting definitions. New labels cannot be used until the ALTER TYPE transaction commits.");
         return Planning.CreatePlan(report,selection,included,text.ToString(),warnings);
     }
 }
