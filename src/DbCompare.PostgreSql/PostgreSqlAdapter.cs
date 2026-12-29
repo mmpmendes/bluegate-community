@@ -235,7 +235,16 @@ FROM pg_namespace n WHERE n.nspname NOT IN ('pg_catalog','information_schema') A
 """,r=>schemaProofs.Add(new(r.GetString(0),r.GetString(1),r.GetBoolean(2))));
             }
         }
-        Add(EmptySchemaProofKey,new EmptySchemaProofDef(schemaObserved,standardSearchPath,noSchemaDefaults,OrderSchemaProof(schemaProofs)),false,"Schema emptiness, dependencies/default choices and standard search_path proof; inventory-only");
+        // Fingerprint optional schema evidence separately from object
+        // definitions. Adding a routine/enum to a previously empty schema
+        // legitimately removes the empty proof, not an unselected DDL delta.
+        var schemaCoverage=new List<string>();
+        if(schemaObserved&&standardSearchPath&&noSchemaDefaults)
+        {
+            schemaCoverage.Add(SchemaEnvironmentEvidence);
+            foreach(var proof in schemaProofs.Where(p=>p.Independent==true&&!string.IsNullOrEmpty(p.Owner)))
+                schemaCoverage.Add(EmptySchemaEvidence(Schema(proof.Name).Id));
+        }
         // A visible enum owns an implicitly created array type. Observe the
         // complete user type namespace, including hidden array/composite/shell
         // names, to prove no collision or unintended rename during Apply.
@@ -422,7 +431,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
 """,r=>{if(relationKeys.TryGetValue(r.GetInt64(0),out var parent)){var k=new ObjectKey(ObjectKind.Policy,parent.Schema,r.GetString(1),parent.Name);Add(k,new{Command=r.GetString(2),Permissive=r.GetBoolean(3),Roles=r.GetString(4),Using=S(r,5),Check=S(r,6)},false,"RLS policy inventory only",parent.Id);}});
         await Query("SELECT n.nspname,e.extname,e.extversion FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace ORDER BY n.nspname,e.extname",r=>
             Add(new(ObjectKind.Extension,r.GetString(0),r.GetString(1)),new{Version=r.GetString(2)},false,"Extension inventory-only"));
-        return CatalogSnapshot.Create(Engine.PostgreSql,objects.Values,Limits);
+        return CatalogSnapshot.Create(Engine.PostgreSql,objects.Values,Limits.Concat(schemaCoverage));
     }
     private static string[]? EnumLabels(TypeDef d)
     {

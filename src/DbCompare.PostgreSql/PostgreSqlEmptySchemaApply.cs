@@ -5,23 +5,14 @@ using DbCompare.Core;
 
 namespace DbCompare.PostgreSql;
 
-public sealed record PostgreSqlSchemaExecution(string Sql,string RequiredOwner,ImmutableArray<CatalogObject> Expected);
+public sealed record PostgreSqlSchemaExecution(string Sql,string RequiredOwner,ImmutableArray<CatalogObject> Expected,ImmutableArray<string> ExpectedCoverage);
 
 public sealed partial class PostgreSqlAdapter
 {
-    private static readonly ObjectKey EmptySchemaProofKey=new(ObjectKind.Permission,"(engine)","PostgreSQL empty schema evidence");
+    internal const string SchemaEnvironmentEvidence="PostgreSQL standard search path and schema defaults proven";
+    internal static string EmptySchemaEvidence(string id)=>"PostgreSQL independently empty schema: "+id;
     private sealed record EmptySchemaProof(string Name,string Owner,bool? Independent);
-    private sealed record EmptySchemaProofDef(bool? Observed,bool? StandardSearchPath,bool? NoSchemaDefaults,ImmutableArray<EmptySchemaProof> Schemas);
-    private sealed record EmptySchemaCandidate(string Sql,string Owner,CatalogObject Schema,CatalogObject Permission,EmptySchemaProof Proof,EmptySchemaProofDef TargetProof);
-    private static ImmutableArray<EmptySchemaProof> OrderSchemaProof(IEnumerable<EmptySchemaProof> proofs)=>proofs.OrderBy(x=>x.Name,StringComparer.Ordinal).ToImmutableArray();
-    private static EmptySchemaProofDef? SchemaEvidence(CatalogSnapshot snapshot)
-    {
-        var item=snapshot.Objects.SingleOrDefault(o=>o.Id==EmptySchemaProofKey.Id);if(item is null)return null;
-        var d=Parse<EmptySchemaProofDef>(item.Definition);
-        return d.Observed==true&&d.StandardSearchPath==true&&d.NoSchemaDefaults==true&&!d.Schemas.IsDefault&&
-            d.Schemas.All(x=>x is not null&&!string.IsNullOrEmpty(x.Name)&&!string.IsNullOrEmpty(x.Owner)&&x.Independent is not null)&&
-            d.Schemas.Select(x=>x.Name).Distinct(StringComparer.Ordinal).Count()==d.Schemas.Length&&d.Schemas.SequenceEqual(OrderSchemaProof(d.Schemas))?d:null;
-    }
+    private sealed record EmptySchemaCandidate(string Sql,string Owner,CatalogObject Schema,CatalogObject Permission);
     private static bool NoReservedRoleName(CatalogSnapshot snapshot,string name)
     {
         var item=snapshot.Objects.SingleOrDefault(o=>o.Id==EnumOwnerRolesKey.Id);if(item is null)return false;
@@ -51,10 +42,11 @@ public sealed partial class PostgreSqlAdapter
                 report.Target.Objects.Any(o=>o.Key.Schema==k.Name))return null;
             var sourceOwner=OwnerRole(report.Source,p.Owner);var targetOwner=OwnerRole(report.Target,p.Owner);
             if(sourceOwner is null||targetOwner is null||sourceOwner!=targetOwner||!NoReservedRoleName(report.Source,k.Name)||!NoReservedRoleName(report.Target,k.Name))return null;
-            var ae=SchemaEvidence(report.Source);var be=SchemaEvidence(report.Target);
-            var proof=new EmptySchemaProof(k.Name,p.Owner,true);
-            if(ae is null||be is null||!ae.Schemas.Contains(proof)||be.Schemas.Any(x=>x.Name==k.Name))return null;
-            return new("CREATE SCHEMA "+Q(k.Name)+" AUTHORIZATION "+Q(p.Owner)+";",p.Owner,schema,permission,proof,be);
+            var evidence=EmptySchemaEvidence(k.Id);
+            if(!report.Source.CoverageLimits.Contains(SchemaEnvironmentEvidence,StringComparer.Ordinal)||
+                !report.Target.CoverageLimits.Contains(SchemaEnvironmentEvidence,StringComparer.Ordinal)||
+                !report.Source.CoverageLimits.Contains(evidence,StringComparer.Ordinal)||report.Target.CoverageLimits.Contains(evidence,StringComparer.Ordinal))return null;
+            return new("CREATE SCHEMA "+Q(k.Name)+" AUTHORIZATION "+Q(p.Owner)+";",p.Owner,schema,permission);
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return null;}
     }
@@ -77,7 +69,6 @@ public sealed partial class PostgreSqlAdapter
         if(candidate is null||delta is null||!delta.ExportSupported||delta.Action!=ChangeAction.Add||delta.SourceDefinition!=candidate.Schema.Definition||delta.TargetDefinition is not null)return null;
         var exact=new StringBuilder(DdlExportHeader).AppendLine(candidate.Sql).AppendLine("COMMIT;").ToString();
         if(plan.Script!=exact)return null;
-        var expectedProof=report.Target.Objects.Single(x=>x.Id==EmptySchemaProofKey.Id) with{Definition=ModelJson.Serialize(candidate.TargetProof with{Schemas=OrderSchemaProof(candidate.TargetProof.Schemas.Add(candidate.Proof))})};
-        return new(candidate.Sql,candidate.Owner,[candidate.Schema,candidate.Permission,expectedProof]);
+        return new(candidate.Sql,candidate.Owner,[candidate.Schema,candidate.Permission],[EmptySchemaEvidence(d.Id)]);
     }
 }
