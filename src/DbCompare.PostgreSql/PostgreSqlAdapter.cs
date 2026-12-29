@@ -294,6 +294,53 @@ ORDER BY c.conrelid,c.conname
             if(d.Type=="f")fkReferences.Add((k,r.GetInt64(6),r.GetInt64(7)));
             else if(r.GetInt64(7)>0)constraintIndexes[r.GetInt64(7)]=k;
         });
+        // Separate PostgreSQL 17 proof for automatic ordinary index creation;
+        // manual index definitions remain unchanged on other versions.
+        var indexProofs=new List<OrdinaryIndexProof>();var relationNames=new List<RelationNamespaceName>();
+        bool indexProofObserved=false,defaultIndexTablespace=false;
+        if(typeEnvironment?.ServerVersionNum is >=170000 and <180000)
+        {
+            await Query("""
+SELECT has_table_privilege('pg_catalog.pg_index','SELECT') AND has_table_privilege('pg_catalog.pg_class','SELECT') AND
+ has_table_privilege('pg_catalog.pg_namespace','SELECT') AND has_table_privilege('pg_catalog.pg_attribute','SELECT') AND
+ has_table_privilege('pg_catalog.pg_opclass','SELECT') AND has_table_privilege('pg_catalog.pg_am','SELECT') AND
+ has_table_privilege('pg_catalog.pg_depend','SELECT') AND has_table_privilege('pg_catalog.pg_database','SELECT') AND has_table_privilege('pg_catalog.pg_tablespace','SELECT'),
+ EXISTS(SELECT 1 FROM pg_database d JOIN pg_tablespace t ON t.oid=d.dattablespace WHERE d.datname=current_database() AND t.spcname='pg_default')
+""",r=>{indexProofObserved=r.GetBoolean(0);defaultIndexTablespace=r.GetBoolean(1);});
+            if(indexProofObserved)
+            {
+                await Query("""
+SELECT n.nspname,c.relname,c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+""",r=>relationNames.Add(new(r.GetString(0),r.GetString(1),r.GetString(2))));
+                await Query("""
+SELECT n.nspname,t.relname,x.relname,pg_get_userbyid(x.relowner),
+ (SELECT jsonb_agg(a.attname::text ORDER BY k)::text FROM generate_series(0,i.indnkeyatts-1) k
+ JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=i.indkey[k]),
+ (am.amname='btree' AND x.relkind='i' AND x.relpersistence='p' AND x.relowner=t.relowner AND x.reltablespace=0 AND x.reloptions IS NULL
+  AND NOT i.indisunique AND NOT i.indisprimary AND NOT i.indisexclusion AND NOT i.indnullsnotdistinct AND NOT i.indisclustered AND NOT i.indisreplident
+  AND i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate AND i.indnatts=i.indnkeyatts AND i.indnkeyatts>0
+  AND i.indexprs IS NULL AND i.indpred IS NULL
+  AND NOT EXISTS(SELECT 1 FROM generate_series(0,i.indnkeyatts-1) k
+   LEFT JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=i.indkey[k]
+   LEFT JOIN pg_opclass op ON op.oid=i.indclass[k]
+   LEFT JOIN pg_namespace ons ON ons.oid=op.opcnamespace
+   WHERE a.attnum IS NULL OR a.attnum<=0 OR a.attisdropped OR a.atttypid NOT IN ('int2'::regtype,'int4'::regtype,'int8'::regtype)
+    OR op.oid IS NULL OR op.opcdefault IS DISTINCT FROM true OR op.opcintype IS DISTINCT FROM a.atttypid OR op.opcmethod IS DISTINCT FROM x.relam OR ons.nspname IS DISTINCT FROM 'pg_catalog'
+    OR i.indcollation[k] IS DISTINCT FROM 0::oid OR i.indoption[k] IS DISTINCT FROM 0::smallint)
+  AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_class'::regclass AND d.refobjid=x.oid)
+  AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=x.oid
+    AND NOT (d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.deptype IN ('a','n') AND (d.refobjsubid=0 OR d.refobjsubid=ANY(i.indkey::smallint[]))))
+  AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_extension'::regclass
+    AND ((d.classid='pg_class'::regclass AND d.objid=t.oid) OR (d.classid='pg_namespace'::regclass AND d.objid=n.oid)))) AS ordinary
+FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_class t ON t.oid=i.indrelid JOIN pg_namespace n ON n.oid=t.relnamespace
+JOIN pg_am am ON am.oid=x.relam
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+""",r=>indexProofs.Add(new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),S(r,4) is { } keys?JsonSerializer.Deserialize<ImmutableArray<string>>(keys):[],r.GetBoolean(5))));
+            }
+        }
+        Add(IndexProofKey,new OrdinaryIndexProofDef(indexProofObserved,defaultIndexTablespace,OrderIndexProof(indexProofs)),false,"Independent ordinary index proof, inventory only");
+        Add(RelationNamespaceKey,new RelationNamespaceDef(indexProofObserved,OrderRelationNamespace(relationNames)),false,"Complete user relation namespace inventory only");
         await Query("""
 SELECT i.indexrelid::bigint,i.indrelid::bigint,x.relname,pg_get_indexdef(i.indexrelid),i.indisvalid AND i.indisready,am.amname,i.indisclustered,i.indisreplident
 FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_class t ON t.oid=i.indrelid JOIN pg_namespace n ON n.oid=t.relnamespace
@@ -712,7 +759,8 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
                     if(!addedTables.Contains(parent)&&!addedViews.Contains(parent))text.AppendLine("ALTER TABLE "+Parent(k)+" ADD COLUMN "+ColumnSql(k,Parse<ColumnDef>(definition))+";");break;
                 case ObjectKind.Constraint:
                     text.AppendLine("ALTER TABLE "+Parent(k)+" ADD CONSTRAINT "+Q(k.Name)+" "+Parse<ConstraintDef>(definition).Sql+";");break;
-                case ObjectKind.Index:text.AppendLine(Parse<IndexDef>(definition).Sql.TrimEnd().TrimEnd(';')+";");break;
+                case ObjectKind.Index:
+                    text.AppendLine(TryOrdinaryIndex(report,k)?.Sql??(Parse<IndexDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
                 case ObjectKind.View:text.AppendLine("CREATE VIEW "+Name(k)+" AS "+Parse<ViewDef>(definition).Sql.TrimEnd().TrimEnd(';')+";");break;
                 default:throw new PlanBlockedException("unsupported_kind","Unsupported object");
             }
@@ -721,6 +769,9 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         var warnings=new List<string>{"Review the script; no changes have been applied.","Ordinary DDL transaction only. Locking, privileges and preconditions require review.","Selecting appended columns out of source ordinal order can leave ordinal drift; no rebuild is attempted."};
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Type||x.Key.Kind==ObjectKind.Column&&x.SourceDefinition is not null&&Parse<ColumnDef>(x.SourceDefinition).TypeSchema!="pg_catalog"))
             warnings.Add("Independent new enum creation may qualify for approved transactional application only when the exact ordinary type, implicit array and owner can be reproduced by the distinct writer. Other enum creation, additive labels and direct enum columns remain manual. Owners/ACLs are not copied; verify the destination identity/principal and backup, use an exclusive maintenance window, and verify resulting definitions. New labels cannot be used until the ALTER TYPE transaction commits.");
+        if(changes.Any(x=>x.Key.Kind==ObjectKind.Index))
+            warnings.Add("Only a single proven ordinary independent PostgreSQL btree index may qualify for automatic application. Exclusive table lock, owner, exact typed SQL, verified backup, namespace and catalogue postconditions are required. Index creation may change storage and query plans; special indexes stay manual.");
+
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Function))warnings.Add("SQL-standard function creation is manual only; definitions may have effects when called. Review complete definitions, verified target identity, backup, owner/default execute privileges, and exclusive maintenance window. No function is executed by Bluegate.");
         return Planning.CreatePlan(report,selection,included,text.ToString(),warnings);
     }
