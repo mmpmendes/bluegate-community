@@ -310,7 +310,12 @@ var cauto=State(VersionSnap(16,NullEmptyArrays(checkSrc)),VersionSnap(16,NullEmp
 var cplan2=SqlServerAdapter.PlanCatalog(cauto,Selection(cauto.Report,checkSrc[^1].Id));
 var cexec=SqlServerSimpleConstraintApply.Prepare(cplan2,cauto.Report);
 Check(cexec is not null&&cexec.Expected.Length==2&&cexec.Sql.Contains("WITH CHECK ADD CONSTRAINT"),"P1d CHECK exact execution proof includes constraint and parent");
-Check(SqlServerSimpleConstraintApply.Prepare(SqlServerAdapter.PlanCatalog(keyState,Selection(keyState.Report,uqDiff.Id)),keyState.Report) is null,"P1d unproven key class remains manual");
+var keyExec=SqlServerSimpleConstraintApply.Prepare(SqlServerAdapter.PlanCatalog(keyState,Selection(keyState.Report,uqDiff.Id)),keyState.Report);
+Check(keyExec is not null&&keyExec.Tables.Length==1&&keyExec.Expected.Length==3&&keyExec.Expected.Any(o=>o.Key.Kind==ObjectKind.Index&&o.Key.Name=="UQ_keys"),"P1f independent nonclustered key execution proof includes backing index and parent");
+Check(SqlServerSimpleConstraintApply.Prepare(SqlServerAdapter.PlanCatalog(clusteredState,Selection(clusteredState.Report,clusteredKey.Id)),clusteredState.Report) is null,"P1f clustered physical rearrangement remains manual");
+var fkExec=SqlServerSimpleConstraintApply.Prepare(SqlServerAdapter.PlanCatalog(fkState,Selection(fkState.Report,fk.Id)),fkState.Report);
+Check(fkExec is not null&&fkExec.Tables.Length==2&&fkExec.Tables.Any(t=>t.Name=="key_parent")&&fkExec.Expected.Length==2,"P1f FK execution locks referenced and parent tables, expected selected objects");
+Check(SqlServerSimpleConstraintApply.Prepare(SqlServerAdapter.PlanCatalog(standaloneState,Selection(standaloneState.Report,idx.Id)),standaloneState.Report) is null,"P1f standalone index remains manual");
 
 // P2 conservative static procedure EXEC and manual trigger export.
 static CatalogObject StaticProcP2(string name,string body,params JsonObject[] refs)
