@@ -52,7 +52,7 @@ internal static class SqlServerNullabilityExport
             }
             if(o.Key.Kind is ObjectKind.View or ObjectKind.Procedure or ObjectKind.Function or ObjectKind.Trigger)
             {
-                if(!SqlServerModuleExport.ProvenForNullability(o))return false;
+                if(!SqlServerModuleExport.HasProvenDefinition(o))return false;
                 var meta=JsonNode.Parse(o.Definition)?["moduleMeta"] as JsonObject;
                 if(meta is null||!meta.ContainsKey("refs"))return false;
                 if(meta["refs"] is null)continue;

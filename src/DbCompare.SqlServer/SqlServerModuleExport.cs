@@ -198,7 +198,11 @@ internal static class SqlServerModuleExport
         var sql=NormalizeHeader(source.Key,p.GetProperty("module").GetString()!,true,out var calls);
         return sql is null||References(source,calls) is null?null:sql;
     }
-    internal static bool ProvenForNullability(CatalogObject o)=>Candidate(o,null) is not null;
+    internal static bool HasProvenDefinition(CatalogObject o)
+    {
+        try{return Candidate(o,null) is not null;}
+        catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return false;}
+    }
     private static bool TriggerParentCompatible(CatalogObject source,CatalogObject? target,ObjectKey trigger)
     {
         if(target is null)return false;
