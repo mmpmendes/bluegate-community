@@ -707,6 +707,38 @@ Check(rState.Report.Differences.Single(x=>x.Id==relaxA[1].Id).ExportSupported,"R
 var rPlan=SqlServerAdapter.PlanCatalog(rState,Selection(rState.Report,relaxA[1].Id));
 Check(rPlan.Script.Contains("Reviewed physical destination mismatch")&&rPlan.Script.Contains("Reviewed object metadata changed")&&rPlan.Script.Contains("Enabled DDL trigger")&&rPlan.Script.Contains("TABLOCKX,HOLDLOCK")&&rPlan.Script.Contains("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;")&&rPlan.Script.Contains("ALTER TABLE [dbo].[odd]]table] ALTER COLUMN [n] int NULL;"),"Relaxation exact physical guard, exclusive table lock and reviewed integer SQL");
 Check(SqlServerSimpleConstraintApply.Prepare(rPlan,rState.Report) is null,"Relaxation never automatic constraint apply");
+Check(SqlServerNullabilityApply.Prepare(rPlan,rState.Report) is null,"SQL relaxation without native independent table evidence remains manual");
+static CatalogSnapshot AutoRelaxSnap(CatalogObject[] objects,int major=16)
+{
+    var snapshot=RelaxSnap(objects);
+    return CatalogSnapshot.Create(Engine.SqlServer,snapshot.Objects,
+        snapshot.CoverageLimits.Where(x=>!x.StartsWith("SQL Server catalog major version:",StringComparison.Ordinal)).Append("SQL Server catalog major version: "+major)
+            .Concat(objects.Where(o=>o.Key.Kind==ObjectKind.Table).Select(o=>SqlServerSimpleIndexApply.UniqueTableEvidence(o.Key))));
+}
+static SqlServerAdapter.State AutoRelaxState(CatalogSnapshot a,CatalogSnapshot b)=>DropState(a,b,DropObs("src-instance","10.0.0.2",a),DropObs("dst-instance","10.0.0.3",b));
+var autoRelaxA=AutoRelaxSnap(relaxA);var autoRelaxB=AutoRelaxSnap(relaxB);var autoRelaxState=AutoRelaxState(autoRelaxA,autoRelaxB);
+var autoRelaxPlan=SqlServerAdapter.PlanCatalog(autoRelaxState,Selection(autoRelaxState.Report,relaxA[1].Id));
+var autoRelax=SqlServerNullabilityApply.Prepare(autoRelaxPlan,autoRelaxState.Report);
+Check(autoRelax is not null&&autoRelax.Table==relaxA[0].Key&&autoRelax.Expected.Select(x=>x.Id).ToHashSet().SetEquals(relaxA.Select(x=>x.Id))&&
+    autoRelax.Sql.Contains("ALTER TABLE [dbo].[odd]]table] ALTER COLUMN [n] int NULL;")&&autoRelax.Sql.Contains("Reviewed physical destination mismatch")&&
+    autoRelax.Sql.Contains("Reviewed object metadata changed")&&autoRelax.Sql.Contains("Relaxation postcondition failed")&&!autoRelax.Sql.Contains("BEGIN TRANSACTION;"),
+    "SQL relaxation exact guarded executable batch, table and column postconditions in outer transaction");
+Check(autoRelaxPlan.Script.StartsWith("-- SQL Server reviewed independent integer NOT NULL to NULL relaxation",StringComparison.Ordinal),"SQL relaxation automatic reviewed script clearly identified");
+Check(SqlServerNullabilityApply.Prepare(autoRelaxPlan with{Script=autoRelaxPlan.Script+"DROP TABLE dbo.bad;"},autoRelaxState.Report) is null,"SQL relaxation mutated reviewed script refused");
+Check(SqlServerNullabilityApply.Prepare(autoRelaxPlan with{TargetFingerprint="stale"},autoRelaxState.Report) is null,"SQL relaxation stale fingerprint refused");
+Check(SqlServerNullabilityApply.Prepare(autoRelaxPlan with{TargetEndpoint=new("other","dbcmp")},autoRelaxState.Report) is null,"SQL relaxation endpoint mismatch refused");
+Check(SqlServerNullabilityApply.Prepare(autoRelaxPlan,autoRelaxState.Report with {Filter=AlignmentFilter.Different}) is null,"SQL relaxation report copy without original physical observation refused");
+Check(SqlServerNullabilityApply.Prepare(autoRelaxPlan with{Requested=[relaxA[0].Id]},autoRelaxState.Report) is null,"SQL relaxation implicit/mixed selection refused");
+Check(SqlServerNullabilityApply.Prepare(autoRelaxPlan with{Changes=[autoRelaxPlan.Changes[0] with{Action=ChangeAction.Add}]},autoRelaxState.Report) is null,"SQL relaxation non-change refused");
+var autoBigA=RelaxSet("big",true,"bigint",8,19);var autoBigB=RelaxSet("big",false,"bigint",8,19);
+var autoBigState=AutoRelaxState(AutoRelaxSnap(autoBigA),AutoRelaxSnap(autoBigB));
+Check(SqlServerNullabilityApply.Prepare(SqlServerAdapter.PlanCatalog(autoBigState,Selection(autoBigState.Report,autoBigA[1].Id)),autoBigState.Report)?.Sql.Contains("ALTER COLUMN [n] bigint NULL;")==true,"SQL relaxation bigint preserves the native type");
+var autoTinyA=RelaxSet("tiny",true,"tinyint",1,3);var autoTinyB=RelaxSet("tiny",false,"tinyint",1,3);
+var autoTinyState=AutoRelaxState(AutoRelaxSnap(autoTinyA),AutoRelaxSnap(autoTinyB));
+Check(SqlServerNullabilityApply.Prepare(SqlServerAdapter.PlanCatalog(autoTinyState,Selection(autoTinyState.Report,autoTinyA[1].Id)),autoTinyState.Report) is null,"SQL relaxation tinyint manual only");
+var auto17State=AutoRelaxState(AutoRelaxSnap(relaxA,17),AutoRelaxSnap(relaxB,17));
+Check(SqlServerNullabilityApply.Prepare(SqlServerAdapter.PlanCatalog(auto17State,Selection(auto17State.Report,relaxA[1].Id)),auto17State.Report) is null,"SQL relaxation SQL Server 2025 manual only until real validation");
+
 Check(!DropState(rSource,rTarget,rSrcObs,null).Report.Differences.Any(x=>x.ExportSupported),"Relaxation unavailable without physical target");
 Check(!DropState(rSource,rTarget,rSrcObs,rDstObs with{Identity=rSrcObs.Identity}).Report.Differences.Any(x=>x.ExportSupported),"Relaxation same physical database blocked");
 Check(!DropState(rSource,rTarget,rSrcObs,rDstObs with{DdlSafe=false}).Report.Differences.Any(x=>x.ExportSupported),"Relaxation missing DDL trigger evidence blocked");

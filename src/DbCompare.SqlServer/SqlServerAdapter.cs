@@ -416,7 +416,7 @@ ORDER BY s.name,t.name;
             if(modules.TryGetValue(id,out var module))
             {
                 diffs.Add(new(id,key,action,module.Sql,b?.Definition,true,null,module.Dependencies,
-                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":module.AutoEmptySchema?"Independent reviewed empty schema creation":module.AutoIndexTable is not null?(module.AutoUniqueIndex?"Independent reviewed UNIQUE index creation":"Independent reviewed nonunique index creation"):key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?(module.RequiresPhysicalObservation?"Catalog-verified integer nullability relaxation (manual review)":"Catalog-verified lossless widening export only (manual review)"):"Catalog-verified module export only (manual review)"));
+                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":module.AutoEmptySchema?"Independent reviewed empty schema creation":module.AutoIndexTable is not null?(module.AutoUniqueIndex?"Independent reviewed UNIQUE index creation":"Independent reviewed nonunique index creation"):key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?(module.AutoNullabilityTable is not null?"Independent reviewed integer nullability relaxation":module.RequiresPhysicalObservation?"Catalog-verified integer nullability relaxation (manual review)":"Catalog-verified lossless widening export only (manual review)"):"Catalog-verified module export only (manual review)"));
                 continue;
             }
             var exportable=typed.TryGetValue(id,out var sql);
@@ -430,6 +430,7 @@ ORDER BY s.name,t.name;
         var report=new ComparisonReport(Engine.SqlServer,ac,bc,diffs.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),
             Limits.Append(proven?"Native schema comparison not included. Catalog-only typed additions and restricted structural/module/index exports; other observed changes need review.":"Unverified SQL Server catalog version; inventory only, no DDL export or automatic application.").ToImmutableArray(),
             SourceEndpoint:new(sb.DataSource,sb.InitialCatalog),TargetEndpoint:new(tb.DataSource,tb.InitialCatalog));
+        SqlServerNullabilityApply.Remember(report,sourceDrop,targetDrop);
         return new(report,typed,modules,drops,sourceDrop,targetDrop);
     }
     private async Task<State> BuildState(Endpoint src,Endpoint dst,CancellationToken token)
@@ -468,7 +469,9 @@ ORDER BY s.name,t.name;
         {
             if(selected.Length!=1)throw new PlanBlockedException("mixed_guarded_relaxation","Review each guarded nullability relaxation separately");
             script=SqlServerModuleExport.Script(state.Report.TargetEndpoint!.Database,selected,state.ModuleSql);
-            warnings=["Manual single-column NOT NULL to NULL relaxation only. Verify current backup, exclusive maintenance window and exact physical destination; no automatic execution.",
+            warnings=state.ModuleSql[selected[0]].AutoNullabilityTable is not null
+                ?["Reviewed single-column SQL Server 2022 int/bigint NOT NULL to NULL relaxation only. Automatic execution requires a distinct legitimate writer, reviewed physical identity, backup and maintenance approval.","The exact existing type and rows are preserved; NULL becomes permitted for future writes. No permission grants, type conversion or nullability tightening. External callers remain the operator's responsibility.","Exclusive table locks, complete metadata, no enabled DDL triggers, physical object/dependency revalidation and selected/unselected catalog postconditions are required before commit."]
+                :["Manual single-column NOT NULL to NULL relaxation only. Verify current backup, exclusive maintenance window and exact physical destination; no automatic execution.",
                 "Only native integers on a verified independent ordinary heap. No type conversion, data rewrite or tightening; external application callers remain operator responsibility.",
                 "Script rechecks physical target/object identity, complete server/catalog metadata, DDL triggers and dependencies, and verifies the intended nullability before commit. Guards do not replace exclusive maintenance."];
         }
