@@ -56,6 +56,58 @@ try {
    key('detailJson','ArrowLeft');check(document.activeElement===$('detailDiff'),'left skips hidden tabs');
    key('detailDiff','End');check(document.activeElement===$('detailJson'),'End selects last visible tab');
    key('detailJson','Home');check(document.activeElement===$('detailDiff'),'Home selects first visible tab');
+   closeDetail(false);$('review').hidden=false;selection.set('fixture','fixture');updateSelection();
+   await $('selectionList').querySelector('button').onclick();
+   check(selection.size===0 && $('selectionBar').hidden && document.activeElement===$('clear'),'removing last item restores focus to visible review control');
+   const originalFetch=window.fetch,requests=[];let hold=false,release,fail=false;
+   window.fetch=async url=>{
+    if(!url.startsWith('/api/data/page?'))return originalFetch(url);
+    const after=Number(new URL(url,'https://fixture.invalid').searchParams.get('after'));requests.push(after);
+    const response=()=>fail?new Response(JSON.stringify({code:'fixture_error',message:'Synthetic read failure'}),{status:500}):new Response(JSON.stringify({rows:[row],nextAfter:after<200?after+100:null}));
+    if(hold)return new Promise(resolve=>{release=()=>resolve(response());});
+    return response();
+   };
+   resetPage();await loadPage();
+   check($('page').getAttribute('role')==='status' && $('page').textContent.includes('Página 1') && !$('next').disabled,'first page announced with Next available');
+   hold=true;const pending=$('next').onclick();await Promise.resolve();
+   check($('next').disabled && $('prev').disabled,'pagination controls locked during request');
+   await $('next').onclick();
+   check(requests.join(',')==='0,100','duplicate navigation cannot send another request');
+   hold=false;release();await pending;
+   check(cursor===100 && previous.join(',')==='0' && $('page').textContent.includes('Página 2'),'single successful advance');
+   fail=true;await $('next').onclick();
+   check(cursor===100 && previous.join(',')==='0' && $('page').textContent.includes('Página 2') && !$('next').disabled && !$('prev').disabled,'failed advance preserves page and cursor history');
+   fail=false;await $('next').onclick();
+   check(cursor===200 && previous.join(',')==='0,100' && $('page').textContent.includes('Página 3'),'retry goes to correct next page');
+   fail=true;await $('prev').onclick();
+   check(cursor===200 && previous.join(',')==='0,100' && $('page').textContent.includes('Página 3'),'failed backward navigation preserves history');
+   fail=false;await $('prev').onclick();
+   check(cursor===100 && previous.join(',')==='0' && $('page').textContent.includes('Página 2'),'retry goes to correct previous page');
+   hold=true;const obsolete=$('next').onclick();await Promise.resolve();
+   hold=false;await document.querySelector('[data-filter=All]').onclick();
+   check(cursor===0 && previous.length===0 && !$('next').disabled && $('page').textContent.includes('Página 1'),'new filter replaces in-flight navigation');
+   fail=true;release();await obsolete;
+   check(cursor===0 && previous.length===0 && $('page').textContent.includes('Página 1') && !$('next').disabled,'obsolete request failure cannot roll back newer filter');
+   fail=false;hold=true;const concurrent=$('next').onclick();await Promise.resolve();
+   busy=true;updateButtons();hold=false;fail=true;release();await concurrent;
+   check(busy && $('next').disabled && cursor===0,'a page read error cannot clear another operation lock');
+   busy=false;updateButtons();
+   mode='ddl';setUiMode('ddl');statusData={ddl:{}};fail=false;
+   const ddlRequests=[];
+   window.fetch=async url=>{
+    if(!url.startsWith('/api/ddl/page?'))return originalFetch(url);
+    const at=Number(new URL(url,'https://fixture.invalid').searchParams.get('offset'));ddlRequests.push(at);
+    if(fail)return new Response(JSON.stringify({message:'Synthetic DDL read failure'}),{status:500});
+    const item={row:{id:'ddl-'+at,key:{kind:'Table',schema:'dbo',name:'table_'+at},source:{definition:'{}'},target:{definition:'{}'},state:'Equal',selectable:false}};
+    return new Response(JSON.stringify({rows:[item],total:75}));
+   };
+   resetPage();await loadPage();fail=true;await $('next').onclick();
+   check(offset===0 && $('page').textContent.startsWith('1–') && !$('next').disabled,'DDL failure preserves offset and visible page');
+   fail=false;await $('next').onclick();
+   check(offset===25 && ddlRequests.join(',')==='0,25,25' && $('page').textContent.startsWith('26–'),'DDL retry advances once');
+   await $('prev').onclick();
+   check(offset===0 && $('page').textContent.startsWith('1–'),'DDL previous returns to first page');
+   window.fetch=originalFetch;
    result.textContent='PASS';
   }catch(e){result.textContent='FAIL: '+e.message;}
  });
@@ -75,5 +127,5 @@ try {
  assert.equal(run.status,0,'Chromium exited unsuccessfully');
  const outcome=run.stdout.match(/<output id="ux-test">([^<]*)<\/output>/)?.[1];
  assert.equal(outcome,'PASS');
- console.log('PASS offline UI: catalog identity, blocked reason and visible keyboard tabs');
+ console.log('PASS offline UI: catalog identity, blocked reason, visible keyboard tabs, review focus and pagination');
 } finally {fs.rmSync(temp,{recursive:true,force:true});}
