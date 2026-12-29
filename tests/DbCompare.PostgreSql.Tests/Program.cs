@@ -120,6 +120,7 @@ var roleEvidence=Roles();var sourceInbound=Inbound(true,(schema.Schema,"auto_kin
 var autoReport=Report([..baseline,sourceNamespace,roleEvidence,sourceInbound,autoType],[..baseline,targetNamespace,roleEvidence,targetInbound]);
 var autoPlan=PostgreSqlAdapter.Plan(autoReport,Select(autoReport,false,autoType.Id));
 var autoSpec=PostgreSqlAdapter.PrepareEnumApply(autoPlan,autoReport);
+Check(autoPlan.Script.StartsWith(PostgreSqlAdapter.DdlExportHeader,StringComparison.Ordinal)&&autoPlan.Script.Contains("separate approval required for Apply",StringComparison.Ordinal)&&!autoPlan.Script.Contains("no execution by DbCompare",StringComparison.Ordinal),"PG reviewed export header accurately describes separate application approval");
 Check(autoSpec is not null&&autoSpec.RequiredOwner=="dbcmp_writer"&&autoSpec.Sql.StartsWith("CREATE TYPE ",StringComparison.Ordinal),"PG auto enum exact typed creation and required ordinary writer owner");
 Check(autoSpec!.Expected.Single(x=>x.Id==autoType.Id).Definition==autoType.Definition&&autoSpec.Expected.Single(x=>x.Id==targetNamespace.Id).Definition==sourceNamespace.Definition&&autoSpec.Expected.Single(x=>x.Id==targetInbound.Id).Definition==sourceInbound.Definition,"PG auto enum checks exact owner/ACL/array plus complete namespace and inbound postconditions");
 Check(PostgreSqlAdapter.PrepareEnumApply(autoPlan with {Script=autoPlan.Script.Replace("COMMIT;","DROP TABLE victim; COMMIT;")},autoReport) is null,"PG auto enum tampered SQL fails exact reconstruction");
@@ -160,6 +161,14 @@ foreach(var inbound in new[]{Inbound(false),Inbound(true),Inbound(true,(schema.S
 }
 var noInbound=Report([..baseline,sourceNamespace,roleEvidence,autoType],[..baseline,targetNamespace,roleEvidence,targetInbound]);
 Check(PostgreSqlAdapter.PrepareEnumApply(PostgreSqlAdapter.Plan(noInbound,Select(noInbound,false,autoType.Id)),noInbound) is null,"PG absent inbound evidence remains manual");
+
+Check(PostgreSqlAdapter.ExplainEnumApply(autoPlan,autoReport) is null,"PG eligible enum has no export-only reason");
+var explainRole=Report([..baseline,sourceNamespace,roleEvidence,sourceInbound,autoType],[..baseline,targetNamespace,Roles(createDb:true),targetInbound]);
+var roleReason=PostgreSqlAdapter.ExplainEnumApply(PostgreSqlAdapter.Plan(explainRole,Select(explainRole,false,autoType.Id)),explainRole);
+Check(roleReason?.StartsWith("pg_enum_role:",StringComparison.Ordinal)==true&&!roleReason.Contains("dbcmp_writer",StringComparison.Ordinal),"PG role proof reason is specific without role identifiers");
+var explainInbound=Report([..baseline,sourceNamespace,roleEvidence,Inbound(true,(schema.Schema,"auto_kind","_auto_kind",false)),autoType],[..baseline,targetNamespace,roleEvidence,targetInbound]);
+Check(PostgreSqlAdapter.ExplainEnumApply(PostgreSqlAdapter.Plan(explainInbound,Select(explainInbound,false,autoType.Id)),explainInbound)?.StartsWith("pg_enum_inbound:",StringComparison.Ordinal)==true,"PG inbound dependency proof reason specific");
+Check(PostgreSqlAdapter.ExplainEnumApply(PostgreSqlAdapter.Plan(autoAlter,Select(autoAlter,false,autoType.Id)),autoAlter)?.StartsWith("pg_enum_scope:",StringComparison.Ordinal)==true,"PG additive enum explanation remains manual scope");
 
 static CatalogObject PgIndexTable(ObjectKey table)=>Obj(table,new{Kind="r",Persistence="p",Partition=false,Rls=false,ForceRls=false,Options=(string?)null,PartitionKey=(string?)null,PartitionBound=(string?)null,AccessMethod="heap",Tablespace=(string?)null,ReplicaIdentity="d",Inheritance=false},true,Schema(table.Schema).Id);
 static CatalogObject PgIndexColumn(ObjectKey table,string name="id",int pos=1)=>Obj(new(ObjectKind.Column,table.Schema,name,table.Name),new

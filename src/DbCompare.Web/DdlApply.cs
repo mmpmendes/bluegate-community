@@ -36,6 +36,13 @@ static class DdlApply
             return new(spec.Sql,[],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
                 RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:spec.ExpectedCoverage,RequiredDatabasePrincipal:spec.Owner);
         }
+        if(plan.Engine==Engine.SqlServer&&plan.Changes.All(c=>c.Key.Kind==ObjectKind.Index))
+        {
+            var spec=SqlServerSimpleIndexApply.Prepare(plan,report);
+            if(spec is null)return null;
+            return new(spec.Sql,spec.Tables.Select(t=>new TableRef(t.Schema,t.Name)).ToImmutableArray(),
+                spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),RequireUnselectedCatalogUnchanged:true);
+        }
         if(plan.Engine==Engine.SqlServer&&plan.Changes.All(c=>c.Key.Kind==ObjectKind.View))
         {
             var spec=SqlServerSimpleViewApply.Prepare(plan,report);
@@ -81,7 +88,7 @@ static class DdlApply
                     default:return null;
                 }
             }
-            prefix="-- PostgreSQL reviewed DDL export (no execution by DbCompare)\nBEGIN;\nSET LOCAL search_path TO pg_catalog;\nSET LOCAL lock_timeout='3s';\n";
+            prefix=PostgreSqlAdapter.DdlExportHeader;
         }
         const string suffix="COMMIT;\n";
         if(!plan.Script.StartsWith(prefix,StringComparison.Ordinal)||!plan.Script.EndsWith(suffix,StringComparison.Ordinal))return null;

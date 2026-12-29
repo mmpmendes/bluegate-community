@@ -106,7 +106,7 @@ public sealed partial class PostgreSqlAdapter
         var sourceIndex=report.Source.Objects.SingleOrDefault(x=>x.Id==d.Id);
         if(actual is null||!actual.ExportSupported||actual.Action!=ChangeAction.Add||sourceIndex is null||actual.SourceDefinition!=sourceIndex.Definition||actual.TargetDefinition is not null)return null;
         var candidate=TryOrdinaryIndex(report,d.Key);if(candidate is null)return null;
-        var exact=new StringBuilder("-- PostgreSQL reviewed DDL export (no execution by DbCompare)\nBEGIN;\nSET LOCAL search_path TO pg_catalog;\nSET LOCAL lock_timeout='3s';\n").AppendLine(candidate.Sql).AppendLine("COMMIT;").ToString();
+        var exact=new StringBuilder(DdlExportHeader).AppendLine(candidate.Sql).AppendLine("COMMIT;").ToString();
         if(plan.Script!=exact)return null;
         var expectedProof=report.Target.Objects.Single(o=>o.Id==IndexProofKey.Id) with{Definition=ModelJson.Serialize(candidate.TargetProof with{Indexes=OrderIndexProof(candidate.TargetProof.Indexes.Add(candidate.Proof))})};
         var expectedNames=report.Target.Objects.Single(o=>o.Id==RelationNamespaceKey.Id) with{Definition=ModelJson.Serialize(candidate.TargetNames with{Names=OrderRelationNamespace(candidate.TargetNames.Names.Add(new RelationNamespaceName(d.Key.Schema,d.Key.Name,"i")))})};

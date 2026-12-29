@@ -1,0 +1,124 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using DbCompare.Core;
+
+namespace DbCompare.SqlServer;
+
+public sealed record SimpleIndexExecution(string Sql,ImmutableArray<ObjectKey> Tables,ImmutableArray<CatalogObject> Expected);
+
+// Narrow auto-apply subset of the existing manual index generator. Only a
+// standalone additional nonunique NC index on an ordinary integer heap with
+// exact parent metadata; existing indexes must be exact members of the source
+// set. Nothing is rebuilt, uniqueness is not introduced, no row is changed.
+public static class SqlServerSimpleIndexApply
+{
+    private static string? Text(JsonNode? n,string p)=>n?[p]?.GetValue<string>();
+    private static bool Flag(JsonNode? n,string p,bool v)=>n?[p] is JsonValue x&&x.TryGetValue<bool>(out var b)&&b==v;
+    private static bool Zero(JsonNode? n,string p)=>n?[p] is JsonValue x&&x.TryGetValue<int>(out var i)&&i==0;
+    private static bool Null(JsonObject o,string p)=>o.ContainsKey(p)&&o[p] is null;
+    private static JsonArray? Known(JsonObject o,string p)=>!o.ContainsKey(p)?null:o[p] is null?new JsonArray():o[p] as JsonArray;
+    private static bool Ordinary(JsonObject p)
+    {
+        if(Text(p,"objectType")!="USER_TABLE"||!Zero(p,"temporal_type")||!Zero(p,"ledger_type")||
+            !new[]{"has_explicit_owner","has_security_policy","is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table",
+                "has_change_tracking","has_fulltext_index","has_extended_properties","is_replicated","is_merge_published","is_sync_tran_subscribed",
+                "has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled"}.All(n=>Flag(p,n,false))||
+            !Flag(p,"uses_ansi_nulls",true)||Text(p,"lock_escalation_desc")!="TABLE"||!Zero(p,"text_in_row_limit")||!Zero(p,"durability")||
+            string.IsNullOrWhiteSpace(Text(p,"databaseCollation"))||string.IsNullOrWhiteSpace(Text(p,"defaultTableFilegroup"))||!Zero(p,"serverDefaultFillFactor")||
+            Known(p,"children") is not {Count:0}||p["columns"] is not JsonArray cols||cols.Count==0)return false;
+        foreach(var c in cols)
+        {
+            if(c is not JsonObject col||Text(col,"typeSchema")!="sys"||Text(col,"typeName") is not ("tinyint" or "smallint" or "int" or "bigint")||
+                !new[]{"is_identity","is_computed","is_sparse","is_hidden","is_rowguidcol","is_filestream","is_column_set","is_masked","is_sensitive","has_user_statistics","has_legacy_default","has_bound_rule"}.All(n=>Flag(col,n,false))||
+                !new[]{"encryption_type","computedDefinition","defaultDefinition","collation_name"}.All(n=>Null(col,n))||!Zero(col,"generated_always_type")||!Zero(col,"xml_collection_id"))return false;
+            var name=Text(col,"name");
+            if(name is null||SqlServerAdapter.SafeColumnDefinition(new(new(ObjectKind.Column,"probe",name,"probe"),col.ToJsonString(),true,null,[]),false) is null)return false;
+        }
+        return true;
+    }
+    private static bool SimpleIndex(JsonNode? node,IReadOnlySet<string> columns,string filegroup)
+    {
+        if(node is not JsonObject i||Text(i,"type_desc")!="NONCLUSTERED"||Text(i,"name") is not {Length:>0}||
+            !new[]{"is_unique","is_primary_key","is_unique_constraint","is_disabled","has_filter"}.All(n=>Flag(i,n,false))||
+            !Null(i,"filter_definition")||!Zero(i,"serverDefaultFillFactor")||Text(i,"defaultFilegroup")!=filegroup||
+            !SqlServerIndexExport.DefaultOptions(JsonSerializer.SerializeToElement(i))||i["columns"] is not JsonArray keys||keys.Count==0)return false;
+        var names=new HashSet<string>(StringComparer.Ordinal);int ordinal=0;
+        foreach(var c in keys.OrderBy(c=>c?["key_ordinal"]?.GetValue<int>()??0))
+            if(Text(c,"name") is not { } name||!columns.Contains(name)||!names.Add(name)||!Flag(c,"is_included_column",false)||
+                !Zero(c,"partition_ordinal")||c?["key_ordinal"]?.GetValue<int>()!=++ordinal||
+                c?["is_descending_key"] is not JsonValue d||!d.TryGetValue<bool>(out _))return false;
+        return true;
+    }
+    internal static bool IsAutomatic(CatalogSnapshot source,CatalogSnapshot target,CatalogObject index,CatalogObject src,CatalogObject dst)
+    {
+        try
+        {
+            if(!index.Supported||index.Key.Kind!=ObjectKind.Index||!src.Supported||!dst.Supported||src.Key!=dst.Key||
+                JsonNode.Parse(src.Definition) is not JsonObject a||JsonNode.Parse(dst.Definition) is not JsonObject b||!Ordinary(a)||!Ordinary(b)||
+                Known(a,"indexes") is not JsonArray ai||Known(b,"indexes") is not JsonArray bi)return false;
+            var sk=new ObjectKey(ObjectKind.Schema,src.Key.Schema,src.Key.Schema);
+            var sa=source.Objects.SingleOrDefault(o=>o.Id==sk.Id);var sb=target.Objects.SingleOrDefault(o=>o.Id==sk.Id);
+            if(sa is null||sb is null||!sa.Supported||!sb.Supported||sa.Definition!=sb.Definition)return false;
+            var filegroup=Text(a,"defaultTableFilegroup")!;var columns=((JsonArray)a["columns"]!).Select(x=>Text(x,"name")!).ToHashSet(StringComparer.Ordinal);
+            if(columns.Count!=((JsonArray)a["columns"]!).Count||ai.Any(i=>!SimpleIndex(i,columns,filegroup))||bi.Any(i=>!SimpleIndex(i,columns,filegroup))||
+                !bi.All(x=>ai.Any(y=>JsonNode.DeepEquals(x,y))))return false;
+            var candidate=JsonNode.Parse(index.Definition);
+            if(!SimpleIndex(candidate,columns,filegroup)||!ai.Any(x=>JsonNode.DeepEquals(x,candidate))||bi.Any(x=>string.Equals(Text(x,"name"),index.Key.Name,StringComparison.OrdinalIgnoreCase)))return false;
+            foreach(var (snap,items) in new[]{(source,ai),(target,bi)})
+            {
+                var inventory=snap.Objects.Where(o=>o.Key.Kind==ObjectKind.Index&&o.Key.Schema==src.Key.Schema&&o.Key.Parent==src.Key.Name).ToArray();
+                if(inventory.Length!=items.Count||inventory.Any(o=>!o.Supported||!items.Any(i=>JsonNode.DeepEquals(i,JsonNode.Parse(o.Definition)))))return false;
+                // Existing foreign key dependencies should be impossible on a
+                // heap without unique/PK keys; nevertheless refuse metadata
+                // that identifies an incoming/outgoing FK or unknown target.
+                foreach(var constraint in snap.Objects.Where(o=>o.Key.Kind==ObjectKind.Constraint))
+                {
+                    var c=JsonNode.Parse(constraint.Definition);
+                    var kind=Text(c,"type_desc");if(kind is null)return false;
+                    if(kind=="FOREIGN_KEY_CONSTRAINT"&&(Text(c,"referenceSchema") is not { } rs||Text(c,"referenceTable") is not { } rt||
+                        rs==src.Key.Schema&&rt==src.Key.Name||constraint.Key.Schema==src.Key.Schema&&constraint.Key.Parent==src.Key.Name))return false;
+                }
+            }
+            a.Remove("indexes");b.Remove("indexes");return JsonNode.DeepEquals(a,b);
+        }
+        catch(Exception e) when(e is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException){return false;}
+    }
+
+    private static bool Version(CatalogSnapshot snapshot)=>snapshot.CoverageLimits.Any(x=>x is "SQL Server catalog major version: 16" or "SQL Server catalog major version: 17");
+    public static SimpleIndexExecution? Prepare(ExportPlan plan,ComparisonReport report)
+    {
+        if(plan.Engine!=Engine.SqlServer||report.Engine!=Engine.SqlServer||plan.SourceEndpoint!=report.SourceEndpoint||plan.TargetEndpoint!=report.TargetEndpoint||
+            plan.SourceFingerprint!=report.SourceFingerprint||plan.TargetFingerprint!=report.TargetFingerprint||plan.TargetEndpoint is null||plan.Included.Length==0||
+            !Version(report.Source)||!Version(report.Target)||plan.Changes.Any(c=>c.Key.Kind!=ObjectKind.Index||c.Action!=ChangeAction.Add)||
+            !plan.Changes.Select(c=>c.Id).ToHashSet(StringComparer.Ordinal).SetEquals(plan.Included))return null;
+        var candidates=SqlServerIndexExport.Build(report.Source,report.Target);
+        if(plan.Included.Any(id=>!candidates.TryGetValue(id,out var c)||c.AutoIndexTable is null||c.Dependencies.Length!=0))return null;
+        if(plan.Script!=SqlServerModuleExport.Script(plan.TargetEndpoint.Database,plan.Included,candidates))return null;
+        var selected=plan.Included.Order(StringComparer.Ordinal).ToArray();
+        var source=report.Source.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);var target=report.Target.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
+        var tables=selected.Select(id=>candidates[id].AutoIndexTable!).Distinct().OrderBy(t=>t.Schema,StringComparer.Ordinal).ThenBy(t=>t.Name,StringComparer.Ordinal).ToImmutableArray();
+        var expected=new Dictionary<string,CatalogObject>(StringComparer.Ordinal);
+        try
+        {
+            foreach(var table in tables)
+            {
+                var a=JsonNode.Parse(source[table.Id].Definition)?.AsObject();var b=JsonNode.Parse(target[table.Id].Definition)?.AsObject();
+                if(a is null||b is null||Known(a,"indexes") is not JsonArray ai||Known(b,"indexes") is not JsonArray bi)return null;
+                var add=selected.Where(id=>candidates[id].AutoIndexTable==table).Select(id=>source[id]).ToArray();
+                if(add.Length==0||add.Any(x=>target.ContainsKey(x.Id)))return null;
+                var newIndexes=add.Select(o=>JsonNode.Parse(o.Definition)).ToArray();
+                var exact=ai.Where(i=>bi.Any(j=>JsonNode.DeepEquals(i,j))||newIndexes.Any(j=>JsonNode.DeepEquals(i,j))).ToArray();
+                if(exact.Length!=bi.Count+add.Length)return null;
+                b["indexes"]=new JsonArray(exact.Select(i=>i?.DeepClone()).ToArray());
+                expected.Add(table.Id,target[table.Id] with {Definition=b.ToJsonString()});
+                foreach(var index in add)expected.Add(index.Id,index);
+            }
+        }
+        catch(Exception e) when(e is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException){return null;}
+        string Literal(string value)=>"N'"+value.Replace("'","''",StringComparison.Ordinal)+"'";
+        var sql="SET ANSI_NULLS ON;\nSET ANSI_PADDING ON;\nSET ANSI_WARNINGS ON;\nSET ARITHABORT ON;\nSET CONCAT_NULL_YIELDS_NULL ON;\nSET QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\n"+
+            string.Join("\n",selected.Select(id=>"EXEC sys.sp_executesql "+Literal(candidates[id].Sql)+";"));
+        return new(sql,tables,expected.Values.OrderBy(o=>o.Id,StringComparer.Ordinal).ToImmutableArray());
+    }
+}

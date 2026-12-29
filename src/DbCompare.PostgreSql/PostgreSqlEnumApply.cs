@@ -54,49 +54,57 @@ public sealed partial class PostgreSqlAdapter
     // reconstructed from the proven catalogue and must match byte-for-byte;
     // a separate owner-bound writer and serializable transaction are enforced
     // by Web DdlApply. Never accept an arbitrary SQL script here.
-    public static PostgreSqlEnumExecution? PrepareEnumApply(ExportPlan plan,ComparisonReport report)
+    public static PostgreSqlEnumExecution? PrepareEnumApply(ExportPlan plan,ComparisonReport report)=>PrepareEnumDecision(plan,report).Spec;
+    public static string? ExplainEnumApply(ExportPlan plan,ComparisonReport report)=>PrepareEnumDecision(plan,report).Reason;
+    private static (PostgreSqlEnumExecution? Spec,string? Reason) PrepareEnumDecision(ExportPlan plan,ComparisonReport report)
     {
         try
         {
             if(plan.Engine!=Engine.PostgreSql||report.Engine!=Engine.PostgreSql||plan.SourceFingerprint!=report.SourceFingerprint||plan.TargetFingerprint!=report.TargetFingerprint||
-                plan.SourceEndpoint!=report.SourceEndpoint||plan.TargetEndpoint!=report.TargetEndpoint||plan.Changes.Length!=1||plan.Included.Length!=1||plan.Requested.Length!=1||!plan.AddedDependencies.IsEmpty)return null;
+                plan.SourceEndpoint!=report.SourceEndpoint||plan.TargetEndpoint!=report.TargetEndpoint||plan.Changes.Length!=1||plan.Included.Length!=1||plan.Requested.Length!=1||!plan.AddedDependencies.IsEmpty)return (null,"pg_enum_scope: Automatic enum application requires one independent new enum and matching reviewed snapshots; mixed selections remain manual.");
             var change=plan.Changes[0];var k=change.Key;
-            if(k.Kind!=ObjectKind.Type||change.Action!=ChangeAction.Add||change.Risks.Contains(Risk.PossibleDataLoss)||change.Id!=k.Id||plan.Included[0]!=k.Id||plan.Requested[0]!=k.Id)return null;
+            if(k.Kind!=ObjectKind.Type||change.Action!=ChangeAction.Add||change.Risks.Contains(Risk.PossibleDataLoss)||change.Id!=k.Id||plan.Included[0]!=k.Id||plan.Requested[0]!=k.Id)return (null,"pg_enum_scope: Only a new standalone enum qualifies; additive changes, removal and mixed selections remain manual.");
             var delta=report.Differences.SingleOrDefault(x=>x.Id==k.Id);
             var type=report.Source.Objects.SingleOrDefault(x=>x.Id==k.Id);
-            if(delta is null||!delta.ExportSupported||delta.Action!=ChangeAction.Add||type is null||!type.Supported||report.Target.Objects.Any(x=>x.Id==k.Id)||delta.SourceDefinition!=type.Definition||delta.TargetDefinition is not null)return null;
+            if(delta is null||!delta.ExportSupported||delta.Action!=ChangeAction.Add||type is null||!type.Supported||report.Target.Objects.Any(x=>x.Id==k.Id)||delta.SourceDefinition!=type.Definition||delta.TargetDefinition is not null)return (null,"pg_enum_metadata: The reviewed source-only enum definition is not proven.");
             var d=Parse<TypeDef>(type.Definition);var src=SafeTypeEnvironment(report.Source);var dst=SafeTypeEnvironment(report.Target);
-            if(src is null||dst is null||src.ServerVersionNum is not (>=170000 and <180000)||dst.ServerVersionNum is not (>=170000 and <180000)||src.HasActiveEventTriggers!=false||dst.HasActiveEventTriggers!=false||
-                !SafeEnumCreation(type,report.Source,report.Target)||d.ArrayOrdinary!=true||d.ArrayName!="_"+k.Name||d.ArrayOwner!=d.Owner||d.ArrayAcl is not null||
-                d.ArrayName is null||Encoding.UTF8.GetByteCount(d.ArrayName)>src.MaxIdentifierLength||Encoding.UTF8.GetByteCount(d.ArrayName)>dst.MaxIdentifierLength)return null;
+            if(src is null||dst is null||src.ServerVersionNum is not (>=170000 and <180000)||dst.ServerVersionNum is not (>=170000 and <180000))
+                return (null,"pg_enum_environment: PostgreSQL 17, ordinary default type privileges and UTF8 identifier evidence are required.");
+            if(src.HasActiveEventTriggers!=false||dst.HasActiveEventTriggers!=false)
+                return (null,"pg_enum_event: Event-trigger absence must be proven in both databases.");
+            if(!SafeEnumCreation(type,report.Source,report.Target))
+                return (null,"pg_enum_metadata: Equivalent schema permissions and ordinary enum metadata are required.");
+            if(d.ArrayOrdinary!=true||d.ArrayName!="_"+k.Name||d.ArrayOwner!=d.Owner||d.ArrayAcl is not null||
+                d.ArrayName is null||Encoding.UTF8.GetByteCount(d.ArrayName)>src.MaxIdentifierLength||Encoding.UTF8.GetByteCount(d.ArrayName)>dst.MaxIdentifierLength)
+                return (null,"pg_enum_array: Exact ordinary implicit-array name, owner, ACL and metadata could not be proven.");
             var schema=new ObjectKey(ObjectKind.Schema,k.Schema,k.Schema);
             // No new schema, dependent column/object, or other selected work.
             if(!report.Source.Objects.Any(x=>x.Id==schema.Id&&x.Supported)||!report.Target.Objects.Any(x=>x.Id==schema.Id&&x.Supported)||
-                !type.Dependencies.SequenceEqual([schema.Id])||report.Source.Objects.Any(x=>x.Id!=type.Id&&x.Dependencies.Contains(type.Id,StringComparer.Ordinal)))return null;
+                !type.Dependencies.SequenceEqual([schema.Id])||report.Source.Objects.Any(x=>x.Id!=type.Id&&x.Dependencies.Contains(type.Id,StringComparer.Ordinal)))return (null,"pg_enum_dependencies: The enum must have an existing equivalent schema and no other reviewed dependencies.");
             // Do not treat matching role names as matching privilege contexts.
             // Require ordinary, equivalent login attributes with no role
             // memberships, database ownership or role/config preconditions.
             var ownerSource=OwnerRole(report.Source,d.Owner);var ownerTarget=OwnerRole(report.Target,d.Owner);
-            if(ownerSource is null||ownerTarget is null||ownerSource!=ownerTarget)return null;
+            if(ownerSource is null||ownerTarget is null||ownerSource!=ownerTarget)return (null,"pg_enum_role: Equivalent ordinary owner-role attributes without unexpected memberships, configuration or database ownership could not be proven.");
             // Complete inbound pg_depend evidence includes custom arrays,
             // routines/domains and objects not represented in visible planner
             // dependency lists. Only the enum's own implicit array edge is
             // excluded. Never infer absence from an incomplete catalogue.
             var inboundSource=InboundOf(report.Source);var inboundTarget=InboundOf(report.Target);
             var inbound=new EnumInboundName(k.Schema,k.Name,d.ArrayName,true);
-            if(inboundSource is null||inboundTarget is null||!inboundSource.Enums.Contains(inbound)||inboundTarget.Enums.Any(x=>x.Schema==k.Schema&&x.Name==k.Name))return null;
+            if(inboundSource is null||inboundTarget is null||!inboundSource.Enums.Contains(inbound)||inboundTarget.Enums.Any(x=>x.Schema==k.Schema&&x.Name==k.Name))return (null,"pg_enum_inbound: Complete inbound independence of the enum and implicit array could not be proven.");
             var sourceNames=NamespaceOf(report.Source);var targetNames=NamespaceOf(report.Target);
             var name=new TypeNamespaceName(k.Schema,k.Name);var arrayName=new TypeNamespaceName(k.Schema,d.ArrayName);
-            if(sourceNames is null||targetNames is null||!sourceNames.Names.Contains(name)||!sourceNames.Names.Contains(arrayName)||targetNames.Names.Contains(name)||targetNames.Names.Contains(arrayName))return null;
+            if(sourceNames is null||targetNames is null||!sourceNames.Names.Contains(name)||!sourceNames.Names.Contains(arrayName)||targetNames.Names.Contains(name)||targetNames.Names.Contains(arrayName))return (null,"pg_enum_namespace: Complete type namespace evidence and absence of hidden type-name collisions are required.");
             var sql=EnumSql(k,d);
-            var reconstructed=new StringBuilder("-- PostgreSQL reviewed DDL export (no execution by DbCompare)\nBEGIN;\nSET LOCAL search_path TO pg_catalog;\nSET LOCAL lock_timeout='3s';\n").AppendLine(sql).AppendLine("COMMIT;").ToString();
-            if(plan.Script!=reconstructed)return null;
+            var reconstructed=new StringBuilder(DdlExportHeader).AppendLine(sql).AppendLine("COMMIT;").ToString();
+            if(plan.Script!=reconstructed)return (null,"pg_enum_sql: The reviewed SQL differs from the exact typed reconstruction.");
             var targetNamespace=report.Target.Objects.Single(x=>x.Id==TypeNamespaceKey.Id);
             var expectedNamespace=targetNamespace with {Definition=ModelJson.Serialize(new TypeNamespaceDef(OrderNamespace(targetNames.Names.Add(name).Add(arrayName))))};
             var expectedInbound=report.Target.Objects.Single(x=>x.Id==EnumInboundKey.Id) with
                 {Definition=ModelJson.Serialize(new EnumInboundDef(true,OrderInbound(inboundTarget.Enums.Add(inbound))))};
-            return new(sql,d.Owner,[type,expectedNamespace,expectedInbound]);
+            return (new(sql,d.Owner,[type,expectedNamespace,expectedInbound]),null);
         }
-        catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return null;}
+        catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return (null,"pg_enum_metadata: Automatic enum catalog evidence is incomplete or invalid.");}
     }
 }

@@ -68,9 +68,10 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
         status,p=api.req("ddl/page?filter=All&offset=0&limit=100&search="+urllib.parse.quote(name));assert status==200
         r=[x["row"] for x in p["rows"] if x["row"]["key"]["kind"]=="Type" and x["row"]["key"]["name"]==name]
         assert len(r)==1,name;return r[0]
-    def preview(*names,eligible=True):
+    def preview(*names,eligible=True,reason=None):
         rows=[pick(n) for n in names];check(all(r["selectable"] for r in rows),"PG enum selected preview eligible")
         r=api.review("ddl",[row["differenceId"] for row in rows]);check(r["eligible"]==eligible,"PG enum automatic eligibility exact")
+        if reason:check((r.get("reason") or "").startswith(reason+":"),"PG precise export-only reason "+reason)
         status,p=api.req("preview");assert status==200
         req=urllib.request.Request(api.url+"/api/export/sql?hash="+p["planSha256"],headers={"X-DbCompare-Client":"web-v1","X-DbCompare-Token":api.token})
         with api.op.open(req,timeout=10) as response:exact=response.read()
@@ -90,13 +91,13 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
             check(not pick(name)["selectable"],"PG hidden primary array collision blocked")
         else:check(not pick(name)["selectable"],"PG unsafe namespace/ACL collision blocked "+name)
     # Multi-type, dependent direct enum, and additive ALTER remain manual.
-    r,_=preview("pg_enum_auto_selected","pg_enum_auto_unselected",eligible=False);api.apply(r,writer_connection,"export-only")
-    r,_=preview("pg_enum_auto_used",eligible=False);api.apply(r,writer_connection,"export-only")
-    for name in ("pg_enum_auto_array_used","pg_enum_auto_fn_used","pg_enum_auto_attr_mismatch"):
-        r,_=preview(name,eligible=False);api.apply(r,writer_connection,"export-only")
+    r,_=preview("pg_enum_auto_selected","pg_enum_auto_unselected",eligible=False,reason="pg_enum_scope");api.apply(r,writer_connection,"export-only")
+    r,_=preview("pg_enum_auto_used",eligible=False,reason="pg_enum_dependencies");api.apply(r,writer_connection,"export-only")
+    for name,reason in (("pg_enum_auto_array_used","pg_enum_inbound"),("pg_enum_auto_fn_used","pg_enum_inbound"),("pg_enum_auto_attr_mismatch","pg_enum_role")):
+        r,_=preview(name,eligible=False,reason=reason);api.apply(r,writer_connection,"export-only")
         check(absent(name),"PG hidden inbound or mismatched owner attrs block automatic creation "+name)
 
-    r,_=preview("pg_enum_auto_additive",eligible=False);api.apply(r,writer_connection,"export-only")
+    r,_=preview("pg_enum_auto_additive",eligible=False,reason="pg_enum_scope");api.apply(r,writer_connection,"export-only")
     r,p=preview("pg_enum_auto_selected")
     check("CREATE TYPE \"public\".\"pg_enum_auto_selected\"" in r["ddl"]["sql"] and "pg_enum_auto_unselected" not in r["ddl"]["sql"],"PG individual selection no unselected type")
     api.apply(r,writer_connection,"committed");compare()
@@ -114,7 +115,7 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
     try:
         api.apply(r,writer_connection,"rejected")
         check(absent("pg_enum_auto_wrong_owner"),"PG changed writer role metadata rejects stale owner review before mutation")
-        compare();r,_=preview("pg_enum_auto_wrong_owner",eligible=False);api.apply(r,writer_connection,"export-only")
+        compare();r,_=preview("pg_enum_auto_wrong_owner",eligible=False,reason="pg_enum_role");api.apply(r,writer_connection,"export-only")
     finally:sql(dst,"ALTER ROLE dbcmp_writer INHERIT;")
     compare();r,_=preview("locked_type")
     outcome=api.apply(r,writer_connection,"rolled_back");check("42501" in outcome["code"] and absent("locked_type","enum_auto_locked"),"PG insufficient actual writer CREATE permission rolls back type and array")
@@ -126,7 +127,7 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, wr
     try:
         api.apply(r,writer_connection,"rejected")
         check(absent("pg_enum_auto_event") and sql(dst,"SELECT count(*) FROM public.pg_enum_auto_event_spy;",query=True)=="0","PG newly active event trigger rejects enum without firing spy")
-        compare();r,_=preview("pg_enum_auto_event",eligible=False);api.apply(r,writer_connection,"export-only")
+        compare();r,_=preview("pg_enum_auto_event",eligible=False,reason="pg_enum_event");api.apply(r,writer_connection,"export-only")
     finally:sql(dst,"DROP EVENT TRIGGER pg_enum_auto_event_trigger; DROP FUNCTION public.pg_enum_auto_event_fn(); DROP TABLE public.pg_enum_auto_event_spy;")
     compare();r,_=preview("pg_enum_auto_event");api.apply(r,writer_connection,"committed");compare()
     check(pick("pg_enum_auto_event")["state"]=="Equal","PG eligible again only after event trigger removed")
