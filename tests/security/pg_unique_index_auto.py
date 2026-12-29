@@ -1,7 +1,7 @@
 """Disposable PostgreSQL 17 independent standalone UNIQUE btree, not a PK/constraint."""
 import hashlib, urllib.parse, urllib.request, threading,time
 TABLES=('one','other','ui','duplicate','stale','source_stale','locked','rollback','event','physical','owner','acl','late','tabletrigger',
-        'nullable','multi','multi_blocked','desc','nulls','include','filter','expr','fillfactor','cluster','replica','otherindex','checked','pk','colacl',
+        'nullable','multi','multi_blocked','descending_key','sorted','nulls','include','filter','expr','fillfactor','cluster','replica','otherindex','checked','pk','colacl',
         'viewdep','rowdep','commented','small_key','wide_key','mixed_key','wrongtype','defaulted','collision','referenced','existing')
 COMMON="""
 CREATE SCHEMA p0_uixspace;
@@ -42,7 +42,7 @@ GRANT SELECT ON ALL TABLES IN SCHEMA p0_uixspace TO dbcmp_reader,dbcmp_otherwrit
 """
 SOURCE=""
 for t in TABLES:
-    body={'mixed_key':'(code,id)','multi':'(code,id)','multi_blocked':'(id,code) NULLS NOT DISTINCT','desc':'(id DESC)','nulls':'(id) NULLS NOT DISTINCT','ui':'(code,id) NULLS NOT DISTINCT','include':'(id) INCLUDE(code)','filter':'(id) WHERE id>0',
+    body={'mixed_key':'(code,id)','multi':'(code,id)','multi_blocked':'(id,code) NULLS NOT DISTINCT','descending_key':'(id DESC NULLS LAST)','sorted':'(id DESC,code NULLS FIRST)','nulls':'(id) NULLS NOT DISTINCT','ui':'(code DESC NULLS LAST,id NULLS FIRST) NULLS NOT DISTINCT','include':'(id) INCLUDE(code)','filter':'(id) WHERE id>0',
           'expr':'((id+1))','fillfactor':'(id) WITH(fillfactor=90)'}.get(t,'(id)')
     SOURCE+=f"CREATE UNIQUE INDEX ux_pg_{t} ON p0_uixspace.{t} USING btree {body};\n"
 SOURCE+="""
@@ -100,7 +100,7 @@ WHERE i.indexrelid='p0_uixspace.ux_pg_{t}'::regclass;
             check(r["ddl"]["tables"]==[{"schema":"p0_uixspace","table":n}],"PG standalone UNIQUE exclusive relation lock")
         return r,p
     compare()
-    for t in ("desc","include","filter","expr","fillfactor","otherindex","checked","pk","colacl","viewdep","rowdep","commented","wrongtype","defaulted","collision","referenced"):
+    for t in ("include","filter","expr","fillfactor","otherindex","checked","pk","colacl","viewdep","rowdep","commented","wrongtype","defaulted","collision","referenced"):
         r,_=review(t,auto=False);check(r["reason"].startswith("pg_unique_index_proof:"),"PG standalone UNIQUE unsafe shape/metadata/dependency stays manual");api.apply(r,writer_connection,"export-only")
     for t in ("cluster","replica","existing"):
         check(not lookup(t)["selectable"],"PG standalone UNIQUE clustered/replica identity/replacement stays blocked")
@@ -182,6 +182,17 @@ WHERE i.indexrelid='p0_uixspace.ux_pg_{t}'::regclass;
 """,query=True)
         check(native==opclasses and lookup(t)["state"]=="Equal" and rows(t)==rows(t,src)==before==extreme
             and heap_state(t)==heap and index_state(t,src)==source_index,"PG UNIQUE uses exact native integer opclasses and preserves extreme values: "+t)
+    for t,keys,options in (
+        ("descending_key",'"id" DESC NULLS LAST',"1"),
+        ("sorted",'"id" DESC, "code" NULLS FIRST',"3 2"),
+    ):
+        before=rows(t);heap=heap_state(t);source_index=index_state(t,src)
+        compare();r,p=review(t)
+        check(f' USING btree ({keys});' in p["script"],"PG UNIQUE orders keys with exact reviewed NULL placement: "+t)
+        api.apply(r,writer_connection,"committed");compare()
+        native=sql(dst,f"SELECT indoption::text FROM pg_index WHERE indexrelid='p0_uixspace.ux_pg_{t}'::regclass;",query=True)
+        check(native==options and lookup(t)["state"]=="Equal" and rows(t)==rows(t,src)==before
+            and heap_state(t)==heap and index_state(t,src)==source_index,"PG UNIQUE verifies native sort flags and preserves data: "+t)
     duplicate=rows("duplicate");dup_heap=heap_state("duplicate");compare();r,_=review("duplicate");result=api.apply(r,writer_connection,"rolled_back")
     check("ddl_body:pg_23505" in result["code"] and count("duplicate")=="0" and rows("duplicate")==duplicate and heap_state("duplicate")==dup_heap,"PG standalone UNIQUE real duplicate rollback, no index/constraint/row/identity mutation")
     sql(dst,"DELETE FROM p0_uixspace.duplicate WHERE id=1 AND code=30;")

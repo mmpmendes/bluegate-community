@@ -104,6 +104,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Criar índice UNIQUE autónomo de uma coluna int nullable com política de NULL verificada | 🟡 Manual | ✅ Auto | F1 |
 | Criar índice UNIQUE autónomo composto em colunas int com ordenação padrão | 🟡 Manual | ✅ Auto | F1 |
 | Criar índice UNIQUE autónomo em smallint ou bigint com ordenação padrão | 🟡 Manual | ✅ Auto | F1 |
+| Criar índice UNIQUE autónomo com DESC e posição explícita dos NULL quando suportada pelo motor | 🟡 Manual | ✅ Auto | F1 |
 | Criar outros índices ordinários (incl. filtro, INCLUDE ou expressão, conforme o motor) | 🟡 Manual | 🟡 Manual | F2 |
 | Criar índices especiais fora das classes ordinárias | 👁 Inventário | 👁 Inventário | F2 |
 | Alterar/substituir índice existente com plano revisto | 👁 Inventário | 👁 Inventário | F2 |
