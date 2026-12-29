@@ -454,7 +454,7 @@ Check(pfEvidence is not null,"PG FK canonical native constraint and referenced U
 foreach(var bad in new[]{pfSql+" ON DELETE CASCADE",pfSql+" DEFERRABLE",pfSql+" NOT VALID","FOREIGN KEY (code) REFERENCES vtest.parent(id)","FOREIGN KEY (id) REFERENCES vtest.other(id)"})
     Check(PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",bad,"UNIQUE (id)",pfUniqueSql) is null,"PG FK altered semantics rejected");
 Check(PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","heap","id","uq_parent","FOREIGN KEY (id) REFERENCES vtest.heap(id)","UNIQUE (id)",pfUniqueSql) is null,"PG FK self-reference rejected");
-Check(PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",pfSql,"PRIMARY KEY (id)",pfUniqueSql) is null,"PG FK PK is not yet a verified reference");
+Check(PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",pfSql,"PRIMARY KEY (id)",pfUniqueSql) is null,"PG FK reference type cannot silently change from UNIQUE to PK");
 Check(PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",pfSql,"UNIQUE (id)",pfUniqueSql+" WHERE id>0") is null,"PG FK noncanonical backing index rejected");
 var pfObj=Obj(pfKey,new{Type="f",Sql=pfSql,Valid=true,RiTriggers="OOOO"},true,pvTable.Id,puCol.Id,pfParent.Id,pfParentId.Id,pfUnique.Id);
 var pfIndex=PgIndexEvidence(true,true,("vtest","parent","uq_parent","dbcmp_writer",new[]{"id"},false));
@@ -490,3 +490,42 @@ foreach(var fkCase in new[]{
 })
     Check(PostgreSqlAdapter.PrepareForeignKeyApply(PostgreSqlAdapter.Plan(fkCase,Select(fkCase,false,pfKey.Id)),fkCase) is null,"PG FK missing/ambiguous proof, reference key, owner, namespace, nullability or closure stays manual");
 Check(PostgreSqlAdapter.ExplainConstraintApply(pfPlan,pfReport) is null,"PG FK eligible no manual-only reason");
+
+var ppProof=PostgreSqlAdapter.ReferenceKeyEvidence(pfUnique,"id","uq_parent","PRIMARY KEY (id)",pfUniqueSql,"p");
+var ppFk=PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",pfSql,"PRIMARY KEY (id)",pfUniqueSql,"p");
+Check(ppProof is not null&&ppProof!=pfUniqueProof&&ppFk is not null&&ppFk!=pfEvidence,"PG existing PK reference is a separate typed proof");
+Check(PostgreSqlAdapter.ReferenceKeyEvidence(pfUnique,"id","uq_parent","UNIQUE (id)",pfUniqueSql,"p") is null,"PG reference PK proof requires exact PK definition");
+Check(PostgreSqlAdapter.ReferenceKeyEvidence(pfUnique,"id","uq_parent","PRIMARY KEY (id)",pfUniqueSql+" INCLUDE (code)","p") is null,"PG reference PK proof refuses extra index keys");
+Check(PostgreSqlAdapter.ReferenceKeyEvidence(pfUnique,"id","uq_parent","PRIMARY KEY (id) DEFERRABLE",pfUniqueSql,"p") is null,"PG reference PK proof refuses deferred PK");
+var ppKeyObj=Obj(pfUnique,new{Type="p",Sql="PRIMARY KEY (id)",Valid=true},true,pfParent.Id,pfParentId.Id);
+var ppBase=pfBase.Select(o=>o.Id==pfUnique.Id?ppKeyObj:o).ToArray();
+CatalogObject[] ppSource=[..ppBase,pfObj];
+string[] ppRemoved=[..puRemoved,ppProof!];
+var ppReport=PvReport(ppSource,ppBase,[..pfContext,ppFk!],[..pfContext,..ppRemoved]);
+var ppPlan=PostgreSqlAdapter.Plan(ppReport,Select(ppReport,false,pfKey.Id));
+var ppSpec=PostgreSqlAdapter.PrepareForeignKeyApply(ppPlan,ppReport);
+Check(ppSpec is not null&&ppSpec.Sql==pfSpec!.Sql&&ppSpec.Tables.SequenceEqual(pfSpec.Tables)&&ppSpec.RequiredOwner==pfSpec.RequiredOwner&&
+    ppSpec.ExpectedCoverage.SequenceEqual([ppFk!])&&ppSpec.RemovedCoverage.ToHashSet().SetEquals(ppRemoved)&&ppSpec.Expected.Length==1&&ppSpec.Expected[0].Id==pfKey.Id,
+    "PG FK existing PK reference only, exact lock and FK SQL; no selected PK or index mutation");
+static CatalogObject WithReplicaIdentity(CatalogObject table,string value)
+{
+    var definition=System.Text.Json.Nodes.JsonNode.Parse(table.Definition)!.AsObject();
+    definition["replicaIdentity"]=value;
+    return table with{Definition=ModelJson.Serialize(definition)};
+}
+foreach(var ppCase in new[]{
+    PvReport(ppSource,ppBase,[..pfContext,ppFk!],[..pfContext,..puRemoved,pfUniqueProof]),
+    PvReport(ppSource,ppBase,[..pfContext,pfEvidence!],[..pfContext,..ppRemoved]),
+    PvReport(ppSource,ppBase,[..pfContext,ppFk!,ppProof!],[..pfContext,..ppRemoved]),
+    PvReport(ppSource,ppBase,[..pfContext,ppFk!],[..pfContext,..puRemoved]),
+    PvReport(ppSource.Select(o=>o.Id==pfParent.Id?WithReplicaIdentity(o,"f"):o).ToArray(),
+        ppBase.Select(o=>o.Id==pfParent.Id?WithReplicaIdentity(o,"f"):o).ToArray(),[..pfContext,ppFk!],[..pfContext,..ppRemoved])
+})
+    Check(PostgreSqlAdapter.PrepareForeignKeyApply(PostgreSqlAdapter.Plan(ppCase,Select(ppCase,false,pfKey.Id)),ppCase) is null,"PG FK existing PK incorrect proof or replica identity stays manual");
+var ppMissingBase=ppBase.Where(o=>o.Id!=pfUnique.Id&&o.Id!=pfIndex.Id&&o.Id!=pfRel.Id).Append(PgIndexEvidence(true,true)).Append(PgRelationNames(true,("vtest","heap","r"),("vtest","parent","r"))).ToArray();
+var ppMissing=PvReport(ppSource,ppMissingBase,[..pfContext,ppFk!],[..pfContext,..puRemoved]);
+Block(()=>PostgreSqlAdapter.Plan(ppMissing,Select(ppMissing,false,pfKey.Id)),"dependencies_required","PG FK cannot implicitly select missing primary key");
+var ppClosure=PostgreSqlAdapter.Plan(ppMissing,Select(ppMissing,true,pfKey.Id));
+Check(PostgreSqlAdapter.PrepareForeignKeyApply(ppClosure,ppMissing) is null&&PostgreSqlAdapter.PrepareUniqueApply(ppClosure,ppMissing) is null,"PG FK closure with missing PK never eligible");
+var ppOnly=PostgreSqlAdapter.Plan(ppMissing,Select(ppMissing,false,pfUnique.Id));
+Check(PostgreSqlAdapter.PrepareUniqueApply(ppOnly,ppMissing) is null&&PostgreSqlAdapter.PrepareForeignKeyApply(ppOnly,ppMissing) is null,"PG existing PK proof never enables creating PK");

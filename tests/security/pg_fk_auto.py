@@ -1,6 +1,7 @@
 """Disposable PG17 NO ACTION FK and native RI checks, never a real database."""
-import hashlib, urllib.parse, urllib.request, threading,time
-TABLES=('one','other','ui','orphan','physical','noreferences','stale','source_stale','late','event','childlock','parentlock','rollback','nullable','cascade','deferred','matchfull','setnull','multicol','primary','colacl','childindex','parentindex','childcheck','rowdep','viewdep','disabled','ri_drift','selfref','commented','different_owner','parent_changed','extra_fk')
+import hashlib, urllib.parse, urllib.request, threading,time,os
+PRIMARY_MODE=os.environ.get("BLUEGATE_PG_FK_PK_AUTO_ONLY")=="1"
+TABLES=('one','other','ui','orphan','physical','noreferences','stale','source_stale','late','event','childlock','parentlock','rollback','nullable','cascade','deferred','matchfull','setnull','multicol','primary','colacl','childindex','parentindex','childcheck','rowdep','viewdep','disabled','ri_drift','selfref','commented','different_owner','parent_changed','extra_fk')+(('missing','pk_include','pk_cluster','pk_identity','standalone','pk_otherkey','pk_deferrable') if PRIMARY_MODE else ())
 COMMON="""
 CREATE SCHEMA p0_fkspace;
 GRANT USAGE ON SCHEMA p0_fkspace TO dbcmp_reader,dbcmp_writer,dbcmp_otherwriter;
@@ -8,12 +9,14 @@ GRANT CREATE ON SCHEMA p0_fkspace TO dbcmp_writer;
 """
 for t in TABLES:
     childnull='' if t in ('nullable','setnull') else ' NOT NULL'
-    key='PRIMARY KEY(id)' if t=='primary' else 'UNIQUE(id,code)' if t=='multicol' else 'UNIQUE(id)'
+    keytype='PRIMARY KEY' if PRIMARY_MODE or t=='primary' else 'UNIQUE'
+    key=keytype+'(id,code)' if t=='multicol' else keytype+'(id) INCLUDE(code)' if t=='pk_include' else keytype+'(id)'
+    keyddl=f"CREATE UNIQUE INDEX uq_{t} ON p0_fkspace.{t}_parent(id);" if t=='standalone' else f"ALTER TABLE p0_fkspace.{t}_parent ADD CONSTRAINT uq_{t} {key};"
     owner='dbcmp_otherwriter' if t=='different_owner' else 'dbcmp_writer'
     COMMON+=f"""
 CREATE TABLE p0_fkspace.{t}_parent(id int NOT NULL,code int NOT NULL);
 ALTER TABLE p0_fkspace.{t}_parent OWNER TO {owner};
-ALTER TABLE p0_fkspace.{t}_parent ADD CONSTRAINT uq_{t} {key};
+{keyddl}
 CREATE TABLE p0_fkspace.{t}_child(id int{childnull},code int);
 ALTER TABLE p0_fkspace.{t}_child OWNER TO dbcmp_writer;
 INSERT INTO p0_fkspace.{t}_parent VALUES(1,10),(2,20);
@@ -36,6 +39,12 @@ REVOKE REFERENCES ON p0_fkspace.noreferences_parent FROM dbcmp_writer;
 CREATE TABLE p0_fkspace.spy(id int);
 GRANT SELECT ON ALL TABLES IN SCHEMA p0_fkspace TO dbcmp_reader,dbcmp_otherwriter;
 """
+if PRIMARY_MODE:
+    COMMON+="""
+CLUSTER p0_fkspace.pk_cluster_parent USING uq_pk_cluster;
+ALTER TABLE p0_fkspace.pk_identity_parent REPLICA IDENTITY FULL;
+ALTER TABLE p0_fkspace.pk_otherkey_parent ADD CONSTRAINT extra_unique UNIQUE(code);
+"""
 SOURCE=""
 for t in TABLES:
     columns='id,code' if t=='multicol' else 'id'
@@ -53,6 +62,12 @@ ALTER TABLE p0_fkspace.ri_drift_child DISABLE TRIGGER ALL;
 ALTER TABLE p0_fkspace.parent_changed_parent DROP CONSTRAINT uq_parent_changed;
 ALTER TABLE p0_fkspace.parent_changed_parent ADD CONSTRAINT uq_parent_changed UNIQUE(code);
 """
+if PRIMARY_MODE:
+    DEST+="""
+ALTER TABLE p0_fkspace.missing_parent DROP CONSTRAINT uq_missing;
+ALTER TABLE p0_fkspace.pk_deferrable_parent DROP CONSTRAINT uq_pk_deferrable;
+ALTER TABLE p0_fkspace.pk_deferrable_parent ADD CONSTRAINT uq_pk_deferrable PRIMARY KEY(id) DEFERRABLE;
+"""
 def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_connection,other_writer_connection,dbcmd,check,browser):
     engine="PostgreSql"
     def sql(name,text,query=False):return dbcmd(engine,name,text,query=query)
@@ -62,6 +77,8 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
         return sql(target,f"SELECT count(*) FROM pg_trigger g JOIN pg_constraint c ON c.oid=g.tgconstraint WHERE c.conrelid='p0_fkspace.{t}_child'::regclass AND c.conname='fk_{t}';",query=True)
     def rows(t,target=dst):
         return sql(target,f"SELECT (SELECT string_agg(id::text||':'||COALESCE(code::text,'NULL'),',' ORDER BY id,code) FROM p0_fkspace.{t}_child)||'|'||(SELECT string_agg(id::text||':'||code::text,',' ORDER BY id,code) FROM p0_fkspace.{t}_parent);",query=True)
+    def key_state(t,target=dst,database="dbcmp"):
+        return dbcmd(engine,target,f"SET search_path=pg_catalog; SELECT c.oid::text||'|'||x.oid::text||'|'||c.contype::text||'|'||c.convalidated::text||'|'||c.condeferrable::text||'|'||i.indisprimary::text||'|'||i.indisunique::text||'|'||i.indisreplident::text||'|'||i.indisvalid::text||'|'||p.relreplident::text||'|'||x.relreplident::text||'|'||pg_get_indexdef(x.oid)||'|'||pg_get_userbyid(x.relowner)||'|'||i.indisready::text||'|'||i.indislive::text||'|'||i.indimmediate::text||'|'||i.indisclustered::text||'|'||i.indcheckxmin::text FROM pg_constraint c JOIN pg_index i ON i.indexrelid=c.conindid JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_class p ON p.oid=c.conrelid WHERE c.conrelid='p0_fkspace.{t}_parent'::regclass AND c.conname='uq_{t}';",database=database,query=True)
     sql(src,COMMON+SOURCE);sql(dst,COMMON+DEST)
     api=api_type(api_url);api.connect(engine,source_connection,target_connection)
     def compare():api.compare("ddl")
@@ -84,7 +101,7 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
             check(r["ddl"]["tables"]==[{"schema":"p0_fkspace","table":n+"_child"},{"schema":"p0_fkspace","table":n+"_parent"}],"PG FK deterministic locks on both relations")
         return r,p
     compare()
-    for t in ("nullable","cascade","deferred","matchfull","setnull","multicol","primary","colacl","childindex","parentindex","childcheck","rowdep","viewdep","selfref","commented","different_owner","extra_fk"):
+    for t in ("nullable","cascade","deferred","matchfull","setnull","multicol","colacl","childindex","parentindex","childcheck","rowdep","viewdep","selfref","commented","different_owner","extra_fk")+(("pk_include","pk_cluster","pk_identity","standalone","pk_otherkey") if PRIMARY_MODE else ()):
         r,_=review(t,auto=False);check(r["reason"].startswith("pg_fk_proof:"),"PG FK unsafe shape/metadata/dependency stays manual");api.apply(r,writer_connection,"export-only")
     check(not lookup("disabled")["selectable"],"PG FK disabled internal RI cannot be silently exported as enforcing FK")
     row=lookup("ri_drift");check(row["state"]!="Equal" and not row["selectable"],"PG FK disabled-versus-enforcing internal RI is observed non-equality")
@@ -92,42 +109,67 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
     status,_=api.req("preview",{"mode":"ddl","selected":[lookup("parent_changed")["differenceId"]],"includeDependencies":False,"allowDestructive":False})
     if status==202:check(api.wait()["state"]!="complete","PG FK changed key dependency blocked")
     else:check(status>=400,"PG FK changed key dependency blocked")
+    if PRIMARY_MODE:
+        for t in ("missing","pk_deferrable"):
+            status,_=api.req("preview",{"mode":"ddl","selected":[lookup(t)["differenceId"]],"includeDependencies":True,"allowDestructive":False})
+            if status==202:
+                state=api.wait()
+                if state["state"]=="complete":
+                    r=api.req("review")[1];check(not r["eligible"],"PG FK changed/missing PK cannot become automatic via dependency closure");api.apply(r,writer_connection,"export-only")
+                else:check(state["state"]!="complete","PG FK changed/missing PK dependency blocked")
+            else:check(status>=400,"PG FK changed/missing PK dependency blocked")
+        check(key_state("missing")=="" and count("missing")==triggers("missing")=="0","PG FK missing PK was not created")
+        status,data=api.req("ddl/page?filter=All&offset=0&limit=100&objectKind=Constraint&search=uq_missing")
+        keyrow=[x["row"] for x in data["rows"] if x["row"]["key"]["name"]=="uq_missing"][0]
+        if keyrow["selectable"]:
+            r=api.review("ddl",[keyrow["differenceId"]]);check(not r["eligible"],"PG independent PK creation remains export-only");api.apply(r,writer_connection,"export-only")
+        else:check(not keyrow["selectable"],"PG independent PK creation blocked")
+        check(key_state("missing")=="" and count("missing")==triggers("missing")=="0","PG PK reference evidence never creates missing PK")
+    # Positive single FK referencing an existing named PK in both fixture
+    # modes. The separate PK-mode repeats all guarded workflows against PK.
+    pbefore=key_state("primary");psource=key_state("primary",src)
+    check("|p|true|false|true|true|false|true|d|n|CREATE UNIQUE INDEX uq_primary ON p0_fkspace.primary_parent USING btree (id)|dbcmp_writer" in pbefore,"PG FK actual PK identity/index metadata is ordinary and already present")
+    r,p=review("primary");check("PRIMARY KEY" not in p["script"] and "REPLICA IDENTITY" not in p["script"] and "CREATE INDEX" not in p["script"],"PG FK does not create PK/index or alter replica identity")
+    api.apply(r,writer_connection,"committed");compare()
+    check(count("primary")=="1" and triggers("primary")=="4" and lookup("primary")["state"]=="Equal" and key_state("primary")==pbefore and key_state("primary",src)==psource and rows("primary")==rows("primary",src),"PG FK existing PK and physical backing index identity unchanged on both sides")
     r,_=review("one","other",auto=False);api.apply(r,writer_connection,"export-only")
     r,p=review("one");check('ADD CONSTRAINT "fk_one" FOREIGN KEY ("id") REFERENCES "p0_fkspace"."one_parent" ("id") ON UPDATE NO ACTION ON DELETE NO ACTION;' in p["script"] and "fk_other" not in p["script"],"PG FK exact typed SQL selection")
     rejected=api.apply(r,other_writer_connection,"rejected");check("fk_owner" in rejected["code"] and count("one")==triggers("one")=="0","PG FK wrong owner rejected")
-    before=rows("one");check(before=="1:10,2:20|1:10,2:20" and rows("one",src)==before,"PG FK both tables pre-write")
+    before=rows("one");key_before=key_state("one");key_src_before=key_state("one",src);check(before=="1:10,2:20|1:10,2:20" and rows("one",src)==before,"PG FK both tables pre-write")
     compare();r,_=review("one");api.apply(r,writer_connection,"committed");compare()
     check(lookup("one")["state"]=="Equal" and lookup("other")["state"]=="SourceOnly","PG FK selected equal/unselected preserved")
     check(count("one")=="1" and triggers("one")=="4" and count("other")==triggers("other")=="0","PG FK constraint plus four native RI triggers atomic")
     native=sql(dst,"SET search_path=pg_catalog; SELECT c.convalidated::text||'|'||c.condeferrable::text||'|'||c.confupdtype::text||'|'||c.confdeltype::text||'|'||pg_get_constraintdef(c.oid,true)||'|'||(SELECT string_agg(g.tgfoid::text||':'||g.tgtype::text||':'||g.tgenabled::text||':'||g.tgisinternal::text,',' ORDER BY g.tgfoid) FROM pg_trigger g WHERE g.tgconstraint=c.oid) FROM pg_constraint c WHERE c.conname='fk_one' AND c.conrelid='p0_fkspace.one_child'::regclass;",query=True)
     check(native=="true|false|a|a|FOREIGN KEY (id) REFERENCES p0_fkspace.one_parent(id)|1644:5:O:true,1645:17:O:true,1654:9:O:true,1655:17:O:true","PG FK exact native constraint and RI functions")
     check(rows("one")==before and rows("one",src)==before,"PG FK source and both destination tables unchanged")
+    check(key_state("one")==key_before and key_state("one",src)==key_src_before,"PG FK referenced key and index OID, definition, owner, replica identity unchanged")
     # Actual RI protects both sides without cascading or changing rows.
     for stmt in ("INSERT INTO p0_fkspace.one_child VALUES(3,30)","UPDATE p0_fkspace.one_child SET id=3 WHERE id=1","DELETE FROM p0_fkspace.one_parent WHERE id=1","UPDATE p0_fkspace.one_parent SET id=3 WHERE id=1"):
         try:sql(dst,stmt+";")
         except Exception as e:check("foreign key constraint" in str(e).lower(),"PG FK rejects future offending operation")
         else:raise AssertionError("FK did not enforce immediate NO ACTION")
     check(rows("one")==before,"PG FK NO ACTION leaves both relations intact")
-    compare();r,_=review("noreferences");result=api.apply(r,writer_connection,"rolled_back")
-    check("ddl_body:pg_42501" in result["code"] and count("noreferences")==triggers("noreferences")=="0" and rows("noreferences")==rows("noreferences",src),"PG FK writer without REFERENCES gets real permission rollback")
+    compare();r,_=review("noreferences");ref_key=key_state("noreferences");result=api.apply(r,writer_connection,"rolled_back")
+    check("ddl_body:pg_42501" in result["code"] and count("noreferences")==triggers("noreferences")=="0" and rows("noreferences")==rows("noreferences",src) and key_state("noreferences")==ref_key,"PG FK writer without REFERENCES gets real permission rollback")
     # A logical clone is not the reviewed physical database, even at the
     # same endpoint/name. All operations below are in the labelled fixture.
-    compare();r,_=review("physical")
+    compare();r,_=review("physical");physical_key=key_state("physical")
     original_oid=dbcmd(engine,dst,"SELECT oid FROM pg_database WHERE datname='dbcmp';",database="postgres",query=True)
     dbcmd(engine,dst,"ALTER DATABASE dbcmp RENAME TO bluegate_fk_original;",database="postgres")
     try:
         dbcmd(engine,dst,"CREATE DATABASE dbcmp TEMPLATE bluegate_fk_original;",database="postgres")
         try:
             clone_oid=dbcmd(engine,dst,"SELECT oid FROM pg_database WHERE datname='dbcmp';",database="postgres",query=True)
+            clone_key=key_state("physical")
             check(original_oid!=clone_oid,"PG FK logically identical clone has different physical DB OID")
             rejected=api.apply(r,writer_connection,"rejected")
             check("endpoint_changed" in rejected["code"],"PG FK physical identity change rejected before mutation")
-            check(count("physical")==triggers("physical")=="0" and rows("physical")==rows("physical",src),"PG FK unreviewed same-endpoint clone unchanged")
-            check(dbcmd(engine,dst,"SELECT count(*) FROM pg_constraint WHERE conname='fk_physical';",database="bluegate_fk_original",query=True)=="0","PG FK original physical database unchanged")
+            check(count("physical")==triggers("physical")=="0" and rows("physical")==rows("physical",src) and key_state("physical")==clone_key,"PG FK unreviewed same-endpoint clone unchanged")
+            check(dbcmd(engine,dst,"SELECT count(*) FROM pg_constraint WHERE conname='fk_physical';",database="bluegate_fk_original",query=True)=="0" and key_state("physical",database="bluegate_fk_original")==physical_key,"PG FK original physical database unchanged")
         finally:dbcmd(engine,dst,"DROP DATABASE dbcmp;",database="postgres")
     finally:dbcmd(engine,dst,"ALTER DATABASE bluegate_fk_original RENAME TO dbcmp;",database="postgres")
-    orphan=rows("orphan");compare();r,_=review("orphan");result=api.apply(r,writer_connection,"rolled_back")
-    check("ddl_body:pg_23503" in result["code"] and count("orphan")==triggers("orphan")=="0" and rows("orphan")==orphan,"PG FK existing orphan validation rollback, no trigger or row changes")
+    orphan=rows("orphan");orphan_key=key_state("orphan");compare();r,_=review("orphan");result=api.apply(r,writer_connection,"rolled_back")
+    check("ddl_body:pg_23503" in result["code"] and count("orphan")==triggers("orphan")=="0" and rows("orphan")==orphan and key_state("orphan")==orphan_key,"PG FK existing orphan validation rollback, no trigger or row changes")
     sql(dst,"DELETE FROM p0_fkspace.orphan_child WHERE id=3;")
     compare();r,_=review("orphan");api.apply(r,writer_connection,"committed");compare()
     check(count("orphan")=="1" and triggers("orphan")=="4" and lookup("orphan")["state"]=="Equal","PG FK retry after explicit disposable orphan correction")
@@ -138,7 +180,7 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
     compare();r,_=review("late");sql(dst,"ALTER TABLE p0_fkspace.late_child ADD CONSTRAINT fk_late CHECK(id>=0);")
     api.apply(r,writer_connection,"rejected");check(triggers("late")=="0","PG FK late constraint-name collision rejected")
     def with_lock(t,relation,expected,stage):
-        compare();r,_=review(t);errors=[]
+        compare();r,_=review(t);errors=[];locked_key=key_state(t)
         def holder():
             try:sql(dst,f"BEGIN; LOCK TABLE {relation} IN SHARE MODE; SELECT pg_sleep(15); ROLLBACK;")
             except Exception as e:errors.append(str(e))
@@ -150,7 +192,7 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
                 time.sleep(.1)
             else:raise RuntimeError("disposable lock not established")
             result=api.apply(r,writer_connection,expected)
-            check(stage in result["code"] and count(t)==triggers(t)=="0","PG FK concurrent lock timeout leaves no mutation")
+            check(stage in result["code"] and count(t)==triggers(t)=="0" and key_state(t)==locked_key,"PG FK concurrent lock timeout leaves no mutation")
         finally:thread.join(timeout=25)
         check(not thread.is_alive() and not errors,"PG FK disposable lock released")
     with_lock("childlock","p0_fkspace.childlock_child","rejected","locks")
@@ -162,6 +204,6 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
     try:
         api.apply(r,writer_connection,"rejected");check(count("event")==triggers("event")=="0" and sql(dst,"SELECT count(*) FROM p0_fkspace.spy;",query=True)=="0","PG FK late event trigger blocked")
     finally:sql(dst,"DROP EVENT TRIGGER p0_fk_spy; DROP FUNCTION public.p0_fk_event();")
-    api.close();browser()
+    api.close();ui_key=key_state("ui");browser();check(key_state("ui")==ui_key,"PG FK UI leaves referenced key index and replica identity unchanged")
     check(count("ui")=="1" and triggers("ui")=="4" and count("one",src)=="1" and triggers("one",src)=="4" and count("other")==triggers("other")=="0","PG FK UI source and unselected preserved")
     check(rows("ui")==rows("ui",src)=="1:10,2:20|1:10,2:20","PG FK UI data unchanged")

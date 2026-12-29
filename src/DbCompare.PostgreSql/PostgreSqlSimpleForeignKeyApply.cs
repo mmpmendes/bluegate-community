@@ -11,7 +11,7 @@ public sealed partial class PostgreSqlAdapter
 {
     internal const string ForeignKeyEnvironmentEvidence="PostgreSQL 17 foreign key RI metadata observed";
     private const string ForeignKeyProofPrefix="PostgreSQL independent NO ACTION FK proof: ";
-    private sealed record ForeignKeyProof(string Id,string Column,string ParentTable,string ParentColumn,string UniqueConstraint,string IndexSql);
+    private sealed record ForeignKeyProof(string Id,string Column,string ParentTable,string ParentColumn,string ReferencedConstraint,string IndexSql,string ReferenceType);
     private sealed record ForeignKeyCandidate(string Sql,ImmutableArray<ObjectKey> Tables,string Owner,CatalogObject Constraint,string Evidence,ImmutableArray<string> RemovedCoverage);
 
     // PostgreSQL 17's native immediate NO ACTION RI implementation. Never
@@ -19,12 +19,12 @@ public sealed partial class PostgreSqlAdapter
     // The full edge set is checked in both directions, including row types,
     // implicit index ownership and dependencies through internal RI triggers.
     private const string ForeignKeyObservationSql="""
-SELECT f.oid::bigint,a.attname,p.relname,b.attname,u.conname,pg_get_constraintdef(f.oid,true),pg_get_constraintdef(u.oid,true),pg_get_indexdef(x.oid)
+SELECT f.oid::bigint,a.attname,p.relname,b.attname,u.conname,pg_get_constraintdef(f.oid,true),pg_get_constraintdef(u.oid,true),pg_get_indexdef(x.oid),u.contype::text
 FROM pg_constraint f
 JOIN pg_class t ON t.oid=f.conrelid
 JOIN pg_class p ON p.oid=f.confrelid AND p.oid<>t.oid AND p.relnamespace=t.relnamespace
 JOIN pg_namespace n ON n.oid=t.relnamespace
-JOIN pg_constraint u ON u.conrelid=p.oid AND u.conindid=f.conindid AND u.contype='u'
+JOIN pg_constraint u ON u.conrelid=p.oid AND u.conindid=f.conindid AND u.contype IN ('u','p')
 JOIN pg_index i ON i.indexrelid=u.conindid AND i.indrelid=p.oid
 JOIN pg_class x ON x.oid=i.indexrelid
 JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=f.conkey[1]
@@ -59,7 +59,7 @@ AND x.relkind='i' AND x.relpersistence='p' AND x.relnamespace=p.relnamespace AND
 AND x.relacl IS NULL AND x.reloptions IS NULL AND x.reltablespace=0 AND x.relreplident='n' AND NOT x.relispartition AND NOT x.relhasrules AND NOT x.relhastriggers
 AND am.amname='btree' AND am.oid<16384 AND op.opcname='int4_ops' AND op.oid<16384 AND ons.nspname='pg_catalog'
 AND op.opcdefault AND op.opcintype=b.atttypid AND op.opcmethod=x.relam
-AND i.indisunique AND NOT i.indisprimary AND NOT i.indisexclusion AND NOT i.indnullsnotdistinct AND NOT i.indisclustered AND NOT i.indisreplident
+AND i.indisunique AND i.indisprimary=(u.contype='p') AND (u.contype='u' OR NOT i.indcheckxmin) AND NOT i.indisexclusion AND NOT i.indnullsnotdistinct AND NOT i.indisclustered AND NOT i.indisreplident
 AND i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate AND i.indnatts=1 AND i.indnkeyatts=1
 AND i.indkey[0]=b.attnum AND i.indcollation[0]=0::oid AND i.indoption[0]=0::smallint AND i.indexprs IS NULL AND i.indpred IS NULL
 AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_extension'::regclass
@@ -106,14 +106,28 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
  OR (d.classoid='pg_type'::regclass AND d.objoid IN(rt.oid,ar.oid,pt.oid,pa.oid)) OR (d.classoid='pg_trigger'::regclass AND EXISTS(SELECT 1 FROM pg_trigger g WHERE g.oid=d.objoid AND g.tgrelid IN(t.oid,p.oid))))
 """;
 
-    internal static string? ForeignKeyEvidence(ObjectKey k,string column,string parentTable,string parentColumn,string uniqueConstraint,string definition,string uniqueDefinition,string indexSql)
+    // Existing PK reference evidence only. This never grants eligibility
+    // to create a PK or change replica identity. Its implicit unique btree
+    // must already be present on both endpoints and use default identity.
+    private const string PrimaryReferenceProofPrefix="PostgreSQL existing independent PK reference proof: ";
+    private sealed record PrimaryReferenceProof(string Id,string Column,string IndexName,string IndexSql);
+    internal static string? ReferenceKeyEvidence(ObjectKey k,string column,string indexName,string constraintSql,string indexSql,string referenceType)
+    {
+        if(referenceType=="u")return UniqueEvidence(k,column,indexName,constraintSql,indexSql);
+        if(referenceType!="p"||k.Kind!=ObjectKind.Constraint||k.Parent is null||!PlainViewName(k.Schema)||!PlainViewName(k.Parent)||!PlainViewName(k.Name)||!PlainViewName(column)||indexName!=k.Name)return null;
+        var canonical="CREATE UNIQUE INDEX "+indexName+" ON "+k.Schema+"."+k.Parent+" USING btree ("+column+")";
+        if(constraintSql!="PRIMARY KEY ("+column+")"||indexSql!=canonical)return null;
+        return PrimaryReferenceProofPrefix+ModelJson.Serialize(new PrimaryReferenceProof(k.Id,column,indexName,canonical));
+    }
+
+    internal static string? ForeignKeyEvidence(ObjectKey k,string column,string parentTable,string parentColumn,string referencedConstraint,string definition,string referenceDefinition,string indexSql,string referenceType="u")
     {
         if(k.Kind!=ObjectKind.Constraint||k.Parent is null||k.Parent==parentTable||
-            new[]{k.Schema,k.Parent,k.Name,column,parentTable,parentColumn,uniqueConstraint}.Any(x=>!PlainViewName(x)))return null;
+            new[]{k.Schema,k.Parent,k.Name,column,parentTable,parentColumn,referencedConstraint}.Any(x=>!PlainViewName(x)))return null;
         if(definition!="FOREIGN KEY ("+column+") REFERENCES "+k.Schema+"."+parentTable+"("+parentColumn+")")return null;
-        var uk=new ObjectKey(ObjectKind.Constraint,k.Schema,uniqueConstraint,parentTable);
-        if(UniqueEvidence(uk,parentColumn,uniqueConstraint,uniqueDefinition,indexSql) is null)return null;
-        return ForeignKeyProofPrefix+ModelJson.Serialize(new ForeignKeyProof(k.Id,column,parentTable,parentColumn,uniqueConstraint,indexSql));
+        var uk=new ObjectKey(ObjectKind.Constraint,k.Schema,referencedConstraint,parentTable);
+        if(ReferenceKeyEvidence(uk,parentColumn,referencedConstraint,referenceDefinition,indexSql,referenceType) is null)return null;
+        return ForeignKeyProofPrefix+ModelJson.Serialize(new ForeignKeyProof(k.Id,column,parentTable,parentColumn,referencedConstraint,indexSql,referenceType));
     }
 
     private static ForeignKeyCandidate? TrySimpleForeignKey(ComparisonReport report,ObjectKey k)
@@ -132,17 +146,17 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             var matches=Proofs(report.Source);if(matches.Length!=1||Proofs(report.Target).Length!=0)return null;
             var proof=matches[0];
             var tk=new ObjectKey(ObjectKind.Table,k.Schema,k.Parent);var pk=new ObjectKey(ObjectKind.Table,k.Schema,proof.ParentTable);
-            var uk=new ObjectKey(ObjectKind.Constraint,k.Schema,proof.UniqueConstraint,pk.Name);
+            var uk=new ObjectKey(ObjectKind.Constraint,k.Schema,proof.ReferencedConstraint,pk.Name);
             var col=new ObjectKey(ObjectKind.Column,k.Schema,proof.Column,tk.Name);var pcol=new ObjectKey(ObjectKind.Column,k.Schema,proof.ParentColumn,pk.Name);
             var sk=new ObjectKey(ObjectKind.Schema,k.Schema,k.Schema);
             if(!a.TryGetValue(uk.Id,out var au)||!b.TryGetValue(uk.Id,out var bu)||!au.Supported||!bu.Supported||au.Definition!=bu.Definition||!au.Dependencies.SequenceEqual(bu.Dependencies))return null;
-            var ud=Parse<ConstraintDef>(au.Definition);if(ud.Type!="u"||!ud.Valid)return null;
-            var evidence=ForeignKeyEvidence(k,proof.Column,proof.ParentTable,proof.ParentColumn,proof.UniqueConstraint,d.Sql,ud.Sql,proof.IndexSql);
-            var parentEvidence=UniqueEvidence(uk,proof.ParentColumn,proof.UniqueConstraint,ud.Sql,proof.IndexSql);
+            var ud=Parse<ConstraintDef>(au.Definition);if(ud.Type!=proof.ReferenceType||!ud.Valid||ud.Type is not ("u" or "p"))return null;
+            var evidence=ForeignKeyEvidence(k,proof.Column,proof.ParentTable,proof.ParentColumn,proof.ReferencedConstraint,d.Sql,ud.Sql,proof.IndexSql,proof.ReferenceType);
+            var parentEvidence=ReferenceKeyEvidence(uk,proof.ParentColumn,proof.ReferencedConstraint,ud.Sql,proof.IndexSql,proof.ReferenceType);
             if(evidence is null||parentEvidence is null||!report.Source.CoverageLimits.Contains(evidence,StringComparer.Ordinal)||
                 report.Source.CoverageLimits.Contains(parentEvidence,StringComparer.Ordinal)||!report.Target.CoverageLimits.Contains(parentEvidence,StringComparer.Ordinal))return null;
             if(src.MaxIdentifierLength is not >0||dst.MaxIdentifierLength is not >0||
-                new[]{k.Schema,k.Name,k.Parent,proof.Column,proof.ParentTable,proof.ParentColumn,proof.UniqueConstraint}.Any(n=>n.Length>src.MaxIdentifierLength||n.Length>dst.MaxIdentifierLength))return null;
+                new[]{k.Schema,k.Name,k.Parent,proof.Column,proof.ParentTable,proof.ParentColumn,proof.ReferencedConstraint}.Any(n=>n.Length>src.MaxIdentifierLength||n.Length>dst.MaxIdentifierLength))return null;
             if(!a.TryGetValue(sk.Id,out var ah)||!b.TryGetValue(sk.Id,out var bh)||!ah.Supported||!bh.Supported||ah.Definition!=bh.Definition)return null;
             var sp=new ObjectKey(ObjectKind.Permission,k.Schema,"Schema:"+sk.Name);
             if(!a.TryGetValue(sp.Id,out var qa)||!b.TryGetValue(sp.Id,out var qb)||qa.Definition!=qb.Definition)return null;
@@ -194,12 +208,12 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             if(owner is null||!au.Dependencies.ToHashSet(StringComparer.Ordinal).SetEquals([pk.Id,pcol.Id])||
                 !ck.Dependencies.ToHashSet(StringComparer.Ordinal).SetEquals([tk.Id,col.Id,pk.Id,pcol.Id,uk.Id]))return null;
             var ae=IndexEvidence(report.Source);var be=IndexEvidence(report.Target);var an=RelationNames(report.Source);var bn=RelationNames(report.Target);
-            if(ae is null||be is null||an is null||bn is null||!an.Names.Contains(new RelationNamespaceName(k.Schema,proof.UniqueConstraint,"i"))||
-                !bn.Names.Contains(new RelationNamespaceName(k.Schema,proof.UniqueConstraint,"i")))return null;
+            if(ae is null||be is null||an is null||bn is null||!an.Names.Contains(new RelationNamespaceName(k.Schema,proof.ReferencedConstraint,"i"))||
+                !bn.Names.Contains(new RelationNamespaceName(k.Schema,proof.ReferencedConstraint,"i")))return null;
             foreach(var e in new[]{ae,be})
             {
                 var idx=e.Indexes.Where(x=>x.Schema==pk.Schema&&x.Table==pk.Name).ToArray();
-                if(idx.Length!=1||idx[0].Name!=proof.UniqueConstraint||idx[0].Owner!=owner||idx[0].Ordinary!=false||
+                if(idx.Length!=1||idx[0].Name!=proof.ReferencedConstraint||idx[0].Owner!=owner||idx[0].Ordinary!=false||
                     !idx[0].Keys.SequenceEqual([proof.ParentColumn],StringComparer.Ordinal)||e.Indexes.Any(x=>x.Schema==tk.Schema&&x.Table==tk.Name))return null;
             }
             return new("ALTER TABLE "+Name(tk)+" ADD CONSTRAINT "+Q(k.Name)+" FOREIGN KEY ("+Q(proof.Column)+") REFERENCES "+Name(pk)+" ("+Q(proof.ParentColumn)+") ON UPDATE NO ACTION ON DELETE NO ACTION;",
@@ -219,7 +233,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
     }
     public static bool IsForeignKeyScope(ExportPlan plan,ComparisonReport report)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&IsForeignKeyChange(plan.Changes[0],report);
     public static string? ExplainForeignKeyApply(ExportPlan plan,ComparisonReport report)=>PrepareForeignKeyApply(plan,report) is not null?null:
-        "pg_fk_proof: Only a new validated immediate NO ACTION foreign key between two independent existing ordinary tables, with existing NOT NULL integer columns, pre-existing named UNIQUE, owner, backing index and exact internal RI dependency proof may apply automatically.";
+        "pg_fk_proof: Only a new validated immediate NO ACTION foreign key between two independent existing ordinary tables, with existing NOT NULL integer columns, pre-existing named UNIQUE or PRIMARY KEY, owner, backing index and exact internal RI dependency proof may apply automatically.";
     public static PostgreSqlForeignKeyExecution? PrepareForeignKeyApply(ExportPlan plan,ComparisonReport report)
     {
         if(!IsForeignKeyScope(plan,report)||report.Engine!=Engine.PostgreSql||plan.SourceFingerprint!=report.SourceFingerprint||plan.TargetFingerprint!=report.TargetFingerprint||
