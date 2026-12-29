@@ -35,6 +35,16 @@ BLUEGATE_CATALOG_P1_ONLY=1 python3 -u tests/security/run.py
 Sem a variável, a suite defensiva habitual dos dois motores mantém-se inalterada. O laboratório aceita opcionalmente DB_SECURITY_APP apontado para o DLL da publicação Docker Linux-x64 extraída localmente para testar os mesmos binários do contentor. Não publicar os binários, logs, credenciais ou cópias de imagens. O âmbito e os pré-requisitos de licença dos motores descartáveis acima mantêm-se.
 
 
+### Catálogo SQL Server — módulos estáticos e trigger manual
+
+Gate opcional nas mesmas instâncias descartáveis do laboratório (SQL Server apenas). Verifica a escolha de um procedimento chamador e fecho explícito da dependência do callee no browser, SQL apresentado/exportado exato, aplicação automática recusada e sessão encerrada. A API e o catálogo real verificam conjuntos de procedimentos novos, callee transitivo idêntico já presente, corpo compatível alterado e colisão de nome tardia. Uma criação nova usa CREATE e deve falhar sem sobrepor outro módulo. Casos dinâmicos, não qualificados, unresolved, EXECUTE AS, sistema, ciclos e owner explícito são negativos. Testa ainda trigger AFTER em heap ordinário com coleção conhecida vazia e bloqueios de replicação/trigger múltiplo. A operação manual do SQL descarregado ocorre apenas na BD descartável etiquetada. A execução de procedimentos e a ativação do trigger numa transação revertida servem como oráculos do resultado real; não são uma execução automática de módulos do produto.
+
+```sh
+# Após preparar o laboratório aprovado e compilar Release com restore locked:
+BLUEGATE_SQL_MODULES_ONLY=1 python3 -u tests/security/run.py
+```
+
+Não combinar modos opcionais. O gate defensivo habitual continua inalterado sem variáveis de modo. Não publicar logs, connection strings, bases ou imagens; o repositório partilha apenas código e fixtures sintéticas.
 ### PostgreSQL — enum e dependências
 
 Outro gate opt-in do laboratório, exclusivo PostgreSQL 17:

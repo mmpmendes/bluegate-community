@@ -73,6 +73,7 @@ public sealed class SqlServerAdapter : IDdlAdapter
             major=Convert.ToInt32(await version.ExecuteScalarAsync(token));
         }
         var ledgerGuard=major>=16?" OR t.ledger_type<>0 OR t.is_dropped_ledger_table=1":"";
+        var ledgerMetadata=major>=16?"t.ledger_type,t.is_dropped_ledger_table":"CAST(NULL AS tinyint) AS ledger_type,CAST(NULL AS bit) AS is_dropped_ledger_table";
         async Task Read(string query)
         {
             await using var cmd=db.CreateCommand();
@@ -157,7 +158,7 @@ SELECT RTRIM(o.type),s.name,o.name,
     CASE WHEN t.object_id IS NOT NULL THEN CONVERT(nvarchar(128),DATABASEPROPERTYEX(DB_NAME(),'Collation')) END AS databaseCollation,
     (SELECT TOP(1) fg.name FROM sys.indexes hi JOIN sys.filegroups fg ON fg.data_space_id=hi.data_space_id AND fg.is_default=1 WHERE hi.object_id=t.object_id AND hi.index_id IN (0,1) ORDER BY hi.index_id) AS defaultTableFilegroup,
     CASE WHEN t.object_id IS NOT NULL THEN (SELECT CONVERT(int,c.value_in_use) FROM sys.configurations c WHERE c.name=N'fill factor (%)') END AS serverDefaultFillFactor,
-    t.temporal_type,t.is_memory_optimized,t.is_filetable,t.is_external,t.is_node,t.is_edge
+    t.temporal_type,t.is_memory_optimized,t.is_filetable,t.is_external,t.is_node,t.is_edge,{ledgerMetadata}
   FOR JSON PATH,INCLUDE_NULL_VALUES,WITHOUT_ARRAY_WRAPPER),
  CAST(CASE WHEN t.object_id IS NOT NULL AND (t.temporal_type<>0 OR t.is_memory_optimized=1 OR t.is_filetable=1 OR t.is_external=1 OR t.is_node=1 OR t.is_edge=1{ledgerGuard}) THEN 0
  WHEN EXISTS(SELECT 1 FROM sys.columns c JOIN sys.types ty ON c.user_type_id=ty.user_type_id WHERE c.object_id=o.object_id AND ty.is_user_defined=1) THEN 0
