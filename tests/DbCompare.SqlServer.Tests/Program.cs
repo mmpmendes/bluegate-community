@@ -315,7 +315,7 @@ Check(keyExec is not null&&keyExec.Tables.Length==1&&keyExec.Expected.Length==3&
 Check(SqlServerSimpleConstraintApply.Prepare(SqlServerAdapter.PlanCatalog(clusteredState,Selection(clusteredState.Report,clusteredKey.Id)),clusteredState.Report) is null,"P1f clustered physical rearrangement remains manual");
 var fkExec=SqlServerSimpleConstraintApply.Prepare(SqlServerAdapter.PlanCatalog(fkState,Selection(fkState.Report,fk.Id)),fkState.Report);
 Check(fkExec is not null&&fkExec.Tables.Length==2&&fkExec.Tables.Any(t=>t.Name=="key_parent")&&fkExec.Expected.Length==2,"P1f FK execution locks referenced and parent tables, expected selected objects");
-Check(SqlServerSimpleConstraintApply.Prepare(SqlServerAdapter.PlanCatalog(standaloneState,Selection(standaloneState.Report,idx.Id)),standaloneState.Report) is null,"P1f standalone index remains manual");
+Check(SqlServerSimpleConstraintApply.Prepare(SqlServerAdapter.PlanCatalog(standaloneState,Selection(standaloneState.Report,idx.Id)),standaloneState.Report) is null,"P1f standalone index never uses constraint executor");
 
 // P2 conservative static procedure EXEC and manual trigger export.
 static CatalogObject StaticProcP2(string name,string body,params JsonObject[] refs)
@@ -688,7 +688,7 @@ var twoIndexPlan=SqlServerAdapter.PlanCatalog(autoIndexState,Selection(autoIndex
 Check(SqlServerSimpleIndexApply.Prepare(twoIndexPlan,autoIndexState.Report)?.Expected.Length==3,"Index auto multiple exact source-only indexes atomic");
 var uniqueAutoIndex=AutoIndexHeap("ordinary_index",KeyIndexP1("IX_unique_auto","id"));
 var uniqueAutoState=State(ExtendedSnapshot(uniqueAutoIndex),ExtendedSnapshot(autoIndexDst));
-Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(uniqueAutoState,Selection(uniqueAutoState.Report,uniqueAutoIndex.Single(x=>x.Key.Kind==ObjectKind.Index).Id)),uniqueAutoState.Report) is null,"Index auto unique stays manual");
+Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(uniqueAutoState,Selection(uniqueAutoState.Report,uniqueAutoIndex.Single(x=>x.Key.Kind==ObjectKind.Index).Id)),uniqueAutoState.Report) is null,"Index auto unique without independent evidence stays manual");
 var autoFiltered=KeyIndexP1("IX_filtered_auto","id",unique:false);autoFiltered["has_filter"]=true;autoFiltered["filter_definition"]="([id]>(0))";
 var filteredAutoState=State(ExtendedSnapshot(AutoIndexHeap("ordinary_index",autoFiltered)),ExtendedSnapshot(autoIndexDst));
 Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(filteredAutoState,Selection(filteredAutoState.Report,filteredAutoState.Report.Differences.Single(x=>x.Key.Kind==ObjectKind.Index&&x.Key.Name=="IX_filtered_auto").Id)),filteredAutoState.Report) is null,"Index auto filtered stays manual");
@@ -720,3 +720,50 @@ var mixA=RelaxSnap([..relaxA,v]);var mixB=RelaxSnap(relaxB);
 var mixState=DropState(mixA,mixB,DropObs("src-instance","10.0.0.2",mixA),DropObs("dst-instance","10.0.0.3",mixB));
 try{SqlServerAdapter.PlanCatalog(mixState,Selection(mixState.Report,relaxA[1].Id,v.Id));throw new Exception("Mixed relaxation and module exported together");}
 catch(PlanBlockedException e){Check(e.Code=="mixed_guarded_relaxation","Relaxation cannot mix with other DDL");}
+
+static CatalogSnapshot UniqueSnap(CatalogObject[] objects,bool evidence=true,int major=16,string schemaOwner="dbo")
+{
+    var snap=ExtendedSnapshot(objects);
+    return CatalogSnapshot.Create(Engine.SqlServer,snap.Objects.Select(o=>o.Key.Kind==ObjectKind.Schema?SchemaP1(o.Key.Name,schemaOwner):o),
+        snap.CoverageLimits.Where(x=>!x.StartsWith("SQL Server catalog major version:",StringComparison.Ordinal)).Append("SQL Server catalog major version: "+major)
+        .Concat(evidence?objects.Where(o=>o.Key.Kind==ObjectKind.Table).Select(o=>SqlServerSimpleIndexApply.UniqueTableEvidence(o.Key)):[]));
+}
+var standaloneUnique=AutoIndexHeap("unique_index",KeyIndexP1("IX_unique]id","id"));
+var standaloneUniqueTarget=AutoIndexHeap("unique_index");
+var standaloneUniqueObj=standaloneUnique.Single(x=>x.Key.Kind==ObjectKind.Index);
+var standaloneUniqueState=State(UniqueSnap(standaloneUnique),UniqueSnap(standaloneUniqueTarget));
+var standaloneUniquePlan=SqlServerAdapter.PlanCatalog(standaloneUniqueState,Selection(standaloneUniqueState.Report,standaloneUniqueObj.Id));
+var standaloneUniqueSpec=SqlServerSimpleIndexApply.Prepare(standaloneUniquePlan,standaloneUniqueState.Report);
+Check(standaloneUniqueSpec is not null&&standaloneUniqueSpec.RequireCoverageUnchanged&&standaloneUniqueSpec.Tables.SequenceEqual([standaloneUnique[0].Key])&&
+    standaloneUniqueSpec.Expected.Length==2&&standaloneUniquePlan.Script.StartsWith("-- SQL Server reviewed independent UNIQUE index creation")&&
+    standaloneUniqueSpec.Sql.Contains("CREATE UNIQUE NONCLUSTERED INDEX [IX_unique]]id]")&&standaloneUniqueSpec.Sql.Contains("IGNORE_DUP_KEY=OFF")&&
+    !standaloneUniqueSpec.Sql.Contains("ALTER COLUMN"),"SQL UNIQUE standalone existing int NOT NULL proof exact SQL/lock/parent/index and coverage");
+Check(SqlServerSimpleIndexApply.Prepare(standaloneUniquePlan with{Script=standaloneUniquePlan.Script.Replace("IGNORE_DUP_KEY=OFF","IGNORE_DUP_KEY=ON")},standaloneUniqueState.Report) is null,
+    "SQL UNIQUE altered duplicate behavior script rejected");
+Check(SqlServerSimpleIndexApply.Prepare(standaloneUniquePlan with{TargetFingerprint="different"},standaloneUniqueState.Report) is null,"SQL UNIQUE stale fingerprint rejected");
+Check(autoIndexExec is not null&&!autoIndexExec.RequireCoverageUnchanged,"SQL nonunique earlier execution policy unchanged");
+foreach(var uniqueCase in new[]{
+    State(UniqueSnap(standaloneUnique,false),UniqueSnap(standaloneUniqueTarget)),
+    State(UniqueSnap(standaloneUnique),UniqueSnap(standaloneUniqueTarget,false)),
+    State(UniqueSnap(standaloneUnique,major:17),UniqueSnap(standaloneUniqueTarget,major:17)),
+    State(UniqueSnap(standaloneUnique,schemaOwner:"other"),UniqueSnap(standaloneUniqueTarget,schemaOwner:"other")),
+    State(UniqueSnap(AutoIndexHeap("unique_index",KeyIndexP1("IX_unique]id","code"))),UniqueSnap(standaloneUniqueTarget)),
+    State(UniqueSnap(AutoIndexHeap("unique_index",KeyIndexP1("IX_unique]id","id"),KeyIndexP1("IX_other","code",unique:false))),UniqueSnap(standaloneUniqueTarget)),
+    State(UniqueSnap(AutoIndexHeap("unique_index",KeyIndexP1("IX_unique]id","id"),KeyIndexP1("IX_other","code",unique:false))),UniqueSnap(AutoIndexHeap("unique_index",KeyIndexP1("IX_other","code",unique:false))))
+})
+    Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(uniqueCase,Selection(uniqueCase.Report,standaloneUniqueObj.Id)),uniqueCase.Report) is null,
+        "SQL UNIQUE missing evidence, unsupported edition/owner, nullable or other indexes remain manual");
+var uniqueDesc=KeyIndexP1("IX_unique]id","id");uniqueDesc["columns"]!.AsArray()[0]!["is_descending_key"]=true;
+var uniqueDescState=State(UniqueSnap(AutoIndexHeap("unique_index",uniqueDesc)),UniqueSnap(standaloneUniqueTarget));
+Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(uniqueDescState,Selection(uniqueDescState.Report,standaloneUniqueObj.Id)),uniqueDescState.Report) is null,"SQL UNIQUE DESC remains manual");
+var uniqueMulti=KeyIndexP1("IX_unique]id","id");uniqueMulti["columns"]!.AsArray().Add(new JsonObject{["name"]="code",["key_ordinal"]=2,["is_descending_key"]=false,["is_included_column"]=false,["partition_ordinal"]=0});
+var uniqueMultiState=State(UniqueSnap(AutoIndexHeap("unique_index",uniqueMulti)),UniqueSnap(standaloneUniqueTarget));
+Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(uniqueMultiState,Selection(uniqueMultiState.Report,standaloneUniqueObj.Id)),uniqueMultiState.Report) is null,"SQL UNIQUE multiple key columns remains manual");
+var uniqueIgnore=KeyIndexP1("IX_unique]id","id");uniqueIgnore["ignore_dup_key"]=true;
+var uniqueIgnoreState=State(UniqueSnap(AutoIndexHeap("unique_index",uniqueIgnore)),UniqueSnap(standaloneUniqueTarget));
+Check(!uniqueIgnoreState.Report.Differences.Single(x=>x.Id==standaloneUniqueObj.Id).ExportSupported,"SQL UNIQUE IGNORE_DUP_KEY ON blocked");
+var uniqueOther=AutoIndexHeap("second_unique",KeyIndexP1("IX_unique_other","id"));
+var uniqueOtherTarget=AutoIndexHeap("second_unique");
+var uniqueMixed=State(UniqueSnap([..standaloneUnique,..uniqueOther]),UniqueSnap([..standaloneUniqueTarget,..uniqueOtherTarget]));
+var mixedUniquePlan=SqlServerAdapter.PlanCatalog(uniqueMixed,Selection(uniqueMixed.Report,standaloneUniqueObj.Id,uniqueOther.Single(o=>o.Key.Kind==ObjectKind.Index).Id));
+Check(SqlServerSimpleIndexApply.Prepare(mixedUniquePlan,uniqueMixed.Report) is null,"SQL UNIQUE multiple selected indexes remain manual");

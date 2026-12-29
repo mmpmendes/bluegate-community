@@ -41,6 +41,8 @@ internal static class SqlServerIndexExport
             var keys=columns.Where(c=>!c.GetProperty("is_included_column").GetBoolean()).OrderBy(c=>c.GetProperty("key_ordinal").GetInt32()).ToArray();
             var include=columns.Where(c=>c.GetProperty("is_included_column").GetBoolean()).ToArray();
             if(keys.Length==0||keys.Where((c,n)=>c.GetProperty("key_ordinal").GetInt32()!=n+1).Any()||include.Any(c=>c.GetProperty("key_ordinal").GetInt32()!=0))continue;
+            var automatic=SqlServerSimpleIndexApply.IsAutomatic(source,target,o,parent,dest);
+            var autoUnique=automatic&&i.GetProperty("is_unique").GetBoolean();
             var statement="CREATE "+(i.GetProperty("is_unique").GetBoolean()?"UNIQUE ":"")+"NONCLUSTERED INDEX "+Q(o.Key.Name)+" ON "+Q(o.Key.Schema)+"."+Q(o.Key.Parent!)+" ("+
                 string.Join(", ",keys.Select(c=>Q(c.GetProperty("name").GetString()!)+(c.GetProperty("is_descending_key").GetBoolean()?" DESC":" ASC")))+")";
             if(include.Length!=0)statement+=" INCLUDE ("+string.Join(", ",include.Select(c=>Q(c.GetProperty("name").GetString()!)))+")";
@@ -50,10 +52,10 @@ internal static class SqlServerIndexExport
                 statement+=" WHERE "+i.GetProperty("filter_definition").GetString();
             }
             else if(i.GetProperty("filter_definition").ValueKind!=JsonValueKind.Null)continue;
-            statement+=" WITH (PAD_INDEX=OFF, STATISTICS_NORECOMPUTE=OFF, ALLOW_ROW_LOCKS=ON, ALLOW_PAGE_LOCKS=ON, OPTIMIZE_FOR_SEQUENTIAL_KEY=OFF) ON "+Q(filegroup)+";";
+            statement+=" WITH (PAD_INDEX=OFF, "+(autoUnique?"IGNORE_DUP_KEY=OFF, ":"")+"STATISTICS_NORECOMPUTE=OFF, ALLOW_ROW_LOCKS=ON, ALLOW_PAGE_LOCKS=ON, OPTIMIZE_FOR_SEQUENTIAL_KEY=OFF) ON "+Q(filegroup)+";";
             using var reader=new StringReader(statement);var parser=new TSql160Parser(true);var parsed=parser.Parse(reader,out var errors);
             if(errors.Count!=0||parsed is not TSqlScript script||script.Batches.Count!=1||script.Batches[0].Statements.Count!=1||script.Batches[0].Statements[0] is not CreateIndexStatement)continue;
-            answers.Add(o.Id,new(statement,[],AutoIndexTable:SqlServerSimpleIndexApply.IsAutomatic(source,target,o,parent,dest)?parent.Key:null));
+            answers.Add(o.Id,new(statement,[],AutoIndexTable:automatic?parent.Key:null,AutoUniqueIndex:autoUnique));
         }
         return answers;
     }

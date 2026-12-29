@@ -5,14 +5,15 @@ using DbCompare.Core;
 
 namespace DbCompare.SqlServer;
 
-public sealed record SimpleIndexExecution(string Sql,ImmutableArray<ObjectKey> Tables,ImmutableArray<CatalogObject> Expected);
+public sealed record SimpleIndexExecution(string Sql,ImmutableArray<ObjectKey> Tables,ImmutableArray<CatalogObject> Expected,bool RequireCoverageUnchanged=false);
 
-// Narrow auto-apply subset of the existing manual index generator. Only a
-// standalone additional nonunique NC index on an ordinary integer heap with
-// exact parent metadata; existing indexes must be exact members of the source
-// set. Nothing is rebuilt, uniqueness is not introduced, no row is changed.
+// Narrow auto-apply subset of the existing manual index generator. Existing
+// nonunique NC additions keep their original policy. A separate single
+// standalone UNIQUE class requires a completely independent existing heap
+// with one already NOT NULL int key. No row, ownership or grant is changed.
 public static class SqlServerSimpleIndexApply
 {
+    internal static string UniqueTableEvidence(ObjectKey key)=>"SQL Server 2022 independent UNIQUE index table context: "+key.Id;
     private static string? Text(JsonNode? n,string p)=>n?[p]?.GetValue<string>();
     private static bool Flag(JsonNode? n,string p,bool v)=>n?[p] is JsonValue x&&x.TryGetValue<bool>(out var b)&&b==v;
     private static bool Zero(JsonNode? n,string p)=>n?[p] is JsonValue x&&x.TryGetValue<int>(out var i)&&i==0;
@@ -37,17 +38,17 @@ public static class SqlServerSimpleIndexApply
         }
         return true;
     }
-    private static bool SimpleIndex(JsonNode? node,IReadOnlySet<string> columns,string filegroup)
+    private static bool SimpleIndex(JsonNode? node,IReadOnlySet<string> columns,string filegroup,bool unique=false)
     {
         if(node is not JsonObject i||Text(i,"type_desc")!="NONCLUSTERED"||Text(i,"name") is not {Length:>0}||
-            !new[]{"is_unique","is_primary_key","is_unique_constraint","is_disabled","has_filter"}.All(n=>Flag(i,n,false))||
+            !Flag(i,"is_unique",unique)||!new[]{"is_primary_key","is_unique_constraint","is_disabled","has_filter"}.All(n=>Flag(i,n,false))||
             !Null(i,"filter_definition")||!Zero(i,"serverDefaultFillFactor")||Text(i,"defaultFilegroup")!=filegroup||
-            !SqlServerIndexExport.DefaultOptions(JsonSerializer.SerializeToElement(i))||i["columns"] is not JsonArray keys||keys.Count==0)return false;
+            !SqlServerIndexExport.DefaultOptions(JsonSerializer.SerializeToElement(i))||i["columns"] is not JsonArray keys||keys.Count==0||unique&&keys.Count!=1)return false;
         var names=new HashSet<string>(StringComparer.Ordinal);int ordinal=0;
         foreach(var c in keys.OrderBy(c=>c?["key_ordinal"]?.GetValue<int>()??0))
             if(Text(c,"name") is not { } name||!columns.Contains(name)||!names.Add(name)||!Flag(c,"is_included_column",false)||
                 !Zero(c,"partition_ordinal")||c?["key_ordinal"]?.GetValue<int>()!=++ordinal||
-                c?["is_descending_key"] is not JsonValue d||!d.TryGetValue<bool>(out _))return false;
+                c?["is_descending_key"] is not JsonValue d||!d.TryGetValue<bool>(out var desc)||unique&&desc)return false;
         return true;
     }
     internal static bool IsAutomatic(CatalogSnapshot source,CatalogSnapshot target,CatalogObject index,CatalogObject src,CatalogObject dst)
@@ -60,18 +61,39 @@ public static class SqlServerSimpleIndexApply
             var sk=new ObjectKey(ObjectKind.Schema,src.Key.Schema,src.Key.Schema);
             var sa=source.Objects.SingleOrDefault(o=>o.Id==sk.Id);var sb=target.Objects.SingleOrDefault(o=>o.Id==sk.Id);
             if(sa is null||sb is null||!sa.Supported||!sb.Supported||sa.Definition!=sb.Definition)return false;
-            var filegroup=Text(a,"defaultTableFilegroup")!;var columns=((JsonArray)a["columns"]!).Select(x=>Text(x,"name")!).ToHashSet(StringComparer.Ordinal);
-            if(columns.Count!=((JsonArray)a["columns"]!).Count||ai.Any(i=>!SimpleIndex(i,columns,filegroup))||bi.Any(i=>!SimpleIndex(i,columns,filegroup))||
+            var filegroup=Text(a,"defaultTableFilegroup")!;var columnRows=(JsonArray)a["columns"]!;
+            var columns=columnRows.Select(x=>Text(x,"name")!).ToHashSet(StringComparer.Ordinal);
+            if(columns.Count!=columnRows.Count)return false;
+            var candidate=JsonNode.Parse(index.Definition);var unique=Flag(candidate,"is_unique",true);
+            if(unique)
+            {
+                // Unique is not just a nonunique flag flip: allow only a
+                // single selected standalone index on an otherwise untouched
+                // heap, with existing NOT NULL int key and complete static
+                // independence evidence. No other index or constraint is
+                // allowed on either side, and ownership remains inherited.
+                if(!source.CoverageLimits.Contains(UniqueTableEvidence(src.Key),StringComparer.Ordinal)||
+                    !target.CoverageLimits.Contains(UniqueTableEvidence(dst.Key),StringComparer.Ordinal)||
+                    !source.CoverageLimits.Contains("SQL Server catalog major version: 16",StringComparer.Ordinal)||
+                    !target.CoverageLimits.Contains("SQL Server catalog major version: 16",StringComparer.Ordinal)||
+                    Text(JsonNode.Parse(sa.Definition),"owner")!="dbo"||ai.Count!=1||bi.Count!=0||
+                    columnRows.Any(c=>Text(c,"typeName")!="int"||Text(c,"typeSchema")!="sys")||
+                    !SimpleIndex(candidate,columns,filegroup,true))return false;
+                var keyName=Text(candidate!["columns"]!.AsArray()[0],"name");
+                var key=columnRows.SingleOrDefault(c=>Text(c,"name")==keyName);
+                if(key is null||!Flag(key,"is_nullable",false))return false;
+            }
+            else if(ai.Any(i=>!SimpleIndex(i,columns,filegroup))||bi.Any(i=>!SimpleIndex(i,columns,filegroup))||
                 !bi.All(x=>ai.Any(y=>JsonNode.DeepEquals(x,y))))return false;
-            var candidate=JsonNode.Parse(index.Definition);
-            if(!SimpleIndex(candidate,columns,filegroup)||!ai.Any(x=>JsonNode.DeepEquals(x,candidate))||bi.Any(x=>string.Equals(Text(x,"name"),index.Key.Name,StringComparison.OrdinalIgnoreCase)))return false;
+            if(!SimpleIndex(candidate,columns,filegroup,unique)||!ai.Any(x=>JsonNode.DeepEquals(x,candidate))||
+                bi.Any(x=>string.Equals(Text(x,"name"),index.Key.Name,StringComparison.OrdinalIgnoreCase)))return false;
             foreach(var (snap,items) in new[]{(source,ai),(target,bi)})
             {
                 var inventory=snap.Objects.Where(o=>o.Key.Kind==ObjectKind.Index&&o.Key.Schema==src.Key.Schema&&o.Key.Parent==src.Key.Name).ToArray();
                 if(inventory.Length!=items.Count||inventory.Any(o=>!o.Supported||!items.Any(i=>JsonNode.DeepEquals(i,JsonNode.Parse(o.Definition)))))return false;
-                // Existing foreign key dependencies should be impossible on a
-                // heap without unique/PK keys; nevertheless refuse metadata
-                // that identifies an incoming/outgoing FK or unknown target.
+                // Refuse incoming/outgoing FK or unknown reference target.
+                // This is essential for UNIQUE, which otherwise could have
+                // acquired dependent FK semantics in the source.
                 foreach(var constraint in snap.Objects.Where(o=>o.Key.Kind==ObjectKind.Constraint))
                 {
                     var c=JsonNode.Parse(constraint.Definition);
@@ -94,6 +116,9 @@ public static class SqlServerSimpleIndexApply
             !plan.Changes.Select(c=>c.Id).ToHashSet(StringComparer.Ordinal).SetEquals(plan.Included))return null;
         var candidates=SqlServerIndexExport.Build(report.Source,report.Target);
         if(plan.Included.Any(id=>!candidates.TryGetValue(id,out var c)||c.AutoIndexTable is null||c.Dependencies.Length!=0))return null;
+        var unique=plan.Included.Any(id=>candidates[id].AutoUniqueIndex);
+        if(unique&&(plan.Included.Length!=1||plan.Requested.Length!=1||plan.Requested[0]!=plan.Included[0]||
+            !plan.AddedDependencies.IsEmpty||plan.Changes.Length!=1||plan.Changes[0].Id!=plan.Included[0]))return null;
         if(plan.Script!=SqlServerModuleExport.Script(plan.TargetEndpoint.Database,plan.Included,candidates))return null;
         var selected=plan.Included.Order(StringComparer.Ordinal).ToArray();
         var source=report.Source.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);var target=report.Target.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
@@ -119,6 +144,6 @@ public static class SqlServerSimpleIndexApply
         string Literal(string value)=>"N'"+value.Replace("'","''",StringComparison.Ordinal)+"'";
         var sql="SET ANSI_NULLS ON;\nSET ANSI_PADDING ON;\nSET ANSI_WARNINGS ON;\nSET ARITHABORT ON;\nSET CONCAT_NULL_YIELDS_NULL ON;\nSET QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\n"+
             string.Join("\n",selected.Select(id=>"EXEC sys.sp_executesql "+Literal(candidates[id].Sql)+";"));
-        return new(sql,tables,expected.Values.OrderBy(o=>o.Id,StringComparer.Ordinal).ToImmutableArray());
+        return new(sql,tables,expected.Values.OrderBy(o=>o.Id,StringComparer.Ordinal).ToImmutableArray(),RequireCoverageUnchanged:unique);
     }
 }
