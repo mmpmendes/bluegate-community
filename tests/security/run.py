@@ -258,10 +258,11 @@ def main():
                     pg_check_only=os.environ.get("BLUEGATE_PG_CHECK_AUTO_ONLY")=="1"
                     pg_default_only=os.environ.get("BLUEGATE_PG_DEFAULT_AUTO_ONLY")=="1"
                     pg_view_only=os.environ.get("BLUEGATE_PG_VIEW_AUTO_ONLY")=="1"
+                    pg_unique_only=os.environ.get("BLUEGATE_PG_UNIQUE_AUTO_ONLY")=="1"
                     index_auto_only=os.environ.get("BLUEGATE_INDEX_AUTO_ONLY")=="1"
                     pg_schema_auto_only=os.environ.get("BLUEGATE_PG_SCHEMA_AUTO_ONLY")=="1"
-                    if sum((catalog_only,modules_only,enum_only,enum_auto_only,schema_auto_only,extended_only,index_auto_only,pg_index_auto_only,pg_schema_auto_only,routine_only,relaxation_only,pg_check_only,pg_default_only,pg_view_only))>1:raise ValueError("Select exactly one optional fixture mode")
-                    for engine in (("PostgreSql",) if enum_only or enum_auto_only or pg_index_auto_only or pg_schema_auto_only or routine_only or pg_check_only or pg_default_only or pg_view_only else ("SqlServer",) if catalog_only or modules_only or schema_auto_only or extended_only or index_auto_only or relaxation_only else ("PostgreSql","SqlServer")):
+                    if sum((catalog_only,modules_only,enum_only,enum_auto_only,schema_auto_only,extended_only,index_auto_only,pg_index_auto_only,pg_schema_auto_only,routine_only,relaxation_only,pg_check_only,pg_default_only,pg_view_only,pg_unique_only))>1:raise ValueError("Select exactly one optional fixture mode")
+                    for engine in (("PostgreSql",) if enum_only or enum_auto_only or pg_index_auto_only or pg_schema_auto_only or routine_only or pg_check_only or pg_default_only or pg_view_only or pg_unique_only else ("SqlServer",) if catalog_only or modules_only or schema_auto_only or extended_only or index_auto_only or relaxation_only else ("PostgreSql","SqlServer")):
                         names=[LAB+"-"+engine.lower()+"-"+side for side in ("src","dst")]
                         try:
                             src,sr=launch(engine,"src");dst,dr=launch(engine,"dst")
@@ -335,6 +336,16 @@ def main():
                                         print(output,flush=True);check("PASS PG automatic schema UI" in output,"PG automatic schema browser workflow")
                                     pg_schema_auto.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
                                         target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),other_writer_connection=connection(engine,dr,"dbcmp_otherwriter",WRITE),dbcmd=dbcmd,check=check,browser=pg_schema_browser)
+                                    continue
+                                if pg_unique_only:
+                                    import pg_unique_auto
+                                    for side in (src,dst):dbcmd(engine,side,f"CREATE ROLE dbcmp_otherwriter LOGIN PASSWORD '{WRITE}'; GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO dbcmp_otherwriter;")
+                                    def unique_auto_browser():
+                                        output=cmd(["node",str(ROOT/"tests/security/pg_unique_auto_ui.cjs")],env={**os.environ,"DB_SECURITY_URL":api_url,
+                                            "DB_SECURITY_SOURCE":connection(engine,sr,"dbcmp_reader",READ),"DB_SECURITY_TARGET":connection(engine,dr,"dbcmp_reader",READ),"DB_SECURITY_WRITER":connection(engine,dr,"dbcmp_writer",WRITE)})
+                                        print(output,flush=True);check("PASS PG automatic UNIQUE UI" in output,"PG automatic UNIQUE browser workflow")
+                                    pg_unique_auto.run(api_url=api_url,api_type=Api,src=src,dst=dst,source_connection=connection(engine,sr,"dbcmp_reader",READ),
+                                        target_connection=connection(engine,dr,"dbcmp_reader",READ),writer_connection=connection(engine,dr,"dbcmp_writer",WRITE),other_writer_connection=connection(engine,dr,"dbcmp_otherwriter",WRITE),dbcmd=dbcmd,check=check,browser=unique_auto_browser)
                                     continue
                                 if pg_view_only:
                                     import pg_view_auto
@@ -423,6 +434,6 @@ def main():
         for net in NETS:
             if cmd(["docker","network","inspect",net,"--format",'{{index .Labels "bluegate.security"}}'])==LAB:cmd(["docker","network","rm",net])
         check(not cmd(["docker","network","ls","--filter","label="+LABEL,"--format","{{.Name}}"]),"all own fixture networks removed")
-    label="PostgreSQL automatic direct view checks" if os.environ.get("BLUEGATE_PG_VIEW_AUTO_ONLY")=="1" else "PostgreSQL automatic DEFAULT checks" if os.environ.get("BLUEGATE_PG_DEFAULT_AUTO_ONLY")=="1" else "PostgreSQL automatic CHECK checks" if os.environ.get("BLUEGATE_PG_CHECK_AUTO_ONLY")=="1" else "SQL nullability fixture checks" if os.environ.get("BLUEGATE_SQL_RELAXATION_ONLY")=="1" else "PostgreSQL routine fixture checks" if os.environ.get("BLUEGATE_PG_ROUTINE_ONLY")=="1" else "PostgreSQL automatic schema checks" if os.environ.get("BLUEGATE_PG_SCHEMA_AUTO_ONLY")=="1" else "PostgreSQL automatic index checks" if os.environ.get("BLUEGATE_PG_INDEX_AUTO_ONLY")=="1" else "PostgreSQL automatic enum checks" if os.environ.get("BLUEGATE_PG_ENUM_AUTO_ONLY")=="1" else "SQL Server automatic index fixture checks" if os.environ.get("BLUEGATE_INDEX_AUTO_ONLY")=="1" else "SQL Server automatic schema fixture checks" if os.environ.get("BLUEGATE_SCHEMA_AUTO_ONLY")=="1" else "SQL Server extended table fixture checks" if os.environ.get("BLUEGATE_EXTENDED_TABLE_ONLY")=="1" else "SQL module coverage fixture checks" if os.environ.get("BLUEGATE_SQL_MODULES_ONLY")=="1" else "PostgreSQL enum fixture checks" if os.environ.get("BLUEGATE_PG_ENUM_ONLY")=="1" else "Catalog coverage fixture checks" if os.environ.get("BLUEGATE_CATALOG_P1_ONLY")=="1" else "Security defensive fixture checks"
+    label="PostgreSQL automatic UNIQUE checks" if os.environ.get("BLUEGATE_PG_UNIQUE_AUTO_ONLY")=="1" else "PostgreSQL automatic direct view checks" if os.environ.get("BLUEGATE_PG_VIEW_AUTO_ONLY")=="1" else "PostgreSQL automatic DEFAULT checks" if os.environ.get("BLUEGATE_PG_DEFAULT_AUTO_ONLY")=="1" else "PostgreSQL automatic CHECK checks" if os.environ.get("BLUEGATE_PG_CHECK_AUTO_ONLY")=="1" else "SQL nullability fixture checks" if os.environ.get("BLUEGATE_SQL_RELAXATION_ONLY")=="1" else "PostgreSQL routine fixture checks" if os.environ.get("BLUEGATE_PG_ROUTINE_ONLY")=="1" else "PostgreSQL automatic schema checks" if os.environ.get("BLUEGATE_PG_SCHEMA_AUTO_ONLY")=="1" else "PostgreSQL automatic index checks" if os.environ.get("BLUEGATE_PG_INDEX_AUTO_ONLY")=="1" else "PostgreSQL automatic enum checks" if os.environ.get("BLUEGATE_PG_ENUM_AUTO_ONLY")=="1" else "SQL Server automatic index fixture checks" if os.environ.get("BLUEGATE_INDEX_AUTO_ONLY")=="1" else "SQL Server automatic schema fixture checks" if os.environ.get("BLUEGATE_SCHEMA_AUTO_ONLY")=="1" else "SQL Server extended table fixture checks" if os.environ.get("BLUEGATE_EXTENDED_TABLE_ONLY")=="1" else "SQL module coverage fixture checks" if os.environ.get("BLUEGATE_SQL_MODULES_ONLY")=="1" else "PostgreSQL enum fixture checks" if os.environ.get("BLUEGATE_PG_ENUM_ONLY")=="1" else "Catalog coverage fixture checks" if os.environ.get("BLUEGATE_CATALOG_P1_ONLY")=="1" else "Security defensive fixture checks"
     print(f"{label}: {N}",flush=True)
 if __name__=="__main__":main()

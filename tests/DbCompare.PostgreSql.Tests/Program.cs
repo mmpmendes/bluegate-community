@@ -394,3 +394,49 @@ foreach(var viewCase in new[]{
 })
     Check(PostgreSqlAdapter.PrepareViewApply(PostgreSqlAdapter.Plan(viewCase,Select(viewCase,true,pvView.Id)),viewCase) is null,"PG view missing/ambiguous proof, collision, role or ACL stays manual");
 Check(PostgreSqlAdapter.ExplainViewApply(pvPlan,pvReport) is null,"PG view eligible no manual-only reason");
+
+var puKey=new ObjectKey(ObjectKind.Constraint,"vtest","uq_id","heap");
+var puCol=WithDefault(pvId,null,false);
+var puConstraint=Obj(puKey,new{Type="u",Sql="UNIQUE (id)",Valid=true},true,pvTable.Id,puCol.Id);
+var puEvidence=PostgreSqlAdapter.UniqueEvidence(puKey,"id","uq_id","UNIQUE (id)","CREATE UNIQUE INDEX uq_id ON vtest.heap USING btree (id)");
+Check(puEvidence is not null,"PG UNIQUE actual canonical constraint/index definition proven");
+foreach(var badIndex in new[]{"CREATE INDEX uq_id ON vtest.heap USING btree (id)","CREATE UNIQUE INDEX uq_id ON vtest.heap USING btree (id DESC)","CREATE UNIQUE INDEX uq_id ON vtest.heap USING btree (id) INCLUDE (code)","CREATE UNIQUE INDEX uq_id ON vtest.heap USING btree (id) WHERE id>0","CREATE UNIQUE INDEX uq_id ON vtest.heap USING btree (id) WITH (fillfactor=90)"})
+    Check(PostgreSqlAdapter.UniqueEvidence(puKey,"id","uq_id","UNIQUE (id)",badIndex) is null,"PG UNIQUE noncanonical backing index rejected");
+Check(PostgreSqlAdapter.UniqueEvidence(puKey,"id","uq_id","UNIQUE NULLS NOT DISTINCT (id)","CREATE UNIQUE INDEX uq_id ON vtest.heap USING btree (id)") is null,"PG UNIQUE nonordinary constraint semantics rejected");
+Check(PostgreSqlAdapter.UniqueEvidence(puKey,"id","different","UNIQUE (id)","CREATE UNIQUE INDEX different ON vtest.heap USING btree (id)") is null,"PG UNIQUE backing name must equal constraint");
+var puBase=pvBase.Where(o=>o.Id!=pvId.Id).Append(puCol).ToArray();
+var puIndex=PgIndexEvidence(true,true,("vtest","heap","uq_id","dbcmp_writer",new[]{"id"},false));
+var puTargetIndex=PgIndexEvidence(true,true);
+var puRel=PgRelationNames(true,("vtest","heap","r"),("vtest","uq_id","i"));
+var puTargetRel=PgRelationNames(true,("vtest","heap","r"));
+CatalogObject[] puS=[..puBase,puConstraint,puIndex,puRel];
+CatalogObject[] puT=[..puBase,puTargetIndex,puTargetRel];
+var puContext=new[]{PostgreSqlAdapter.UniqueEnvironmentEvidence,PostgreSqlAdapter.ViewEnvironmentEvidence,PostgreSqlAdapter.CheckEnvironmentEvidence,PostgreSqlAdapter.DefaultEnvironmentEvidence,
+    "PostgreSQL direct view base type context: "+pvTable.Id,"PostgreSQL UNIQUE table outbound context: "+pvTable.Id};
+var puRemoved=new[]{"PostgreSQL independent CHECK table: "+pvTable.Id,"PostgreSQL independent DEFAULT column: "+puCol.Id,"PostgreSQL independent DEFAULT column: "+pvCode.Id};
+var puReport=PvReport(puS,puT,[..puContext,puEvidence!],[..puContext,..puRemoved]);
+var puPlan=PostgreSqlAdapter.Plan(puReport,Select(puReport,false,puKey.Id));var puSpec=PostgreSqlAdapter.PrepareUniqueApply(puPlan,puReport);
+Check(puSpec is not null&&puSpec.RequiredOwner=="dbcmp_writer"&&puSpec.Table==pvTable&&puSpec.Expected.Length==3&&
+    puSpec.ExpectedCoverage.SequenceEqual([puEvidence!])&&puSpec.RemovedCoverage.ToHashSet().SetEquals(puRemoved)&&
+    puSpec.Expected.Single(o=>o.Id==puIndex.Id).Definition==puIndex.Definition&&puSpec.Expected.Single(o=>o.Id==puRel.Id).Definition==puRel.Definition&&
+    puSpec.Sql=="SET LOCAL default_tablespace = '';\nALTER TABLE \"vtest\".\"heap\" ADD CONSTRAINT \"uq_id\" UNIQUE (\"id\");",
+    "PG UNIQUE exact SQL, lock, owner, constraint/backing index/namespace and coverage delta");
+Check(PostgreSqlAdapter.PrepareUniqueApply(puPlan with{Script=puPlan.Script.Replace("UNIQUE (\"id\")","UNIQUE (\"code\")")},puReport) is null,"PG UNIQUE altered SQL rejected");
+Check(PostgreSqlAdapter.PrepareUniqueApply(puPlan with{TargetFingerprint="other"},puReport) is null,"PG UNIQUE stale fingerprint rejected");
+foreach(var uqCase in new[]{
+    PvReport(puS,puT,puContext,[..puContext,..puRemoved]),
+    PvReport(puS,puT,[..puContext,puEvidence!,puEvidence!],[..puContext,..puRemoved]),
+    PvReport(puS,puT,[..puContext,puEvidence!],[..puContext,puRemoved[0]]),
+    PvReport(puS,puT,[..puContext,puEvidence!,puRemoved[1]],[..puContext,..puRemoved]),
+    PvReport(puS,puT,[..puContext,puEvidence!],[..puContext.Where(x=>!x.StartsWith("PostgreSQL UNIQUE table outbound",StringComparison.Ordinal)),..puRemoved]),
+    PvReport(puS.Select(o=>o.Id==puIndex.Id?PgIndexEvidence(true,true,("vtest","heap","uq_id","other",new[]{"id"},false)):o).ToArray(),puT,[..puContext,puEvidence!],[..puContext,..puRemoved]),
+    PvReport(puS.Select(o=>o.Id==puIndex.Id?PgIndexEvidence(true,true,("vtest","heap","uq_id","dbcmp_writer",new[]{"code"},false)):o).ToArray(),puT,[..puContext,puEvidence!],[..puContext,..puRemoved]),
+    PvReport(puS.Select(o=>o.Id==puIndex.Id?PgIndexEvidence(true,true,("vtest","heap","uq_id","dbcmp_writer",new[]{"id"},true)):o).ToArray(),puT,[..puContext,puEvidence!],[..puContext,..puRemoved]),
+    PvReport(puS,puT.Select(o=>o.Id==puTargetRel.Id?PgRelationNames(true,("vtest","heap","r"),("vtest","uq_id","S")):o).ToArray(),[..puContext,puEvidence!],[..puContext,..puRemoved]),
+    PvReport(puS,puT.Select(o=>o.Id==puTargetIndex.Id?PgIndexEvidence(true,false):o).ToArray(),[..puContext,puEvidence!],[..puContext,..puRemoved]),
+    PvReport(puS,puT.Select(o=>o.Id==Roles().Id?Roles(createDb:true):o).ToArray(),[..puContext,puEvidence!],[..puContext,..puRemoved]),
+    PvReport(puS.Select(o=>o.Id==puCol.Id?pvId:o).ToArray(),puT.Select(o=>o.Id==puCol.Id?pvId:o).ToArray(),[..puContext,puEvidence!],[..puContext,..puRemoved]),
+    PvReport([..puS,PgCheck(pvTable,"additional")],puT,[..puContext,puEvidence!],[..puContext,..puRemoved])
+})
+    Check(PostgreSqlAdapter.PrepareUniqueApply(PostgreSqlAdapter.Plan(uqCase,Select(uqCase,false,puKey.Id)),uqCase) is null,"PG UNIQUE missing/ambiguous proof, namespace/index/role/nullability or extra constraint stays manual");
+Check(PostgreSqlAdapter.ExplainConstraintApply(puPlan,puReport) is null,"PG UNIQUE eligible no manual-only reason");
