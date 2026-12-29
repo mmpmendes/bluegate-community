@@ -11,9 +11,10 @@ namespace DbCompare.PostgreSql;
 public sealed partial class PostgreSqlAdapter : IDdlAdapter
 {
     public Engine Engine => Engine.PostgreSql;
+    public const string DdlExportHeader="-- PostgreSQL reviewed DDL export (not executed by export; separate approval required for Apply)\nBEGIN;\nSET LOCAL search_path TO pg_catalog;\nSET LOCAL lock_timeout='3s';\n";
     private static readonly string[] Limits =
     [
-        "PostgreSQL: export subset is ordinary permanent tables, selected safe columns, PK/FK/unique/check constraints, valid ordinary indexes, ordinary views, schemas, independent sequences, standalone enum creation, verified additive enum labels, direct enum columns and selected parsed SQL-standard scalar functions (manual subsets).",
+        "PostgreSQL: export subset is ordinary permanent tables, selected safe columns, PK/FK/unique/check constraints, valid ordinary indexes, ordinary views, schemas, independent sequences and standalone enum creation, verified additive enum labels and verified direct enum columns and selected parsed SQL-standard scalar functions (manual). Only proven source-only independent enums may qualify for automatic application; additive labels and enum columns remain manual.",
         "Permissions/owners, non-enum user-defined types, other functions, procedures, triggers, policies, extensions, partitions, foreign/materialized tables, identity/generated columns and owned sequences are inventory-only or blocked.",
         "Column type changes, non-null tightening, constraint/index replacement and other unproven changes are blocked rather than guessed. No global equality is certified."
     ];
@@ -24,7 +25,7 @@ public sealed partial class PostgreSqlAdapter : IDdlAdapter
     private sealed record ViewDef(string Sql,string? Options,string Kind);
     private sealed record SequenceDef(string Type,long Start,long Increment,long Min,long Max,long Cache,bool Cycle,bool Owned);
     private sealed record PermissionDef(string Kind,string Owner,string? Acl);
-    private sealed record TypeDef(string Kind,string? Base,string? Enum,bool NotNull,string? Default,string Owner,string? Acl,bool? ExtensionOwned,bool? HasOtherDependencies);
+    private sealed record TypeDef(string Kind,string? Base,string? Enum,bool NotNull,string? Default,string Owner,string? Acl,bool? ExtensionOwned,bool? HasOtherDependencies,string? ArrayName=null,string? ArrayOwner=null,string? ArrayAcl=null,bool? ArrayOrdinary=null);
     private sealed record TypeDefaultsDef(bool? HasCustomTypeDefaults,string? ServerEncoding,int? MaxIdentifierLength,int? ServerVersionNum,bool? HasActiveEventTriggers);
     private static readonly ObjectKey TypeDefaultsKey=new(ObjectKind.Permission,"(engine)","PostgreSQL default type privileges");
     private sealed record SchemaDef(string Kind);
@@ -190,20 +191,64 @@ ORDER BY d.objid,d.refclassid,d.refobjid,d.refobjsubid
             typeEnvironment=new(r.GetBoolean(0),r.GetString(1),r.GetInt32(2),r.GetInt32(3),r.GetBoolean(4));
             Add(TypeDefaultsKey,typeEnvironment,false,"Default type privileges/encoding are inventory-only");
         });
+        // Optional PG17 evidence for the narrow automatic enum class. Do not
+        // demand elevated access or read authid/password or config contents;
+        // absent catalogue permissions mean manual export only.
+        var ownerRoles=new List<EnumOwnerRole>();var inboundEnums=new List<EnumInboundName>();
+        bool roleEvidence=false,inboundEvidence=false;
+        if(typeEnvironment?.ServerVersionNum is >=170000 and <180000)
+        {
+            await Query("""
+SELECT has_table_privilege('pg_catalog.pg_roles','SELECT') AND has_table_privilege('pg_catalog.pg_auth_members','SELECT') AND
+       has_column_privilege('pg_catalog.pg_db_role_setting','setrole','SELECT') AND has_column_privilege('pg_catalog.pg_db_role_setting','setdatabase','SELECT') AND has_table_privilege('pg_catalog.pg_database','SELECT'),
+       has_table_privilege('pg_catalog.pg_type','SELECT') AND has_table_privilege('pg_catalog.pg_namespace','SELECT') AND
+       has_table_privilege('pg_catalog.pg_depend','SELECT') AND has_table_privilege('pg_catalog.pg_enum','SELECT')
+""",r=>{roleEvidence=r.GetBoolean(0);inboundEvidence=r.GetBoolean(1);});
+            if(roleEvidence)await Query("""
+SELECT r.rolname,r.rolcanlogin,r.rolinherit,r.rolsuper,r.rolcreaterole,r.rolcreatedb,r.rolreplication,r.rolbypassrls,r.rolconnlimit,r.rolvaliduntil IS NULL,
+ EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid OR m.grantor=r.oid),
+ (COALESCE(cardinality(r.rolconfig)>0,false) OR EXISTS(SELECT 1 FROM pg_db_role_setting s WHERE s.setrole=r.oid OR (s.setrole=0 AND (s.setdatabase=0 OR s.setdatabase=(SELECT d.oid FROM pg_database d WHERE d.datname=current_database()))))),
+ EXISTS(SELECT 1 FROM pg_database d WHERE d.datdba=r.oid)
+FROM pg_roles r WHERE r.rolname !~ '^pg_'
+""",r=>ownerRoles.Add(new(r.GetString(0),r.GetBoolean(1),r.GetBoolean(2),r.GetBoolean(3),r.GetBoolean(4),r.GetBoolean(5),r.GetBoolean(6),r.GetBoolean(7),r.GetInt32(8),r.GetBoolean(9),r.GetBoolean(10),r.GetBoolean(11),r.GetBoolean(12))));
+            if(inboundEvidence)await Query("""
+SELECT n.nspname,t.typname,ar.typname,
+ ar.oid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_type'::regclass AND d.refobjid IN (t.oid,ar.oid)
+ AND NOT (d.classid='pg_type'::regclass AND d.objid=ar.oid AND d.objsubid=0 AND d.refobjid=t.oid AND d.refobjsubid=0 AND d.deptype='i'))
+ AND NOT EXISTS(SELECT 1 FROM pg_enum e JOIN pg_depend d ON d.refclassid='pg_enum'::regclass AND d.refobjid=e.oid WHERE e.enumtypid=t.oid)
+FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace LEFT JOIN pg_type ar ON ar.oid=t.typarray
+WHERE t.typtype='e' AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+""",r=>inboundEnums.Add(new(r.GetString(0),r.GetString(1),S(r,2),r.GetBoolean(3))));
+        }
+        Add(EnumOwnerRolesKey,new EnumOwnerRoleDef(roleEvidence,OrderRoles(ownerRoles)),false,"Non-secret role attributes and presence of memberships/config/DB ownership; inventory-only");
+        Add(EnumInboundKey,new EnumInboundDef(inboundEvidence,OrderInbound(inboundEnums)),false,"Complete enum and implicit-array inbound catalog dependencies; inventory-only");
+        // A visible enum owns an implicitly created array type. Observe the
+        // complete user type namespace, including hidden array/composite/shell
+        // names, to prove no collision or unintended rename during Apply.
+        var namespaceNames=new List<TypeNamespaceName>();
+        await Query("""
+SELECT n.nspname,t.typname FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+""",r=>namespaceNames.Add(new(r.GetString(0),r.GetString(1))));
+        Add(TypeNamespaceKey,new TypeNamespaceDef(OrderNamespace(namespaceNames)),false,"Complete user type namespace names (including implicit types) are inventory-only");
         await Query("""
 SELECT t.oid::bigint,n.nspname,t.typname,t.typtype::text,format_type(t.typbasetype,t.typtypmod),
  (SELECT jsonb_agg(e.enumlabel ORDER BY e.enumsortorder)::text FROM pg_enum e WHERE e.enumtypid=t.oid),
  t.typnotnull,t.typdefault,pg_get_userbyid(t.typowner),t.typacl::text,
  EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=t.oid AND d.refclassid='pg_extension'::regclass AND d.deptype IN ('e','x')),
- EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=t.oid AND NOT (d.refclassid='pg_namespace'::regclass AND d.refobjid=t.typnamespace))
-FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
+ EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=t.oid AND NOT (d.refclassid='pg_namespace'::regclass AND d.refobjid=t.typnamespace)),
+ ar.typname,pg_get_userbyid(ar.typowner),ar.typacl::text,
+ COALESCE(ar.typtype='b' AND ar.typisdefined AND ar.typelem=t.oid AND ar.typnamespace=t.typnamespace AND ar.typlen=-1 AND ar.typcategory='A' AND ar.typrelid=0 AND ar.typarray=0 AND NOT ar.typnotnull AND ar.typdefault IS NULL AND ar.typacl IS NULL AND ar.typowner=t.typowner
+  AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=ar.oid AND d.objsubid=0 AND d.refclassid='pg_type'::regclass AND d.refobjid=t.oid AND d.refobjsubid=0 AND d.deptype='i')
+  AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=ar.oid AND NOT (d.objsubid=0 AND d.refobjsubid=0 AND ((d.refclassid='pg_type'::regclass AND d.refobjid=t.oid AND d.deptype='i') OR (d.refclassid='pg_namespace'::regclass AND d.refobjid=t.typnamespace AND d.deptype='n')))),false)
+FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace LEFT JOIN pg_type ar ON ar.oid=t.typarray
 WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_(toast|temp)'
 AND t.typtype IN ('e','d','r','m','c','b') AND (t.typrelid=0 OR EXISTS(SELECT 1 FROM pg_class c WHERE c.oid=t.typrelid AND c.relkind='c'))
 AND NOT (t.typelem<>0 AND t.typlen=-1)
 ORDER BY n.nspname,t.typname
 """,r=>{
             var k=new ObjectKey(ObjectKind.Type,r.GetString(1),r.GetString(2)); typeKeys.Add(r.GetInt64(0),k);
-            var d=new TypeDef(r.GetString(3),S(r,4),S(r,5),r.GetBoolean(6),S(r,7),r.GetString(8),S(r,9),r.GetBoolean(10),r.GetBoolean(11));
+            var d=new TypeDef(r.GetString(3),S(r,4),S(r,5),r.GetBoolean(6),S(r,7),r.GetString(8),S(r,9),r.GetBoolean(10),r.GetBoolean(11),S(r,12),S(r,13),S(r,14),r.GetBoolean(15));
             var support=typeEnvironment is not null&&EnumFits(d,k,typeEnvironment);
             Add(k,d,support,"Only standalone ordinary enum creation without explicit ACL, extension/other dependencies or custom default type privileges and with verified UTF8 identifier capacity is supported",Schema(k.Schema).Id);
         });
@@ -349,7 +394,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         }
         catch(EncoderFallbackException){return false;}
     }
-    private static bool SafeEnumCreation(CatalogObject type,CatalogSnapshot source,CatalogSnapshot target)
+    private static bool SafeEnumCreation(CatalogObject type,CatalogSnapshot source,CatalogSnapshot target,IReadOnlySet<TypeNamespaceName>? namespaceNames=null,bool namespaceObserved=false)
     {
         var src=SafeTypeEnvironment(source);var dst=SafeTypeEnvironment(target);var definition=Parse<TypeDef>(type.Definition);
         if(src is null||dst is null||!EnumFits(definition,type.Key,src)||!EnumFits(definition,type.Key,dst))return false;
@@ -357,6 +402,11 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         // type namespace. No collision or ownership/ACL copying is attempted.
         if(target.Objects.Any(x=>x.Key.Schema==type.Key.Schema&&x.Key.Name==type.Key.Name&&
             x.Key.Kind is ObjectKind.Type or ObjectKind.Table or ObjectKind.View or ObjectKind.Sequence))return false;
+        // If complete namespace evidence is present, do not export a CREATE
+        // that could complete/rename a hidden shell/array/composite type or
+        // allocate a different implicit array name.
+        if(namespaceObserved&&namespaceNames is null)return false;
+        if(namespaceNames is not null&&(namespaceNames.Contains(new(type.Key.Schema,type.Key.Name))||definition.ArrayName is not null&&namespaceNames.Contains(new(type.Key.Schema,definition.ArrayName))))return false;
         var schema=new ObjectKey(ObjectKind.Schema,type.Key.Schema,type.Key.Schema);
         var permission=new ObjectKey(ObjectKind.Permission,schema.Schema,"Schema:"+schema.Name);
         var sp=source.Objects.SingleOrDefault(o=>o.Id==permission.Id);var tp=target.Objects.SingleOrDefault(o=>o.Id==permission.Id);
@@ -464,6 +514,8 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         var am=a.Objects.ToDictionary(x=>x.Id);var bm=b.Objects.ToDictionary(x=>x.Id);
         var differences=new Dictionary<string,Difference>(StringComparer.Ordinal);
         var routines=RoutineCandidates(a,b,am,bm);
+        var namespaceObserved=bm.ContainsKey(TypeNamespaceKey.Id);
+        var namespaceNames=NamespaceOf(b)?.Names.ToHashSet();
         foreach(var id in am.Keys.Union(bm.Keys,StringComparer.Ordinal))
         {
             am.TryGetValue(id,out var src);bm.TryGetValue(id,out var dst);
@@ -472,7 +524,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
             var supported=CanExport(src,dst,out var why);
             if(supported&&item.Key.Kind==ObjectKind.Function&&!routines.Contains(id))
             {supported=false;why="Routine creation requires an equivalent existing schema, ordinary creation defaults, unambiguous absent signature and complete static dependency closure";}
-            if(supported&&src is not null&&src.Key.Kind==ObjectKind.Type&&!(dst is null?SafeEnumCreation(src,a,b):SafeEnumAddition(src,dst,a,b)))
+            if(supported&&src is not null&&src.Key.Kind==ObjectKind.Type&&!(dst is null?SafeEnumCreation(src,a,b,namespaceNames,namespaceObserved):SafeEnumAddition(src,dst,a,b)))
             {supported=false;why="Enum export requires known ordinary metadata/default privileges, compatible schema permissions and UTF8 capacity; additive labels require PostgreSQL 17 and no active event triggers";}
             if(supported&&src is not null&&src.Key.Kind==ObjectKind.Column&&Parse<ColumnDef>(src.Definition).TypeSchema!="pg_catalog")
             {
@@ -482,7 +534,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
                     column.TypeSchema!=types[0].Key.Schema||column.Type!=Name(types[0].Key)||column.Default is not null||
                     column.Identity!=""||column.Generated!=""||column.Collation is not null||column.OwnedSequence||
                     SafeTypeEnvironment(a) is null||SafeTypeEnvironment(b) is null||
-                    (bm.TryGetValue(types[0].Id,out var targetType)?(!targetType.Supported||targetType.Definition!=types[0].Definition):!SafeEnumCreation(types[0],a,b)))
+                    (bm.TryGetValue(types[0].Id,out var targetType)?(!targetType.Supported||targetType.Definition!=types[0].Definition):!SafeEnumCreation(types[0],a,b,namespaceNames,namespaceObserved)))
                 {supported=false;why="Enum column requires an exactly matching ordinary destination enum or a verified selected enum creation";}
             }
 
@@ -601,7 +653,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         var removedTables=changes.Where(x=>x.Key.Kind==ObjectKind.Table&&x.Action==ChangeAction.Remove).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
         var addedViews=changes.Where(x=>x.Key.Kind==ObjectKind.View&&x.Action==ChangeAction.Add).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
         var removedViews=changes.Where(x=>x.Key.Kind==ObjectKind.View&&x.Action==ChangeAction.Remove).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
-        var text=new StringBuilder("-- PostgreSQL reviewed DDL export (no execution by DbCompare)\nBEGIN;\nSET LOCAL search_path TO pg_catalog;\nSET LOCAL lock_timeout='3s';\n");
+        var text=new StringBuilder(DdlExportHeader);
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Function))foreach(var sql in RoutinePlanGuards(report,changes))text.AppendLine(sql);
         foreach(var d in Order(changes.Where(x=>x.Key.Kind!=ObjectKind.Function)))
         {
@@ -668,7 +720,7 @@ FROM pg_policy p ORDER BY p.polrelid,p.polname
         text.AppendLine("COMMIT;");
         var warnings=new List<string>{"Review the script; no changes have been applied.","Ordinary DDL transaction only. Locking, privileges and preconditions require review.","Selecting appended columns out of source ordinal order can leave ordinal drift; no rebuild is attempted."};
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Type||x.Key.Kind==ObjectKind.Column&&x.SourceDefinition is not null&&Parse<ColumnDef>(x.SourceDefinition).TypeSchema!="pg_catalog"))
-            warnings.Add("Enum creation, additive labels and direct enum columns are manual DDL only. Owners/ACLs are not copied; verify the destination identity/principal and backup, use an exclusive maintenance window, and verify resulting definitions. New labels cannot be used until the ALTER TYPE transaction commits.");
+            warnings.Add("Independent new enum creation may qualify for approved transactional application only when the exact ordinary type, implicit array and owner can be reproduced by the distinct writer. Other enum creation, additive labels and direct enum columns remain manual. Owners/ACLs are not copied; verify the destination identity/principal and backup, use an exclusive maintenance window, and verify resulting definitions. New labels cannot be used until the ALTER TYPE transaction commits.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Function))warnings.Add("SQL-standard function creation is manual only; definitions may have effects when called. Review complete definitions, verified target identity, backup, owner/default execute privileges, and exclusive maintenance window. No function is executed by Bluegate.");
         return Planning.CreatePlan(report,selection,included,text.ToString(),warnings);
     }

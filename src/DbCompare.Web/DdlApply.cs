@@ -11,12 +11,18 @@ using Endpoint=DbCompare.Core.Endpoint;
 
 // A deliberately narrow DDL execution policy. The wider M1 catalogue remains exportable.
 sealed record ExpectedDefinition(string Id,string Definition,bool IgnoreOrdinal=false,[property:System.Text.Json.Serialization.JsonIgnore] bool CompareJson=false);
-sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,[property:System.Text.Json.Serialization.JsonIgnore] string? RequiredDatabasePrincipal=null);
+sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,string? RequiredDatabasePrincipal=null);
 static class DdlApply
 {
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report)
     {
         if(plan.Changes.Length==0||plan.Changes.Any(c=>c.Action!=ChangeAction.Add||c.Risks.Contains(Risk.PossibleDataLoss)))return null;
+        if(plan.Engine==Engine.PostgreSql&&plan.Changes.All(c=>c.Key.Kind==ObjectKind.Type))
+        {
+            var spec=PostgreSqlAdapter.PrepareEnumApply(plan,report);
+            if(spec is null)return null;
+            return new(spec.Sql,[],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),RequireUnselectedCatalogUnchanged:true,RequiredDatabasePrincipal:spec.RequiredOwner);
+        }
         if(plan.Engine==Engine.SqlServer&&plan.Changes.All(c=>c.Key.Kind==ObjectKind.Schema))
         {
             var spec=SqlServerEmptySchemaApply.Prepare(plan,report);
@@ -76,7 +82,7 @@ static class DdlApply
                     default:return null;
                 }
             }
-            prefix="-- PostgreSQL reviewed DDL export (no execution by DbCompare)\nBEGIN;\nSET LOCAL search_path TO pg_catalog;\nSET LOCAL lock_timeout='3s';\n";
+            prefix=PostgreSqlAdapter.DdlExportHeader;
         }
         const string suffix="COMMIT;\n";
         if(!plan.Script.StartsWith(prefix,StringComparison.Ordinal)||!plan.Script.EndsWith(suffix,StringComparison.Ordinal))return null;
@@ -106,12 +112,15 @@ static class DdlApply
             // Verify the actual writer sees all database and server trigger
             // metadata, then reject enabled triggers before executing DDL.
             await session.CheckDdlTriggerSafety(token);
-            if(spec.RequiredDatabasePrincipal is { } owner&&await session.ActualDatabasePrincipal(token)!=owner)
-                throw new PlanBlockedException("schema_owner","Existing writer must already be the observed schema owner");
+            // Preserve SQL Server database-user ownership, and additionally
+            // require the PostgreSQL session login to equal its effective
+            // owner. Neither path switches roles or grants privileges.
+            if(spec.RequiredDatabasePrincipal is { } owner&&(await session.ActualDatabasePrincipal(token)!=owner||session.Engine==Engine.PostgreSql&&principal!=owner))
+                throw new PlanBlockedException(session.Engine==Engine.PostgreSql?"enum_owner":"schema_owner",session.Engine==Engine.PostgreSql?"The distinct destination writer and effective principal must be the reviewed enum owner":"Existing writer must already be the observed schema owner");
             stage="catalog_pre";var current=await Catalog(session,token);if(current.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","Destination catalog changed inside write transaction");
             stage="source_pre";await using(var read=await DataSession.Open(source,true,token)){if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before apply");}
             stage="ddl_body";token.ThrowIfCancellationRequested();sent=true;await session.ExecuteApproved(spec.Sql,[],token);
-            stage="catalog_post";var after=await Catalog(session,token);if(plan.Included.Any(id=>!after.Objects.Any(o=>o.Id==id))||spec.ExpectedDefinitions.Any(e=>!after.Objects.Any(o=>DefinitionMatches(e,o))))throw new PlanBlockedException("postcondition","Selected object missing or new table/constraint definition differs after DDL");
+            stage="catalog_post";var after=await Catalog(session,token);if(plan.Included.Any(id=>!after.Objects.Any(o=>o.Id==id))||spec.ExpectedDefinitions.Any(e=>!after.Objects.Any(o=>DefinitionMatches(e,o))))throw new PlanBlockedException("postcondition","Selected object missing or reviewed definition differs after DDL");
             if(spec.RequireUnselectedCatalogUnchanged)
             {
                 var allowed=spec.ExpectedDefinitions.Select(e=>e.Id).ToHashSet(StringComparer.Ordinal);

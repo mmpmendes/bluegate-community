@@ -80,6 +80,16 @@ Gate opcional nas mesmas instâncias SQL Server descartáveis: `BLUEGATE_SCHEMA_
 Gate opcional exclusivamente SQL Server descartável: `BLUEGATE_INDEX_AUTO_ONLY=1 python3 -u tests/security/run.py`. Verifica browser/API, SQL revisto/download idêntico, writer distinto com ALTER, lock exclusivo, seleção de um índice entre dois, recompare da definição, preservação de origem, índices não escolhidos e linhas duplicadas. UNIQUE, filtro e INCLUDE permanecem manuais. Sem ALTER, CREATE falha/reverte. Numa seleção atómica de duas tabelas, o primeiro CREATE autorizado precede o segundo sem permissão: ambos os índices ficam ausentes e ambos os conjuntos de linhas intactos após rollback. Testa também drift de tabela, trigger DDL de servidor criado após aprovação (spy não acionado), código exacto e sessão efémera. Não usar bases reais nem aumentar direitos do writer para contornar guardas.
 
 
+### PostgreSQL — aplicação automática de enum independente
+
+Gate opt-in, exclusivamente PostgreSQL 17, após preparação normal do laboratório:
+
+```sh
+BLUEGATE_PG_ENUM_AUTO_ONLY=1 python3 -u tests/security/run.py
+```
+
+A interface Chrome verifica motivo de exportação manual em PT-PT para proprietário não comprovado, seleção individual, principal de escrita exigido, pré-visualização/download byte-exact, comandos tipados, confirmação, aplicação/commit e fecho. A API e oráculos independentes verificam tipo e array implícito, proprietário e ACLs, labels incluindo aspas/barras e texto semelhante a SQL, namespace completo, recomparação Equal e preservação da origem e objetos não selecionados. Casos negativos: colisões de tipo/array oculto, enum com array ou função dependente, colunas dependentes, owner de mesmo nome mas atributos elevados, writer diferente do proprietário, alteração de papel após revisão, falta de CREATE com rollback, stale catálogo, event trigger tardio (spy zero), ACL explícita, seleção mista e labels aditivos manual-only. Utiliza roles ordinárias distintas no laboratório e não eleva permissões da aplicação; tipos e roles de prova negativa vivem exclusivamente nos contentores descartáveis rotulados. A suite de enum manual anterior e a suite defensiva padrão permanecem separadas e obrigatórias no gate integrado. Não utilizar bases reais ou publicar logs/artefactos/credenciais.
+
 ### PostgreSQL — funções SQL-standard escalares
 
 Gate opt-in exclusivamente PostgreSQL 17, após preparação normal do laboratório:
