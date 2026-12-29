@@ -89,16 +89,16 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Criar outras constraints UNIQUE ordinárias (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | ❌ Não — só gera SQL | F1 |
 | Criar PRIMARY KEY clustered ou equivalente físico em heap | ❌ Não — só gera SQL | ❌ Não — só deteta | F1 |
 | Criar constraint UNIQUE clustered ou equivalente físico em heap | ❌ Não — só gera SQL | ❌ Não — só deteta | F1 |
-| Criar FK NO ACTION com constraint UNIQUE referenciada já existente | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) | F1 |
-| Criar FK NO ACTION com PK referenciada já existente | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) | F1 |
-| Criar FK NO ACTION com índice UNIQUE autónomo referenciado já existente | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) | F1 |
+| Criar FK NO ACTION com constraint UNIQUE referenciada já existente (PG: simples ou composta elegível) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) | F1 |
+| Criar FK NO ACTION com PK referenciada já existente (PG: simples ou composta elegível) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) | F1 |
+| Criar FK NO ACTION com índice UNIQUE autónomo referenciado já existente (PG: só FK simples) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) | F1 |
 | Criar FK com CASCADE/SET NULL/SET DEFAULT, com efeitos revistos | ❌ Não — só deteta | ❌ Não — só gera SQL | F2 |
 | Criar FK auto-referente, com dependências revistas | ❌ Não — só deteta | ❌ Não — só gera SQL | F2 |
 | Criar outras FK válidas (com validação de restrições e dependências) | ❌ Não — só deteta | ❌ Não — só gera SQL | F2 |
 | Criar FK com chave referenciada inicialmente não comprovada (recolher prova) | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Alterar/substituir constraint existente com plano de dependências | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 
-> No PostgreSQL 17, a FK elegível referencia uma constraint UNIQUE, uma PK ou um btree UNIQUE autónomo já presente e equivalente nas duas bases. Exige colunas int4 já NOT NULL, duas heaps independentes e prova de catálogo. Selecionar a FK aplica apenas a constraint nova. As variantes por validar continuam manuais ou bloqueadas.
+> No PostgreSQL 17, a FK elegível referencia uma constraint UNIQUE, uma PK ou um btree UNIQUE autónomo já presente e equivalente nas duas bases. A [FK composta sobre PK ou constraint UNIQUE](CAPABILITY-RESTRICTIONS.md#fk-composta-postgresql-17) está validada no recorte de colunas int4 distintas, com ordem e correspondência comprovadas (ensaios de duas e três colunas). As operações simples mantêm o recorte anterior. O índice autónomo só serve para FK simples. Exige colunas int4 já NOT NULL, duas heaps independentes e prova de catálogo. Selecionar a FK aplica apenas a constraint nova. As variantes por validar continuam manuais ou bloqueadas. [Evidência de validação deste recorte](TESTING.md#validação-exata-de-fk-composta-postgresql-17).
 
 ### Índices autónomos (não associados a PK/constraint)
 

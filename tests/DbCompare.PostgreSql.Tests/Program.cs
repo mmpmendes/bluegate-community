@@ -494,6 +494,19 @@ var pfKey=new ObjectKey(ObjectKind.Constraint,"vtest","fk_heap","heap");
 var pfSql="FOREIGN KEY (id) REFERENCES vtest.parent(id)";
 var pfEvidence=PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",pfSql,"UNIQUE (id)",pfUniqueSql);
 Check(pfEvidence is not null,"PG FK canonical native constraint and referenced UNIQUE index proof");
+string? CompositeEvidence(string child,string parent,string index,string kind="u")=>
+    PostgreSqlAdapter.ForeignKeyEvidence(pfKey,child,"parent",parent,"uq_parent",
+        $"FOREIGN KEY ({child}) REFERENCES vtest.parent({parent})",
+        kind=="i"?null:(kind=="p"?"PRIMARY KEY":"UNIQUE")+$" ({parent})",
+        $"CREATE UNIQUE INDEX uq_parent ON vtest.parent USING btree ({index})",kind);
+foreach(var kind in new[]{"u","p"})
+    Check(CompositeEvidence("region, account, item","zone, id, sku","zone, id, sku",kind) is not null,"PG three-column FK retains positional mapping");
+Check(CompositeEvidence("a, b","x, y","y, x") is null,"PG composite FK reversed index");
+Check(CompositeEvidence("a, b","x, y","x, y","i") is null,"PG composite FK standalone index excluded");
+Check(CompositeEvidence("a","x, y","x, y") is null,"PG composite FK arity mismatch");
+Check(CompositeEvidence("a, a","x, y","x, y") is null,"PG composite FK repeated child");
+Check(CompositeEvidence("a, b","x, x","x, x") is null,"PG composite FK repeated parent");
+Check(CompositeEvidence("a, b) --","x, y","x, y") is null,"PG composite FK invalid identifier");
 foreach(var bad in new[]{pfSql+" ON DELETE CASCADE",pfSql+" DEFERRABLE",pfSql+" NOT VALID","FOREIGN KEY (code) REFERENCES vtest.parent(id)","FOREIGN KEY (id) REFERENCES vtest.other(id)"})
     Check(PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","parent","id","uq_parent",bad,"UNIQUE (id)",pfUniqueSql) is null,"PG FK altered semantics rejected");
 Check(PostgreSqlAdapter.ForeignKeyEvidence(pfKey,"id","heap","id","uq_parent","FOREIGN KEY (id) REFERENCES vtest.heap(id)","UNIQUE (id)",pfUniqueSql) is null,"PG FK self-reference rejected");

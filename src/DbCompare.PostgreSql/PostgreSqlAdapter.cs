@@ -687,7 +687,8 @@ AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND
  (d.objsubid=0 AND d.refobjsubid=0 AND d.deptype='i' AND ((d.objid=rt.oid AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid) OR (d.objid=ar.oid AND d.refclassid='pg_type'::regclass AND d.refobjid=rt.oid))))
 """,r=>{if(relationKeys.TryGetValue(r.GetInt64(0),out var tableKey))uniqueCoverage.Add(UniqueTableEvidence(tableKey));});
             await Query("""
-SELECT c.oid::bigint,a.attname,x.relname,pg_get_constraintdef(c.oid,true),pg_get_indexdef(c.conindid),c.contype::text
+SELECT c.oid::bigint,(SELECT string_agg(quote_ident(v.attname),', ' ORDER BY pos)
+ FROM generate_subscripts(c.conkey,1) pos JOIN pg_attribute v ON v.attrelid=t.oid AND v.attnum=c.conkey[pos]),x.relname,pg_get_constraintdef(c.oid,true),pg_get_indexdef(c.conindid),c.contype::text
 FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace
 JOIN pg_index i ON i.indexrelid=c.conindid AND i.indrelid=t.oid JOIN pg_class x ON x.oid=i.indexrelid
 JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=c.conkey[1]
@@ -697,7 +698,7 @@ WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg
 AND quote_ident(n.nspname)=n.nspname::text AND quote_ident(t.relname)=t.relname::text AND quote_ident(c.conname)=c.conname::text AND quote_ident(a.attname)=a.attname::text
 AND c.contype IN ('u','p') AND c.convalidated AND NOT c.condeferrable AND NOT c.condeferred AND c.conislocal AND c.coninhcount=0 AND c.conparentid=0
 AND c.connoinherit AND c.connamespace=t.relnamespace AND c.contypid=0 AND c.confrelid=0 AND c.conbin IS NULL AND c.conexclop IS NULL
-AND cardinality(c.conkey)=1 AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid='int4'::regtype AND a.atttypmod=-1 AND a.attnotnull
+AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid='int4'::regtype AND a.atttypmod=-1 AND a.attnotnull
 AND NOT t.relispartition AND NOT t.relrowsecurity AND NOT t.relforcerowsecurity AND NOT t.relhasrules AND NOT t.relhastriggers
 AND NOT EXISTS(SELECT 1 FROM pg_inherits h WHERE h.inhrelid=t.oid OR h.inhparent=t.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_trigger g WHERE g.tgrelid=t.oid)
@@ -716,13 +717,20 @@ AND am.amname='btree' AND am.oid<16384 AND op.opcname='int4_ops' AND op.oid<1638
 AND op.opcdefault AND op.opcintype=a.atttypid AND op.opcmethod=x.relam
 AND i.indisunique AND i.indisprimary=(c.contype='p') AND NOT i.indisexclusion AND NOT i.indnullsnotdistinct AND NOT i.indisclustered AND NOT i.indisreplident
 AND (c.contype='u' OR (NOT i.indcheckxmin AND t.relreplident='d'))
-AND i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate AND i.indnatts=1 AND i.indnkeyatts=1
+AND i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate AND i.indnatts=cardinality(c.conkey) AND i.indnkeyatts=i.indnatts
+AND NOT EXISTS(SELECT 1 FROM generate_subscripts(c.conkey,1) pos
+ LEFT JOIN pg_attribute v ON v.attrelid=t.oid AND v.attnum=c.conkey[pos]
+ WHERE v.attnum IS NULL OR v.attnum<=0 OR NOT v.attnotnull
+ OR i.indkey[pos-1] IS DISTINCT FROM v.attnum OR i.indclass[pos-1] IS DISTINCT FROM op.oid
+ OR i.indcollation[pos-1] IS DISTINCT FROM 0::oid OR i.indoption[pos-1] IS DISTINCT FROM 0::smallint)
 AND i.indkey[0]=a.attnum AND i.indcollation[0]=0::oid AND i.indoption[0]=0::smallint AND i.indexprs IS NULL AND i.indpred IS NULL
 -- Complete constraint/index ownership and dependency closure. The observed
 -- PG17 ordinary unique index has only the internal backlink to its constraint.
-AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_constraint'::regclass AND d.objid=c.oid AND d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid=a.attnum AND d.deptype='a')
+AND NOT EXISTS(SELECT 1 FROM unnest(c.conkey) num WHERE
+ (SELECT count(*) FROM pg_depend d WHERE d.classid='pg_constraint'::regclass AND d.objid=c.oid AND d.objsubid=0
+ AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid=num AND d.deptype='a')<>1)
 AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_constraint'::regclass AND d.objid=c.oid AND NOT
- (d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid=a.attnum AND d.deptype='a'))
+ (d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid=ANY(c.conkey) AND d.deptype='a'))
 AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=x.oid AND d.objsubid=0 AND d.refclassid='pg_constraint'::regclass AND d.refobjid=c.oid AND d.refobjsubid=0 AND d.deptype='i')
 AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=x.oid AND NOT
  (d.objsubid=0 AND d.refclassid='pg_constraint'::regclass AND d.refobjid=c.oid AND d.refobjsubid=0 AND d.deptype='i'))
@@ -731,7 +739,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_constraint'::reg
 AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_class'::regclass AND d.refobjid=x.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND NOT
  (d.objsubid=0 AND ((d.classid='pg_type'::regclass AND d.objid=rt.oid AND d.refobjsubid=0 AND d.deptype='i')
- OR (d.classid='pg_constraint'::regclass AND d.objid=c.oid AND d.refobjsubid=a.attnum AND d.deptype='a'))))
+ OR (d.classid='pg_constraint'::regclass AND d.objid=c.oid AND d.refobjsubid=ANY(c.conkey) AND d.deptype='a'))))
 AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=rt.oid AND d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid=0 AND d.deptype='i')
 AND EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND d.objid=ar.oid AND d.objsubid=0 AND d.refclassid='pg_type'::regclass AND d.refobjid=rt.oid AND d.refobjsubid=0 AND d.deptype='i')
 AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_type'::regclass AND d.refobjid IN (rt.oid,ar.oid) AND NOT
