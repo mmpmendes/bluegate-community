@@ -168,7 +168,7 @@ ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)
         {
             await Query("""
 SELECT has_table_privilege('pg_catalog.pg_roles','SELECT') AND has_table_privilege('pg_catalog.pg_auth_members','SELECT') AND
-       has_table_privilege('pg_catalog.pg_db_role_setting','SELECT') AND has_table_privilege('pg_catalog.pg_database','SELECT'),
+       has_column_privilege('pg_catalog.pg_db_role_setting','setrole','SELECT') AND has_column_privilege('pg_catalog.pg_db_role_setting','setdatabase','SELECT') AND has_table_privilege('pg_catalog.pg_database','SELECT'),
        has_table_privilege('pg_catalog.pg_type','SELECT') AND has_table_privilege('pg_catalog.pg_namespace','SELECT') AND
        has_table_privilege('pg_catalog.pg_depend','SELECT') AND has_table_privilege('pg_catalog.pg_enum','SELECT')
 """,r=>{roleEvidence=r.GetBoolean(0);inboundEvidence=r.GetBoolean(1);});
