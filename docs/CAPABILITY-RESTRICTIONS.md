@@ -1,0 +1,179 @@
+# Restrições por operação e motor — Bluegate Community
+
+[← Matriz de capacidades](CAPABILITY-MATRIX.md) · [Roadmap](ROADMAP.md) · [Detalhe técnico](CAPABILITY-DETAILS.md)
+
+As células **🟡 Sim, com restrições** indicam que a operação funciona num recorte validado, não que apenas tenha sido detetada ou exportada. Cada link da matriz aponta para o limite da operação. Para a aplicação, as guardas gerais continuam sempre obrigatórias: mesmo motor, identidade física distinta, escritor autorizado e separado, SQL revisto, aprovação explícita, backup/restauro confirmado pelo operador, revalidação e transação. Metadados incompletos, efeitos indiretos não comprovados e triggers DDL/event triggers ativos podem bloquear a escrita. Ver [segurança](SECURITY.md), [detalhe de capacidades](CAPABILITY-DETAILS.md) e [provas técnicas](DOCKER-CATALOG-SUPPORT.md).
+
+Os ambientes comprovados são SQL Server 2022 e PostgreSQL 17, com bases descartáveis. SQL Server 2025 é reconhecido pelo catálogo, mas ainda não retestado; não implica aplicação suportada. Os recortes não certificam igualdade global da base.
+
+## Comparar estrutura e dados
+
+- **SQL Server:** comparação por catálogo de objetos observáveis e classes comprovadas com ScriptDom, não comparação nativa DacFx. Objetos não comprovados ficam indeterminados/inventariados.
+- **PostgreSQL:** comparação por catálogo, também limitada aos objetos, definições e dependências verificáveis.
+- **Dados nos dois motores:** uma tabela compatível de cada vez, chave de comparação válida e tipos suportados. Não equivale a uma comparação integral de qualquer base ou a sincronização global.
+
+[Detalhe de estrutura e dados](CAPABILITY-DETAILS.md#1-estrutura-ddl) · [Dados](CAPABILITY-DETAILS.md#2-dados-dml).
+
+## Criar schema vazio independente
+
+- **SQL Server:** schema vazio independente, owner não-dbo equivalente ao utilizador SQL writer efetivo, `CREATE SCHEMA` legitimamente autorizado. Sem objetos, dependências, ACL explícita ou propriedades especiais; dbo-owned elegível continua manual.
+- **PostgreSQL 17:** um schema novo vazio independente, namespace sem colisão/reserva, sem objetos, ACL/default ACL, comentários ou dependências, search_path padrão; owner ordinário equivalente e writer autorizado (sessão/efetivo).
+
+[Prova técnica SQL Server](DOCKER-CATALOG-SUPPORT.md#sql-server--apenas-catálogo--scriptdom) · [PostgreSQL](DOCKER-CATALOG-SUPPORT.md#postgresql--motor-de-catálogo-anterior-mantido).
+
+## Criar tabela ordinária simples
+
+- **SQL Server:** tabela nova ordinária simples, schema existente equivalente, todos os componentes e tipos elegíveis verificados pelo catálogo. Sem rebuild ou dependências não comprovadas.
+- **PostgreSQL:** tabela nova ordinária heap permanente simples, schema existente, colunas e componentes elegíveis. Sem partição, herança, RLS ou outras estruturas especiais não comprovadas.
+
+A criação é um grupo atómico dos componentes elegíveis da tabela. Tabelas complexas e identity/defaults especiais seguem as suas próprias linhas da matriz. [Cobertura técnica](DOCKER-CATALOG-SUPPORT.md).
+
+## Criar tabela simples com PK ou UNIQUE
+
+- **SQL Server:** PK ou UNIQUE comum elegível, integrante da criação atómica de uma tabela ordinária nova e de todos os seus componentes comprovados.
+- **PostgreSQL:** PK ou UNIQUE elegível incluída na nova heap simples; definição, colunas e componentes devem ser comprovados no plano.
+
+Não equivale a criar uma PK/UNIQUE em tabela existente ou reorganizar índices físicos: essas operações têm recortes distintos. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
+
+## Adicionar coluna nullable simples
+
+- **SQL Server:** **Sim, aplica** uma coluna nova independente que aceita `NULL`, de tipo nativo comprovado, a tabela ordinária compatível. Sem default, computed, identity, geração, metadata especial ou efeitos indiretos não comprovados. A adição pode deixar diferença de ordinal; o motor acrescenta a coluna, não reconstrói a tabela.
+- **PostgreSQL:** **Sim, aplica** uma coluna nova independente que aceita `NULL`, de tipo nativo comprovado (`pg_catalog`), sem default, identity, expressão generated ou sequence owned, a tabela ordinária compatível.
+
+Exige selecionar a diferença, rever o SQL e cumprir as guardas do plano. Não equivale a alterar uma coluna existente, nem a adicionar `NOT NULL`, enum ou coluna com defaults arbitrários. [Detalhe](CAPABILITY-DETAILS.md#1-estrutura-ddl) · [Condições técnicas por motor](DOCKER-CATALOG-SUPPORT.md).
+
+## Relaxar NOT NULL
+
+- **PostgreSQL 17:** uma única coluna `int4` existente em heap ordinária independente equivalente; apenas `DROP NOT NULL`, sem mudar tipo, valores ou demais metadados. Sem dependências incompatíveis; writer proprietário ordinário, lock exclusivo, definição e objetos não selecionados revalidados.
+- **SQL Server:** no estado atual, só exporta relaxamento tipado do recorte comprovado; não confundir com aplicação de nova coluna nullable.
+
+[Condições e próximos recortes](CAPABILITY-DETAILS.md#1-estrutura-ddl).
+
+## Apertar NOT NULL
+
+- **PostgreSQL 17:** uma única coluna `int4` existente em heap ordinária independente equivalente; apenas `SET NOT NULL`, sem mudar o tipo, os valores ou os demais metadados. O catálogo comprova ausência de dependências externas, índices, constraints, ACL de coluna e defaults; writer distinto deve ser o owner ordinário de sessão e efetivo. A transação adquire lock exclusivo, revalida identidade e catálogos e verifica a definição e os objetos não selecionados antes do commit. O próprio motor valida as linhas existentes; se encontrar um `NULL`, incluindo um valor inserido depois da revisão, faz rollback integral. Não preenche nenhuma linha. Se for necessário corrigir dados, isso exige decisão explícita e nova revisão. Misturar `SET NOT NULL` e `DROP NOT NULL` não é elegível nesta aplicação.
+- **SQL Server:** o aperto de nullability permanece apenas inventariado; não há aplicação automática comprovada neste recorte.
+
+[Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl) · [Condições por motor](DOCKER-CATALOG-SUPPORT.md#postgresql--motor-de-catálogo-anterior-mantido) · [Testes reais](TESTING.md).
+
+## Tipos nativos em DDL
+
+- **SQL Server e PostgreSQL:** só os tipos nativos e as configurações expressamente suportados pelo gerador DDL do respetivo motor. Tipo, nullability, collation, geração e demais metadata têm de corresponder ao recorte da operação; não se presume aplicabilidade a todos os tipos. Tipos especiais (enum, domain, array, UDT etc.) e migração de tipo têm linhas distintas.
+
+[Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl) · [Cobertura por motor](DOCKER-CATALOG-SUPPORT.md).
+
+## Criar DEFAULT literal
+
+- **SQL Server:** DEFAULT literal nomeado sobre coluna existente ordinária compatível sem default anterior, expressão e contexto verificados; sem `WITH VALUES`, não altera linhas existentes.
+- **PostgreSQL 17:** um literal `int4` não negativo em coluna integer já existente sem default, heap equivalente independente, prova do CONST nativo sem cast/função/dependência; writer proprietário ordinário.
+
+Outras expressões, substituição de DEFAULT ou migração de dados não ficam elegíveis por este recorte. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
+
+## Criar CHECK nomeado
+
+- **SQL Server:** CHECK nomeado confiável (trusted/enabled) no recorte restrito de expressão e metadata verificada por AST, colunas e collation comprovadas, sem opções especiais.
+- **PostgreSQL 17:** predicado `integer >= literal int4 não negativo` validado, operador nativo, sem cast; heap equivalente ordinária independente e writer owner ordinário, sem índices/FK/triggers/ACL de coluna ou dependências especiais.
+
+Valida as linhas existentes; uma violação provoca rollback. Outros predicados não são automaticamente abrangidos. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
+
+## Criar PK ou UNIQUE em tabela existente
+
+- **SQL Server:** PK/UNIQUE nomeada nonclustered elegível em tabela ordinária; backing index, chave, dependências, duplicados e bloqueios comprovados. Não clustered/rebuild arbitrário.
+- **PostgreSQL 17:** apenas constraint UNIQUE única nova e independente sobre uma coluna `int4` existente já `NOT NULL`, NULLS DISTINCT padrão, não deferrable, btree implícito exato e heap equivalente sem índices/constraints/FK/dependentes adicionais. Não cria PK numa tabela existente, não torna a coluna NOT NULL, nem cria um índice autónomo por este recorte.
+
+O índice implícito faz parte da constraint, não uma seleção independente; duplicados provocam rollback. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
+
+## Criar FK NO ACTION
+
+- **SQL Server:** FK nomeada nova trusted/enabled NO ACTION, chave referenciada equivalente e comprovada já existente, catálogo e dependências verificadas.
+- **PostgreSQL 17:** FK nova validada, imediata, MATCH SIMPLE, NO ACTION em UPDATE/DELETE, duas heaps independentes no mesmo schema e uma coluna `int4` já NOT NULL de cada lado. A UNIQUE, PK ou o btree UNIQUE autónomo referenciado já tem de existir e ser equivalente nas duas bases; prova das quatro triggers RI nativas, dependências e owner ordinário. Selecionar FK não cria nem muda essa chave ou replica identity.
+
+Sem cascatas nem auto-referência neste recorte; bloqueia as duas tabelas e verifica órfãos. Uma violação reverte a operação. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
+
+## Criar índice não UNIQUE
+
+- **SQL Server:** índice novo nonunique nonclustered ordinário sobre colunas inteiras, heap existente equivalente, índices ordinários e metadata comprovados, sem filtro ou INCLUDE.
+- **PostgreSQL 17:** um índice novo btree nonunique simples, heap equivalente ordinária, chaves inteiras nativas ASC padrão, sem filtro, expressão, INCLUDE, opclass especial ou tablespace custom; writer proprietário ordinário.
+
+Lock exclusivo, definição e pós-condições verificadas; não abrange reconstrução ou índices especiais. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
+
+## Criar índice UNIQUE autónomo
+
+- **SQL Server 2022:** um índice UNIQUE nonclustered novo autónomo, uma coluna `int` nativa existente já `NOT NULL`, ASC padrão, heap independente equivalente, sem outros índices/constraints ou dependências incompatíveis, filtro, INCLUDE ou opções especiais. `IGNORE_DUP_KEY=OFF`. Outras variantes (nullable, composta, smallint/bigint, DESC) da matriz não têm aplicação automática comprovada neste recorte.
+- **PostgreSQL 17:** um índice UNIQUE btree novo autónomo independente sobre colunas distintas `smallint`, `integer` ou `bigint` existentes, nullable ou NOT NULL, incluindo composição, ASC/DESC e posição dos NULL por chave; política NULLS DISTINCT/NULLS NOT DISTINCT preservada. Heap equivalente independente, dependências nativas e opclasses comprovadas, sem constraint/PK/FK/índice adicional, filtro, expressão, INCLUDE, opções especiais ou alteração da replica identity.
+
+Writer autorizado, bloqueio exclusivo, definição e dependências revalidadas; não modifica dados nem nullability. Duplicados causam rollback conforme a política do índice. [Cobertura técnica](DOCKER-CATALOG-SUPPORT.md) · [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
+
+## Criar view simples
+
+- **SQL Server:** apenas CREATE de view nova de projeção direta simples, tabela ordinária equivalente existente no mesmo schema, definição/referências comprovadas.
+- **PostgreSQL 17:** uma view nova de projeção direta de uma ou mais colunas `int4` distintas, heap equivalente no mesmo schema, owner ordinário, namespaces e ACL comprovados. Sem alias, função, cast, join, filtro, agregação ou opções especiais.
+
+Não abrange substituir views existentes, copiar grants ou alterar forma de saída. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
+
+## Criar enum independente
+
+- **PostgreSQL 17:** um único enum novo independente, schema já existente equivalente, labels ordenados, array implícito, namespace e ausência de dependências/colisões comprovados; papel ordinário equivalente e writer distinto proprietário revisto. Sem copiar ownership/ACL, nem alterar/remover enum ou sincronizar dados custom. Outros recortes têm linhas próprias.
+- **SQL Server:** enum PostgreSQL não se aplica.
+
+[Limites específicos de enum](DOCKER-CATALOG-SUPPORT.md#enum-postgresql--limites-específicos).
+
+## Comparar dados de uma tabela
+
+- **Ambos os motores:** uma tabela de cada vez, estrutura, tipo, nullability e collation compatíveis. Alinhamento por chave inequívoca; NULL, valor vazio e ausência de linha são distintos. Sem chave válida, esquema incompatível ou tipos especiais não comprovados, não se promete alinhamento de linhas; vê-se relatório/contagens quando possível.
+
+[Dados](CAPABILITY-DETAILS.md#2-dados-dml).
+
+## Chave de comparação
+
+- **Ambos os motores:** deteção de PK/UNIQUE estável, enforced, não-null e com colunas/tipos compatíveis em ambos os lados. A chave composta é suportada no recorte comprovado.
+- A chave indicada manualmente exige validação de unicidade e ausência de NULL nos dois snapshots; até 32 colunas na Web. Não se assume uma constraint persistente ou correspondência por ordinal.
+
+[Dados](CAPABILITY-DETAILS.md#2-dados-dml).
+
+## Tipos de dados comparáveis
+
+- **Ambos os motores:** subconjuntos de tipos nativos verificados pelo provider: inteiros, decimal/numeric, money, booleanos, textos, binários, GUID/UUID, datas, timestamps/time e ponto flutuante suportados. Tipo, precisão, representação canónica e collation têm de ser compatíveis; nem todo tipo comparável é elegível para chave. Texto/agrupamento por chave byte-exact, colisões equivalentes na BD verificadas.
+- Valores custom/spatial/array/domain e masked/encrypted/hidden fora do subconjunto não são automaticamente comparáveis; limites de tamanho também se aplicam.
+
+[Dados](CAPABILITY-DETAILS.md#2-dados-dml) · [Volume e limites](#volume-e-paginação).
+
+## Comparar JSON nativo
+
+- **PostgreSQL:** `json`/`jsonb` dentro do subconjunto de dados suportados, tabela/chave e valores compatíveis.
+- **SQL Server:** não compara JSON nativo semanticamente nesta edição; JSON armazenado em texto suportado pode ser comparado como texto.
+
+[Dados](CAPABILITY-DETAILS.md#2-dados-dml).
+
+## Volume e paginação
+
+- **Ambos os motores:** spool efémero, Web com quota 1–2048 MiB e reserva livre de 2 GiB, páginas 25/50/100; CLI 1–32768 MiB conforme espaço. Limites por célula binária superior a 4 MiB, texto superior a 1 Mi-caracter e linha superior a 8 MiB param com erro seguro sem truncar.
+- Não existe garantia de volume arbitrário ou SLA; volume e recursos disponíveis condicionam comparação.
+
+[Dados](CAPABILITY-DETAILS.md#2-dados-dml).
+
+## Inserir linhas em falta
+
+- **Ambos os motores:** tabela compatível, chave e dados elegíveis, verifica ausência da linha, dependências e número esperado de linhas. Identity/serial/generated não são elegíveis para inserção automática fora da política comprovada. Não aplicar com cascatas, triggers/RLS ou dependências invisíveis não comprovadas.
+
+[Dados e aplicação](DOCKER-CATALOG-SUPPORT.md#dados-ambos-os-motores).
+
+## Atualizar células selecionadas
+
+- **Ambos os motores:** tabela compatível, chave inequívoca, valores e células selecionadas elegíveis; valores originais, fingerprints, permissões, locks e dependências revalidados. Não altera chaves, identity ou generated arbitrariamente nem células não selecionadas. Sem efeitos indiretos não comprovados.
+
+[Dados e aplicação](DOCKER-CATALOG-SUPPORT.md#dados-ambos-os-motores).
+
+## Eliminar linhas exclusivas
+
+- **Ambos os motores:** tabela compatível, chave e linha elegíveis, opção e confirmação destrutivas adicionais, metadata e dependências seguras, número esperado de linhas. Cascatas, SET NULL/DEFAULT, filhos invisíveis, RLS ou triggers de efeito desconhecido impedem aplicação automática.
+
+[Dados e aplicação](DOCKER-CATALOG-SUPPORT.md#dados-ambos-os-motores).
+
+## Exportar DML de risco
+
+- **Ambos os motores:** pode exportar SQL/parâmetros verificáveis somente quando o plano e a operação forem efetivamente comprovados; casos de risco continuam para revisão/execução manual, nunca aplicação automática por esta linha. Metadata insuficiente ou SQL não comprovado pode impedir mesmo a exportação. Não fabricar uma correspondência de linhas.
+
+[Dados e aplicação](DOCKER-CATALOG-SUPPORT.md#dados-ambos-os-motores).
+
+**Manutenção:** quando o recorte comprovado muda, atualizar a matriz rápida, esta secção restritiva, o detalhe técnico, os testes e a checklist do [roadmap](ROADMAP.md) no mesmo changeset. Não converter um Não que apenas gera SQL ou deteta num Sim de escrita sem prova de aplicação.

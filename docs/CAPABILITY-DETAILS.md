@@ -2,18 +2,20 @@
 
 [← Voltar à matriz de leitura rápida](CAPABILITY-MATRIX.md) · [Roadmap](ROADMAP.md)
 
-Este documento preserva os limites **atuais** de cada recorte. Para a cobertura final esperada de todas as funcionalidades no âmbito (inclusive Inventário/Não), segue a fase-alvo da matriz e a checklist do roadmap. Packaging futuro está no plano; distribuição de binários exige decisão separada.
+Este documento preserva os limites **atuais** de cada recorte. Para a cobertura final esperada de todas as funcionalidades no âmbito (incluindo as operações restritas ou ainda não implementadas), segue a fase-alvo da matriz e a checklist do roadmap. Packaging futuro está no plano; distribuição de binários exige decisão separada.
 
 Esta matriz distingue o que se espera de uma ferramenta de comparação e sincronização de bases de dados do que o Bluegate Community já implementa. Não é uma percentagem de conclusão: uma capacidade pequena e uma classe inteira de DDL não têm o mesmo peso.
 
 ## Como ler os estados
+
+A [matriz de leitura rápida](CAPABILITY-MATRIX.md) responde apenas à operação indicada: ✅ Sim, 🟡 Sim, com restrições, ou ❌ Não (eventualmente com capacidade auxiliar para gerar SQL ou detetar). As [restrições por operação e motor](CAPABILITY-RESTRICTIONS.md) explicam os recortes funcionais assinalados na matriz rápida. Nas tabelas técnicas abaixo, o texto junto de cada símbolo descreve o modo técnico e o seu limite, não um estado adicional da matriz rápida: inventário não equivale à operação completa, e exportação manual não equivale à aplicação.
 
 | Estado | Significado |
 |---|---|
 | ✅ **Implementado e comprovado** | A funcionalidade existe. Nas linhas de escrita, há aplicação automática comprovada **apenas para o subconjunto elegível** e após aprovação e guardas. Nas linhas de leitura/interface, significa utilização implementada, não autorização para escrever. |
 | 🟡 **Parcial / exportação manual** | Existe um subconjunto tipado, com limites; nas linhas DDL/DML marcadas manual, pode gerar e rever SQL para casos comprovados, mas **não** aplicar automaticamente. |
 | 👁 **Inventário / relatório** | O objeto ou condição pode ser observado, comparado como metadata, ou mostrado como indeterminado/contagem; não se promete SQL selecionável nem alteração. |
-| ❌ **Não suportado** | A funcionalidade não existe ou não está no âmbito validado. Não significa necessariamente uma decisão de a desenvolver. |
+| ❌ **Não suportado** | A funcionalidade ainda não existe no âmbito validado. Ver a fase-alvo na matriz de leitura rápida; não aplicável e fora do âmbito atual são distintos. |
 
 A coluna **Capacidade esperada** é o objetivo funcional a avaliar, não uma promessa de implementação. Os estados indicam apenas a cobertura atual. Uma operação com parte do SQL comprovada, mas dependências desconhecidas, não herda elegibilidade. Para as condições exatas por classe e motor, a [matriz técnica de cobertura](DOCKER-CATALOG-SUPPORT.md) é a referência detalhada; os [testes](TESTING.md) e o código são a prova.
 

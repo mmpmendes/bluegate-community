@@ -19,21 +19,23 @@ O âmbito desta edição **não inclui DacFx** nem a geração nativa de altera�
 
 ## Capacidades — implementado vs esperado
 
-**[Consultar a matriz de capacidades](docs/CAPABILITY-MATRIX.md)** para ver, operação a operação, a cobertura SQL Server e PostgreSQL: ✅ Auto (aplicação elegível), ✅ Sim (funcionalidade disponível), 🟡 Manual (exportação SQL), 👁 Inventário, ❌ Não, — N/A.
+**Funciona hoje?** ✅ Sim = funciona; 🟡 Sim, com restrições = funciona dentro dos limites indicados no link da célula; ❌ Não = a operação não está implementada. Nas operações de escrita, Sim significa que o Bluegate pode efetivamente aplicar a alteração após revisão e aprovação, não apenas gerar SQL.
+
+**[Consultar a matriz de capacidades](docs/CAPABILITY-MATRIX.md)** · [Restrições por operação e motor](docs/CAPABILITY-RESTRICTIONS.md).
 
 | Operação | SQL Server | PostgreSQL |
 |---|---|---|
-| Comparar estrutura e dados | ✅ Sim | ✅ Sim |
+| Comparar estrutura e dados | [🟡 Sim, com restrições](docs/CAPABILITY-RESTRICTIONS.md#comparar-estrutura-e-dados) | [🟡 Sim, com restrições](docs/CAPABILITY-RESTRICTIONS.md#comparar-estrutura-e-dados) |
 | Selecionar diferenças e rever SQL | ✅ Sim | ✅ Sim |
-| Criar tabela ordinária simples | ✅ Auto | ✅ Auto |
-| Adicionar coluna nullable simples | ✅ Auto | ✅ Auto |
-| Inserir linhas em falta, quando elegíveis | ✅ Auto | ✅ Auto |
-| Atualizar células selecionadas, quando elegíveis | ✅ Auto | ✅ Auto |
-| Eliminar linhas exclusivas, com revisão destrutiva | ✅ Auto | ✅ Auto |
+| Criar tabela ordinária simples | [🟡 Sim, com restrições](docs/CAPABILITY-RESTRICTIONS.md#criar-tabela-ordinária-simples) | [🟡 Sim, com restrições](docs/CAPABILITY-RESTRICTIONS.md#criar-tabela-ordinária-simples) |
+| Adicionar coluna nullable simples | [🟡 Sim, com restrições](docs/CAPABILITY-RESTRICTIONS.md#adicionar-coluna-nullable-simples) | [🟡 Sim, com restrições](docs/CAPABILITY-RESTRICTIONS.md#adicionar-coluna-nullable-simples) |
+| Inserir linhas em falta, quando elegíveis | [🟡 Sim, com restrições](docs/CAPABILITY-RESTRICTIONS.md#inserir-linhas-em-falta) | [🟡 Sim, com restrições](docs/CAPABILITY-RESTRICTIONS.md#inserir-linhas-em-falta) |
+| Atualizar células selecionadas, quando elegíveis | [🟡 Sim, com restrições](docs/CAPABILITY-RESTRICTIONS.md#atualizar-células-selecionadas) | [🟡 Sim, com restrições](docs/CAPABILITY-RESTRICTIONS.md#atualizar-células-selecionadas) |
+| Eliminar linhas exclusivas, com revisão destrutiva | [🟡 Sim, com restrições](docs/CAPABILITY-RESTRICTIONS.md#eliminar-linhas-exclusivas) | [🟡 Sim, com restrições](docs/CAPABILITY-RESTRICTIONS.md#eliminar-linhas-exclusivas) |
 | Sincronizar toda a base num plano explícito aprovado (alvo futuro) | ❌ Não | ❌ Não |
-| Migrar entre motores | ❌ Não | ❌ Não |
+| Migrar entre motores | — Fora do âmbito | — Fora do âmbito |
 
-A matriz completa separa classes automáticas, exportáveis e apenas inventariadas, incluindo schemas, constraints, índices, views, rotinas, tipos e remoções. O [detalhe de capacidades](docs/CAPABILITY-DETAILS.md) preserva os limites de cada classe e a [cobertura técnica](docs/DOCKER-CATALOG-SUPPORT.md) define as condições exatas de aplicação. Não se promete igualdade global, migração arbitrária nem uma percentagem de cobertura. O **[roadmap do projeto](docs/ROADMAP.md)** regista as prioridades e os critérios para completar todas as funcionalidades no âmbito, incluindo Inventário e Não. A matriz separa estado atual e fase-alvo; uma célula verde não significa que toda a família está concluída.
+Na matriz completa, ❌ Não — só gera SQL indica exportação para execução manual; ❌ Não — só deteta indica inventário/relatório sem SQL. As duas são diferentes de ✅ Sim e de 🟡 Sim, com restrições. Não aplicável e Fora do âmbito são decisões distintas. O [detalhe de capacidades](docs/CAPABILITY-DETAILS.md) preserva os limites de cada classe e a [cobertura técnica](docs/DOCKER-CATALOG-SUPPORT.md) define as condições exatas de aplicação. Não se promete igualdade global, migração arbitrária nem uma percentagem de cobertura. O **[roadmap do projeto](docs/ROADMAP.md)** regista as prioridades para completar todas as funcionalidades no âmbito. A matriz separa estado atual e fase-alvo; um recorte funcional não significa que toda a família esteja concluída.
 
 ## Guia ilustrado
 
