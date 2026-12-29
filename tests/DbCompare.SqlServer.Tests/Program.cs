@@ -434,3 +434,56 @@ static CatalogObject SeqConfig(CatalogObject o,string field,JsonNode value)
 }
 foreach(var targetSequence in new[]{SeqConfig(seq,"minValue",JsonValue.Create("-20")!),SeqConfig(seq,"maxValue",JsonValue.Create("200")!),SeqConfig(seq,"startValue",JsonValue.Create("12")!),SeqConfig(seq,"is_cycling",JsonValue.Create(true)!),SeqConfig(seq,"has_catalog_dependents",JsonValue.Create(true)!)})
  Check(!State(VersionSnap(16,sch,seq,PermissionsP1()),VersionSnap(16,sch,targetSequence,PermissionsP1())).Report.Differences.Any(x=>x.ExportSupported),"P1 sequence unsafe bounds, start, cycle or dependency alteration rejected");
+
+// Relaxation-only integer heap: never infer a conversion or tighten a column.
+static CatalogObject[] RelaxSet(string name,bool nullable,string type="int",int length=4,int precision=10,Action<JsonObject>? mutColumn=null,Action<JsonObject>? mutParent=null)
+{
+    var c=TypedColumn("n",1,nullable,type);c["max_length"]=length;c["precision"]=precision;
+    c["computedDefinition"]=null;c["identitySeed"]=null;c["identityIncrement"]=null;c["is_persisted"]=null;
+    mutColumn?.Invoke(c);
+    var set=PhysicalTableP1(name,[c],[]);
+    var p=JsonNode.Parse(set[0].Definition)!.AsObject();
+    foreach(var flag in new[]{"is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table"})p[flag]=false;
+    p["temporal_type"]=0;p["ledger_type"]=0;
+    mutParent?.Invoke(p);
+    set[0]=set[0] with{Definition=p.ToJsonString()};
+    return set;
+}
+static CatalogSnapshot RelaxSnap(params CatalogObject[] set)=>CatalogSnapshot.Create(Engine.SqlServer,
+    set.Prepend(new(new(ObjectKind.Schema,"dbo","dbo"),"{\"owner\":\"dbo\"}",true,null,[])).Append(Permissions("[]")),
+    ["SQL Server catalog major version: 16"]);
+var relaxA=RelaxSet("odd]table",true);var relaxB=RelaxSet("odd]table",false);
+var relaxPhysical="IF 1<>1 THROW 50000,'test physical guard',1;";
+var relax=SqlServerNullabilityExport.Build(RelaxSnap(relaxA),RelaxSnap(relaxB),relaxPhysical);
+Check(relax.TryGetValue(relaxA[1].Id,out var relaxExport)&&relaxExport.AutoViewTable is null&&relaxExport.AutoConstraintTable is null&&
+    relaxExport.Sql.Contains("ALTER TABLE [dbo].[odd]]table] ALTER COLUMN [n] int NULL;")&&relaxExport.Sql.Contains("Reviewed NOT NULL column changed")&&
+    relaxExport.Sql.Contains("Relaxation postcondition failed")&&relaxExport.Sql.StartsWith(relaxPhysical),"SQL Server manual integer NOT NULL relaxation guarded and exact quoted table");
+Check(SqlServerNullabilityExport.Build(RelaxSnap(relaxA),RelaxSnap(relaxB),null).Count==0,"Relaxation without physical observation rejected");
+Check(SqlServerNullabilityExport.Build(RelaxSnap(relaxB),RelaxSnap(relaxA),relaxPhysical).Count==0,"Nullability tightening rejected");
+foreach(var tuple in new[]{("tinyint",1,3),("smallint",2,5),("bigint",8,19)})
+{
+    var x=RelaxSet("ints",true,tuple.Item1,tuple.Item2,tuple.Item3);var y=RelaxSet("ints",false,tuple.Item1,tuple.Item2,tuple.Item3);
+    Check(SqlServerNullabilityExport.Build(RelaxSnap(x),RelaxSnap(y),relaxPhysical).Values.Single().Sql.Contains("ALTER COLUMN [n] "+tuple.Item1+" NULL;"),"Relaxation exact integer type "+tuple.Item1);
+}
+Check(SqlServerNullabilityExport.Build(RelaxSnap(RelaxSet("ints",true,"int")),RelaxSnap(RelaxSet("ints",false,"smallint",2,5)),relaxPhysical).Count==0,"Relaxation may not convert integer type");
+foreach(var flag in new[]{"is_identity","is_computed","is_sparse","is_hidden","is_masked","is_sensitive","has_user_statistics"})
+{
+    var x=RelaxSet("ints",true,mutColumn:c=>c[flag]=true);
+    var y=RelaxSet("ints",false,mutColumn:c=>c[flag]=true);
+    Check(SqlServerNullabilityExport.Build(RelaxSnap(x),RelaxSnap(y),relaxPhysical).Count==0,"Relaxation blocks column feature "+flag);
+}
+foreach(var field in new[]{"indexes","children","is_edge","ledger_type","databaseCollation"})
+{
+    var x=RelaxSet("ints",true,mutParent:p=>p.Remove(field));var y=RelaxSet("ints",false,mutParent:p=>p.Remove(field));
+    Check(SqlServerNullabilityExport.Build(RelaxSnap(x),RelaxSnap(y),relaxPhysical).Count==0,"Relaxation blocks missing table metadata "+field);
+}
+var relaxIndexA=RelaxSet("ints",true,mutParent:p=>p["indexes"]=new JsonArray(new JsonObject{["name"]="IX"}));
+var relaxIndexB=RelaxSet("ints",false,mutParent:p=>p["indexes"]=new JsonArray(new JsonObject{["name"]="IX"}));
+Check(SqlServerNullabilityExport.Build(RelaxSnap(relaxIndexA),RelaxSnap(relaxIndexB),relaxPhysical).Count==0,"Relaxation blocks any index");
+var relaxDefaultA=RelaxSet("ints",true,mutColumn:p=>p["defaultDefinition"]="(9)");
+var relaxDefaultB=RelaxSet("ints",false,mutColumn:p=>p["defaultDefinition"]="(9)");
+Check(SqlServerNullabilityExport.Build(RelaxSnap(relaxDefaultA),RelaxSnap(relaxDefaultB),relaxPhysical).Count==0,"Relaxation blocks default");
+var relaxFK=new CatalogObject(new(ObjectKind.Constraint,"dbo","FK_external","other"),ForeignP1("FK_external","odd]table").ToJsonString(),true,null,[]);
+Check(SqlServerNullabilityExport.Build(RelaxSnap([..relaxA,relaxFK]),RelaxSnap([..relaxB,relaxFK]),relaxPhysical).Count==0,"Relaxation blocks inbound FK");
+var relaxUnknown=new CatalogObject(new(ObjectKind.Other,"dbo","synonym"),"{}",false,null,[]);
+Check(SqlServerNullabilityExport.Build(RelaxSnap([..relaxA,relaxUnknown]),RelaxSnap([..relaxB,relaxUnknown]),relaxPhysical).Count==0,"Relaxation blocks unknown object dependency");
