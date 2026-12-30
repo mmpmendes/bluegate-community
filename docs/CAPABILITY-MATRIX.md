@@ -80,7 +80,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 |---|---|---|---|
 | Criar DEFAULT literal elegível em coluna sem default (PG: int4 não negativo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-default-literal) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-default-literal) | F1 |
 | Criar DEFAULT com outras expressões/funções válidas | ❌ Não — só deteta | ❌ Não — só gera SQL | F1 |
-| Alterar DEFAULT existente | ❌ Não — só deteta | ❌ Não — só gera SQL | F1 |
+| Alterar DEFAULT existente | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#alterar-default-existente) | ❌ Não — só gera SQL | F1 |
 | Remover DEFAULT existente | ❌ Não — só deteta | ❌ Não — só gera SQL | F1 |
 | Criar CHECK nomeado e validado (PG: integer ≥ literal não negativo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-nomeado) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-nomeado) | F1 |
 | Criar CHECK com outros predicados válidos | ❌ Não — só deteta | ❌ Não — só gera SQL | F1 |
@@ -107,7 +107,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 |---|---|---|---|
 | Criar índice ordinário não único (nonclustered/btree; sem filtro ou INCLUDE) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-não-unique) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-não-unique) | F1 |
 | Criar índice UNIQUE autónomo numa coluna int já NOT NULL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
-| Criar índice UNIQUE autónomo numa coluna GUID/UUID nativa já NOT NULL | ❌ Não — só gera SQL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
+| Criar índice UNIQUE autónomo numa coluna GUID/UUID nativa já NOT NULL | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#guid-sql-server-2022) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
 | Criar índice UNIQUE autónomo de uma coluna int nullable com política de NULL verificada | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
 | Criar índice UNIQUE autónomo composto em colunas int com ordenação padrão | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#índice-unique-composto-sql-server-em-validação) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |
 | Criar índice UNIQUE autónomo em smallint ou bigint com ordenação padrão | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#índice-unique-inteiro-sql-server-em-validação) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-índice-unique-autónomo) | F1 |

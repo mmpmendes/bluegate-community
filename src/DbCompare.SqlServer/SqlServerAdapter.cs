@@ -15,7 +15,7 @@ public sealed class SqlServerAdapter : IDdlAdapter
     private static readonly string[] Limits =
     [
         "SQL Server catalog-only: typed safe simple table and independent nullable-column additions; source-only dbo-owned schemas and independent integer sequence creation/safe configuration for manual export; verified independent named literal DEFAULT, trusted CHECK, nonclustered keys and trusted NO ACTION FK additions may be eligible for reviewed application; no native DacFx atomic groups or arbitrary complex table alterations.",
-        "Restricted catalog-verified module/index exports are mostly manual. Proven source-only direct projection views, independent empty writer-owned schemas, ordinary nonunique indexes and the narrow SQL Server 2022 standalone UNIQUE single-column int index class with observed nullability may qualify for reviewed application; permissions, principals, specialized features and unproven modules remain inventory-only. No global equality is certified.",
+        "Restricted catalog-verified module/index exports are mostly manual. Proven source-only direct projection views, independent empty writer-owned schemas, ordinary nonunique indexes and narrow SQL Server 2022 standalone UNIQUE classes (including a native NOT NULL ASC uniqueidentifier key) may qualify for reviewed application; permissions, principals, specialized features and unproven modules remain inventory-only. No global equality is certified.",
         "Restricted catalog scripts are not a universal rollback guarantee; review warnings and target environment. SQL Server 2022/2025 catalog families only for typed exports; other versions are inventory-only if their catalogs can be read."
     ];
     private static string ConnectionString(Endpoint endpoint)
@@ -49,15 +49,23 @@ public sealed class SqlServerAdapter : IDdlAdapter
     private static string Q(string value)=>"["+value.Replace("]","]]")+"]";
     private static string SqlLiteral(string value)=>"N'"+value.Replace("'","''")+"'";
     private static string Qualified(ObjectKey key)=>Q(key.Schema)+"."+Q(key.Name);
-    private sealed record ObservedCatalog(CatalogSnapshot Snapshot,DropObservation Drop);
-    private static async Task<ObservedCatalog> CaptureCatalog(string conn,CancellationToken token)
+    internal sealed record ObservedCatalog(CatalogSnapshot Snapshot,DropObservation Drop,ExistingDefaultEvidence? DefaultEvidence);
+    // Same read-only observations, in the caller's existing transaction. No
+    // write policy, selection, authority or execution is introduced here.
+    internal static async Task<ObservedCatalog> ObserveCatalogInTransaction(SqlConnection db,SqlTransaction transaction,CancellationToken token,ObjectKey? reviewDefault=null)
+    {
+        var result=await CatalogInTransaction(db,transaction,token);
+        var observation=await SqlServerDropObservation.Read(db,transaction,Kind,token);
+        var defaultEvidence=reviewDefault is null?null:await SqlServerExistingDefaultEvidence.Read(db,transaction,reviewDefault,token);
+        return new(result,observation,defaultEvidence);
+    }
+    private static async Task<ObservedCatalog> CaptureCatalog(string conn,CancellationToken token,ObjectKey? reviewDefault=null)
     {
         await using var db = new SqlConnection(conn);
         await db.OpenAsync(token);
         await using var transaction = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
-        var result=await CatalogInTransaction(db,(SqlTransaction)transaction,token);
-        var observation=await SqlServerDropObservation.Read(db,(SqlTransaction)transaction,Kind,token);
-        await transaction.CommitAsync(token);return new(result,observation);
+        var result=await ObserveCatalogInTransaction(db,(SqlTransaction)transaction,token,reviewDefault);
+        await transaction.CommitAsync(token);return result;
     }
     public static async Task<CatalogSnapshot> CatalogInTransaction(SqlConnection db,SqlTransaction transaction,CancellationToken token)
     {
@@ -335,7 +343,7 @@ ORDER BY s.name,t.name;
         }
         return CatalogSnapshot.Create(Engine.SqlServer,objects,Limits.Append("SQL Server catalog major version: "+major).Append(SqlServerExtendedTableExport.ContextPrefix+ddlContext).Concat(schemaEvidence).Concat(uniqueIndexEvidence));
     }
-    internal sealed record State(ComparisonReport Report,Dictionary<string,string> TypedColumnSql,Dictionary<string,ModuleExport> ModuleSql,Dictionary<string,DropCandidate> DropSql,DropObservation? SourceDrop,DropObservation? TargetDrop);
+    internal sealed record State(ComparisonReport Report,Dictionary<string,string> TypedColumnSql,Dictionary<string,ModuleExport> ModuleSql,Dictionary<string,DropCandidate> DropSql,DropObservation? SourceDrop,DropObservation? TargetDrop,SqlServerExistingDefaultReplacementCandidate? DefaultReplacement=null);
     private static int ColumnOrdinal(CatalogObject column){using var json=JsonDocument.Parse(column.Definition);return json.RootElement.GetProperty("ordinal").GetInt32();}
     private static string? SafeNullableColumnSql(CatalogObject? column)
     {var definition=SafeColumnDefinition(column,true);return definition is null?null:"ALTER TABLE "+Q(column!.Key.Schema)+"."+Q(column.Key.Parent!)+" ADD "+definition+";";}
@@ -402,7 +410,7 @@ ORDER BY s.name,t.name;
         a.Remove("columns");b.Remove("columns");
         return JsonNode.DeepEquals(a,b);
     }
-    internal static State CatalogOnly(CatalogSnapshot ac,CatalogSnapshot bc,string sourceConnection,string targetConnection,DropObservation? sourceDrop=null,DropObservation? targetDrop=null)
+    internal static State CatalogOnly(CatalogSnapshot ac,CatalogSnapshot bc,string sourceConnection,string targetConnection,DropObservation? sourceDrop=null,DropObservation? targetDrop=null,ExistingDefaultReviewEvidence? defaultReview=null)
     {
         var am=ac.Objects.ToDictionary(x=>x.Id);var bm=bc.Objects.ToDictionary(x=>x.Id);
         var typed=new Dictionary<string,string>(StringComparer.Ordinal);
@@ -455,6 +463,16 @@ ORDER BY s.name,t.name;
                     [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":module.AutoEmptySchema?"Independent reviewed empty schema creation":module.AutoIndexTable is not null?(module.AutoUniqueIndex?"Independent reviewed UNIQUE index creation":"Independent reviewed nonunique index creation"):key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?(module.AutoNullabilityTable is not null?(module.AutoNullabilityTighten?"Independent reviewed integer nullability tightening":"Independent reviewed integer nullability relaxation"):module.RequiresPhysicalObservation?"Catalog-verified integer nullability relaxation (manual review)":"Catalog-verified lossless widening export only (manual review)"):"Catalog-verified module export only (manual review)"));
                 continue;
             }
+            // Pure inventory begins with a blocked structural review. Only
+            // BuildState can promote the dedicated candidate after a new
+            // complete physical/catalog observation; no generic export path.
+            if(action==ChangeAction.Change&&key.Kind==ObjectKind.Constraint&&a is not null&&
+                SqlServerExistingDefaultReview.Analyze(ac,bc,a,defaultReview) is not null)
+            {
+                diffs.Add(new(id,key,action,a.Definition,b?.Definition,false,SqlServerExistingDefaultReview.Blocked+". Review fingerprint: "+defaultReview!.Fingerprint,[],
+                    [Risk.Locking,Risk.Dependency,Risk.Security,Risk.Unsupported,Risk.Unknown]));
+                continue;
+            }
             var exportable=typed.TryGetValue(id,out var sql);
             diffs.Add(new(id,key,action,sql??a?.Definition,b?.Definition,exportable,exportable?null:"Catalog-only coverage: unsupported or unproven catalog details prevent export",[],
                 exportable?[Risk.Locking]:[Risk.Unsupported,Risk.Unknown],exportable&&key.Kind==ObjectKind.Table?TableComponents(ac,key):null,exportable?(key.Kind==ObjectKind.Table?"Independent typed simple table creation (atomic columns and PK/unique)":"Independent typed nullable-column addition"):null));
@@ -474,15 +492,65 @@ ORDER BY s.name,t.name;
         Planning.ValidateEndpoints(Engine,src,dst);
         var a=ConnectionString(src);var b=ConnectionString(dst);
         var ac=await CaptureCatalog(a,token);var bc=await CaptureCatalog(b,token);
-        var state=CatalogOnly(ac.Snapshot,bc.Snapshot,a,b,ac.Drop,bc.Drop);
+        ExistingDefaultReviewEvidence? review=null;
+        // Observe at most one possible DEFAULT change and keep the evidence in
+        // a separate review fingerprint. Unavailable evidence cannot block or
+        // modify the behavior of other DDL categories.
+        var targets=bc.Snapshot.Objects.ToDictionary(x=>x.Id,StringComparer.Ordinal);
+        var candidates=ac.Snapshot.Objects.Where(x=>x.Key.Kind==ObjectKind.Constraint&&x.Key.Parent is not null&&
+            targets.TryGetValue(x.Id,out var old)&&x.Definition!=old.Definition&&
+            x.Definition.Contains("DEFAULT_CONSTRAINT",StringComparison.Ordinal)).Take(2).ToArray();
+        if(candidates.Length==1)
+        {
+            try
+            {
+                var sa=await CaptureCatalog(a,token,candidates[0].Key);var sb=await CaptureCatalog(b,token,candidates[0].Key);
+                if(sa.Snapshot.Fingerprint==ac.Snapshot.Fingerprint&&sb.Snapshot.Fingerprint==bc.Snapshot.Fingerprint&&
+                    SqlServerDropExport.SameObservation(ac.Drop,sa.Drop)&&SqlServerDropExport.SameObservation(bc.Drop,sb.Drop)&&
+                    sa.DefaultEvidence is not null&&sb.DefaultEvidence is not null)
+                    review=new(ac.Snapshot.Fingerprint,bc.Snapshot.Fingerprint,sa.Drop,sb.Drop,sa.DefaultEvidence,sb.DefaultEvidence);
+            }
+            catch(SqlException){ /* Unavailable observation is never proof. */ }
+        }
+        var state=CatalogOnly(ac.Snapshot,bc.Snapshot,a,b,ac.Drop,bc.Drop,review);
         if(!await Revalidate(state,a,b,token,false))return CatalogOnly(ac.Snapshot,bc.Snapshot,a,b);
-        return state;
+        if(review is null)return state;
+        var promoted=PromoteExistingDefault(state,review);
+        if(promoted.DefaultReplacement is null)return state;
+        try{await RevalidateExistingDefault(promoted,a,b,token);return promoted;}
+        catch(PlanBlockedException){return state;}
+        catch(SqlException){return state;}
+    }
+    // Promote only a fully proven server-side review. CatalogOnly remains a
+    // pure, nonselectable inventory result; no runtime/test activation flag.
+    internal static State PromoteExistingDefault(State state,ExistingDefaultReviewEvidence evidence)
+    {
+        var report=state.Report;
+        var id=evidence.Source.Constraint.Id;
+        var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[id],SourceEndpoint:report.SourceEndpoint,TargetEndpoint:report.TargetEndpoint);
+        var candidate=SqlServerExistingDefaultReplacementCandidate.Prepare(report,request,evidence);
+        if(candidate is null)return state;
+        var promoted=report with{Differences=report.Differences.Select(d=>d.Id==id?d with{
+            ExportSupported=true,SourceDefinition=SqlServerExistingDefaultApply.ReviewArtifact(candidate),UnsupportedReason=null,
+            Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerExistingDefaultApply.Granularity}:d).ToImmutableArray()};
+        SqlServerExistingDefaultApply.Remember(promoted,candidate);
+        SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
+        return state with{Report=promoted,DefaultReplacement=candidate};
+    }
+    private static async Task RevalidateExistingDefault(State state,string a,string b,CancellationToken token)
+    {
+        var candidate=state.DefaultReplacement??throw new PlanBlockedException("default_review","Existing DEFAULT review is unavailable");
+        var source=await CaptureCatalog(a,token,candidate.Constraint);var target=await CaptureCatalog(b,token,candidate.Constraint);
+        if(source.DefaultEvidence is null||target.DefaultEvidence is null||!candidate.MatchesBefore(source.Snapshot,target.Snapshot,
+            new(source.Snapshot.Fingerprint,target.Snapshot.Fingerprint,source.Drop,target.Drop,source.DefaultEvidence,target.DefaultEvidence)))
+            throw new PlanBlockedException("stale_default_review","Existing DEFAULT catalog or physical observation changed; compare again");
     }
     private static async Task<bool> Revalidate(State state,string a,string b,CancellationToken token,bool requirePhysical)
     {
         var ac=await CaptureCatalog(a,token);var bc=await CaptureCatalog(b,token);
         Planning.VerifyUnchanged(state.Report,ac.Snapshot,bc.Snapshot);
-        var needsPhysical=state.DropSql.Count!=0||state.ModuleSql.Values.Any(x=>x.RequiresPhysicalObservation);
+        var needsPhysical=state.DropSql.Count!=0||state.ModuleSql.Values.Any(x=>x.RequiresPhysicalObservation)||
+            state.Report.Differences.Any(x=>x.UnsupportedReason?.StartsWith(SqlServerExistingDefaultReview.Blocked,StringComparison.Ordinal)==true);
         var stable=!needsPhysical||(SqlServerDropExport.SameObservation(state.SourceDrop,ac.Drop)&&SqlServerDropExport.SameObservation(state.TargetDrop,bc.Drop));
         if(requirePhysical&&!stable)throw new PlanBlockedException("stale_drop_identity","Physical identities or object metadata changed during guarded manual review");
         return stable;
@@ -494,11 +562,15 @@ ORDER BY s.name,t.name;
         var state=await BuildState(source,target,cancellationToken);
         var plan=PlanCatalog(state,selection);
         await Revalidate(state,ConnectionString(source),ConnectionString(target),cancellationToken,plan.Included.Any(id=>state.DropSql.ContainsKey(id)||state.ModuleSql.TryGetValue(id,out var m)&&m.RequiresPhysicalObservation));
+        if(state.DefaultReplacement is { } candidate&&plan.Included.Contains(candidate.Constraint.Id))
+            await RevalidateExistingDefault(state,ConnectionString(source),ConnectionString(target),cancellationToken);
         return plan;
     }
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)
     {
         var selected=Planning.CloseSelection(state.Report,selection);
+        if(state.DefaultReplacement is { } replacement&&selected.Contains(replacement.Constraint.Id))
+            return SqlServerExistingDefaultApply.Plan(state.Report,selection,selected,replacement);
         string script;
         string[] warnings;
         if(selected.Any(id=>state.ModuleSql.TryGetValue(id,out var m)&&m.RequiresPhysicalObservation))
@@ -539,6 +611,8 @@ ORDER BY s.name,t.name;
                             :["Only source-only independently empty schemas with a matching observed SQL user owner; the existing destination writer must already be that effective database user. CREATE SCHEMA never replaces a namespace; no grants, users or objects copied.", "Reviewed writer, identity, complete metadata, namespace locking, no DDL triggers and exact selected/unselected catalogue postconditions are required. Review backup and maintenance window."])
                     :selected.Length==1&&state.ModuleSql[selected[0]].AutoUniqueIndexComposite
                         ?["Only one standalone source-only ordinary unfiltered UNIQUE nonclustered index on exactly two distinct existing NOT NULL int columns of a matching independent SQL Server 2022 heap, preserving ASC key order. IGNORE_DUP_KEY is explicitly OFF; duplicate tuples roll back, no row or nullability is changed.","Existing writer needs legitimate ALTER, reviewed SQL and exclusive lock, complete metadata, trigger checks, backup/maintenance and exact selected/unselected catalogue and dependency evidence postconditions."]
+                    :selected.Length==1&&state.ModuleSql[selected[0]].AutoUniqueIndexGuid
+                        ?["Only one standalone source-only ordinary unfiltered UNIQUE nonclustered index on an existing native NOT NULL uniqueidentifier column of a matching independent SQL Server 2022 heap, preserving ASC key order. IGNORE_DUP_KEY is explicitly OFF; duplicates roll back, no row or nullability is changed.","Existing writer needs legitimate ALTER, reviewed SQL and exclusive lock, complete metadata, trigger checks, backup/maintenance and exact selected/unselected catalogue and dependency evidence postconditions."]
                     :selected.Length==1&&state.ModuleSql[selected[0]].AutoUniqueIndex
                         ?["Only one standalone source-only ordinary unfiltered UNIQUE nonclustered index on an existing native NOT NULL int, smallint or bigint column of a matching independent SQL Server 2022 heap, preserving observed ASC or DESC order. IGNORE_DUP_KEY is explicitly OFF; duplicates roll back, no row or nullability is changed.","Existing writer needs legitimate ALTER, reviewed SQL and exclusive lock, complete metadata, trigger checks, backup/maintenance and exact selected/unselected catalogue and dependency evidence postconditions."]
                     :selected.All(id=>state.ModuleSql[id].AutoIndexTable is not null&&!state.ModuleSql[id].AutoUniqueIndex)
