@@ -5,7 +5,7 @@ The ordinary synthetic writer is provisioned by this fixture, not the product.
 """
 import secrets
 import urllib.parse
-from sql_existing_default import SETUP, TABLE_STATE, DEFAULT_STATE, ROWS, OTHER_CATALOG
+from sql_existing_default import SETUP, TABLE_STATE, DEFAULT_STATE, ROWS, OTHER_CATALOG, review_only
 
 EXPECTED_DRIVER = (
     "distinct physical endpoints and matching fresh fixture markers",
@@ -58,15 +58,8 @@ def run(*, api_url, api_type, src, dst, source_connection, target_connection, db
         return found[0]
 
     current = row()
-    check(current["state"] == "Different" and not current["selectable"] and current["differenceId"],
-          "typed DEFAULT product remains nonselectable before test driver")
-    status, _ = api.req("preview", {"mode": "ddl", "selected": [current["differenceId"]],
-                                     "includeDependencies": False, "allowDestructive": False})
-    check(status == 202, "typed DEFAULT blocked product preview request accepted for validation")
-    outcome = api.wait()
-    check(outcome["state"] == "blocked" and "unsupported_difference" in outcome["message"] and not outcome["hasPreview"],
-          "typed DEFAULT product preview remains blocked")
-    check(snapshot(src) == source_before and snapshot(dst) == target_before, "blocked product request mutates neither synthetic database")
+    review_only(api,current,check)
+    check(snapshot(src) == source_before and snapshot(dst) == target_before, "product review without approval mutates neither synthetic database")
 
     output = driver(nonce)
     lines = tuple(line.removeprefix("PASS typed-default ") for line in output.splitlines())

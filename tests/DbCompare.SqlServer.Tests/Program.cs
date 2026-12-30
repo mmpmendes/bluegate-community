@@ -400,6 +400,39 @@ Check(SqlServerExistingDefaultReplacementCandidate.Prepare(requiredDefaultReport
 Check(!typedDefaultReport.Rows.Single(x=>x.Id==defaultDraft.Constraint.Id).Selectable&&!typedDefaultState.ModuleSql.ContainsKey(defaultDraft.Constraint.Id)&&
     !typedDefaultState.DropSql.ContainsKey(defaultDraft.Constraint.Id),"Existing DEFAULT typed draft remains disconnected from product export/apply");
 
+// Authoritative promotion has separate plan policy; inventory-only and
+// fabricated/cloned reports do not inherit execution authority.
+var promotedDefault=SqlServerAdapter.PromoteExistingDefault(typedDefaultState,typedDefaultEvidence);
+var promotedReport=promotedDefault.Report;
+Check(promotedDefault.DefaultReplacement is not null&&promotedReport.Rows.Single(x=>x.Id==defaultDraft.Constraint.Id).Selectable&&
+    !promotedDefault.ModuleSql.ContainsKey(defaultDraft.Constraint.Id)&&!promotedDefault.DropSql.ContainsKey(defaultDraft.Constraint.Id)&&
+    promotedReport.Differences.Single(x=>x.Id==defaultDraft.Constraint.Id).SourceDefinition!.Contains("THROW 50000, 'Application-only review",StringComparison.Ordinal),
+    "Existing DEFAULT authority promotes only the dedicated typed selection, never generic export/drop");
+var defaultPlan=SqlServerAdapter.PlanCatalog(promotedDefault,typedDefaultRequest);
+var defaultApply=SqlServerExistingDefaultApply.Prepare(defaultPlan,promotedReport);
+Check(defaultApply is not null&&defaultApply.Sql==defaultDraft.ReviewedSql&&defaultApply.SqlSha256==ModelJson.Hash(defaultApply.Sql)&&
+    defaultApply.ReviewSha256==defaultDraft.ReviewSha256&&defaultPlan.Script.Contains("THROW 50000, 'Application-only review",StringComparison.Ordinal)&&
+    defaultPlan.Script.Contains(defaultApply.Sql,StringComparison.Ordinal)&&defaultPlan.Script.Contains(defaultApply.ReviewSha256,StringComparison.Ordinal)&&
+    defaultPlan.Script.Contains(defaultApply.SqlSha256,StringComparison.Ordinal)&&defaultPlan.Included.SequenceEqual([defaultDraft.Constraint.Id])&&defaultPlan.AddedDependencies.IsEmpty,
+    "Existing DEFAULT application-only artifact binds exact two commands and review hash");
+var defaultWithDeps=SqlServerAdapter.PlanCatalog(promotedDefault,typedDefaultRequest with{IncludeDependencies=true});
+Check(defaultWithDeps.AddedDependencies.IsEmpty&&defaultWithDeps.Included.SequenceEqual([defaultDraft.Constraint.Id])&&SqlServerExistingDefaultApply.Prepare(defaultWithDeps,promotedReport) is not null,
+    "Existing DEFAULT dependency opt-in with zero additional operations remains exact single selection");
+Check(SqlServerExistingDefaultApply.Prepare(defaultPlan,typedDefaultReport) is null&&SqlServerExistingDefaultApply.Prepare(defaultPlan,promotedReport with{}) is null,
+    "Existing DEFAULT unpromoted or cloned comparison cannot prepare execution");
+foreach(var tampered in new[]{defaultPlan with{Script=defaultPlan.Script+"\n-- changed"},defaultPlan with{TargetFingerprint="stale"},defaultPlan with{DestructiveAllowed=true},
+    defaultPlan with{AddedDependencies=[defaultDraft.Table.Id]},defaultPlan with{Requested=[defaultDraft.Constraint.Id,defaultDraft.Table.Id]}})
+    Check(SqlServerExistingDefaultApply.Prepare(tampered,promotedReport) is null,"Existing DEFAULT rejects tampered plan, scope, physical review or closure");
+foreach(var defaultInvalidSelection in new[]{typedDefaultRequest with{AllowDestructive=true},typedDefaultRequest with{ObjectIds=[defaultDraft.Constraint.Id,defaultDraft.Constraint.Id]},
+    typedDefaultRequest with{ObjectIds=[defaultDraft.Constraint.Id,defaultDraft.Table.Id]}})
+{
+    try{_ = SqlServerAdapter.PlanCatalog(promotedDefault,defaultInvalidSelection);throw new Exception("Existing DEFAULT mixed or destructive request unexpectedly accepted");}
+    catch(PlanBlockedException){Check(true,"Existing DEFAULT refuses mixed, duplicate or generic destructive review");}
+}
+Check(SqlServerAdapter.PromoteExistingDefault(replacementState,reviewEvidence).DefaultReplacement is null&&
+    SqlServerAdapter.PromoteExistingDefault(typedDefaultState,typedDefaultEvidence with{Target=typedDefaultEvidence.Target with{DependenciesAbsent=false}}).DefaultReplacement is null,
+    "Existing DEFAULT authority cannot promote unproven variants or metadata");
+
 var checkSrc=ConstraintTable("checks",[TypedColumn("n",1)],CheckP1());
 var checkDst=ConstraintTable("checks",[TypedColumn("n",1)]);
 var checkState=State(VersionSnap(16,checkSrc),VersionSnap(16,checkDst));

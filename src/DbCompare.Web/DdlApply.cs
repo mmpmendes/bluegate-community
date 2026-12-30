@@ -11,11 +11,18 @@ using Endpoint=DbCompare.Core.Endpoint;
 
 // A deliberately narrow DDL execution policy. The wider M1 catalogue remains exportable.
 sealed record ExpectedDefinition(string Id,string Definition,bool IgnoreOrdinal=false,[property:System.Text.Json.Serialization.JsonIgnore] bool CompareJson=false);
-sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,string? RequiredDatabasePrincipal=null,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedRemovedCoverage=default,[property:System.Text.Json.Serialization.JsonIgnore] bool UniqueConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireCoverageUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] bool ForeignKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool StandaloneUniqueIndex=false,[property:System.Text.Json.Serialization.JsonIgnore] bool NullabilityChange=false);
+sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,string? RequiredDatabasePrincipal=null,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedRemovedCoverage=default,[property:System.Text.Json.Serialization.JsonIgnore] bool UniqueConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireCoverageUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] bool ForeignKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool StandaloneUniqueIndex=false,[property:System.Text.Json.Serialization.JsonIgnore] bool NullabilityChange=false,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerExistingDefaultExecution? ExistingDefault=null);
 static class DdlApply
 {
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report)
     {
+        if(plan.Engine==Engine.SqlServer&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Constraint&&plan.Changes[0].Action==ChangeAction.Change)
+        {
+            var spec=SqlServerExistingDefaultApply.Prepare(plan,report);
+            if(spec is null)return null;
+            return new(spec.Sql,[new TableRef(spec.Table.Schema,spec.Table.Name)],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+                RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,ExistingDefault:spec);
+        }
         // A column change is eligible only through its independently verified policy.
         if(plan.Engine==Engine.SqlServer&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Column&&plan.Changes[0].Action==ChangeAction.Change)
         {
@@ -222,6 +229,7 @@ static class DdlApply
             // owner. Neither path switches roles or grants privileges.
             if(spec.RequiredDatabasePrincipal is { } owner&&(effectivePrincipal!=owner||session.Engine==Engine.PostgreSql&&principal!=owner))
                 throw new PlanBlockedException(session.Engine==Engine.PostgreSql?(plan.Changes.All(c=>c.Key.Kind==ObjectKind.Index)?"index_owner":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Schema)?"schema_owner":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?(spec.UniqueConstraint?"unique_owner":spec.ForeignKeyConstraint?"fk_owner":"check_owner"):plan.Changes.All(c=>c.Key.Kind==ObjectKind.Column)?(spec.NullabilityChange?"nullability_owner":"default_owner"):plan.Changes.Any(c=>c.Key.Kind==ObjectKind.View)?"view_owner":"enum_owner"):"schema_owner",session.Engine==Engine.PostgreSql?"The distinct destination writer and effective principal must be the reviewed object owner":"Existing writer must already be the observed schema owner");
+            if(spec.ExistingDefault is { } defaultWriter)await defaultWriter.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
             foreach(var t in spec.Tables)await session.LockTable(t,token);
             if(spec.Tables.Length!=0)
             {
@@ -231,7 +239,17 @@ static class DdlApply
                 await session.CheckDdlTriggerSafety(token);
             }
             stage="catalog_pre";var current=await Catalog(session,token);if(current.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","Destination catalog changed inside write transaction");
-            stage="source_pre";await using(var read=await DataSession.Open(source,true,token)){if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before apply");}
+            stage="source_pre";await using(var read=await DataSession.Open(source,true,token))
+            {
+                if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before apply");
+                if(spec.ExistingDefault is { } replacement)
+                {
+                    stage="default_pre";
+                    await replacement.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                    await replacement.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                    if(spec.Sql!=replacement.Sql||replacement.SqlSha256!=ModelJson.Hash(spec.Sql))throw new PlanBlockedException("default_review","Approved DEFAULT command pair differs from the review");
+                }
+            }
             stage="ddl_trigger_pre";await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token);
             stage="ddl_body";token.ThrowIfCancellationRequested();sent=true;await session.ExecuteApproved(spec.Sql,[],token);
             stage="catalog_post";var after=await Catalog(session,token);if(plan.Included.Any(id=>!after.Objects.Any(o=>o.Id==id))||spec.ExpectedDefinitions.Any(e=>!after.Objects.Any(o=>DefinitionMatches(e,o))))throw new PlanBlockedException("postcondition","Selected object missing or reviewed definition differs after DDL");
@@ -245,8 +263,8 @@ static class DdlApply
                     throw new PlanBlockedException("unselected_postcondition","Unselected catalog object changed during reviewed DDL");
             }
             if(spec.RequireCoverageUnchanged&&!current.CoverageLimits.ToHashSet(StringComparer.Ordinal).SetEquals(after.CoverageLimits))
-                throw new PlanBlockedException(spec.NullabilityChange?"nullability_postcondition":"index_postcondition",
-                    spec.NullabilityChange?"Reviewed column dependencies or unselected catalog coverage changed":"Reviewed independent index dependency evidence or unselected catalog coverage changed");
+                throw new PlanBlockedException(spec.ExistingDefault is not null?"default_postcondition":spec.NullabilityChange?"nullability_postcondition":"index_postcondition",
+                    spec.ExistingDefault is not null?"Reviewed DEFAULT or unselected catalog coverage changed":spec.NullabilityChange?"Reviewed column dependencies or unselected catalog coverage changed":"Reviewed independent index dependency evidence or unselected catalog coverage changed");
             if(!spec.ExpectedAddedCoverage.IsDefaultOrEmpty||!spec.ExpectedRemovedCoverage.IsDefaultOrEmpty)
             {
                 var removed=spec.ExpectedRemovedCoverage.IsDefaultOrEmpty?ImmutableArray<string>.Empty:spec.ExpectedRemovedCoverage;
@@ -260,6 +278,13 @@ static class DdlApply
                     !beforeCoverage.Except(removed,StringComparer.Ordinal).Concat(added).ToHashSet(StringComparer.Ordinal).SetEquals(after.CoverageLimits))
                     throw new PlanBlockedException(directView?"view_postcondition":independentUnique?"unique_postcondition":independentFk?"fk_postcondition":independentUniqueIndex?"unique_index_postcondition":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?"check_postcondition":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Column)?"default_postcondition":"schema_postcondition",
                         directView?"Reviewed view, implicit type/array or dependency evidence changed":independentUnique?"Reviewed UNIQUE, backing index or dependency evidence changed":independentFk?"Reviewed NO ACTION FK, referenced key or internal RI dependency evidence changed":independentUniqueIndex?"Reviewed standalone UNIQUE index or dependency evidence changed":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?"Reviewed CHECK metadata or unselected catalog evidence changed":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Column)?"Reviewed DEFAULT metadata or unselected catalog evidence changed":"Reviewed namespace is not empty or unselected catalog evidence changed");
+            }
+            if(spec.ExistingDefault is { } appliedDefault)
+            {
+                stage="default_post";
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("stale_source","Source identity changed before commit");
+                await appliedDefault.VerifyAfter((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
             }
             stage="ddl_trigger_post";await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token);
             token.ThrowIfCancellationRequested();commitStarted=true;await session.Commit(CancellationToken.None);return new("committed",plan.Included.Length,"ok","Committed. Recompare the destination to verify the result.");

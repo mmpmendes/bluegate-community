@@ -1,10 +1,11 @@
 """Offline harness-control tests. They do not execute SQL or start services."""
 import unittest
+import hashlib
 import sql_existing_default as gate
 
 
 class FakeLab:
-    def __init__(self, selectable=False):
+    def __init__(self, selectable=True):
         self.checks=0
         self.selectable=selectable
         self.source={"literal":2,"id":101,"version":0}
@@ -47,12 +48,16 @@ class FakeLab:
                 lab.compared_version=lab.target["version"];lab.check(True,"compare accepted");lab.check(True,"compare completed")
             def req(self,path,body=None):
                 if path.startswith("ddl/page?"):
-                    return 200,{"rows":[{"row":{"key":{"name":"DF_bg_df_gate"},"state":"Different","selectable":lab.selectable,"differenceId":"fixture-id","unsupportedReason":"blocked"}}]}
-                if path=="preview":
-                    lab.preview_reason="stale_comparison" if lab.compared_version!=lab.target["version"] else "unsupported_difference"
+                    return 200,{"rows":[{"row":{"key":{"name":"DF_bg_df_gate"},"state":"Different","selectable":lab.selectable and not lab.connected_low,"differenceId":"fixture-id","unsupportedReason":"blocked"}}]}
+                if path=="preview" and body is not None:
+                    lab.preview_reason="stale_comparison" if lab.compared_version!=lab.target["version"] else "unsupported_difference" if lab.connected_low else None
                     return 202,{}
+                commands="ALTER TABLE [dbo].[bg_df_gate] DROP CONSTRAINT [DF_bg_df_gate];\nALTER TABLE [dbo].[bg_df_gate] ADD CONSTRAINT [DF_bg_df_gate] DEFAULT (2) FOR [n];"
+                script="THROW 50000, 'Application-only review: use the approved Bluegate transaction', 1;\n"+commands
+                if path=="review":return 200,{"eligible":True,"planHash":"p","ddl":{"sql":commands,"existingDefault":{"sqlSha256":hashlib.sha256(commands.encode()).hexdigest()}}}
+                if path=="preview" and body is None:return 200,{"planSha256":"p","script":script,"scriptSha256":hashlib.sha256(script.encode()).hexdigest()}
                 raise AssertionError(path)
-            def wait(self): return {"state":"blocked","message":lab.preview_reason,"hasPreview":False}
+            def wait(self): return {"state":"blocked","message":lab.preview_reason,"hasPreview":False} if lab.preview_reason else {"state":"complete","hasPreview":True}
             def close(self): lab.check(True,"close")
         return Api()
 
@@ -65,9 +70,9 @@ class OfflineHarnessTest(unittest.TestCase):
     def test_synthetic_control_flow_has_exact_26_fixture_checks(self):
         lab=FakeLab();lab.run();self.assertEqual(lab.checks,26);self.assertEqual(lab.admin_mutations,3)
 
-    def test_accidentally_selectable_product_stops_before_admin_mutation(self):
-        lab=FakeLab(selectable=True)
-        with self.assertRaisesRegex(AssertionError,"nonselectable"):lab.run()
+    def test_accidentally_blocked_narrow_product_stops_before_admin_mutation(self):
+        lab=FakeLab(selectable=False)
+        with self.assertRaisesRegex(AssertionError,"selectable"):lab.run()
         self.assertEqual(lab.admin_mutations,0)
 
 

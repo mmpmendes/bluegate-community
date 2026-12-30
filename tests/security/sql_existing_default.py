@@ -1,10 +1,11 @@
-"""SQL Server 2022 disposable engine semantics + fail-closed product gate.
+"""SQL Server 2022 disposable engine semantics + approved-review-only product observation.
 
 Only run from run.py, which owns and labels both throwaway containers. The
 DROP/ADD experiments below use the administrative fixture connection directly;
 they are NOT a Bluegate execution path and never bypass a product guard.
 """
 import urllib.parse
+import hashlib
 
 SETUP = """
 SET NOCOUNT ON;
@@ -63,6 +64,22 @@ DROP="ALTER TABLE dbo.bg_df_gate DROP CONSTRAINT DF_bg_df_gate;"
 ADD="ALTER TABLE dbo.bg_df_gate ADD CONSTRAINT DF_bg_df_gate DEFAULT (2) FOR n;"
 
 
+def review_only(api,current,check):
+    # Product can now prepare this narrow review but this legacy native gate
+    # must not exercise its apply endpoint. Inspect both exact command strings
+    # and the deliberately non-executable standalone artifact.
+    check(current["state"]=="Different" and current["selectable"] and current["differenceId"],
+          "DEFAULT genuine typed review selectable")
+    status,_=api.req("preview",{"mode":"ddl","selected":[current["differenceId"]],"includeDependencies":True,"allowDestructive":False})
+    check(status==202,"DEFAULT preview request accepted for validation")
+    outcome=api.wait();rs,r=api.req("review");ps,p=api.req("preview")
+    commands="ALTER TABLE [dbo].[bg_df_gate] DROP CONSTRAINT [DF_bg_df_gate];\nALTER TABLE [dbo].[bg_df_gate] ADD CONSTRAINT [DF_bg_df_gate] DEFAULT (2) FOR [n];"
+    check(outcome["state"]=="complete" and rs==ps==200 and r["eligible"] and r["ddl"]["sql"]==commands and
+          r["ddl"]["existingDefault"]["sqlSha256"]==hashlib.sha256(commands.encode()).hexdigest() and r["planHash"]==p["planSha256"] and
+          p["scriptSha256"]==hashlib.sha256(p["script"].encode()).hexdigest() and "THROW 50000, 'Application-only review" in p["script"] and commands in p["script"],
+          "DEFAULT approved-review artifact exact; no standalone execution")
+
+
 def run(*,api_url,api_type,src,dst,source_connection,target_connection,low_reader_connection,dbcmd,check):
     def sql(node,statement,query=False):
         return dbcmd("SqlServer",node,statement,query=query)
@@ -84,16 +101,14 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,low_reade
         if len(found)!=1:raise AssertionError("fixture constraint not unique")
         return found[0]
     current=row()
-    check(current["state"]=="Different" and not current["selectable"] and current["differenceId"],
-          "DEFAULT product difference remains nonselectable")
+    review_only(api,current,check)
     def preview_blocked(item,reason):
         status,_=api.req("preview",{"mode":"ddl","selected":[item["differenceId"]],"includeDependencies":True,"allowDestructive":False})
         check(status==202,"DEFAULT preview request accepted for validation")
         outcome=api.wait()
         check(outcome["state"]=="blocked" and reason in outcome["message"] and not outcome["hasPreview"],
               "DEFAULT preview rejected: "+reason)
-    preview_blocked(current,"unsupported_difference")
-    check(snapshot(dst)==original and snapshot(src)==source_before,"DEFAULT blocked product request changes nothing")
+    check(snapshot(dst)==original and snapshot(src)==source_before,"DEFAULT product review without approval changes nothing")
     api.compare("ddl");current=row()
     # Explicit fixture mutation after comparison: never a product apply.
     sql(dst,"ALTER TABLE dbo.bg_df_gate DROP CONSTRAINT DF_bg_df_gate; ALTER TABLE dbo.bg_df_gate ADD CONSTRAINT DF_bg_df_gate DEFAULT (3) FOR n;")

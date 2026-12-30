@@ -6,10 +6,10 @@ using DbCompare.Core;
 
 namespace DbCompare.SqlServer;
 
-// Internal, disconnected research candidate. This is intentionally NOT an
-// ExportPlan, a DdlExecutionSpec, a capability or an executor. The native
-// administrative fixture proves a particular replacement, not authorization,
-// engine exclusion, or product transaction safety. No production caller.
+// Internal typed candidate. This is intentionally NOT itself an ExportPlan,
+// approval capability or executor. Only the authoritative product review can
+// bind it to a selectable report. Native fixture proof does not replace the
+// operator's exclusive maintenance window or runtime revalidation.
 internal sealed class SqlServerExistingDefaultReplacementCandidate
 {
     private readonly ExistingDefaultProposal proposal;
@@ -66,6 +66,7 @@ internal sealed class SqlServerExistingDefaultReplacementCandidate
                 difference.UnsupportedReason!=SqlServerExistingDefaultReview.Blocked+". Review fingerprint: "+evidence.Fingerprint)return null;
             var proposed=SqlServerExistingDefaultReview.Analyze(report.Source,report.Target,source,evidence);
             if(proposed is null||!CanonicalPositive(proposed.OldDefinition,proposed.OldValue)||!CanonicalPositive(proposed.NewDefinition,proposed.NewValue))return null;
+            if(new[]{proposed.Table.Schema,proposed.Table.Name,proposed.Column.Name,proposed.Constraint.Name}.Any(n=>string.IsNullOrWhiteSpace(n)||n.Length>128||n.Any(char.IsControl)))return null;
             var column=report.Source.Objects.SingleOrDefault(x=>x.Id==proposed.Column.Id);
             if(column is null||JsonNode.Parse(column.Definition) is not JsonObject c||c["typeSchema"]?.GetValue<string>()!="sys"||
                 c["typeName"]?.GetValue<string>()!="bigint"||c["is_nullable"] is not JsonValue nullable||

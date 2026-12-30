@@ -1,10 +1,11 @@
 """Offline control-flow check only; no SQL, services, or typed engine proof."""
 import unittest
+import hashlib
 import sql_existing_default_typed as gate
 
 
 class FakeLab:
-    def __init__(self, selectable=False, incomplete=False):
+    def __init__(self, selectable=True, incomplete=False):
         self.checks=0
         self.selectable=selectable
         self.incomplete=incomplete
@@ -38,9 +39,13 @@ class FakeLab:
                     changed=lab.states["src"]["literal"]!=lab.states["dst"]["literal"]
                     return 200,{"rows":[{"row":{"key":{"name":"DF_bg_df_gate"},"state":"Different" if changed else "Equal",
                         "selectable":lab.selectable if changed else False,"differenceId":"id" if changed else None}}]}
-                if path=="preview":return 202,{}
+                if path=="preview" and body is not None:return 202,{}
+                commands="ALTER TABLE [dbo].[bg_df_gate] DROP CONSTRAINT [DF_bg_df_gate];\nALTER TABLE [dbo].[bg_df_gate] ADD CONSTRAINT [DF_bg_df_gate] DEFAULT (2) FOR [n];"
+                script="THROW 50000, 'Application-only review: use the approved Bluegate transaction', 1;\n"+commands
+                if path=="review":return 200,{"eligible":True,"planHash":"p","ddl":{"sql":commands,"existingDefault":{"sqlSha256":hashlib.sha256(commands.encode()).hexdigest()}}}
+                if path=="preview":return 200,{"planSha256":"p","script":script,"scriptSha256":hashlib.sha256(script.encode()).hexdigest()}
                 raise AssertionError("Unexpected API request")
-            def wait(self):return {"state":"blocked","message":"unsupported_difference","hasPreview":False}
+            def wait(self):return {"state":"complete","hasPreview":True}
             def close(self):lab.check(True,"session closed")
         return Api()
 
@@ -60,9 +65,9 @@ class TypedHarnessControlTest(unittest.TestCase):
     def test_exact_27_checks_plus_three_general_lab_checks(self):
         lab=FakeLab(); lab.run(); self.assertEqual(lab.checks,27); self.assertEqual(lab.driver_calls,1)
 
-    def test_selectable_product_refuses_to_launch_driver(self):
-        lab=FakeLab(selectable=True)
-        with self.assertRaisesRegex(AssertionError,"nonselectable"):lab.run()
+    def test_blocked_narrow_product_refuses_to_launch_driver(self):
+        lab=FakeLab(selectable=False)
+        with self.assertRaisesRegex(AssertionError,"selectable"):lab.run()
         self.assertEqual(lab.driver_calls,0)
 
     def test_missing_driver_evidence_is_not_success(self):
