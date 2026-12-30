@@ -124,6 +124,14 @@ Lock exclusivo, definição e pós-condições verificadas; não abrange reconst
 
 Writer autorizado, bloqueio exclusivo, definição e dependências revalidadas; não modifica dados nem nullability. Duplicados causam rollback conforme a política do índice. [Cobertura técnica](DOCKER-CATALOG-SUPPORT.md) · [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
 
+<a id="guid-sql-server-2022"></a>
+
+### GUID SQL Server 2022 — índice UNIQUE autónomo
+
+**🟡 Sim, com restrições.** Recorte validado em bancada, ainda sujeito à regressão integrada e ao CI: um único índice novo nonclustered UNIQUE autónomo, numa única chave nativa `sys.uniqueidentifier` (16 bytes, precisão/escala 0), já NOT NULL nos dois lados e ASC. As restantes colunas são `sys.int` ordinárias; heaps independentes equivalentes com schema dbo-owned herdado, ausência de outros índices/constraints e dependências incompatíveis, opções e filegroup padrão comprovados. Apenas o índice em falta é selecionado. Exige revisão do SQL exato com `IGNORE_DUP_KEY=OFF`, writer separado com permissões legítimas, metadados completos, backup atualizado e janela de manutenção exclusiva, identidade/locks/revalidação e pós-condições transacionais. Duplicados provocam rollback integral sem alteração de linhas, tipo, nullability ou propriedade; não implica que a ordem textual de GUID seja a ordem nativa.
+
+GUID nullable ou DESC, chave mista/composta, outro GUID na tabela, alias de tipo, ROWGUIDCOL, defaults/computed/identity, ACL de coluna, índice adicional, constraints/PK/FK, dependentes, filtro/INCLUDE, opções especiais, seleção múltipla, replacement e outras versões/edições não comprovadas não são abrangidos pela aplicação automática deste recorte. Outras variantes continuam manuais quando comprovadas ou bloqueadas; não se alargam os recortes nonunique nem PostgreSQL UUID. [Evidência focada](TESTING.md#sql-guid-focal).
+
 <a id="índice-unique-composto-sql-server-em-validação"></a>
 
 ### Índice UNIQUE composto SQL Server — validado em bancada
