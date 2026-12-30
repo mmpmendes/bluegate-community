@@ -899,7 +899,7 @@ static CatalogObject[] MutateIndexColumn(CatalogObject[] objects,string name,Act
     var column=Array.FindIndex(result,o=>o.Key.Kind==ObjectKind.Column&&o.Key.Name==name);
     result[column]=result[column] with{Definition=col.ToJsonString()};return result;
 }
-// Research-only GUID shape: the actual plan and writer must remain manual until native proof.
+// Native GUID metadata passed its independent gate. Exercise the exact reviewed candidate without broadening the old paths.
 Action<JsonObject> guidShape=c=>{c["typeName"]="uniqueidentifier";c["max_length"]=16;c["precision"]=0;c["scale"]=0;};
 var guidIndexA=MutateIndexColumn(standaloneUnique,"id",guidShape);var guidIndexB=MutateIndexColumn(standaloneUniqueTarget,"id",guidShape);
 bool GuidCandidate(CatalogObject[] a,CatalogObject[] b,bool sourceEvidence=true,bool targetEvidence=true,int major=16,string schemaOwner="dbo")=>
@@ -907,12 +907,23 @@ bool GuidCandidate(CatalogObject[] a,CatalogObject[] b,bool sourceEvidence=true,
         a.Single(o=>o.Key.Kind==ObjectKind.Index),a[0],b[0]);
 Check(GuidCandidate(guidIndexA,guidIndexB),"SQL GUID candidate admits only observed native NOT NULL ASC shape");
 Check(!GuidCandidate(standaloneUnique,standaloneUniqueTarget),"SQL GUID candidate not an alternate integer policy");
-Check(!SqlServerSimpleIndexApply.IsAutomatic(UniqueSnap(guidIndexA),UniqueSnap(guidIndexB),standaloneUniqueObj,guidIndexA[0],guidIndexB[0]),"SQL GUID remains outside production automatic eligibility");
+Check(SqlServerSimpleIndexApply.IsAutomatic(UniqueSnap(guidIndexA),UniqueSnap(guidIndexB),standaloneUniqueObj,guidIndexA[0],guidIndexB[0]),"SQL GUID exact native ASC shape is a reviewed automatic candidate");
 var guidIndexState=State(UniqueSnap(guidIndexA),UniqueSnap(guidIndexB));
 var guidIndexPlan=SqlServerAdapter.PlanCatalog(guidIndexState,Selection(guidIndexState.Report,standaloneUniqueObj.Id));
-Check(SqlServerSimpleIndexApply.Prepare(guidIndexPlan,guidIndexState.Report) is null,"SQL GUID writer remains disabled");
+var guidSpec=SqlServerSimpleIndexApply.Prepare(guidIndexPlan,guidIndexState.Report);
+Check(guidSpec is not null&&guidSpec.RequireCoverageUnchanged&&guidSpec.Tables.SequenceEqual([guidIndexA[0].Key])&&guidSpec.Expected.Length==2&&
+    guidSpec.Sql.Contains("([id] ASC)")&&guidSpec.Sql.Contains("IGNORE_DUP_KEY=OFF")&&!guidSpec.Sql.Contains("ALTER COLUMN")&&
+    guidIndexPlan.Script.Contains("native uniqueidentifier UNIQUE")&&guidSpec.Expected.Single(o=>o.Key.Kind==ObjectKind.Index).Definition==standaloneUniqueObj.Definition,
+    "SQL GUID exact reviewed native creation, single locked heap and unchanged coverage");
+Check(SqlServerSimpleIndexApply.Prepare(guidIndexPlan with{Script=guidIndexPlan.Script.Replace("[id] ASC","[id] DESC")},guidIndexState.Report) is null&&
+    SqlServerSimpleIndexApply.Prepare(guidIndexPlan with{Script=guidIndexPlan.Script.Replace("IGNORE_DUP_KEY=OFF","IGNORE_DUP_KEY=ON")},guidIndexState.Report) is null&&
+    SqlServerSimpleIndexApply.Prepare(guidIndexPlan with{TargetFingerprint="different"},guidIndexState.Report) is null,
+    "SQL GUID altered reviewed order/duplicate flag or stale target fingerprint rejected");
 foreach(var alter in new Action<JsonObject>[]{c=>c["is_nullable"]=true,c=>c.Remove("is_nullable"),c=>c["max_length"]=8,c=>c["precision"]=16,c=>c["scale"]=1,c=>c["typeSchema"]="dbo",c=>c["is_rowguidcol"]=true,c=>c["defaultDefinition"]="(newid())",c=>c["has_user_statistics"]=true,c=>c["is_identity"]=true})
-    Check(!GuidCandidate(MutateIndexColumn(guidIndexA,"id",alter),MutateIndexColumn(guidIndexB,"id",alter)),"SQL GUID candidate rejects unknown/unsupported metadata");
+{
+    var aa=MutateIndexColumn(guidIndexA,"id",alter);var bb=MutateIndexColumn(guidIndexB,"id",alter);
+    Check(!GuidCandidate(aa,bb)&&!SqlServerSimpleIndexApply.IsAutomatic(UniqueSnap(aa),UniqueSnap(bb),standaloneUniqueObj,aa[0],bb[0]),"SQL GUID candidate and actual automatic guard reject unknown/unsupported metadata");
+}
 Check(!GuidCandidate(guidIndexA,guidIndexB,false,true)&&!GuidCandidate(guidIndexA,guidIndexB,true,false)&&
     !GuidCandidate(guidIndexA,guidIndexB,major:17)&&!GuidCandidate(guidIndexA,guidIndexB,schemaOwner:"other"),"SQL GUID candidate requires existing exact native evidence at both endpoints");
 Check(!GuidCandidate(guidIndexA,MutateIndexColumn(guidIndexB,"code",guidShape))&&
@@ -921,6 +932,11 @@ var guidDesc=KeyIndexP1("IX_unique]id","id");guidDesc["columns"]!.AsArray()[0]![
 Check(!GuidCandidate(MutateIndexColumn(AutoIndexHeap("unique_index",guidDesc),"id",guidShape),guidIndexB),"SQL GUID DESC remains unproven");
 var guidMulti=KeyIndexP1("IX_unique]id","id");guidMulti["columns"]!.AsArray().Add(new JsonObject{["name"]="code",["key_ordinal"]=2,["is_descending_key"]=false,["is_included_column"]=false,["partition_ordinal"]=0});
 Check(!GuidCandidate(MutateIndexColumn(AutoIndexHeap("unique_index",guidMulti),"id",guidShape),guidIndexB),"SQL GUID compound remains unproven");
+var guidOtherA=MutateIndexColumn(AutoIndexHeap("guid_other",KeyIndexP1("IX_guid_other","id")),"id",guidShape);
+var guidOtherB=MutateIndexColumn(AutoIndexHeap("guid_other"),"id",guidShape);
+var guidOtherObj=guidOtherA.Single(o=>o.Key.Kind==ObjectKind.Index);
+var guidMixed=State(UniqueSnap([..guidIndexA,..guidOtherA]),UniqueSnap([..guidIndexB,..guidOtherB]));
+Check(SqlServerSimpleIndexApply.Prepare(SqlServerAdapter.PlanCatalog(guidMixed,Selection(guidMixed.Report,standaloneUniqueObj.Id,guidOtherObj.Id)),guidMixed.Report) is null,"SQL GUID still requires a single selected index");
 bool NullableUniqueAutomatic(CatalogObject[] a,CatalogObject[] b,bool sourceEvidence=true,bool targetEvidence=true)=>
     SqlServerSimpleIndexApply.IsAutomatic(UniqueSnap(a,sourceEvidence),UniqueSnap(b,targetEvidence),
         a.Single(o=>o.Key.Kind==ObjectKind.Index),a.Single(o=>o.Key.Kind==ObjectKind.Table),b.Single(o=>o.Key.Kind==ObjectKind.Table));

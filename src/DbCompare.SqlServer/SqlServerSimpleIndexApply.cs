@@ -14,6 +14,7 @@ public sealed record SimpleIndexExecution(string Sql,ImmutableArray<ObjectKey> T
 // two distinct existing int keys both already NOT NULL. No row, ownership
 // or grant is changed. Single-column nullable UNIQUE keeps its native
 // one-NULL policy; compound uniqueness is on the ordered tuple.
+// A distinct native uniqueidentifier key class is exactly NOT NULL and ASC.
 // IGNORE_DUP_KEY always stays OFF.
 public static class SqlServerSimpleIndexApply
 {
@@ -56,9 +57,10 @@ public static class SqlServerSimpleIndexApply
         return true;
     }
     internal static bool IsAutomatic(CatalogSnapshot source,CatalogSnapshot target,CatalogObject index,CatalogObject src,CatalogObject dst) =>
-        IsAutomaticCore(source,target,index,src,dst,false);
+        IsAutomaticCore(source,target,index,src,dst,false)||IsGuidCandidate(source,target,index,src,dst);
 
-    // Research predicate only. No planner, writer, or automatic eligibility path invokes this.
+    // Native SQL Server 2022 GUID class: a single existing NOT NULL ASC key only.
+    // Other GUID shapes cannot fall through to the earlier integer/nonunique policy.
     internal static bool IsGuidCandidate(CatalogSnapshot source,CatalogSnapshot target,CatalogObject index,CatalogObject src,CatalogObject dst) =>
         IsAutomaticCore(source,target,index,src,dst,true);
 
