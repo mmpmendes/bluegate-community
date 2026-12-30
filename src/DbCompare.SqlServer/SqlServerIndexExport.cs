@@ -43,6 +43,7 @@ internal static class SqlServerIndexExport
             if(keys.Length==0||keys.Where((c,n)=>c.GetProperty("key_ordinal").GetInt32()!=n+1).Any()||include.Any(c=>c.GetProperty("key_ordinal").GetInt32()!=0))continue;
             var automatic=SqlServerSimpleIndexApply.IsAutomatic(source,target,o,parent,dest);
             var autoUnique=automatic&&i.GetProperty("is_unique").GetBoolean();
+            var autoUniqueGuid=autoUnique&&SqlServerSimpleIndexApply.IsGuidCandidate(source,target,o,parent,dest);
             // Single-column nullable uses its own native NULL policy.
             // The compound candidate requires two NOT NULL keys. Surface both
             // restrictions in the reviewed/downloadable plan without changing the execution SQL.
@@ -60,7 +61,7 @@ internal static class SqlServerIndexExport
             statement+=" WITH (PAD_INDEX=OFF, "+(autoUnique?"IGNORE_DUP_KEY=OFF, ":"")+"STATISTICS_NORECOMPUTE=OFF, ALLOW_ROW_LOCKS=ON, ALLOW_PAGE_LOCKS=ON, OPTIMIZE_FOR_SEQUENTIAL_KEY=OFF) ON "+Q(filegroup)+";";
             using var reader=new StringReader(statement);var parser=new TSql160Parser(true);var parsed=parser.Parse(reader,out var errors);
             if(errors.Count!=0||parsed is not TSqlScript script||script.Batches.Count!=1||script.Batches[0].Statements.Count!=1||script.Batches[0].Statements[0] is not CreateIndexStatement)continue;
-            answers.Add(o.Id,new(statement,[],AutoIndexTable:automatic?parent.Key:null,AutoUniqueIndex:autoUnique,AutoUniqueIndexNullable:nullableUnique,AutoUniqueIndexComposite:autoUnique&&keys.Length==2));
+            answers.Add(o.Id,new(statement,[],AutoIndexTable:automatic?parent.Key:null,AutoUniqueIndex:autoUnique,AutoUniqueIndexNullable:nullableUnique,AutoUniqueIndexComposite:autoUnique&&keys.Length==2,AutoUniqueIndexGuid:autoUniqueGuid));
         }
         return answers;
     }
