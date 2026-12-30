@@ -14,6 +14,7 @@ public sealed record SimpleIndexExecution(string Sql,ImmutableArray<ObjectKey> T
 // two distinct existing int keys both already NOT NULL. No row, ownership
 // or grant is changed. Single-column nullable UNIQUE keeps its native
 // one-NULL policy; compound uniqueness is on the ordered tuple.
+// A distinct native uniqueidentifier key class is exactly NOT NULL and ASC.
 // IGNORE_DUP_KEY always stays OFF.
 public static class SqlServerSimpleIndexApply
 {
@@ -23,7 +24,7 @@ public static class SqlServerSimpleIndexApply
     private static bool Zero(JsonNode? n,string p)=>n?[p] is JsonValue x&&x.TryGetValue<int>(out var i)&&i==0;
     private static bool Null(JsonObject o,string p)=>o.ContainsKey(p)&&o[p] is null;
     private static JsonArray? Known(JsonObject o,string p)=>!o.ContainsKey(p)?null:o[p] is null?new JsonArray():o[p] as JsonArray;
-    private static bool Ordinary(JsonObject p)
+    private static bool Ordinary(JsonObject p,bool guidCandidate)
     {
         if(Text(p,"objectType")!="USER_TABLE"||!Zero(p,"temporal_type")||!Zero(p,"ledger_type")||
             !new[]{"has_explicit_owner","has_security_policy","is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table",
@@ -34,7 +35,7 @@ public static class SqlServerSimpleIndexApply
             Known(p,"children") is not {Count:0}||p["columns"] is not JsonArray cols||cols.Count==0)return false;
         foreach(var c in cols)
         {
-            if(c is not JsonObject col||Text(col,"typeSchema")!="sys"||Text(col,"typeName") is not ("tinyint" or "smallint" or "int" or "bigint")||
+            if(c is not JsonObject col||Text(col,"typeSchema")!="sys"||(Text(col,"typeName") is not ("tinyint" or "smallint" or "int" or "bigint")&&!(guidCandidate&&Text(col,"typeName")=="uniqueidentifier"))||
                 !new[]{"is_identity","is_computed","is_sparse","is_hidden","is_rowguidcol","is_filestream","is_column_set","is_masked","is_sensitive","has_user_statistics","has_legacy_default","has_bound_rule"}.All(n=>Flag(col,n,false))||
                 !new[]{"encryption_type","computedDefinition","defaultDefinition","collation_name"}.All(n=>Null(col,n))||!Zero(col,"generated_always_type")||!Zero(col,"xml_collection_id"))return false;
             var name=Text(col,"name");
@@ -55,12 +56,20 @@ public static class SqlServerSimpleIndexApply
                 c?["is_descending_key"] is not JsonValue d||!d.TryGetValue<bool>(out var desc)||unique&&desc&&keys.Count!=1)return false;
         return true;
     }
-    internal static bool IsAutomatic(CatalogSnapshot source,CatalogSnapshot target,CatalogObject index,CatalogObject src,CatalogObject dst)
+    internal static bool IsAutomatic(CatalogSnapshot source,CatalogSnapshot target,CatalogObject index,CatalogObject src,CatalogObject dst) =>
+        IsAutomaticCore(source,target,index,src,dst,false)||IsGuidCandidate(source,target,index,src,dst);
+
+    // Native SQL Server 2022 GUID class: a single existing NOT NULL ASC key only.
+    // Other GUID shapes cannot fall through to the earlier integer/nonunique policy.
+    internal static bool IsGuidCandidate(CatalogSnapshot source,CatalogSnapshot target,CatalogObject index,CatalogObject src,CatalogObject dst) =>
+        IsAutomaticCore(source,target,index,src,dst,true);
+
+    private static bool IsAutomaticCore(CatalogSnapshot source,CatalogSnapshot target,CatalogObject index,CatalogObject src,CatalogObject dst,bool guidCandidate)
     {
         try
         {
             if(!index.Supported||index.Key.Kind!=ObjectKind.Index||!src.Supported||!dst.Supported||src.Key!=dst.Key||
-                JsonNode.Parse(src.Definition) is not JsonObject a||JsonNode.Parse(dst.Definition) is not JsonObject b||!Ordinary(a)||!Ordinary(b)||
+                JsonNode.Parse(src.Definition) is not JsonObject a||JsonNode.Parse(dst.Definition) is not JsonObject b||!Ordinary(a,guidCandidate)||!Ordinary(b,guidCandidate)||
                 Known(a,"indexes") is not JsonArray ai||Known(b,"indexes") is not JsonArray bi)return false;
             var sk=new ObjectKey(ObjectKind.Schema,src.Key.Schema,src.Key.Schema);
             var sa=source.Objects.SingleOrDefault(o=>o.Id==sk.Id);var sb=target.Objects.SingleOrDefault(o=>o.Id==sk.Id);
@@ -69,6 +78,7 @@ public static class SqlServerSimpleIndexApply
             var columns=columnRows.Select(x=>Text(x,"name")!).ToHashSet(StringComparer.Ordinal);
             if(columns.Count!=columnRows.Count)return false;
             var candidate=JsonNode.Parse(index.Definition);var unique=Flag(candidate,"is_unique",true);
+            if(guidCandidate&&!unique)return false;
             if(unique)
             {
                 // Unique is not just a nonunique flag flip: allow only a
@@ -91,6 +101,8 @@ public static class SqlServerSimpleIndexApply
                 // policy extension or nullability modification is inferred.
                 if(Text(candidate,"name")!=index.Key.Name)return false;
                 var singleKey=keys.Count==1?Text(keys[0],"name"):null;
+                if(guidCandidate&&(singleKey is null||!Flag(keys[0],"is_descending_key",false)||
+                    !columnRows.Any(c=>Text(c,"name")==singleKey&&Text(c,"typeName")=="uniqueidentifier")))return false;
                 foreach(var c in columnRows)
                 {
                     if(Text(c,"typeSchema")!="sys")return false;
@@ -98,7 +110,7 @@ public static class SqlServerSimpleIndexApply
                     // The only new type is the selected single native integer
                     // key, already NOT NULL; no wider table or NULL policy.
                     if(singleKey is null||Text(c,"name")!=singleKey||!Flag(c,"is_nullable",false))return false;
-                    var shape=Text(c,"typeName") switch {"smallint"=>(2,5),"bigint"=>(8,19),_=>(0,0)};
+                    var shape=Text(c,"typeName") switch {"smallint"=>(2,5),"bigint"=>(8,19),"uniqueidentifier" when guidCandidate=>(16,0),_=>(0,0)};
                     if(shape.Item1==0||c?["max_length"]?.GetValue<int>()!=shape.Item1||
                         c?["precision"]?.GetValue<int>()!=shape.Item2||!Zero(c,"scale"))return false;
                 }

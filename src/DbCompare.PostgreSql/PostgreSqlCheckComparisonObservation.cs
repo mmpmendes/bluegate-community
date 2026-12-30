@@ -1,0 +1,83 @@
+using System.Globalization;
+using Npgsql;
+using NpgsqlTypes;
+
+namespace DbCompare.PostgreSql;
+
+// Research-only observation: no caller in inventory, planning, review or apply.
+// This is not a table-safety/owner/lock proof and cannot authorize execution.
+internal static class PostgreSqlCheckComparisonObservation
+{
+    internal sealed record Candidate(string Schema,string Table,string Constraint,string Column,string Operator,int Literal);
+    internal sealed record Observation(string Schema,string Table,string Constraint,string Column,string CanonicalColumn,
+        string Operator,string? Expression,string Definition,bool Environment,bool ConstraintShape,bool ColumnShape,
+        bool NativeOperatorAndFunction,bool PrimitiveTree,bool Dependencies);
+
+    internal static Candidate? Prove(Observation o)
+    {
+        if(!o.Environment||!o.ConstraintShape||!o.ColumnShape||!o.NativeOperatorAndFunction||!o.PrimitiveTree||!o.Dependencies||
+            string.IsNullOrEmpty(o.Schema)||string.IsNullOrEmpty(o.Table)||string.IsNullOrEmpty(o.Constraint)||string.IsNullOrEmpty(o.Column)||
+            o.Operator is not ("<=" or "=")||o.Expression is null)return null;
+        var quoted="\""+o.Column.Replace("\"","\"\"")+"\"";
+        if(o.CanonicalColumn!=o.Column&&o.CanonicalColumn!=quoted)return null;
+        var prefix=o.CanonicalColumn+" "+o.Operator+" ";
+        if(!o.Expression.StartsWith(prefix,StringComparison.Ordinal)||o.Definition!="CHECK ("+o.Expression+")")return null;
+        var literal=o.Expression[prefix.Length..];
+        if(!int.TryParse(literal,NumberStyles.None,CultureInfo.InvariantCulture,out var number)||number<0||
+            number.ToString(CultureInfo.InvariantCulture)!=literal)return null;
+        return new(o.Schema,o.Table,o.Constraint,o.Column,o.Operator,number);
+    }
+
+    // Query a single known constraint OID in an existing transaction. OIDs are
+    // verified locally and are deliberately not compared across databases.
+    // Missing privileges, wrong version/path or incomplete proof never yields a
+    // candidate. The statement remains disconnected from CatalogSnapshot.
+    internal const string ObservationSql="""
+SELECT n.nspname,t.relname,c.conname,a.attname,pg_catalog.quote_ident(a.attname),o.oprname,
+ pg_catalog.pg_get_expr(c.conbin,c.conrelid,true),pg_catalog.pg_get_constraintdef(c.oid,true),
+ (pg_catalog.current_setting('server_version_num')::int >= 170000 AND pg_catalog.current_setting('server_version_num')::int < 180000
+  AND pg_catalog.current_setting('search_path')='pg_catalog'
+  AND pg_catalog.has_table_privilege('pg_catalog.pg_constraint','SELECT') AND pg_catalog.has_table_privilege('pg_catalog.pg_class','SELECT')
+  AND pg_catalog.has_table_privilege('pg_catalog.pg_namespace','SELECT') AND pg_catalog.has_table_privilege('pg_catalog.pg_attribute','SELECT')
+  AND pg_catalog.has_table_privilege('pg_catalog.pg_operator','SELECT') AND pg_catalog.has_table_privilege('pg_catalog.pg_proc','SELECT')
+  AND pg_catalog.has_table_privilege('pg_catalog.pg_depend','SELECT') AND pg_catalog.has_table_privilege('pg_catalog.pg_description','SELECT')
+  AND pg_catalog.has_table_privilege('pg_catalog.pg_seclabel','SELECT')),
+ (c.contype='c' AND c.convalidated AND c.conislocal AND c.coninhcount=0 AND c.conparentid=0 AND NOT c.connoinherit
+  AND NOT c.condeferrable AND NOT c.condeferred AND c.connamespace=t.relnamespace AND pg_catalog.cardinality(c.conkey)=1),
+ (a.attnum>0 AND NOT a.attisdropped AND a.atttypid='pg_catalog.int4'::regtype AND a.atttypmod=-1),
+ (o.oprnamespace='pg_catalog'::regnamespace AND o.oprleft='pg_catalog.int4'::regtype AND o.oprright='pg_catalog.int4'::regtype
+  AND o.oprresult='pg_catalog.bool'::regtype AND p.pronamespace='pg_catalog'::regnamespace AND p.prorettype='pg_catalog.bool'::regtype
+  AND p.pronargs=2 AND p.proargtypes='23 23'::oidvector AND p.prokind='f' AND NOT p.proretset AND p.proisstrict AND p.provolatile='i'
+  AND ((o.oprname='<=' AND o.oid='pg_catalog.<=(integer,integer)'::regoperator AND p.oid='pg_catalog.int4le(integer,integer)'::regprocedure)
+    OR (o.oprname='=' AND o.oid='pg_catalog.=(integer,integer)'::regoperator AND p.oid='pg_catalog.int4eq(integer,integer)'::regprocedure))),
+ (pg_catalog.strpos(c.conbin::text,'{OPEXPR :opno '||o.oid||' :opfuncid '||p.oid||' :opresulttype 16 ')=1
+  AND pg_catalog.length(c.conbin::text)-pg_catalog.length(pg_catalog.replace(c.conbin::text,'{',''))=3
+  AND pg_catalog.strpos(c.conbin::text,'{VAR :varno 1 :varattno '||a.attnum||' :vartype 23 :vartypmod -1 :varcollid 0 ')>0
+  AND pg_catalog.strpos(c.conbin::text,'{CONST :consttype 23 :consttypmod -1 :constcollid 0 :constlen 4 :constbyval true :constisnull false ')>0),
+ (NOT EXISTS(SELECT 1 FROM pg_catalog.pg_depend d WHERE d.refclassid='pg_catalog.pg_constraint'::regclass AND d.refobjid=c.oid)
+  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid='pg_catalog.pg_constraint'::regclass AND d.objid=c.oid
+    AND NOT (d.objsubid=0 AND d.refclassid='pg_catalog.pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid IN (0,a.attnum) AND d.deptype IN ('a','n')))
+  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_description d WHERE d.classoid='pg_catalog.pg_constraint'::regclass AND d.objoid=c.oid)
+  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_seclabel d WHERE d.classoid='pg_catalog.pg_constraint'::regclass AND d.objoid=c.oid))
+FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class t ON t.oid=c.conrelid
+JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
+JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid AND a.attnum=c.conkey[1]
+JOIN pg_catalog.pg_operator o ON o.oprname IN ('<=','=')
+JOIN pg_catalog.pg_proc p ON p.oid=o.oprcode
+WHERE c.oid=@constraint_oid AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_'
+ AND pg_catalog.strpos(c.conbin::text,'{OPEXPR :opno '||o.oid||' :opfuncid '||p.oid||' :opresulttype 16 ')=1
+""";
+
+    internal static async Task<Candidate?> Observe(NpgsqlConnection connection,NpgsqlTransaction transaction,uint constraintOid,CancellationToken token)
+    {
+        await using var command=connection.CreateCommand();command.Transaction=transaction;command.CommandTimeout=45;command.CommandText=ObservationSql;
+        command.Parameters.AddWithValue("constraint_oid",NpgsqlDbType.Oid,constraintOid);
+        await using var reader=await command.ExecuteReaderAsync(token);
+        if(!await reader.ReadAsync(token))return null;
+        var raw=new Observation(reader.GetString(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetString(4),reader.GetString(5),
+            reader.IsDBNull(6)?null:reader.GetString(6),reader.GetString(7),reader.GetBoolean(8),reader.GetBoolean(9),reader.GetBoolean(10),
+            reader.GetBoolean(11),reader.GetBoolean(12),reader.GetBoolean(13));
+        var proof=Prove(raw);
+        return await reader.ReadAsync(token)?null:proof;
+    }
+}

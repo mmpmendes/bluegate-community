@@ -6,7 +6,7 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 
 namespace DbCompare.SqlServer;
 
-internal sealed record ModuleExport(string Sql,ImmutableArray<string> Dependencies,ObjectKey? AutoViewTable=null,ObjectKey? AutoConstraintTable=null,bool AutoEmptySchema=false,ObjectKey? AutoIndexTable=null,bool RequiresPhysicalObservation=false,bool AutoUniqueIndex=false,ObjectKey? AutoNullabilityTable=null,bool AutoUniqueIndexNullable=false,bool AutoNullabilityTighten=false,bool AutoUniqueIndexComposite=false);
+internal sealed record ModuleExport(string Sql,ImmutableArray<string> Dependencies,ObjectKey? AutoViewTable=null,ObjectKey? AutoConstraintTable=null,bool AutoEmptySchema=false,ObjectKey? AutoIndexTable=null,bool RequiresPhysicalObservation=false,bool AutoUniqueIndex=false,ObjectKey? AutoNullabilityTable=null,bool AutoUniqueIndexNullable=false,bool AutoNullabilityTighten=false,bool AutoUniqueIndexComposite=false,bool AutoUniqueIndexGuid=false);
 
 internal static class SqlServerModuleExport
 {
@@ -349,7 +349,9 @@ internal static class SqlServerModuleExport
             "\n-- SQL Server single-column UNIQUE permits at most one NULL; duplicate values (including NULL) reject CREATE. Existing nullability and rows are not changed.":"";
         var compoundUniqueWarning=selected.Length==1&&modules[selected[0]].AutoUniqueIndexComposite?
             "\n-- SQL Server two-column UNIQUE validates the ordered tuple; duplicates of the entire tuple reject CREATE. Both keys must already be NOT NULL; existing rows and nullability are not changed.":"";
-        return header+nullableUniqueWarning+compoundUniqueWarning+"\nSET XACT_ABORT ON;\n"+(selected.Any(id=>modules[id].RequiresPhysicalObservation)?"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;\n":"")+"SET ANSI_NULLS ON;\nSET ANSI_PADDING ON;\nSET ANSI_WARNINGS ON;\nSET ARITHABORT ON;\nSET CONCAT_NULL_YIELDS_NULL ON;\nSET QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\nIF DB_NAME() <> "+Literal(database)+" THROW 50000, 'Review target database', 1;\nBEGIN TRY\nBEGIN TRANSACTION;\n"+
+        var guidUniqueWarning=selected.Length==1&&modules[selected[0]].AutoUniqueIndexGuid?
+            "\n-- SQL Server native uniqueidentifier UNIQUE validates one existing NOT NULL ASC key; duplicates reject CREATE. Existing rows and nullability are not changed.":"";
+        return header+nullableUniqueWarning+compoundUniqueWarning+guidUniqueWarning+"\nSET XACT_ABORT ON;\n"+(selected.Any(id=>modules[id].RequiresPhysicalObservation)?"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;\n":"")+"SET ANSI_NULLS ON;\nSET ANSI_PADDING ON;\nSET ANSI_WARNINGS ON;\nSET ARITHABORT ON;\nSET CONCAT_NULL_YIELDS_NULL ON;\nSET QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\nIF DB_NAME() <> "+Literal(database)+" THROW 50000, 'Review target database', 1;\nBEGIN TRY\nBEGIN TRANSACTION;\n"+
             string.Join("\n",ordered.Select(id=>"EXEC sys.sp_executesql "+Literal(modules[id].Sql)+";"))+"\nCOMMIT;\nEND TRY\nBEGIN CATCH\nIF @@TRANCOUNT > 0 ROLLBACK;\nTHROW;\nEND CATCH;\n";
     }
 }

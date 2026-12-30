@@ -110,6 +110,16 @@ Gate opt-in exclusivamente SQL Server descartável: `BLUEGATE_SQL_RELAXATION_ONL
 
 O mesmo seletor `BLUEGATE_SQL_RELAXATION_ONLY=1` inclui o recorte validado de aperto (não substitui os ensaios anteriores de relaxamento). Usar exclusivamente o laboratório descartável e Chromium. Provas: seleção única int/bigint com comando e download exatos, origem/destino com direção correta, valores extremos bigint, heap vazia, identidade e dados preservados, rejeição nativa de futuros NULL, NULL preexistente ou inserido após revisão revertido sem preencher valores, tentativa com leitor/endpoint de origem recusada, writer ALTER-only sem UPDATE recusado antes do SQL, lock concorrente e deriva de origem recusados, confirmação de revisão consumida, dependências/índices/default e tipos fora do recorte bloqueados, aplicação Chromium nos dois sentidos. O diagnóstico descartável de 635994b confirmou rejeição nativa SQL229 por ausência de UPDATE (SELECT=1, ALTER=1, UPDATE=0), com rollback e dados/identidade/origem intactos. A fixture positiva separada provisiona de início os direitos legítimos no laboratório; o produto apenas observa os direitos já existentes. A correção requer recusa antes do SQL para o writer sem UPDATE, sem enfraquecer guardas. Mantêm-se as guardas gerais de DDL/identidade e as limitações residuais documentadas. A correção passou 286 verificações deste modo, testes unitários e regressão integral. CI e integração são etapas distintas. [Validação integral F1](#validação-integral-f1).
 
+### SQL Server — alteração de DEFAULT nomeado existente, validada em bancada
+
+Gate exclusivo SQL Server 2022 descartável e Chromium existente: `BLUEGATE_SQL_EXISTING_DEFAULT_APPLY_ONLY=1 python3 -u tests/security/run.py`.
+
+**116/116 verificações reais** no candidato reconciliado `3f9080f9c5313b220d49c2246f2522f13af92c48` (89,7 s; recibo SHA-256 `87d64a9c713c79c763cb4a2a6d39cabf521e16df234314a9d1f1dc57ac1c25f6`), mais **442 testes unitários SQL** e build Release do Web/driver (manifesto SHA-256 `f98192375c65186be10f8375127b09a9f399956d2ec1e83b2604cddd3bf4b61b`). Código/184 ficheiros compilados intactos antes e depois; cleanup integral. A prova anterior isolada `09ab05ea3adcd7c10678489656dcc0ce78fef8d5` também passou 116/116, mas não substitui esta repetição.
+
+O gate comprova seleção única e revisão (artefacto não executável autonomamente, par exato de comandos e hashes), inspeção de Comandos obrigatória e ausência de pedidos apply sem aprovação na UI. Duas aplicações aprovadas via API (1→2 e 2→2147483647), nova identidade de constraint observada, mesma coluna/tabela, linhas/origem/catálogo não selecionado preservados, INSERT futuro de prova revertido e recomparação igual. Rejeições sem mutação: confirmações ausentes, metadata/credenciais insuficientes, drift lógico/físico ou de permissões, lock concorrente, revisão consumida e variante int fora do recorte.
+
+O driver descartável separado `BLUEGATE_SQL_EXISTING_DEFAULT_TYPED_ONLY=1` passou **30/30** em `bd9bc31ba4d62f66d7225ec9e6fa776dfd508f56`, incluindo rollback após cada comando e commit preservando origem/linhas/catálogo. É prova transacional do driver, não rollback pós-dispatch forçado pela API. As guardas gerais e a classificação `unknown` mantêm-se; o lock observado não demonstra exclusão de DDL global. Backup e manutenção exclusiva são obrigatórios. Consultar os [três recortes históricos de prova e limites](../tests/fixtures/sqlserver-existing-default/README.md) e as [restrições atuais](CAPABILITY-RESTRICTIONS.md#alterar-default-existente). O candidato final combinado ainda exige regressão integral e CI antes de merge. Nunca executar o laboratório em bases reais ou elevar permissões.
+
 ### PostgreSQL — funções SQL-standard escalares
 
 Gate opt-in exclusivamente PostgreSQL 17, após preparação normal do laboratório:
@@ -123,7 +133,26 @@ A interface Chrome verifica seleção individual, `CREATE FUNCTION` estrito, pr�
 
 ### PostgreSQL — aplicação automática de CHECK literal restrito
 
+`<=` e `=` em `int4` continuam indisponíveis para aplicação automática. O ensaio de leitura abaixo valida a observação isolada em PostgreSQL 17. A ativação continua a exigir prova da forma e do proprietário da tabela, da revalidação sob lock e da aplicação transacional.
+
 Gate opt-in exclusivamente PostgreSQL 17 descartável: `BLUEGATE_PG_CHECK_AUTO_ONLY=1 python3 -u tests/security/run.py`. Prova a seleção individual e lote explícito, SQL tipado e download byte-exact, aplicação e recomparação, writer owner distinto ordinário, preservação da origem e dados/constraints não selecionados, validação real de linhas existentes e rollback atómico do lote (primeiro CHECK válido, segundo violado), nova aprovação após reparação explícita dos dados de teste. Expressão/cast, tipo não int4, índices/FK, ACL de coluna, comentário e NO INHERIT ficam manuais; NOT VALID não selecionável. Writer errado, alteração do catálogo, lock concorrente e event trigger tardio são recusados. Testa também a UI Chromium e cleanup integral. Não usar bases reais ou elevar privilégios.
+
+#### Observação de CHECK em modo de leitura
+
+Após a preparação normal do laboratório e o build Release de Web e
+`DbCompare.PostgreSql.Tests`, executar:
+
+```sh
+BLUEGATE_PG_CHECK_COMPARISONS_OBSERVER_ONLY=1 python3 -u tests/security/run.py
+```
+
+O driver de teste usa dois PostgreSQL 17 descartáveis. Confirma os operadores
+e funções nativos e as árvores de expressão de `<=` e `=` em ambas as bases.
+Cobre dez constraints fora do recorte, um OID ausente e um `search_path` não
+canónico. O ensaio retira a permissão de leitura do catálogo após abrir as
+ligações, confirma a recusa e repõe o privilégio. Compara os dados, constraints
+e dependências antes e depois. O ensaio concluiu 41 verificações, incluindo a
+remoção dos contentores e das redes que criou.
 
 
 ### PostgreSQL — aplicação automática de DEFAULT literal int4
@@ -187,6 +216,12 @@ Gate opt-in exclusivamente para bancos sintéticos descartáveis: `BLUEGATE_PG_U
 **Recorte SQL Server nullable validado:** `BLUEGATE_SQL_UNIQUE_INDEX_ONLY=1 python3 -u tests/security/run.py` estende a prova nativa em tabelas sintéticas. Uma chave int ASC existente pode permanecer nullable; o índice não filtrado admite só um NULL. Comprova SQL revisto/download byte-exact incluindo aviso e IGNORE_DUP_KEY=OFF, writer/ALTER, lock e catálogo, preservação da coluna/heap/source/unselected e linhas, um NULL existente e primeiro NULL futuro aceites, segundo NULL futuro rejeitado, dois NULL preexistentes provocam SQL1505 e rollback, só nova revisão após reparação explícita do fixture, drift de nullability de destino e ordenação de origem, e Chromium. Este recorte nullable não cobre defaults, computed, composto, filtro/INCLUDE ou dependentes; o recorte composto NOT NULL distinto é descrito abaixo. A regressão nonunique cobre rejeição de seleção mista. [PR #42](https://github.com/mmpmendes/bluegate-community/pull/42), commit `fd6beaeaee2f1d83ec7022cfce1897e8877e5032`: 727 testes unitários, 460 + 100 verificações focadas reais e 5.024 na regressão integral de 22 cenários (909,938 s, quatro executores), CI [52552247217](https://github.com/mmpmendes/bluegate-community/actions/runs/52552247217) aprovado. SHA256 do resumo integral: `0bd27f1ddf0ccac6eed3333c1daca9c91ecae5ee73008f25a64fe2c1ff737108`.
 
 **Recorte UUID validado em bancada:** a mesma suite `BLUEGATE_PG_UNIQUE_INDEX_AUTO_ONLY=1 python3 -u tests/security/run.py` inclui casos UUID isolados; o gate desta revisão passou 648 verificações. Prova os valores UUID nativos extremos intactos, opclass padrão uuid_ops de pg_catalog, tipo/política de NULL e flags, dependência nativa única, owner e OIDs, SQL revisto e download byte-exact, isolamento de um índice, rejeição de writer errado e origem/destino obsoletos, rollback 23505 com duplicado preexistente e rejeição de novo duplicado; só depois de reparação explícita do fixture e nova revisão se volta a aplicar. UUID nullable, DESC, NULLS NOT DISTINCT, composto, default, INCLUDE ou UUID em payload permanecem manuais; Chromium prova caso bloqueado e commit do caso elegível. A regressão integral também passou este modo. [Validação integral F1](#validação-integral-f1).
+
+<a id="sql-guid-focal"></a>
+
+### SQL Server 2022 — índice UNIQUE autónomo GUID (validação focada)
+
+`BLUEGATE_SQL_UNIQUE_GUID_ONLY=1 python3 -u tests/security/run.py` seleciona o gate real do recorte [GUID restrito](CAPABILITY-RESTRICTIONS.md#guid-sql-server-2022), exclusivamente em instâncias sintéticas descartáveis SQL Server 2022 com Chromium. A revisão `7d20151e7c1535ca7214c4b9c3ecaa33f7c6251c` passou **141/141 verificações reais** e **400/400 testes unitários SQL Server**; o gate nativo anterior passou 23/23 com aplicação do produto ainda bloqueada, não sendo prova de aplicação automática. O ensaio real da revisão validou a seleção única, SQL e download exatos, aprovação API e UI, metadados e writer, duplicados com rollback, revisões obsoletas e preservação de dados/origem/objetos não selecionados. O build verificado ficou intacto, os recursos descartáveis foram removidos e todos os checks passaram em 107,63 s. O primeiro ensaio parcial de UI não é contabilizado como sucesso; a sessão API foi encerrada antes do ensaio de browser subsequente, mantendo as asserções. SHA256 do recibo real `4bdd8324527799f00666646a566b5f618f05443b84a80eda11e41ca293c44d45`; manifesto do build `ec53dd38f703611775ddc941c9bb9a743f6bbf0692e914f523d452413cf37a84`. Ver também o [histórico do candidato](SQL-GUID-INDEX-CANDIDATE.md). A regressão integrada e CI ainda são etapas necessárias para merge; não representa prova de outras variantes GUID, nem remove a exigência de backup e janela exclusiva.
 
 <a id="postgresql--primary-key-lógica-independente-candidato-em-validação"></a>
 

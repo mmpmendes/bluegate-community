@@ -72,6 +72,15 @@ Exige selecionar a diferença, rever o SQL e cumprir as guardas do plano. Não e
 
 Outras expressões, substituição de DEFAULT ou migração de dados não ficam elegíveis por este recorte. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
 
+## Alterar DEFAULT existente
+
+- **SQL Server 2022 — validado em bancada:** seleção única de uma constraint DEFAULT explícita e nomeada já existente, na mesma coluna ordinária `bigint NULL` (heap independente de uma só coluna em schema dbo-owned); nome, tabela, coluna, ownership e restante catálogo equivalentes. Ambos os literais devem ser inteiros positivos na forma canónica nativa `((n))`, de 1 a 2147483647. Sem outras constraints, índices, dependentes, ACL ou propriedades especiais no objeto, nem metadata incompleta. O writer distinto ordinário (não sysadmin/db_owner) necessita de SELECT e ALTER efetivos já existentes, com visibilidade integral necessária. Não concede direitos.
+- Exige revisão e aprovação explícitas, backup e manutenção exclusiva. O artefacto de revisão/descarga é deliberadamente não executável autonomamente; o separador obrigatório **Comandos** apresenta o par DROP/ADD exato autorizado. O produto executa ambos numa única transação serializável, após lock exclusivo e revalidação da origem, destino, identidade, dependências e triggers; antes de commit confirma a nova identidade observada da constraint e preservação do restante catálogo. As linhas existentes e a origem não mudam; INSERT futuro que use DEFAULT recebe o novo literal.
+- O lock de tabela não prova exclusão de DDL global: manter a janela de manutenção exclusiva. Se perder confirmação de commit, conserva o resultado `unknown` do fluxo geral. Rejeições antes de mutação e aplicação Web genuína foram comprovadas; rollback após DROP e ADD foi comprovado separadamente no driver de teste, não provocado via API Web.
+- **Não abrange:** PostgreSQL (continua apenas SQL manual quando comprovado), remoção de DEFAULT, constraint não nomeada/sistema, outros tipos/nullability/literais/expressões, combinações ou dependências adicionais. O recorte foi validado em bancada; a regressão integral e CI do candidato final ainda são etapas separadas.
+
+[Evidência exata e limites](TESTING.md#sql-server--alteração-de-default-nomeado-existente-validada-em-bancada).
+
 ## Criar CHECK nomeado
 
 - **SQL Server:** CHECK nomeado confiável (trusted/enabled) no recorte restrito de expressão e metadata verificada por AST, colunas e collation comprovadas, sem opções especiais.
@@ -123,6 +132,14 @@ Lock exclusivo, definição e pós-condições verificadas; não abrange reconst
 - **PostgreSQL 17 — UUID (validado em bancada):** uma única chave nativa `uuid` já `NOT NULL`, ASC e posição de NULL padrão, NULLS DISTINCT padrão, `uuid_ops` nativa; heap equivalente independente e restantes colunas inteiras ordinárias sem default. UUID nullable, composta ou DESC, outra coluna UUID, opções/dependências especiais ficam fora do recorte. [Evidência F1](TESTING.md#validação-integral-f1).
 
 Writer autorizado, bloqueio exclusivo, definição e dependências revalidadas; não modifica dados nem nullability. Duplicados causam rollback conforme a política do índice. [Cobertura técnica](DOCKER-CATALOG-SUPPORT.md) · [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
+
+<a id="guid-sql-server-2022"></a>
+
+### GUID SQL Server 2022 — índice UNIQUE autónomo
+
+**🟡 Sim, com restrições.** Recorte validado em bancada, ainda sujeito à regressão integrada e ao CI: um único índice novo nonclustered UNIQUE autónomo, numa única chave nativa `sys.uniqueidentifier` (16 bytes, precisão/escala 0), já NOT NULL nos dois lados e ASC. As restantes colunas são `sys.int` ordinárias; heaps independentes equivalentes com schema dbo-owned herdado, ausência de outros índices/constraints e dependências incompatíveis, opções e filegroup padrão comprovados. Apenas o índice em falta é selecionado. Exige revisão do SQL exato com `IGNORE_DUP_KEY=OFF`, writer separado com permissões legítimas, metadados completos, backup atualizado e janela de manutenção exclusiva, identidade/locks/revalidação e pós-condições transacionais. Duplicados provocam rollback integral sem alteração de linhas, tipo, nullability ou propriedade; não implica que a ordem textual de GUID seja a ordem nativa.
+
+GUID nullable ou DESC, chave mista/composta, outro GUID na tabela, alias de tipo, ROWGUIDCOL, defaults/computed/identity, ACL de coluna, índice adicional, constraints/PK/FK, dependentes, filtro/INCLUDE, opções especiais, seleção múltipla, replacement e outras versões/edições não comprovadas não são abrangidos pela aplicação automática deste recorte. Outras variantes continuam manuais quando comprovadas ou bloqueadas; não se alargam os recortes nonunique nem PostgreSQL UUID. [Evidência focada](TESTING.md#sql-guid-focal).
 
 <a id="índice-unique-composto-sql-server-em-validação"></a>
 
