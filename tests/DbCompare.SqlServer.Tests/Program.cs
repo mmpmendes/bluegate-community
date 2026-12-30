@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using DbCompare.Core;
 using DbCompare.SqlServer;
+if(args.Length!=0)return args.Length==1&&args[0]=="--existing-default-typed-lab"?await ExistingDefaultTypedLab.Run():2;
 static void Check(bool success,string name){if(!success)throw new Exception(name);Console.WriteLine("PASS "+name);}
 static JsonObject Meta(params JsonObject[] refs)=>new()
 {
@@ -198,6 +199,240 @@ foreach(var definition in new[]{"(getdate())","(NEXT VALUE FOR dbo.seq)","((42))
 }
 var changed=ConstraintTable("defaults",[TypedColumn("n",1,defaultSql:"(7)")],DefaultP1("(7)"));
 Check(!State(VersionSnap(16,dsrc),VersionSnap(16,changed)).Report.Differences.Any(x=>x.ExportSupported),"P1 existing default change blocked");
+// Existing DEFAULT replacement: structural proposal is review-only and must
+// not accidentally become selectable or share the generic destructive path.
+static CatalogObject[] ExistingDefaultFixture(string literal,string name="DF_one")
+{
+    var column=TypedColumn("n",1,defaultSql:literal);
+    column["is_ansi_padded"]=false;column["has_legacy_default"]=false;column["has_bound_rule"]=false;
+    foreach(var key in new[]{"computedDefinition","identitySeed","identityIncrement","identityNotForReplication"})column[key]=null;
+    var constraint=DefaultP1(literal);constraint["name"]=name;
+    var result=ConstraintTable("defaults",[column],constraint);
+    var table=JsonNode.Parse(result[0].Definition)!.AsObject();
+    foreach(var key in new[]{"is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table","has_change_tracking","has_fulltext_index","has_extended_properties","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled"})table[key]=false;
+    foreach(var key in new[]{"temporal_type","ledger_type","text_in_row_limit","durability"})table[key]=0;
+    table["uses_ansi_nulls"]=true;table["lock_escalation_desc"]="TABLE";table["defaultTableFilegroup"]="PRIMARY";
+    result[0]=result[0] with{Definition=table.ToJsonString()};return result;
+}
+static ExistingDefaultReviewEvidence DefaultEvidence(CatalogSnapshot a,CatalogSnapshot b,CatalogObject selected)
+{
+    var sourcePhysical=DropObs("source","10.1.1.2",a);var targetPhysical=DropObs("target","10.1.1.3",b);
+    ExistingDefaultEvidence Side(CatalogSnapshot snap,DropObservation physical,int id)
+    {
+        var constraint=snap.Objects.Single(x=>x.Id==selected.Id);
+        var j=JsonNode.Parse(constraint.Definition)!;var name=j["constraintColumn"]!.GetValue<string>();
+        var table=new ObjectKey(ObjectKind.Table,selected.Key.Schema,selected.Key.Parent!);
+        var observed=physical.Objects[table.Id];
+        return new(selected.Key,new(ObjectKind.Column,selected.Key.Schema,name,selected.Key.Parent),observed.SchemaId,observed.ObjectId,
+            "2026-01-01T00:00:00.000",1,id,"2026-01-01T00:00:00.000",j["definition"]!.GetValue<string>(),"dbo",true,true,true);
+    }
+    return new(a.Fingerprint,b.Fingerprint,sourcePhysical,targetPhysical,Side(a,sourcePhysical,201),Side(b,targetPhysical,301));
+}
+static ExistingDefaultProposal? ReviewDefault(CatalogSnapshot a,CatalogSnapshot b,CatalogObject selected)=>
+    SqlServerExistingDefaultReview.Analyze(a,b,selected,DefaultEvidence(a,b,selected));
+var replacementSource=ExistingDefaultFixture("((42))");var replacementTarget=ExistingDefaultFixture("((7))");
+var replacementSrc=VersionSnap(16,replacementSource);var replacementDst=VersionSnap(16,replacementTarget);
+var proposal=ReviewDefault(replacementSrc,replacementDst,replacementSource[^1]);
+Check(proposal is not null&&proposal.OldValue==7&&proposal.NewValue==42&&proposal.ExpectedSelected.Length==3&&
+    proposal.ProposedSql=="ALTER TABLE [dbo].[defaults] DROP CONSTRAINT [DF_one];\nALTER TABLE [dbo].[defaults] ADD CONSTRAINT [DF_one] DEFAULT (42) FOR [n];",
+    "Existing DEFAULT typed proposal has exact reviewed identifiers and expected catalog objects");
+Check(proposal is not null&&proposal.ExpectedTarget.Objects.Single(x=>x.Id==replacementSource[^1].Id).Definition==replacementSource[^1].Definition&&
+    proposal.ExpectedTarget.Objects.Where(x=>!proposal.ExpectedSelected.Any(y=>y.Id==x.Id)).SequenceEqual(
+        replacementDst.Objects.Where(x=>!proposal.ExpectedSelected.Any(y=>y.Id==x.Id)))&&
+    proposal.ExpectedTarget.CoverageLimits.SequenceEqual(replacementDst.CoverageLimits),
+    "Existing DEFAULT expected post-state retains all other target objects and coverage");
+var escapedSource=ExistingDefaultFixture("((-2147483648))","DF_odd]name");
+var escapedTarget=ExistingDefaultFixture("((2147483647))","DF_odd]name");
+var escapedProposal=ReviewDefault(VersionSnap(16,escapedSource),VersionSnap(16,escapedTarget),escapedSource[^1]);
+Check(escapedProposal is not null&&escapedProposal.ProposedSql.Contains("[DF_odd]]name]",StringComparison.Ordinal)&&
+    escapedProposal.NewValue==int.MinValue&&escapedProposal.OldValue==int.MaxValue,
+    "Existing DEFAULT escapes constraint name and retains integer boundaries");
+static CatalogObject[] BigintDefaultFixture(string literal)
+{
+    var result=ExistingDefaultFixture(literal);
+    var column=JsonNode.Parse(result[1].Definition)!.AsObject();column["typeName"]="bigint";column["max_length"]=8;column["precision"]=19;
+    result[1]=result[1] with{Definition=column.ToJsonString()};
+    var table=JsonNode.Parse(result[0].Definition)!.AsObject();table["columns"]![0]=column.DeepClone();
+    result[0]=result[0] with{Definition=table.ToJsonString()};return result;
+}
+var bigintSrc=BigintDefaultFixture("((-9223372036854775808))");var bigintDst=BigintDefaultFixture("((9223372036854775807))");
+var bigintProposal=ReviewDefault(VersionSnap(16,bigintSrc),VersionSnap(16,bigintDst),bigintSrc[^1]);
+Check(bigintProposal is not null&&bigintProposal.NewValue==long.MinValue&&bigintProposal.OldValue==long.MaxValue,
+    "Existing DEFAULT bigint boundaries retained in typed proposal");
+var bigintOverflow=BigintDefaultFixture("((9223372036854775808))");
+Check(ReviewDefault(VersionSnap(16,bigintOverflow),VersionSnap(16,bigintDst),bigintOverflow[^1]) is null,
+    "Existing DEFAULT rejects bigint overflow");
+var reviewEvidence=DefaultEvidence(replacementSrc,replacementDst,replacementSource[^1]);
+Check(SqlServerExistingDefaultReview.Analyze(replacementSrc,replacementDst,replacementSource[^1],null) is null&&
+    SqlServerExistingDefaultReview.Analyze(replacementSrc,replacementDst,replacementSource[^1],reviewEvidence with { Target=reviewEvidence.Target with { ColumnId=0 } }) is null&&
+    SqlServerExistingDefaultReview.Analyze(replacementSrc,replacementDst,replacementSource[^1],reviewEvidence with { TargetFingerprint="stale" }) is null&&
+    SqlServerExistingDefaultReview.Analyze(replacementSrc,replacementDst,replacementSource[^1],reviewEvidence with { TargetPhysical=reviewEvidence.SourcePhysical }) is null,
+    "Existing DEFAULT missing, incomplete, stale or same-physical evidence blocks proposal");
+Check(SqlServerExistingDefaultReview.Analyze(replacementSrc,replacementDst,replacementSource[^1],reviewEvidence with { Target=reviewEvidence.Target with { Owner="guest" } }) is null&&
+    SqlServerExistingDefaultReview.Analyze(replacementSrc,replacementDst,replacementSource[^1],reviewEvidence with { Target=reviewEvidence.Target with { DependenciesAbsent=false } }) is null&&
+    SqlServerExistingDefaultReview.Analyze(replacementSrc,replacementDst,replacementSource[^1],reviewEvidence with { Target=reviewEvidence.Target with { MetadataVisible=false } }) is null&&
+    SqlServerExistingDefaultReview.Analyze(replacementSrc,replacementDst,replacementSource[^1],reviewEvidence with { Target=reviewEvidence.Target with { UnpreservedMetadataAbsent=false } }) is null&&
+    SqlServerExistingDefaultReview.Analyze(replacementSrc,replacementDst,replacementSource[^1],reviewEvidence with { Target=reviewEvidence.Target with { Definition="((8))" } }) is null&&
+    SqlServerExistingDefaultReview.Analyze(replacementSrc,replacementDst,replacementSource[^1],reviewEvidence with { Target=reviewEvidence.Target with { TableId=9999 } }) is null&&
+    SqlServerExistingDefaultReview.Analyze(replacementSrc,replacementDst,replacementSource[^1],reviewEvidence with { SourcePhysical=reviewEvidence.SourcePhysical with { DdlSafe=false } }) is null,
+    "Existing DEFAULT rejects owner, definition, physical table and trigger-visibility drift");
+Check(reviewEvidence.Fingerprint!=(reviewEvidence with{Target=reviewEvidence.Target with{ConstraintId=302}}).Fingerprint&&
+    reviewEvidence.Fingerprint!=(reviewEvidence with{TargetPhysical=reviewEvidence.TargetPhysical with{DdlSafe=false}}).Fingerprint,
+    "Existing DEFAULT review fingerprint binds constraint identity and DDL observation");
+var replacementState=SqlServerAdapter.CatalogOnly(replacementSrc,replacementDst,"Server=fixture-src;Database=fixture","Server=fixture-dst;Database=fixture",defaultReview:reviewEvidence);
+var replacementDiff=replacementState.Report.Differences.Single(x=>x.Id==replacementSource[^1].Id);
+Check(!replacementDiff.ExportSupported&&replacementDiff.UnsupportedReason==SqlServerExistingDefaultReview.Blocked+". Review fingerprint: "+reviewEvidence.Fingerprint&&
+    !replacementState.ModuleSql.ContainsKey(replacementDiff.Id)&&!replacementState.DropSql.ContainsKey(replacementDiff.Id)&&
+    !replacementState.Report.Rows.Single(x=>x.Id==replacementDiff.Id).Selectable,
+    "Existing DEFAULT candidate remains nonselectable and cannot enter export or destructive path");
+foreach(var bad in new[]{"(getdate())","((2147483648))","((42));DROP TABLE dbo.defaults;","(1+2)","((7))"})
+{
+    var rejected=ExistingDefaultFixture(bad);
+    Check(ReviewDefault(VersionSnap(16,rejected),replacementDst,rejected[^1]) is null,
+        "Existing DEFAULT rejects expressions, overflow, injection and no-op: "+bad);
+}
+var unknownMeta=ExistingDefaultFixture("((42))");
+var unknownTable=JsonNode.Parse(unknownMeta[0].Definition)!.AsObject();unknownTable.Remove("has_extended_properties");
+unknownMeta[0]=unknownMeta[0] with{Definition=unknownTable.ToJsonString()};
+Check(ReviewDefault(VersionSnap(16,unknownMeta),replacementDst,unknownMeta[^1]) is null,
+    "Existing DEFAULT rejects missing metadata");
+var changedNullability=ExistingDefaultFixture("((42))");
+var changedColumn=JsonNode.Parse(changedNullability[1].Definition)!.AsObject();changedColumn["is_nullable"]=false;
+changedNullability[1]=changedNullability[1] with{Definition=changedColumn.ToJsonString()};
+var changedTable=JsonNode.Parse(changedNullability[0].Definition)!.AsObject();changedTable["columns"]![0]!["is_nullable"]=false;
+changedNullability[0]=changedNullability[0] with{Definition=changedTable.ToJsonString()};
+Check(ReviewDefault(VersionSnap(16,changedNullability),replacementDst,changedNullability[^1]) is null,
+    "Existing DEFAULT rejects nullability drift");
+Check(ReviewDefault(VersionSnap(17,replacementSource),replacementDst,replacementSource[^1]) is null,
+    "Existing DEFAULT review restricted to SQL Server 2022");
+
+// Disconnected, inactive typed replacement candidate. The real engine proof
+// only established native administrative semantics, not an authorized product apply.
+var typedDefaultSource=BigintDefaultFixture("((2))");var typedDefaultTarget=BigintDefaultFixture("((1))");
+var typedDefaultSentinel=new CatalogObject(new(ObjectKind.Table,"dbo","sentinel"),"{\"kind\":\"sentinel\"}",true,null,[]);
+var typedDefaultSrc=VersionSnap(16,[..typedDefaultSource,typedDefaultSentinel]);var typedDefaultDst=VersionSnap(16,[..typedDefaultTarget,typedDefaultSentinel]);
+var typedDefaultEvidence=DefaultEvidence(typedDefaultSrc,typedDefaultDst,typedDefaultSource[^1]);
+var typedDefaultState=SqlServerAdapter.CatalogOnly(typedDefaultSrc,typedDefaultDst,"Server=fixture-src;Database=fixture","Server=fixture-dst;Database=fixture",defaultReview:typedDefaultEvidence);
+var typedDefaultReport=typedDefaultState.Report;
+var typedDefaultRequest=new SelectionRequest(typedDefaultSrc.Fingerprint,typedDefaultDst.Fingerprint,[typedDefaultSource[^1].Id],
+    SourceEndpoint:typedDefaultReport.SourceEndpoint,TargetEndpoint:typedDefaultReport.TargetEndpoint);
+var typedDefaultDraft=SqlServerExistingDefaultReplacementCandidate.Prepare(typedDefaultReport,typedDefaultRequest,typedDefaultEvidence);
+Check(typedDefaultDraft is not null&&typedDefaultDraft.Table==typedDefaultSource[0].Key&&
+    typedDefaultDraft.Constraint==typedDefaultSource[^1].Key&&typedDefaultDraft.ExpectedSelected.Length==3&&
+    typedDefaultDraft.ReviewedSql=="ALTER TABLE [dbo].[defaults] DROP CONSTRAINT [DF_one];\nALTER TABLE [dbo].[defaults] ADD CONSTRAINT [DF_one] DEFAULT (2) FOR [n];"&&
+    typedDefaultDraft.SqlSha256==ModelJson.Hash(typedDefaultDraft.ReviewedSql)&&typedDefaultDraft.ReviewedCommands.Length==2&&
+    string.Join("\n",typedDefaultDraft.ReviewedCommands)==typedDefaultDraft.ReviewedSql,
+    "Existing bigint NULL DEFAULT draft binds exact single reviewed replacement and selected post-state");
+var defaultDraft=typedDefaultDraft!;
+Check(defaultDraft.MatchesReview(defaultDraft.ReviewSha256,defaultDraft.SqlSha256)&&
+    !defaultDraft.MatchesReview("different",defaultDraft.SqlSha256)&&!defaultDraft.MatchesReview(defaultDraft.ReviewSha256,"different"),
+    "Existing DEFAULT draft refuses altered review or SQL digest");
+foreach(var request in new[]{typedDefaultRequest with{ObjectIds=[]},typedDefaultRequest with{ObjectIds=[typedDefaultSource[^1].Id,typedDefaultSource[1].Id]},
+    typedDefaultRequest with{ObjectIds=[typedDefaultSource[^1].Id,typedDefaultSource[^1].Id]},typedDefaultRequest with{IncludeDependencies=true},
+    typedDefaultRequest with{AllowDestructive=true},typedDefaultRequest with{TargetFingerprint="stale"},typedDefaultRequest with{SourceEndpoint=null},
+    typedDefaultRequest with{TargetEndpoint=typedDefaultReport.SourceEndpoint}})
+    Check(SqlServerExistingDefaultReplacementCandidate.Prepare(typedDefaultReport,request,typedDefaultEvidence) is null,
+        "Existing DEFAULT candidate rejects mixed selection, closure, destructive mode or changed endpoint/catalog");
+Check(SqlServerExistingDefaultReplacementCandidate.Prepare(replacementState.Report,
+    typedDefaultRequest with{SourceFingerprint=replacementSrc.Fingerprint,TargetFingerprint=replacementDst.Fingerprint,ObjectIds=[replacementSource[^1].Id]},reviewEvidence) is null,
+    "Existing DEFAULT typed candidate remains limited to bigint, not int review metadata");
+Check(SqlServerExistingDefaultReplacementCandidate.Prepare(typedDefaultReport,typedDefaultRequest,null) is null&&
+    SqlServerExistingDefaultReplacementCandidate.Prepare(typedDefaultReport,typedDefaultRequest,typedDefaultEvidence with{Target=typedDefaultEvidence.Target with{DependenciesAbsent=false}}) is null,
+    "Existing DEFAULT typed candidate rejects missing or incomplete native evidence");
+Check(defaultDraft.MatchesBefore(typedDefaultSrc,typedDefaultDst,typedDefaultEvidence)&&
+    !defaultDraft.MatchesBefore(typedDefaultSrc,typedDefaultDst,typedDefaultEvidence with{Target=typedDefaultEvidence.Target with{ConstraintId=302}})&&
+    !defaultDraft.MatchesBefore(typedDefaultSrc,typedDefaultDst,typedDefaultEvidence with{TargetPhysical=typedDefaultEvidence.TargetPhysical with{DdlSafe=false}}),
+    "Existing DEFAULT precondition rechecks old native constraint identity and DDL observation");
+var typedDefaultAfter=defaultDraft.ExpectedTarget;
+var tableId=defaultDraft.Table.Id;
+var defaultNewTable=typedDefaultEvidence.TargetPhysical.Objects[tableId] with{Modified="2026-01-02T00:00:00.000"};
+var defaultAfterEvidence=typedDefaultEvidence with{TargetFingerprint=typedDefaultAfter.Fingerprint,
+    TargetPhysical=typedDefaultEvidence.TargetPhysical with{Objects=typedDefaultEvidence.TargetPhysical.Objects.SetItem(tableId,defaultNewTable)},
+    Target=typedDefaultEvidence.Target with{ConstraintId=401,ConstraintCreated="2026-01-02T00:00:00.000",Definition="((2))"}};
+Check(defaultDraft.MatchesAfter(typedDefaultSrc,typedDefaultAfter,defaultAfterEvidence),
+    "Existing DEFAULT postcondition accepts observed replacement identity and preserved table plus catalog");
+foreach(var evidence in new[]{defaultAfterEvidence with{Target=defaultAfterEvidence.Target with{ConstraintId=typedDefaultEvidence.Target.ConstraintId}},
+    defaultAfterEvidence with{Target=defaultAfterEvidence.Target with{TableCreated="changed"}},
+    defaultAfterEvidence with{Target=defaultAfterEvidence.Target with{ColumnId=2}},
+    defaultAfterEvidence with{Target=defaultAfterEvidence.Target with{Definition="((3))"}},
+    defaultAfterEvidence with{Target=defaultAfterEvidence.Target with{UnpreservedMetadataAbsent=false}},
+    defaultAfterEvidence with{TargetPhysical=defaultAfterEvidence.TargetPhysical with{Identity=typedDefaultEvidence.SourcePhysical.Identity}},
+    defaultAfterEvidence with{TargetPhysical=defaultAfterEvidence.TargetPhysical with{Objects=defaultAfterEvidence.TargetPhysical.Objects.SetItem(tableId,defaultNewTable with{ObjectId=9999})}}})
+    Check(!defaultDraft.MatchesAfter(typedDefaultSrc,typedDefaultAfter,evidence),"Existing DEFAULT postcondition rejects changed identity, association, metadata or definition");
+Check(!defaultDraft.MatchesAfter(typedDefaultSrc,typedDefaultDst,defaultAfterEvidence)&&
+    !defaultDraft.MatchesAfter(typedDefaultDst,typedDefaultAfter,defaultAfterEvidence)&&
+    !defaultDraft.MatchesAfter(typedDefaultSrc,CatalogSnapshot.Create(Engine.SqlServer,typedDefaultAfter.Objects,typedDefaultAfter.CoverageLimits.Append("changed")),defaultAfterEvidence),
+    "Existing DEFAULT postcondition rejects stale source, destination or unselected coverage");
+Check(ModelJson.Serialize(typedDefaultAfter.Objects.Single(x=>x.Id==typedDefaultSentinel.Id))==ModelJson.Serialize(typedDefaultSentinel)&&
+    !defaultDraft.MatchesAfter(typedDefaultSrc,CatalogSnapshot.Create(Engine.SqlServer,typedDefaultAfter.Objects.Where(x=>x.Id!=typedDefaultSentinel.Id),typedDefaultAfter.CoverageLimits),defaultAfterEvidence),
+    "Existing DEFAULT postcondition preserves a concrete unselected object");
+var defaultSentinelChanged=defaultAfterEvidence.TargetPhysical.Objects[typedDefaultSentinel.Id] with{Modified="different"};
+Check(!defaultDraft.MatchesAfter(typedDefaultSrc,typedDefaultAfter,defaultAfterEvidence with{TargetPhysical=defaultAfterEvidence.TargetPhysical with{
+    Objects=defaultAfterEvidence.TargetPhysical.Objects.SetItem(typedDefaultSentinel.Id,defaultSentinelChanged)}}),
+    "Existing DEFAULT postcondition rejects unselected physical drift");
+var defaultReviewChanged=typedDefaultEvidence with{TargetPhysical=typedDefaultEvidence.TargetPhysical with{
+    Objects=typedDefaultEvidence.TargetPhysical.Objects.SetItem(typedDefaultSentinel.Id,defaultSentinelChanged)}};
+var defaultReviewChangedReport=SqlServerAdapter.CatalogOnly(typedDefaultSrc,typedDefaultDst,"Server=fixture-src;Database=fixture","Server=fixture-dst;Database=fixture",defaultReview:defaultReviewChanged).Report;
+var defaultReviewChangedDraft=SqlServerExistingDefaultReplacementCandidate.Prepare(defaultReviewChangedReport,typedDefaultRequest,defaultReviewChanged);
+Check(defaultReviewChangedDraft is not null&&defaultReviewChangedDraft.ReviewSha256!=defaultDraft.ReviewSha256&&
+    !defaultDraft.MatchesBefore(typedDefaultSrc,typedDefaultDst,defaultReviewChanged),
+    "Existing DEFAULT review binds unselected physical observations beyond the original evidence fingerprint");
+foreach(var literal in new[]{"((0))","((-1))","((2147483648))","(2)","((02))"})
+{
+    var variant=BigintDefaultFixture(literal);var variants=VersionSnap(16,variant);
+    var variantEvidence=DefaultEvidence(variants,typedDefaultDst,variant[^1]);
+    var variantReport=SqlServerAdapter.CatalogOnly(variants,typedDefaultDst,"Server=fixture-src;Database=fixture","Server=fixture-dst;Database=fixture",defaultReview:variantEvidence).Report;
+    Check(SqlServerExistingDefaultReplacementCandidate.Prepare(variantReport,typedDefaultRequest with{SourceFingerprint=variants.Fingerprint},variantEvidence) is null,
+        "Existing DEFAULT typed draft rejects unsupported literal range or noncanonical representation");
+}
+static CatalogObject[] RequiredBigintDefaultFixture(string literal)
+{
+    var result=BigintDefaultFixture(literal);var column=JsonNode.Parse(result[1].Definition)!.AsObject();column["is_nullable"]=false;
+    result[1]=result[1] with{Definition=column.ToJsonString()};var table=JsonNode.Parse(result[0].Definition)!.AsObject();table["columns"]![0]=column.DeepClone();
+    result[0]=result[0] with{Definition=table.ToJsonString()};return result;
+}
+var requiredDefaultSource=RequiredBigintDefaultFixture("((2))");var requiredDefaultTarget=RequiredBigintDefaultFixture("((1))");
+var requiredDefaultSrc=VersionSnap(16,requiredDefaultSource);var requiredDefaultDst=VersionSnap(16,requiredDefaultTarget);
+var requiredDefaultEvidence=DefaultEvidence(requiredDefaultSrc,requiredDefaultDst,requiredDefaultSource[^1]);
+var requiredDefaultReport=SqlServerAdapter.CatalogOnly(requiredDefaultSrc,requiredDefaultDst,"Server=fixture-src;Database=fixture","Server=fixture-dst;Database=fixture",defaultReview:requiredDefaultEvidence).Report;
+Check(SqlServerExistingDefaultReplacementCandidate.Prepare(requiredDefaultReport,typedDefaultRequest with{SourceFingerprint=requiredDefaultSrc.Fingerprint,TargetFingerprint=requiredDefaultDst.Fingerprint},requiredDefaultEvidence) is null,
+    "Existing DEFAULT typed draft excludes bigint NOT NULL even when both sides agree");
+Check(!typedDefaultReport.Rows.Single(x=>x.Id==defaultDraft.Constraint.Id).Selectable&&!typedDefaultState.ModuleSql.ContainsKey(defaultDraft.Constraint.Id)&&
+    !typedDefaultState.DropSql.ContainsKey(defaultDraft.Constraint.Id),"Existing DEFAULT typed draft remains disconnected from product export/apply");
+
+// Authoritative promotion has separate plan policy; inventory-only and
+// fabricated/cloned reports do not inherit execution authority.
+var promotedDefault=SqlServerAdapter.PromoteExistingDefault(typedDefaultState,typedDefaultEvidence);
+var promotedReport=promotedDefault.Report;
+Check(promotedDefault.DefaultReplacement is not null&&promotedReport.Rows.Single(x=>x.Id==defaultDraft.Constraint.Id).Selectable&&
+    !promotedDefault.ModuleSql.ContainsKey(defaultDraft.Constraint.Id)&&!promotedDefault.DropSql.ContainsKey(defaultDraft.Constraint.Id)&&
+    promotedReport.Differences.Single(x=>x.Id==defaultDraft.Constraint.Id).SourceDefinition!.Contains("THROW 50000, 'Application-only review",StringComparison.Ordinal),
+    "Existing DEFAULT authority promotes only the dedicated typed selection, never generic export/drop");
+var defaultPlan=SqlServerAdapter.PlanCatalog(promotedDefault,typedDefaultRequest);
+var defaultApply=SqlServerExistingDefaultApply.Prepare(defaultPlan,promotedReport);
+Check(defaultApply is not null&&defaultApply.Sql==defaultDraft.ReviewedSql&&defaultApply.SqlSha256==ModelJson.Hash(defaultApply.Sql)&&
+    defaultApply.ReviewSha256==defaultDraft.ReviewSha256&&defaultPlan.Script.Contains("THROW 50000, 'Application-only review",StringComparison.Ordinal)&&
+    defaultPlan.Script.Contains(defaultApply.Sql,StringComparison.Ordinal)&&defaultPlan.Script.Contains(defaultApply.ReviewSha256,StringComparison.Ordinal)&&
+    defaultPlan.Script.Contains(defaultApply.SqlSha256,StringComparison.Ordinal)&&defaultPlan.Included.SequenceEqual([defaultDraft.Constraint.Id])&&defaultPlan.AddedDependencies.IsEmpty,
+    "Existing DEFAULT application-only artifact binds exact two commands and review hash");
+var defaultWithDeps=SqlServerAdapter.PlanCatalog(promotedDefault,typedDefaultRequest with{IncludeDependencies=true});
+Check(defaultWithDeps.AddedDependencies.IsEmpty&&defaultWithDeps.Included.SequenceEqual([defaultDraft.Constraint.Id])&&SqlServerExistingDefaultApply.Prepare(defaultWithDeps,promotedReport) is not null,
+    "Existing DEFAULT dependency opt-in with zero additional operations remains exact single selection");
+Check(SqlServerExistingDefaultApply.Prepare(defaultPlan,typedDefaultReport) is null&&SqlServerExistingDefaultApply.Prepare(defaultPlan,promotedReport with{}) is null,
+    "Existing DEFAULT unpromoted or cloned comparison cannot prepare execution");
+foreach(var tampered in new[]{defaultPlan with{Script=defaultPlan.Script+"\n-- changed"},defaultPlan with{TargetFingerprint="stale"},defaultPlan with{DestructiveAllowed=true},
+    defaultPlan with{AddedDependencies=[defaultDraft.Table.Id]},defaultPlan with{Requested=[defaultDraft.Constraint.Id,defaultDraft.Table.Id]}})
+    Check(SqlServerExistingDefaultApply.Prepare(tampered,promotedReport) is null,"Existing DEFAULT rejects tampered plan, scope, physical review or closure");
+foreach(var defaultInvalidSelection in new[]{typedDefaultRequest with{AllowDestructive=true},typedDefaultRequest with{ObjectIds=[defaultDraft.Constraint.Id,defaultDraft.Constraint.Id]},
+    typedDefaultRequest with{ObjectIds=[defaultDraft.Constraint.Id,defaultDraft.Table.Id]}})
+{
+    try{_ = SqlServerAdapter.PlanCatalog(promotedDefault,defaultInvalidSelection);throw new Exception("Existing DEFAULT mixed or destructive request unexpectedly accepted");}
+    catch(PlanBlockedException){Check(true,"Existing DEFAULT refuses mixed, duplicate or generic destructive review");}
+}
+Check(SqlServerAdapter.PromoteExistingDefault(replacementState,reviewEvidence).DefaultReplacement is null&&
+    SqlServerAdapter.PromoteExistingDefault(typedDefaultState,typedDefaultEvidence with{Target=typedDefaultEvidence.Target with{DependenciesAbsent=false}}).DefaultReplacement is null,
+    "Existing DEFAULT authority cannot promote unproven variants or metadata");
+
 var checkSrc=ConstraintTable("checks",[TypedColumn("n",1)],CheckP1());
 var checkDst=ConstraintTable("checks",[TypedColumn("n",1)]);
 var checkState=State(VersionSnap(16,checkSrc),VersionSnap(16,checkDst));
@@ -989,3 +1224,4 @@ foreach(var change in new Action<JsonObject>[]{i=>i["columns"]!.AsArray()[1]!["i
 var compoundMixed=State(UniqueSnap([..compoundUnique,..standaloneUnique]),UniqueSnap([..compoundTarget,..standaloneUniqueTarget]));
 var compoundMixedPlan=SqlServerAdapter.PlanCatalog(compoundMixed,Selection(compoundMixed.Report,compoundIndex.Id,standaloneUniqueObj.Id));
 Check(SqlServerSimpleIndexApply.Prepare(compoundMixedPlan,compoundMixed.Report) is null,"SQL UNIQUE compound mixed selection remains manual");
+return 0;
