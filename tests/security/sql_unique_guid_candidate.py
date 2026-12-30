@@ -92,7 +92,9 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
     compare();r,_=review('stale');sql(dst,'ALTER TABLE dbo.uq_guid_stale ADD late int NULL;')
     stale_after=state(dst,'stale');check(stale_after[:4]==initial[(dst,'stale')][:4] and stale_after[4]!=initial[(dst,'stale')][4],'SQL GUID intentional fixture-only catalogue change observed')
     api.apply(r,writer_connection,'rejected');check(state(dst,'stale')==stale_after,'SQL GUID stale review refusal preserves intentional late fixture change and selected index/rows')
-    browser()
+    # The existing lab is deliberately single-session. Release the API workspace
+    # through its ordinary authenticated close endpoint before opening a browser.
+    api.close();browser()
     check(indexes(dst,'ui')=='1' and rows(dst,'ui')==initial[(dst,'ui')][0] and shape(dst,'ui')==initial[(dst,'ui')][1] and columns(dst,'ui')==initial[(dst,'ui')][4] and index_state(dst,'ui').split('|',2)[2]==expected,'SQL GUID actual UI approved commit and preservation')
     check(all(state(src,t)==initial[(src,t)] for t in TABLES),'SQL GUID all source data and physical index states unchanged')
     check(all(state(dst,t)==initial[(dst,t)] for t in TABLES if t not in ('one','ui','stale')) and state(dst,'stale')==stale_after,'SQL GUID all unselected target rows and observed physical index states unchanged')
