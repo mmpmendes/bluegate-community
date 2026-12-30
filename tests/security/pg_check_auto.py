@@ -1,6 +1,6 @@
 """Disposable PostgreSQL typed CHECK auto-apply, real validation and batch rollback."""
 import hashlib, urllib.parse, urllib.request, threading, time
-TABLES = ('heap','ui','stale','locked','event','bad','batch1','batch2','expression','casted','indexed','inherited','notvalid','wrongtype','colacl','commented','fkref','noinherit','source_stale','viewbase')
+TABLES = ('heap','ui','stale','locked','event','bad','batch1','batch2','expression','casted','indexed','inherited','notvalid','wrongtype','colacl','commented','fkref','noinherit','source_stale','viewbase','less_equal','equal_cmp','le_rollback','eq_rollback','eq_below','custom_op','reversed')
 COMMON = """
 CREATE SCHEMA p0_checkspace;
 GRANT USAGE ON SCHEMA p0_checkspace TO dbcmp_reader,dbcmp_writer,dbcmp_otherwriter;
@@ -17,10 +17,21 @@ ALTER TABLE p0_checkspace.fkref ADD CONSTRAINT fk_ref FOREIGN KEY(id) REFERENCES
 CREATE TABLE p0_checkspace.child() INHERITS(p0_checkspace.inherited);
 CREATE TABLE p0_checkspace.spy(id int);
 GRANT SELECT ON ALL TABLES IN SCHEMA p0_checkspace TO dbcmp_reader,dbcmp_otherwriter;
+INSERT INTO p0_checkspace.less_equal VALUES(0,15);
+CREATE FUNCTION p0_checkspace.fake_le(int,int) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT $1 <= $2';
+CREATE OPERATOR p0_checkspace.<= (LEFTARG=int, RIGHTARG=int, FUNCTION=p0_checkspace.fake_le);
 CREATE VIEW p0_checkspace.vw_preexisting AS SELECT id,code FROM p0_checkspace.viewbase;
 ALTER VIEW p0_checkspace.vw_preexisting OWNER TO dbcmp_writer;
 """
 SOURCE = """
+ALTER TABLE p0_checkspace.custom_op ADD CONSTRAINT ck_custom_op CHECK(id OPERATOR(p0_checkspace.<=) 1);
+ALTER TABLE p0_checkspace.reversed ADD CONSTRAINT ck_reversed CHECK(1 <= id);
+ALTER TABLE p0_checkspace.less_equal ADD CONSTRAINT ck_le CHECK(id<=1);
+ALTER TABLE p0_checkspace.less_equal ADD CONSTRAINT ck_le_other CHECK(code<=20);
+ALTER TABLE p0_checkspace.equal_cmp ADD CONSTRAINT ck_eq CHECK(id=1);
+ALTER TABLE p0_checkspace.le_rollback ADD CONSTRAINT ck_le_bad CHECK(id<=1);
+ALTER TABLE p0_checkspace.eq_rollback ADD CONSTRAINT ck_eq_bad CHECK(id=1);
+ALTER TABLE p0_checkspace.eq_below ADD CONSTRAINT ck_eq_below CHECK(id=1);
 ALTER TABLE p0_checkspace.heap ADD CONSTRAINT ck_one CHECK(id>=0);
 ALTER TABLE p0_checkspace.viewbase ADD CONSTRAINT ck_viewbase CHECK(id>=0);
 ALTER TABLE p0_checkspace.heap ADD CONSTRAINT ck_other CHECK(code>=0);
@@ -65,8 +76,14 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
         if auto:check(r["ddl"]["requiredDatabasePrincipal"]=="dbcmp_writer" and r["ddl"]["sql"] in p["script"],"PG CHECK writer and typed execution command")
         return r,p
     compare()
-    for n in ("ck_expression","ck_casted","ck_indexed","ck_wrongtype","ck_colacl","ck_commented","ck_fkref","ck_noinherit"):
+    for n in ("ck_expression","ck_casted","ck_indexed","ck_wrongtype","ck_colacl","ck_commented","ck_fkref","ck_noinherit","ck_reversed"):
         r,_=review(n,auto=False);check(r["reason"].startswith("pg_check_proof:"),"PG CHECK unsafe expression/table stays manual");api.apply(r,writer_connection,"export-only")
+    custom=lookup("ck_custom_op")
+    if custom["selectable"]:
+        r,_=review("ck_custom_op",auto=False);api.apply(r,writer_connection,"export-only")
+    else:check(not custom["selectable"],"PG custom operator CHECK remains blocked")
+    for name in ("ck_le","ck_eq","ck_le_bad","ck_eq_bad","ck_eq_below"):
+        r,_=review(name,auto=False);check(r["reason"].startswith("pg_check_proof:"),"PG unvalidated comparison remains manual");api.apply(r,writer_connection,"export-only")
     check(not lookup("ck_notvalid")["selectable"],"PG CHECK not valid blocked")
     r,p=review("ck_one")
     check('ADD CONSTRAINT "ck_one" CHECK ("id" >= 0)' in p["script"] and "ck_other" not in p["script"],"PG CHECK exact typed selective command")
@@ -74,6 +91,67 @@ def run(*,api_url,api_type,src,dst,source_connection,target_connection,writer_co
     compare();r,_=review("ck_one");api.apply(r,writer_connection,"committed");compare()
     check(lookup("ck_one")["state"]=="Equal" and lookup("ck_other")["state"]=="SourceOnly","PG CHECK selected equal/unselected preserved")
     check(sql(dst,"SELECT convalidated::text||'|'||pg_get_constraintdef(oid,true) FROM pg_constraint WHERE conname='ck_one';",query=True)=="true|CHECK (id >= 0)","PG CHECK verified exact native definition and validated state")
+    # Future PG17 gate. Deliberately not invoked while the variants are
+    # disabled; enable only in an isolated candidate after implementing its
+    # separately observed native operator proof. Never use on a real DB.
+    def future_comparison_validation():
+        def rows(side,table):
+            return sql(side,f"SELECT coalesce(json_agg(json_build_array(id,code) ORDER BY code)::text,'[]') FROM p0_checkspace.{table};",query=True)
+        def catalog(side):
+            # Exclude only the candidate selected constraints, retain identity,
+            # definitions, validated state and outgoing dependency identities.
+            return sql(side,"""SELECT coalesce(json_agg(x ORDER BY x.oid)::text,'[]') FROM (
+              SELECT c.oid,c.conname,c.conrelid,c.convalidated,pg_get_constraintdef(c.oid,true) AS definition,
+              (SELECT coalesce(json_agg(json_build_array(d.refclassid,d.refobjid,d.refobjsubid,d.deptype) ORDER BY d.refclassid,d.refobjid,d.refobjsubid,d.deptype)::text,'[]')
+               FROM pg_depend d WHERE d.classid='pg_constraint'::regclass AND d.objid=c.oid) AS deps
+              FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='p0_checkspace'
+                AND c.conname NOT IN ('ck_le','ck_eq','ck_le_bad','ck_eq_bad','ck_eq_below')) x;""",query=True)
+        def native(side,name,op,proc):
+            # Independently inspect OPEXPR operator and function OIDs and the
+            # primitive VAR/CONST nodes, not just pg_get_constraintdef text.
+            q=f"""SELECT (c.convalidated AND o.oprnamespace='pg_catalog'::regnamespace
+              AND o.oprleft='int4'::regtype AND o.oprright='int4'::regtype AND o.oprresult='bool'::regtype
+              AND o.oprcode::oid='pg_catalog.{proc}(integer,integer)'::regprocedure::oid
+              AND strpos(c.conbin::text,'{{OPEXPR :opno '||o.oid||' :opfuncid '||o.oprcode::oid||' :opresulttype 16 ')=1
+              AND length(c.conbin::text)-length(replace(c.conbin::text,'{{',''))=3
+              AND strpos(c.conbin::text,'{{VAR :varno 1 :varattno '||a.attnum||' :vartype 23 :vartypmod -1 :varcollid 0 ')>0
+              AND strpos(c.conbin::text,'{{CONST :consttype 23 :consttypmod -1 :constcollid 0 :constlen 4 :constbyval true :constisnull false ')>0
+              AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_constraint'::regclass AND d.objid=c.oid
+                AND NOT (d.objsubid=0 AND d.refclassid='pg_class'::regclass AND d.refobjid=t.oid AND d.refobjsubid IN (0,a.attnum) AND d.deptype IN ('a','n'))))::text
+              FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace
+              JOIN pg_attribute a ON a.attrelid=t.oid AND a.attname='id'
+              JOIN pg_operator o ON o.oid='pg_catalog.{op}(integer,integer)'::regoperator
+              WHERE n.nspname='p0_checkspace' AND c.conname='{name}';"""
+            return sql(side,q,query=True)=="true"
+        # <= accepts below/equal/NULL and rejects above; = accepts equal/NULL
+        # and rejects below and above. Record full ordered rows on both sides.
+        source_catalog=catalog(src);target_catalog=catalog(dst)
+        for name,table,op,proc in (("ck_le","less_equal","<=","int4le"),("ck_eq","equal_cmp","=","int4eq")):
+            source_before=rows(src,table);target_before=rows(dst,table)
+            check(native(src,name,op,proc),"PG CHECK source native operator and tree")
+            compare();r,p=review(name)
+            check(f'ADD CONSTRAINT "{name}" CHECK ("id" {op} 1)' in p["script"],"PG CHECK exact typed SQL")
+            api.apply(r,other_writer_connection,"rejected");check(count(name)=="0","PG CHECK wrong writer rejected")
+            compare();r,_=review(name);api.apply(r,writer_connection,"committed");compare()
+            check(lookup(name)["state"]=="Equal" and native(dst,name,op,proc),"PG CHECK destination native operator and tree")
+            check(rows(src,table)==source_before and rows(dst,table)==target_before,"PG CHECK complete rows including NULL unchanged")
+        check(count("ck_le_other")=="0" and lookup("ck_le_other")["state"]=="SourceOnly" and catalog(src)==source_catalog and catalog(dst)==target_catalog,"PG CHECK unselected catalog intact")
+        for name,table,value in (("ck_le_bad","le_rollback",2),("ck_eq_bad","eq_rollback",2),("ck_eq_below","eq_below",0)):
+            sql(dst,f"INSERT INTO p0_checkspace.{table} VALUES({value},30);")
+            source_before=rows(src,table);target_before=rows(dst,table)
+            compare();r,_=review(name);result=api.apply(r,writer_connection,"rolled_back")
+            check("pg_23514" in result["code"] and count(name)=="0" and rows(dst,table)==target_before and rows(src,table)==source_before,"PG CHECK violating boundary rolls back, complete rows intact")
+        # Mixed operators: ensure earlier CHECK succeeds then later one fails.
+        # The names enforce SQL order; retain full row and catalogue snapshots.
+        compare();r,p=review("ck_le_bad","ck_eq_bad")
+        ordered=r["ddl"]["sql"]
+        check(ordered.index('ck_eq_bad')<ordered.index('ck_le_bad'),"PG mixed batch known execution order")
+        sql(dst,"DELETE FROM p0_checkspace.eq_rollback WHERE id=2;")
+        # Re-review after data repair; data is not part of the catalog fingerprint.
+        compare();r,_=review("ck_le_bad","ck_eq_bad")
+        before_eq=rows(dst,"eq_rollback");before_le=rows(dst,"le_rollback")
+        result=api.apply(r,writer_connection,"rolled_back")
+        check("pg_23514" in result["code"] and count("ck_eq_bad")=="0" and count("ck_le_bad")=="0" and rows(dst,"eq_rollback")==before_eq and rows(dst,"le_rollback")==before_le and catalog(src)==source_catalog and catalog(dst)==target_catalog,"PG mixed batch rolls back both and preserves rows and unselected catalog")
     # A previously existing ordinary direct view is unchanged by ADD CHECK.
     # This gate protects earlier automatic CHECK coverage from the new view
     # observation, while the new-view planner still rejects constrained heaps.

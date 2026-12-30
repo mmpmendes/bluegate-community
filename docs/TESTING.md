@@ -123,7 +123,26 @@ A interface Chrome verifica seleção individual, `CREATE FUNCTION` estrito, pr�
 
 ### PostgreSQL — aplicação automática de CHECK literal restrito
 
+`<=` e `=` em `int4` continuam indisponíveis para aplicação automática. O ensaio de leitura abaixo valida a observação isolada em PostgreSQL 17. A ativação continua a exigir prova da forma e do proprietário da tabela, da revalidação sob lock e da aplicação transacional.
+
 Gate opt-in exclusivamente PostgreSQL 17 descartável: `BLUEGATE_PG_CHECK_AUTO_ONLY=1 python3 -u tests/security/run.py`. Prova a seleção individual e lote explícito, SQL tipado e download byte-exact, aplicação e recomparação, writer owner distinto ordinário, preservação da origem e dados/constraints não selecionados, validação real de linhas existentes e rollback atómico do lote (primeiro CHECK válido, segundo violado), nova aprovação após reparação explícita dos dados de teste. Expressão/cast, tipo não int4, índices/FK, ACL de coluna, comentário e NO INHERIT ficam manuais; NOT VALID não selecionável. Writer errado, alteração do catálogo, lock concorrente e event trigger tardio são recusados. Testa também a UI Chromium e cleanup integral. Não usar bases reais ou elevar privilégios.
+
+#### Observação de CHECK em modo de leitura
+
+Após a preparação normal do laboratório e o build Release de Web e
+`DbCompare.PostgreSql.Tests`, executar:
+
+```sh
+BLUEGATE_PG_CHECK_COMPARISONS_OBSERVER_ONLY=1 python3 -u tests/security/run.py
+```
+
+O driver de teste usa dois PostgreSQL 17 descartáveis. Confirma os operadores
+e funções nativos e as árvores de expressão de `<=` e `=` em ambas as bases.
+Cobre dez constraints fora do recorte, um OID ausente e um `search_path` não
+canónico. O ensaio retira a permissão de leitura do catálogo após abrir as
+ligações, confirma a recusa e repõe o privilégio. Compara os dados, constraints
+e dependências antes e depois. O ensaio concluiu 41 verificações, incluindo a
+remoção dos contentores e das redes que criou.
 
 
 ### PostgreSQL — aplicação automática de DEFAULT literal int4

@@ -2,6 +2,9 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
 
+if(args is ["--check-comparison-observer-lab"])
+{ Environment.ExitCode=await PgCheckComparisonObserverLab.Run();return; }
+
 static void Check(bool success,string label)
 { if(!success)throw new Exception(label);Console.WriteLine("PASS "+label); }
 static CatalogObject Obj(ObjectKey key,object definition,bool supported=true,params string[] deps)=>
@@ -281,11 +284,11 @@ Check(!Delta(Report([..rbase,rcallee],[..rbase,changedCallee]),rcallee.Id).Expor
 var rmixed=Report([..rbase,rcallee,Table(new(ObjectKind.Table,rs.Schema,"other"))],rbase);
 Block(()=>PostgreSqlAdapter.Plan(rmixed,Select(rmixed,true,rcallee.Id,new ObjectKey(ObjectKind.Table,rs.Schema,"other").Id)),"routine_separate_plan","PG routine and unrelated DDL reviewed separately");
 
-static CatalogObject PgCheck(ObjectKey table,string name,int val=0,string column="id",bool valid=true,bool deps=true)
+static CatalogObject PgCheck(ObjectKey table,string name,int val=0,string column="id",bool valid=true,bool deps=true,string op=">=")
 {
     var ck=new ObjectKey(ObjectKind.Constraint,table.Schema,name,table.Name);
     var col=new ObjectKey(ObjectKind.Column,table.Schema,column,table.Name);
-    return Obj(ck,new{Type="c",Sql="CHECK ("+column+" >= "+val+")",Valid=valid},true,deps?[table.Id,col.Id]:[table.Id]);
+    return Obj(ck,new{Type="c",Sql="CHECK ("+column+" "+op+" "+val+")",Valid=valid},true,deps?[table.Id,col.Id]:[table.Id]);
 }
 static string PcEvidence(CatalogObject c,int literal=0,string column="id")=>"PostgreSQL independent CHECK proof: "+ModelJson.Serialize(new{Id=c.Id,Column=column,CanonicalColumn=column,Literal=literal});
 static CatalogSnapshot PcSnap(CatalogObject[] objects,ObjectKey table,bool environment=true,bool tableProof=true,params string[] proofs)=>
@@ -312,6 +315,41 @@ foreach(var checkCase in new[]{
 })
     Check(PostgreSqlAdapter.PrepareCheckApply(PostgreSqlAdapter.Plan(checkCase,Select(checkCase,false,ck1.Id)),checkCase) is null,"PG CHECK missing/ambiguous proof, role or dependency fails closed");
 Check(PostgreSqlAdapter.ExplainCheckApply(ckPlan,ckReport) is null,"PG CHECK eligible no manual-only reason");
+
+// The additional comparisons stay manual even if a forged legacy proof is
+// supplied. They do not introduce observation or coverage into old scopes.
+foreach(var op in new[]{"<=","=","<>"})
+{
+    var c=PgCheck(piTable,"ck_comparison",5,op:op);
+    var comparisonReport=PostgreSqlAdapter.Compare(PcSnap([..piBase,c],piTable,true,true,PcEvidence(c,5)),PcSnap(piBase,piTable));
+    var comparisonPlan=PostgreSqlAdapter.Plan(comparisonReport,Select(comparisonReport,false,c.Id));
+    Check(PostgreSqlAdapter.PrepareCheckApply(comparisonPlan,comparisonReport) is null,"PG unvalidated CHECK comparison rejected despite legacy evidence");
+    var noProof=PostgreSqlAdapter.Compare(PcSnap([..piBase,c],piTable),PcSnap(piBase,piTable));
+    Check(PostgreSqlAdapter.PrepareCheckApply(PostgreSqlAdapter.Plan(noProof,Select(noProof,false,c.Id)),noProof) is null,"PG unvalidated CHECK comparison rejected without evidence");
+}
+
+
+// Candidate observations are pure and never enter the legacy snapshot or apply path.
+var rawComparison=new PostgreSqlCheckComparisonObservation.Observation("s","heap","ck_cmp","id","id","<=","id <= 5","CHECK (id <= 5)",true,true,true,true,true,true);
+var observationFingerprint=ckReport.SourceFingerprint;
+var observationProof=PostgreSqlCheckComparisonObservation.Prove(rawComparison);
+Check(observationProof==new PostgreSqlCheckComparisonObservation.Candidate("s","heap","ck_cmp","id","<=",5),"PG comparison candidate typed observation");
+Check(PostgreSqlCheckComparisonObservation.Prove(rawComparison with{Operator="=",Expression="id = 5",Definition="CHECK (id = 5)"})==
+    new PostgreSqlCheckComparisonObservation.Candidate("s","heap","ck_cmp","id","=",5),"PG equality candidate typed observation");
+var legacyAfterObservation=PostgreSqlAdapter.PrepareCheckApply(ckPlan,ckReport);
+Check(ckReport.SourceFingerprint==observationFingerprint&&legacyAfterObservation is not null&&ckSpec is not null&&
+    legacyAfterObservation.Sql==ckSpec.Sql&&legacyAfterObservation.ExpectedCoverage.SequenceEqual(ckSpec.ExpectedCoverage),
+    "PG isolated observation leaves legacy fingerprint and apply unchanged");
+foreach(var invalid in new[]{rawComparison with{Environment=false},rawComparison with{ConstraintShape=false},rawComparison with{ColumnShape=false},
+    rawComparison with{NativeOperatorAndFunction=false},rawComparison with{PrimitiveTree=false},rawComparison with{Dependencies=false},
+    rawComparison with{Operator=">="},rawComparison with{Operator="<>"},rawComparison with{Expression=null},
+    rawComparison with{Expression="5 <= id",Definition="CHECK (5 <= id)"},rawComparison with{Expression="id <= -1",Definition="CHECK (id <= -1)"},
+    rawComparison with{Expression="id <= 01",Definition="CHECK (id <= 01)"},rawComparison with{Expression="id <= 2147483648",Definition="CHECK (id <= 2147483648)"},
+    rawComparison with{Definition="CHECK (id <= 6)"},rawComparison with{CanonicalColumn="other"},rawComparison with{Column=""}})
+    Check(PostgreSqlCheckComparisonObservation.Prove(invalid) is null,"PG comparison candidate incomplete or unsafe observation rejected");
+var quotedComparison=rawComparison with{Column="odd\"id",CanonicalColumn="\"odd\"\"id\"",Expression="\"odd\"\"id\" <= 5",Definition="CHECK (\"odd\"\"id\" <= 5)"};
+Check(PostgreSqlCheckComparisonObservation.Prove(quotedComparison)?.Column=="odd\"id","PG comparison quoted column identity");
+
 
 static CatalogObject WithDefault(CatalogObject col,string? value,bool? nullable=null)
 {

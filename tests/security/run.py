@@ -9,6 +9,7 @@ ROOT=pathlib.Path(__file__).resolve().parents[2]
 DOTNET=pathlib.Path(os.environ["DB_SECURITY_DOTNET"])
 APP=pathlib.Path(os.environ.get("DB_SECURITY_APP",str(ROOT/"src/DbCompare.Web/bin/Release/net10.0/DbCompare.Web.dll"))).resolve()
 HARNESS=ROOT/"tests/DbCompare.Data.Tests/bin/Release/net10.0/DbCompare.Data.Tests.dll"
+PG_CHECK_OBSERVER_HARNESS=ROOT/"tests/DbCompare.PostgreSql.Tests/bin/Release/net10.0/DbCompare.PostgreSql.Tests.dll"
 LAB="bluegate-sec-"+secrets.token_hex(5)
 NETS=[LAB+"-net",LAB+"-alias"]
 PASSWORD="Synth!8a"+secrets.token_hex(18)
@@ -28,6 +29,31 @@ def cmd(args,**kw):
         # Never expose fixture credentials or connection strings.
         error=(e.stderr or e.stdout or "").replace(PASSWORD,"[redacted]").replace(READ,"[redacted]").replace(WRITE,"[redacted]")
         raise RuntimeError("fixture command failed: "+error[:1500]+" ... "+error[-500:]) from None
+def check_comparison_observer_probe(phase,source,target,check,on_open=None):
+    args=[str(DOTNET),str(PG_CHECK_OBSERVER_HARNESS),"--check-comparison-observer-lab"]
+    request=json.dumps({"phase":phase,"source":source,"target":target})
+    if phase=="normal":
+        if on_open is not None:raise RuntimeError("Unexpected CHECK observer callback")
+        return json.loads(cmd(args,input=request+"\n",timeout=55))
+    if phase!="permission" or on_open is None:raise RuntimeError("Invalid CHECK observer phase")
+    p=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    try:
+        p.stdin.write(request+"\n");p.stdin.flush()
+        if not select.select([p.stdout],[],[],25)[0] or p.stdout.readline().strip()!="CHECK_OBSERVER_CONNECTIONS_OPEN":
+            raise RuntimeError("CHECK observer connection readiness failed")
+        check(True,"CHECK observer connection opened before synthetic revocation")
+        on_open()
+        p.stdin.write("CHECK_OBSERVER_PRIVILEGE_REVOKED\n");p.stdin.flush()
+        output,error=p.communicate(timeout=55)
+        if p.returncode!=0:
+            safe=(error or "").replace(PASSWORD,"[redacted]").replace(READ,"[redacted]").replace(WRITE,"[redacted]")
+            raise RuntimeError("CHECK observer permission driver failed: "+safe[:500])
+        return json.loads(output)
+    finally:
+        if p.poll() is None:
+            p.terminate()
+            try:p.communicate(timeout=5)
+            except subprocess.TimeoutExpired:p.kill();p.communicate(timeout=5)
 def assert_own(name):
     assert cmd(["docker","inspect",name,"--format",'{{index .Config.Labels "bluegate.security"}}'])==LAB
 def freeport():
@@ -277,6 +303,9 @@ def dual_alias(engine,name,mainport):
     finally:
         cmd(["docker","network","disconnect",NETS[1],name])
 def main():
+    pg_check_observer_only=os.environ.get("BLUEGATE_PG_CHECK_COMPARISONS_OBSERVER_ONLY")=="1"
+    if pg_check_observer_only and not PG_CHECK_OBSERVER_HARNESS.is_file():
+        raise SystemExit("Compile the exact PostgreSQL CHECK observer driver before starting the disposable lab")
     # No pulls: require existing approved pinned lab images.
     for image in (PG_IMAGE,SQL_IMAGE):cmd(["docker","image","inspect",image])
     for net in NETS:cmd(["docker","network","create","--label",LABEL,net])
@@ -316,8 +345,8 @@ def main():
                     relation_engine=os.environ.get("BLUEGATE_DML_IDENTITY_ENGINE","")
                     if relation_engine not in ("", "PostgreSql", "SqlServer") or relation_engine and not relation_only:
                         raise ValueError("BLUEGATE_DML_IDENTITY_ENGINE requires the relation identity selector and PostgreSql or SqlServer")
-                    if sum((catalog_only,modules_only,enum_only,enum_auto_only,schema_auto_only,extended_only,index_auto_only,pg_index_auto_only,pg_unique_index_only,pg_schema_auto_only,routine_only,relaxation_only,pg_check_only,pg_default_only,pg_nullability_only,pg_view_only,pg_unique_only,pg_primary_only,pg_fk_only,pg_fk_pk_only,pg_fk_index_only,sql_unique_index_only,sql_unique_composite_only,relation_only))>1:raise ValueError("Select exactly one optional fixture mode")
-                    for engine in ((relation_engine,) if relation_only and relation_engine else ("PostgreSql",) if enum_only or enum_auto_only or pg_index_auto_only or pg_unique_index_only or pg_schema_auto_only or routine_only or pg_check_only or pg_default_only or pg_nullability_only or pg_view_only or pg_unique_only or pg_primary_only or pg_fk_only or pg_fk_pk_only or pg_fk_index_only else ("SqlServer",) if catalog_only or modules_only or schema_auto_only or extended_only or index_auto_only or relaxation_only or sql_unique_index_only or sql_unique_composite_only else ("PostgreSql","SqlServer")):
+                    if sum((catalog_only,modules_only,enum_only,enum_auto_only,schema_auto_only,extended_only,index_auto_only,pg_index_auto_only,pg_unique_index_only,pg_schema_auto_only,routine_only,relaxation_only,pg_check_only,pg_check_observer_only,pg_default_only,pg_nullability_only,pg_view_only,pg_unique_only,pg_primary_only,pg_fk_only,pg_fk_pk_only,pg_fk_index_only,sql_unique_index_only,sql_unique_composite_only,relation_only))>1:raise ValueError("Select exactly one optional fixture mode")
+                    for engine in ((relation_engine,) if relation_only and relation_engine else ("PostgreSql",) if enum_only or enum_auto_only or pg_index_auto_only or pg_unique_index_only or pg_schema_auto_only or routine_only or pg_check_only or pg_check_observer_only or pg_default_only or pg_nullability_only or pg_view_only or pg_unique_only or pg_primary_only or pg_fk_only or pg_fk_pk_only or pg_fk_index_only else ("SqlServer",) if catalog_only or modules_only or schema_auto_only or extended_only or index_auto_only or relaxation_only or sql_unique_index_only or sql_unique_composite_only else ("PostgreSql","SqlServer")):
                         names=[LAB+"-"+engine.lower()+"-"+side for side in ("src","dst")]
                         try:
                             src,sr=launch(engine,"src");dst,dr=launch(engine,"dst")
@@ -325,6 +354,12 @@ def main():
                                 (pg_fixture if engine=="PostgreSql" else sql_fixture)(name,side)
                             # Use host-local relays to each exact container interface.
                             with relay_endpoint(engine,src,NETS[0]) as sr, relay_endpoint(engine,dst,NETS[0]) as dr:
+                                if pg_check_observer_only:
+                                    import pg_check_comparison_observer
+                                    sread=connection(engine,sr,"dbcmp_reader",READ);tread=connection(engine,dr,"dbcmp_reader",READ)
+                                    pg_check_comparison_observer.run(src=src,dst=dst,dbcmd=dbcmd,check=check,
+                                        probe=lambda phase,on_open=None:check_comparison_observer_probe(phase,sread,tread,check,on_open))
+                                    continue
                                 if relation_only:
                                     import dml_relation_identity
                                     dml_relation_identity.run(engine=engine,api_url=api_url,api_type=Api,src=src,dst=dst,
@@ -563,6 +598,6 @@ def main():
         for net in NETS:
             if cmd(["docker","network","inspect",net,"--format",'{{index .Labels "bluegate.security"}}'])==LAB:cmd(["docker","network","rm",net])
         check(not cmd(["docker","network","ls","--filter","label="+LABEL,"--format","{{.Name}}"]),"all own fixture networks removed")
-    label="SQL Server automatic composite UNIQUE index checks" if os.environ.get("BLUEGATE_SQL_UNIQUE_COMPOSITE_ONLY")=="1" else "PostgreSQL automatic PRIMARY KEY checks" if os.environ.get("BLUEGATE_PG_PRIMARY_AUTO_ONLY")=="1" else "SQL Server automatic standalone UNIQUE index checks" if os.environ.get("BLUEGATE_SQL_UNIQUE_INDEX_ONLY")=="1" else "PostgreSQL automatic FK on standalone UNIQUE index checks" if os.environ.get("BLUEGATE_PG_FK_INDEX_AUTO_ONLY")=="1" else "PostgreSQL automatic FK existing PK checks" if os.environ.get("BLUEGATE_PG_FK_PK_AUTO_ONLY")=="1" else "PostgreSQL automatic FK checks" if os.environ.get("BLUEGATE_PG_FK_AUTO_ONLY")=="1" else "PostgreSQL automatic UNIQUE checks" if os.environ.get("BLUEGATE_PG_UNIQUE_AUTO_ONLY")=="1" else "PostgreSQL automatic direct view checks" if os.environ.get("BLUEGATE_PG_VIEW_AUTO_ONLY")=="1" else "PostgreSQL nullability checks" if os.environ.get("BLUEGATE_PG_NULLABILITY_AUTO_ONLY")=="1" else "PostgreSQL automatic DEFAULT checks" if os.environ.get("BLUEGATE_PG_DEFAULT_AUTO_ONLY")=="1" else "PostgreSQL automatic CHECK checks" if os.environ.get("BLUEGATE_PG_CHECK_AUTO_ONLY")=="1" else "SQL nullability fixture checks" if os.environ.get("BLUEGATE_SQL_RELAXATION_ONLY")=="1" else "PostgreSQL routine fixture checks" if os.environ.get("BLUEGATE_PG_ROUTINE_ONLY")=="1" else "PostgreSQL automatic schema checks" if os.environ.get("BLUEGATE_PG_SCHEMA_AUTO_ONLY")=="1" else "PostgreSQL standalone UNIQUE index checks" if os.environ.get("BLUEGATE_PG_UNIQUE_INDEX_AUTO_ONLY")=="1" else "PostgreSQL automatic index checks" if os.environ.get("BLUEGATE_PG_INDEX_AUTO_ONLY")=="1" else "PostgreSQL automatic enum checks" if os.environ.get("BLUEGATE_PG_ENUM_AUTO_ONLY")=="1" else "SQL Server automatic index fixture checks" if os.environ.get("BLUEGATE_INDEX_AUTO_ONLY")=="1" else "SQL Server automatic schema fixture checks" if os.environ.get("BLUEGATE_SCHEMA_AUTO_ONLY")=="1" else "SQL Server extended table fixture checks" if os.environ.get("BLUEGATE_EXTENDED_TABLE_ONLY")=="1" else "SQL module coverage fixture checks" if os.environ.get("BLUEGATE_SQL_MODULES_ONLY")=="1" else "PostgreSQL enum fixture checks" if os.environ.get("BLUEGATE_PG_ENUM_ONLY")=="1" else "Catalog coverage fixture checks" if os.environ.get("BLUEGATE_CATALOG_P1_ONLY")=="1" else "Security defensive fixture checks"
+    label="PostgreSQL scoped CHECK comparison read-only observer proof" if pg_check_observer_only else "SQL Server automatic composite UNIQUE index checks" if os.environ.get("BLUEGATE_SQL_UNIQUE_COMPOSITE_ONLY")=="1" else "PostgreSQL automatic PRIMARY KEY checks" if os.environ.get("BLUEGATE_PG_PRIMARY_AUTO_ONLY")=="1" else "SQL Server automatic standalone UNIQUE index checks" if os.environ.get("BLUEGATE_SQL_UNIQUE_INDEX_ONLY")=="1" else "PostgreSQL automatic FK on standalone UNIQUE index checks" if os.environ.get("BLUEGATE_PG_FK_INDEX_AUTO_ONLY")=="1" else "PostgreSQL automatic FK existing PK checks" if os.environ.get("BLUEGATE_PG_FK_PK_AUTO_ONLY")=="1" else "PostgreSQL automatic FK checks" if os.environ.get("BLUEGATE_PG_FK_AUTO_ONLY")=="1" else "PostgreSQL automatic UNIQUE checks" if os.environ.get("BLUEGATE_PG_UNIQUE_AUTO_ONLY")=="1" else "PostgreSQL automatic direct view checks" if os.environ.get("BLUEGATE_PG_VIEW_AUTO_ONLY")=="1" else "PostgreSQL nullability checks" if os.environ.get("BLUEGATE_PG_NULLABILITY_AUTO_ONLY")=="1" else "PostgreSQL automatic DEFAULT checks" if os.environ.get("BLUEGATE_PG_DEFAULT_AUTO_ONLY")=="1" else "PostgreSQL automatic CHECK checks" if os.environ.get("BLUEGATE_PG_CHECK_AUTO_ONLY")=="1" else "SQL nullability fixture checks" if os.environ.get("BLUEGATE_SQL_RELAXATION_ONLY")=="1" else "PostgreSQL routine fixture checks" if os.environ.get("BLUEGATE_PG_ROUTINE_ONLY")=="1" else "PostgreSQL automatic schema checks" if os.environ.get("BLUEGATE_PG_SCHEMA_AUTO_ONLY")=="1" else "PostgreSQL standalone UNIQUE index checks" if os.environ.get("BLUEGATE_PG_UNIQUE_INDEX_AUTO_ONLY")=="1" else "PostgreSQL automatic index checks" if os.environ.get("BLUEGATE_PG_INDEX_AUTO_ONLY")=="1" else "PostgreSQL automatic enum checks" if os.environ.get("BLUEGATE_PG_ENUM_AUTO_ONLY")=="1" else "SQL Server automatic index fixture checks" if os.environ.get("BLUEGATE_INDEX_AUTO_ONLY")=="1" else "SQL Server automatic schema fixture checks" if os.environ.get("BLUEGATE_SCHEMA_AUTO_ONLY")=="1" else "SQL Server extended table fixture checks" if os.environ.get("BLUEGATE_EXTENDED_TABLE_ONLY")=="1" else "SQL module coverage fixture checks" if os.environ.get("BLUEGATE_SQL_MODULES_ONLY")=="1" else "PostgreSQL enum fixture checks" if os.environ.get("BLUEGATE_PG_ENUM_ONLY")=="1" else "Catalog coverage fixture checks" if os.environ.get("BLUEGATE_CATALOG_P1_ONLY")=="1" else "Security defensive fixture checks"
     print(f"{label}: {N}",flush=True)
 if __name__=="__main__":main()
