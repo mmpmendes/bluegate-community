@@ -55,7 +55,7 @@ Exige selecionar a diferença, rever o SQL e cumprir as guardas do plano. Não e
 
 - **PostgreSQL 17:** uma única coluna `int4` existente em heap ordinária independente equivalente; apenas `DROP NOT NULL`, sem mudar tipo, valores ou demais metadados. Sem dependências incompatíveis; writer proprietário ordinário, lock exclusivo, definição e objetos não selecionados revalidados.
 - **SQL Server 2022:** aplicação automática de uma única coluna existente `int` ou `bigint` de `NOT NULL` para `NULL` numa heap ordinária independente, com tipo/capacidade, restantes metadados, schema e dependências equivalentes. Exige evidência de catálogo nativa e identidade física observada, ausência de índices, constraints, estatísticas e outros dependentes incompatíveis, writer distinto já autorizado, lock exclusivo, SQL tipado exato/revisto e revalidação da origem, destino, objeto físico e pós-condições antes de commit. Não muda valores ou converte tipos, não aperta nullability nem concede permissões. `tinyint` elegível mantém exportação manual. O recorte automático foi integrado na [PR #40](https://github.com/mmpmendes/bluegate-community/pull/40); não confundir com aplicação de nova coluna nullable.
-  - Ao permitir NULL, confirma que as aplicações consumidoras aceitam valores nulos. Para ambas as direções, revê o SQL em **Comandos e parâmetros** e confirma o destino, a cópia de segurança e a manutenção exclusiva. O Bluegate usa a ligação de escrita fornecida. A confirmação não dispensa a autorização do SQL Server. ACL explícita relevante continua fora do perfil admitido. A operação exige visibilidade de metadados e preservação das atribuições observadas, sem garantia de cobertura integral dos direitos efetivos.
+  - Ao permitir NULL, confirma que as aplicações consumidoras aceitam valores nulos. Para ambas as direções, revê o SQL em **Comandos e parâmetros** e confirma o destino, a cópia de segurança e a manutenção exclusiva. O Bluegate usa a ligação de escrita fornecida. A confirmação não dispensa a autorização do SQL Server. ACL explícita relevante continua fora deste perfil ordinário; ver o [recorte separado em revisão](#alterar-nullability-com-acl-explícita). A operação exige visibilidade de metadados e preservação das atribuições observadas, sem garantia de cobertura integral dos direitos efetivos.
 
 [Condições e próximos recortes](CAPABILITY-DETAILS.md#1-estrutura-ddl).
 
@@ -66,6 +66,10 @@ Exige selecionar a diferença, rever o SQL e cumprir as guardas do plano. Não e
   - O aviso de revisão explica o impacto nas escritas futuras. Aplicam-se as [condições de revisão e preservação](#relaxar-not-null). A confirmação nunca permite prosseguir com NULL existentes.
 
 [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl) · [Condições por motor](DOCKER-CATALOG-SUPPORT.md#postgresql--motor-de-catálogo-anterior-mantido) · [Testes reais](TESTING.md).
+
+## Alterar nullability com ACL explícita
+
+**SQL Server 2022, candidato validado em bancada, em revisão.** Ambas as direções NULL ↔ NOT NULL numa única coluna `int` de heap dbo independente, sem preencher valores nem converter o tipo. Aplicação tipada separada, com uma referência de leitura do proprietário real da base e writer ordinário distinto, já autorizado pelo motor. Apenas as atribuições explícitas relevantes compatíveis com o recorte documentado são admitidas; não concede nem altera direitos. Identidade física, dados, catálogo e atribuições observadas são revalidados, incluindo confirmação independente após commit. Limite de 10 000 linhas; no aperto não se aceitam NULL existentes. Outros tipos, estruturas e perfis de ACL continuam fora. [Escopo detalhado](SQLSERVER-EXPLICIT-ACL-NULLABILITY.md) · [Prova funcional](TESTING.md#alteração-direta-de-nullability-com-acl-explícita).
 
 ## Preencher NULL com DEFAULT existente
 

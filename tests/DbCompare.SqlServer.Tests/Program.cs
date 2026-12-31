@@ -1379,6 +1379,18 @@ static CatalogSnapshot AutoRelaxSnap(CatalogObject[] objects,int major=16)
 }
 static SqlServerAdapter.State AutoRelaxState(CatalogSnapshot a,CatalogSnapshot b)=>DropState(a,b,DropObs("src-instance","10.0.0.2",a),DropObs("dst-instance","10.0.0.3",b));
 var autoRelaxA=AutoRelaxSnap(relaxA);var autoRelaxB=AutoRelaxSnap(relaxB);var autoRelaxState=AutoRelaxState(autoRelaxA,autoRelaxB);
+// Dedicated explicit ACL path is only a structural candidate here, never native proof.
+CatalogSnapshot Acl(CatalogSnapshot snap,string rows)=>CatalogSnapshot.Create(Engine.SqlServer,
+    snap.Objects.Where(o=>o.Key.Kind!=ObjectKind.Permission).Append(Permissions(rows)),snap.CoverageLimits);
+var explicitRows="""[{"class_desc":"SCHEMA","objectName":"dbo"},{"class_desc":"OBJECT_OR_COLUMN","objectSchema":"dbo","objectName":"odd]table","columnName":"n"}]""";
+var explicitRelax=AutoRelaxState(autoRelaxA,Acl(autoRelaxB,explicitRows));
+var explicitTighten=AutoRelaxState(autoRelaxB,Acl(autoRelaxA,explicitRows));
+
+Check(SqlServerExplicitAclNullability.Describe(explicitRelax.Report,Selection(explicitRelax.Report,relaxA[1].Id)) is {Tightening:false},"Explicit ACL relaxation structurally qualified");
+Check(SqlServerExplicitAclNullability.Describe(explicitTighten.Report,Selection(explicitTighten.Report,relaxA[1].Id)) is {Tightening:true},"Explicit ACL tightening structurally qualified");
+Check(SqlServerExplicitAclNullability.Describe(autoRelaxState.Report,Selection(autoRelaxState.Report,relaxA[1].Id)) is null,"Ordinary route stays separate");
+Check(SqlServerExplicitAclNullability.Describe(explicitRelax.Report,Selection(explicitRelax.Report,relaxA[0].Id)) is null,"Explicit ACL requires exact column selection");
+Check(!SqlServerNullabilityExport.Independent(explicitRelax.Report.Target,relaxA[0].Key),"Shared ordinary exclusion remains intact");
 var autoRelaxPlan=SqlServerAdapter.PlanCatalog(autoRelaxState,Selection(autoRelaxState.Report,relaxA[1].Id));
 var autoRelax=SqlServerNullabilityApply.Prepare(autoRelaxPlan,autoRelaxState.Report);
 Check(autoRelax is not null&&autoRelax.Table==relaxA[0].Key&&autoRelax.Expected.Select(x=>x.Id).ToHashSet().SetEquals(relaxA.Select(x=>x.Id))&&

@@ -75,6 +75,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Alterar collation com validação de valores e dependências | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Relaxar NOT NULL → NULL sem converter tipo | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#relaxar-not-null) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#relaxar-not-null) | F1 |
 | Apertar NULL → NOT NULL em coluna existente, sem preencher valores | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#apertar-not-null) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#apertar-not-null) | F1 |
+| Alterar NULL ↔ NOT NULL com ACL explícita legítima (candidato em revisão, não integrado na main) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#alterar-nullability-com-acl-explícita) | ❌ Não | F1 |
 | Preencher NULL com DEFAULT existente e impor NOT NULL (**candidato em revisão, não integrado na main**) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#preencher-null-com-default-existente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#preencher-null-com-default-existente) | F1 |
 | Usar tipos de coluna nativos ordinários em DDL tipado | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#tipos-nativos-em-ddl) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#tipos-nativos-em-ddl) | F1 |
 
