@@ -1655,4 +1655,28 @@ foreach(var change in new Action<JsonObject>[]{i=>i["columns"]!.AsArray()[1]!["i
 var compoundMixed=State(UniqueSnap([..compoundUnique,..standaloneUnique]),UniqueSnap([..compoundTarget,..standaloneUniqueTarget]));
 var compoundMixedPlan=SqlServerAdapter.PlanCatalog(compoundMixed,Selection(compoundMixed.Report,compoundIndex.Id,standaloneUniqueObj.Id));
 Check(SqlServerSimpleIndexApply.Prepare(compoundMixedPlan,compoundMixed.Report) is null,"SQL UNIQUE compound mixed selection remains manual");
+// Ordinary compound table candidate: pure planner only. No synthetic native
+// Review is fabricated, and the actual Web path remains dependent on the real
+// read-only qualification attached to a server-generated plan.
+var ordinaryCompound=ChangeExtended(ExtendedFixture("ordinary_compound",primary:false),"columns","id",c=>{c["identitySeed"]="1";c["identityIncrement"]="1";});
+ordinaryCompound=ChangeExtended(ordinaryCompound,"columns","n",c=>{c["is_nullable"]=false;c["defaultDefinition"]="((7))";});
+ordinaryCompound=ChangeExtended(ordinaryCompound,"children","DF_one",c=>c["definition"]="((7))");
+var ordinaryCompoundKey=ordinaryCompound[0].Key;
+CatalogSnapshot OrdinaryCompoundSnapshot(CatalogObject[] objects,bool present)
+{
+    var snap=ExtendedSnapshot(objects);
+    var coverage=snap.CoverageLimits.Append(SqlServerEmptySchemaApply.DboPrincipalEvidence);
+    if(present)coverage=coverage.Append(SqlServerSimpleIndexApply.UniqueTableEvidence(ordinaryCompoundKey));
+    return CatalogSnapshot.Create(snap.Engine,snap.Objects,coverage);
+}
+var ordinaryCompoundSource=OrdinaryCompoundSnapshot(ordinaryCompound,true);var ordinaryCompoundTarget=OrdinaryCompoundSnapshot([],false);
+var ordinaryCompoundState=DropState(ordinaryCompoundSource,ordinaryCompoundTarget,DropObs("source-instance","10.0.0.2",ordinaryCompoundSource),DropObs("target-instance","10.0.0.3",ordinaryCompoundTarget));
+var ordinaryCompoundPlan=SqlServerAdapter.PlanCatalog(ordinaryCompoundState,Selection(ordinaryCompoundState.Report,ordinaryCompoundKey.Id));
+var ordinaryCompoundScope=SqlServerCompoundTableCreate.For(ordinaryCompoundPlan);
+Check(ordinaryCompoundScope is not null&&ordinaryCompoundScope.Expected.Length==5&&ordinaryCompoundScope.Expected.Select(o=>o.Id).ToHashSet().SetEquals(ordinaryCompound.Select(o=>o.Id))&&
+    ordinaryCompoundScope.After.Fingerprint==ordinaryCompoundSource.Fingerprint&&ordinaryCompoundScope.Body.Contains("[id] int IDENTITY(1, 1) NOT NULL",StringComparison.Ordinal)&&
+    ordinaryCompoundScope.Body.Contains("[n] int NOT NULL CONSTRAINT [DF_one] DEFAULT ((7)) CONSTRAINT [CK_one] CHECK ([n]>=(0))",StringComparison.Ordinal),"Ordinary compound exact typed statement and catalog closure");
+Check(SqlServerCompoundTableCreate.NativeGatePassed&&SqlServerCompoundTableCreate.IsScope(ordinaryCompoundPlan)&&SqlServerCompoundTableCreate.Prepare(ordinaryCompoundPlan,ordinaryCompoundState.Report) is null&&
+    SqlServerTableCreateApply.Prepare(ordinaryCompoundPlan,ordinaryCompoundState.Report) is null&&SqlServerNamedCheckTableApply.Prepare(ordinaryCompoundPlan,ordinaryCompoundState.Report) is null,
+    "Ordinary compound planner does not imply live review or automatic execution");
 return 0;

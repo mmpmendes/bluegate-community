@@ -8,13 +8,48 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 
 namespace DbCompare.SqlServer;
 
-// A separate, still-closed transaction contract for one existing-dbo heap:
+// Separate reviewed transaction contract for one new existing-dbo heap:
 // int IDENTITY(1,1) NOT NULL, int NOT NULL with named literal DEFAULT 7,
 // and a trusted named column CHECK >=0 on that second column. No prior
 // one-feature writer or eligibility policy is changed.
 internal static class SqlServerCompoundTableCreate
 {
-    internal static bool NativeGatePassed=>false;
+    // Exact ordinary native reference passed (rollback, fresh review, commit and
+    // independent catalog observation). This candidate still needs normal Web
+    // application qualification; the flag alone supplies no executable plan.
+    internal static bool NativeGatePassed=>true;
+    internal const string ApplicationGranularity="Independent reviewed SQL Server compound IDENTITY DEFAULT CHECK table creation";
+    private static readonly ConditionalWeakTable<ExportPlan,Review> QualifiedPlans=new();
+    internal static bool IsScope(ExportPlan plan)=>For(plan) is not null||plan.Changes.Any(c=>c.SelectionGranularity==ApplicationGranularity);
+    internal static async Task<ExportPlan> Qualify(ExportPlan plan,string source,string target,CancellationToken token)
+    {
+        if(!NativeGatePassed||For(plan) is not { } scope)return plan;
+        try
+        {
+            var review=await CaptureReview(scope,source,target,token);
+            if(review is null||!MatchesFreshPlan(review,plan))return plan;
+            var warnings=plan.Warnings.Where(w=>!w.StartsWith("Manual extended table creation is atomic:",StringComparison.Ordinal)&&
+                !w.StartsWith("Recheck SQL, backup and exclusive maintenance window.",StringComparison.Ordinal)).Append(
+                "Reviewed exact ordinary SQL Server 2022 two-column int IDENTITY, named literal DEFAULT 7 and named CHECK >=0 creation only. New table is empty and the live source allocator is not copied.").Append(
+                "Requires a separate already-authorized ordinary writer, exact native identity/catalog, no schema or selected object ACL, DDL trigger checks, verified backup and exclusive maintenance. No grants copied.").Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
+            var qualified=plan with{Warnings=warnings,Changes=[plan.Changes.Single() with{SelectionGranularity=ApplicationGranularity}]};
+            var bound=review with{Scope=scope with{Plan=qualified}};
+            QualifiedPlans.Add(qualified,bound);return qualified;
+        }
+        catch(SqlException){return plan;}catch(PlanBlockedException){return plan;}catch(InvalidOperationException){return plan;}
+    }
+    internal static SqlServerCompoundTableExecution? Prepare(ExportPlan plan,ComparisonReport report)
+    {
+        if(!NativeGatePassed||!QualifiedPlans.TryGetValue(plan,out var review)||!ReferenceEquals(review.Scope.Plan,plan)||
+            plan.Engine!=Engine.SqlServer||report.Engine!=Engine.SqlServer||plan.SourceFingerprint!=report.SourceFingerprint||plan.TargetFingerprint!=report.TargetFingerprint||
+            plan.SourceEndpoint!=report.SourceEndpoint||plan.TargetEndpoint!=report.TargetEndpoint||plan.DestructiveAllowed||
+            plan.Changes is not [var c]||c.Key!=review.Scope.Table||c.Action!=ChangeAction.Add||c.SelectionGranularity!=ApplicationGranularity||
+            c.Id!=review.Scope.Table.Id||plan.Requested is not [var requested]||plan.Included is not [var included]||requested!=c.Id||included!=c.Id||!plan.AddedDependencies.IsEmpty||
+            !MatchesFreshPlan(review,plan)||!SameReview(review,review.Source,review.Before))return null;
+        return new(review);
+    }
+    internal static bool QualifiedMatches(Review review,ExportPlan plan)=>QualifiedPlans.TryGetValue(plan,out var fresh)&&
+        MatchesFreshPlan(review,plan)&&Digest(review)==Digest(fresh);
     internal sealed record Scope(ExportPlan Plan,ObjectKey Table,ObjectKey Identity,ObjectKey Value,ObjectKey Default,ObjectKey Check,
         string DefaultDefinition,string Predicate,bool UsesCollation,string Collation,string Body,
         CatalogSnapshot Source,CatalogSnapshot Before,CatalogSnapshot After,ImmutableArray<CatalogObject> Expected,
@@ -323,5 +358,26 @@ SELECT CASE WHEN
         await CheckWriter(writer,writerTx,token);
         var scope=review.Scope;var left=await Read(source,sourceTx,scope,true,false,token);var after=await Read(writer,writerTx,scope,true,true,token);
         if(!SameReview(review,left,review.Before)||!MatchesAfter(review,after))throw new PlanBlockedException("compound_create_postcondition","Source, expected empty table, unused allocator or untouched catalog differs");
+    }
+}
+
+internal sealed class SqlServerCompoundTableExecution
+{
+    private readonly SqlServerCompoundTableCreate.Review review;
+    internal SqlServerCompoundTableExecution(SqlServerCompoundTableCreate.Review review)=>this.review=review;
+    internal string Sql=>review.Scope.Body;
+    internal ObjectKey Table=>review.Scope.Table;
+    internal ImmutableArray<CatalogObject> Expected=>review.Scope.Expected;
+    internal ImmutableArray<string> ExpectedCoverage=>[SqlServerSimpleIndexApply.UniqueTableEvidence(Table)];
+    internal string EvidenceSha256=>SqlServerCompoundTableCreate.Digest(review);
+    internal bool MatchesFreshPlan(ExportPlan plan)=>SqlServerCompoundTableCreate.QualifiedMatches(review,plan);
+    internal Task<SqlServerCompoundTableCreate.Witness> VerifyBefore(SqlConnection source,SqlTransaction sourceTx,SqlConnection writer,SqlTransaction writerTx,CancellationToken token)=>
+        SqlServerCompoundTableCreate.VerifyBefore(review,source,sourceTx,writer,writerTx,token);
+    internal Task VerifyAfter(SqlServerCompoundTableCreate.Witness witness,SqlConnection source,SqlTransaction sourceTx,SqlConnection writer,SqlTransaction writerTx,CancellationToken token)=>
+        SqlServerCompoundTableCreate.VerifyAfter(review,witness,source,sourceTx,writer,writerTx,token);
+    internal async Task VerifyCommitted(SqlConnection reader,SqlTransaction tx,CancellationToken token)
+    {
+        var after=await SqlServerCompoundTableCreate.Read(reader,tx,review.Scope,true,true,token);
+        if(!SqlServerCompoundTableCreate.MatchesAfter(review,after))throw new PlanBlockedException("compound_create_committed","Independent post-commit native catalog differs from reviewed new table.");
     }
 }

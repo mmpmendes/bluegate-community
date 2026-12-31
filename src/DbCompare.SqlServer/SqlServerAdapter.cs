@@ -1108,6 +1108,8 @@ ORDER BY s.name,t.name;
             var fresh=await SqlServerNamedCheckTableApply.Capture(a,b,state.Report,state.SourceDrop,state.TargetDrop,cancellationToken);
             if(SqlServerNamedCheckTableApply.SameReview(checkedTable,fresh))SqlServerNamedCheckTableApply.RememberPlan(plan,checkedTable);
         }
+        if(stable&&SqlServerCompoundTableCreate.For(plan) is not null)
+            return await SqlServerCompoundTableCreate.Qualify(plan,a,b,cancellationToken);
         return plan;
     }
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)

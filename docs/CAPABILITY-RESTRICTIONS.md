@@ -31,6 +31,10 @@ Os ambientes comprovados são SQL Server 2022 e PostgreSQL 17, com bases descart
 
 A criação é um grupo atómico dos componentes elegíveis da tabela. Tabelas complexas e identity/defaults especiais seguem as suas próprias linhas da matriz. [Cobertura técnica](DOCKER-CATALOG-SUPPORT.md).
 
+## Criar tabela composta SQL Server
+
+**Candidato validado em revisão, não integrado na main.** Uma única heap nova independente em dbo/PRIMARY SQL Server 2022, exatamente duas colunas int NOT NULL: IDENTITY(1,1) e uma coluna com DEFAULT literal nomeado 7 e CHECK nomeado >=0. O Apply tipado exige revisão vinculada ao catálogo, writer ordinário distinto com direitos nativos já existentes, backup e manutenção exclusiva, revalidação e pós-condições; nasce vazia, não copia o alocador vivo nem altera objetos existentes ou direitos. Sem outras constraints, índices, dependências, ACL explícita ou configurações especiais. Outros tipos, expressões e estruturas permanecem fora. [Escopo e provas](F1-SQL-COMPOUND-CREATE-WEB-CANDIDATE.md).
+
 ## Criar tabela simples com PK ou UNIQUE
 
 - **SQL Server:** PK ou UNIQUE comum elegível, integrante da criação atómica de uma tabela ordinária nova e de todos os seus componentes comprovados.

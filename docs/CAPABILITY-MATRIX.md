@@ -63,7 +63,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Criar tabela ordinária simples em schema existente | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-ordinária-simples) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-ordinária-simples) | F1 |
 | Criar tabela simples com PK elegível | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-simples-com-pk-ou-unique) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-simples-com-pk-ou-unique) | F1 |
 | Criar tabela simples com constraint UNIQUE elegível | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-simples-com-pk-ou-unique) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-simples-com-pk-ou-unique) | F1 |
-| Criar tabela nova com IDENTITY inteiro/DEFAULT/CHECK nomeados | ❌ Não — só gera SQL | ❌ Não — só deteta | F1 |
+| Criar tabela nova com IDENTITY inteiro/DEFAULT/CHECK nomeados | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-composta-sql-server) | ❌ Não — só deteta | F1 |
 | Criar tabela com dependências adicionais e estrutura complexa | ❌ Não — só deteta | ❌ Não — só gera SQL | F2 |
 | Adicionar coluna simples nullable, sem default ou geração | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#adicionar-coluna-nullable-simples) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#adicionar-coluna-nullable-simples) | F1 |
 | Reconstrução para inverter a ordem ordinal de duas colunas (candidato em revisão, não integrado na main) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#reconstrucao-ordinal-sql-server) | ❌ Não | F1 |
