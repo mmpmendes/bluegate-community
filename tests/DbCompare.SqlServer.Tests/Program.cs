@@ -2,6 +2,128 @@ using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using DbCompare.Core;
 using DbCompare.SqlServer;
+if (args is ["--reorder-draft"])
+{
+    static CatalogSnapshot Side(bool reverse, bool nullable = false, bool indexed = false)
+    {
+        var set = RelaxSet("items", false);
+        var root = JsonNode.Parse(set[0].Definition)!.AsObject();
+        var left = root["columns"]![0]!.DeepClone().AsObject();
+        var right = left.DeepClone().AsObject();
+        left["name"] = reverse ? "code" : "id";
+        right["name"] = reverse ? "id" : "code";
+        right["ordinal"] = 2;
+        right["is_nullable"] = nullable;
+        root["columns"] = new JsonArray(left, right);
+        if (indexed) root["indexes"] = new JsonArray(new JsonObject());
+        var objects = TypedTable("items", left, right);
+        objects[0] = objects[0] with { Definition = root.ToJsonString() };
+        return AutoRelaxSnap(objects);
+    }
+    var table = new ObjectKey(ObjectKind.Table, "dbo", "items");
+    var source = Side(true);
+    var target = Side(false);
+    var src = DropObs("source","10.1.1.2",source);
+    var dst = DropObs("destination","10.1.1.3",target);
+    var selection = new SelectionRequest(source.Fingerprint,target.Fingerprint,[table.Id],false,false,
+        new("source","fixture"),new("destination","fixture"));
+    var data = new SqlServerReorderDraft.Destination(table,dst.Identity!,dst.Objects[table.Id].ObjectId,
+        target.Fingerprint,3,[new(1,7),new(1,7),new(int.MinValue,int.MaxValue)],8192);
+    SqlServerReorderDraft.Review? Plan(SqlServerReorderDraft.Destination d) =>
+        SqlServerReorderDraft.Plan(source,target,src,dst,selection,d);
+    var review = Plan(data) ?? throw new Exception("Missing draft");
+    Check(review.First.Name=="code" && review.Second.Name=="id" && review.PayloadBytes==24, "Ordinal mapping and payload");
+    Check(SqlServerReorderDraft.PreservesRows(review,data.Rows,[new(int.MaxValue,int.MinValue),new(7,1),new(7,1)]), "Tuple multiset");
+    Check(!SqlServerReorderDraft.PreservesRows(review,data.Rows,[new(7,1),new(7,1),new(7,1)]), "Duplicate drift");
+    Check(!SqlServerReorderDraft.PreservesRows(review,data.Rows,data.Rows), "Wrong order");
+    Check(!SqlServerReorderDraft.PreservesRows(review,[new(1,8),new(1,8),new(1,8)],[new(8,1),new(8,1),new(8,1)]), "Unreviewed initial data");
+    var expectedRows = ImmutableArray.Create(new SqlServerReorderDraft.Row(7,1),new(7,1),new(int.MaxValue,int.MinValue));
+    var originalPhysical = dst.Objects[table.Id];
+    var replacement = originalPhysical with { ObjectId = originalPhysical.ObjectId + 1000, Modified="2026-12-31T19:00:00" };
+    var post = dst with { Objects=dst.Objects.SetItem(table.Id,replacement) };
+    Check(review.Postcondition.Matches(source,post,expectedRows), "Expected observed reconstructed catalog and duplicate multiset");
+    Check(!review.Postcondition.Matches(source,dst,expectedRows), "Physical replacement required");
+    Check(!review.Postcondition.Matches(target,post,expectedRows), "Exact selected ordinals required");
+    Check(!review.Postcondition.Matches(source,post,[new(7,1),new(7,1),new(7,1)]), "Expected duplicate multiset required");
+    Check(!review.Postcondition.Matches(source,post with { Identity=src.Identity },expectedRows), "Destination physical identity required");
+    Check(!review.Postcondition.Matches(source,post with { DdlSafe=false },expectedRows), "Observed DDL safety required");
+    var schemaEntry = dst.Objects.Values.Single(o=>o.Key.Kind==ObjectKind.Schema);
+    Check(!review.Postcondition.Matches(source,post with { Objects=post.Objects.SetItem(schemaEntry.Key.Id,schemaEntry with {SchemaId=schemaEntry.SchemaId+99}) },expectedRows), "Unselected physical schema preserved");
+    var alteredPost = CatalogSnapshot.Create(Engine.SqlServer,source.Objects.Select(o=>o.Key.Kind==ObjectKind.Schema?o with {Supported=false}:o),source.CoverageLimits);
+    Check(!review.Postcondition.Matches(alteredPost,post,expectedRows), "Unselected logical objects preserved");
+    Check(!review.Postcondition.Matches(CatalogSnapshot.Create(Engine.SqlServer,source.Objects,source.CoverageLimits.Add("unknown")),post,expectedRows), "Observed coverage preserved");
+    Check(!review.MatchesConsent("old",true,true,true) && !review.MatchesConsent(review.ReviewHash,true,false,true), "Review and maintenance");
+    Check(Plan(data with { Rows = data.Rows.Reverse().ToImmutableArray() }) == review, "Stable heap order");
+    Check(Plan(data with { ObjectId = 999 }) is null, "Physical binding");
+    Check(SqlServerReorderDraft.Plan(source,target,src,dst,selection with { ObjectIds = [] },data) is null, "Explicit table selection");
+    Check(review.MatchesConsent(review.ReviewHash,true,true,true) && !review.MatchesConsent(review.ReviewHash,false,true,true)
+        && !review.MatchesConsent(review.ReviewHash,true,true,false), "Backup and specific consent");
+    Check(Plan(data with { Rows = [new(1,8),new(1,7),new(int.MinValue,int.MaxValue)] })?.ReviewHash != review.ReviewHash, "Destination values bound");
+    Check(Plan(data with { TotalRows = 4 }) is null, "Partial data");
+    Check(Plan(data with { Database = src.Identity! }) is null, "Source rows excluded");
+    Check(Plan(data with { ReservedBytes = null })?.Preview.Contains("desconhecida")==true, "Unknown storage");
+    var state=SqlServerAdapter.CatalogOnly(source,target,
+        "Server=source;Database=fixture;Integrated Security=true",
+        "Server=destination;Database=fixture;Integrated Security=true",src,dst);
+    var diff=state.Report.Differences.Single(c=>c.Id==table.Id);
+    Check(diff.ExportSupported && diff.SelectionGranularity==SqlServerReorderDraft.PreviewLabel &&
+        state.Report.Rows.Single(r=>r.Key==table).Selectable,"Ordinary reorder visible for explicit review");
+    Check(state.Report.Differences.Where(c=>c.Key.Kind==ObjectKind.Column).All(c=>!c.ExportSupported),
+        "Columns cannot be individually applied or exported");
+    var preview=SqlServerReorderDraft.PreviewPlan(state.Report,selection,review);
+    Check(SqlServerAdapter.IsReorderPreview(preview) && preview.Included.SequenceEqual([table.Id]) &&
+        preview.Script.Split('\n',StringSplitOptions.RemoveEmptyEntries).All(l=>l.StartsWith("--")),
+        "Only non-executable comments through normal export model");
+    Check(preview.Script.Contains("3 linhas")&&!preview.Script.Contains(int.MinValue.ToString()) &&
+        preview.Script.Contains(review.ReviewHash) && preview.Script.Contains(review.Postcondition.Fingerprint), "Review binds count, mapping and expected observed postcondition without exposing row values");
+    Check(preview.PlanSha256 != SqlServerReorderDraft.PreviewPlan(state.Report,selection,
+        Plan(data with { Rows=[new(1,8),new(1,7),new(int.MinValue,int.MaxValue)] })!).PlanSha256,
+        "Changed reviewed pairs change plan hash");
+    var restored = DropObs("restored-copy","10.1.1.4",target);
+    SqlServerReorderDraft.Review? Recovery(CatalogSnapshot catalog,DropObservation observation,ImmutableArray<SqlServerReorderDraft.Row> values) =>
+        SqlServerReorderDraft.BindRecovery(review,target,src,dst,catalog,observation,values);
+    var withRecovery=Recovery(target,restored,data.Rows)??throw new Exception("Matching independent copy unavailable");
+    Check(withRecovery.RecoveryHash?.Length==64&&withRecovery.ReviewHash!=review.ReviewHash,"Independent matching copy binds a different review");
+    Check(Recovery(target,restored,data.Rows.Reverse().ToImmutableArray())==withRecovery,"Copy row order irrelevant and duplicates preserved");
+    Check(Recovery(target,dst,data.Rows) is null&&Recovery(target,src,data.Rows) is null,"Source and target rejected as recovery copy");
+    Check(Recovery(target,restored with {Identity=dst.Identity! with {Address="10.1.1.99"}},data.Rows) is null,"Same database identity via another interface rejected");
+    Check(Recovery(source,restored,data.Rows) is null&&Recovery(Side(false,true),restored,data.Rows) is null,"Copy must match original target ordinal and nullability");
+    Check(Recovery(target,restored,[]) is null&&Recovery(target,restored,[new(1,7),new(1,7),new(1,7)]) is null,"Copy row count and complete duplicate multiset must match");
+    Check(Recovery(target,restored with {DdlSafe=false},data.Rows) is null,"Unqualified observed catalog rejected");
+    Check(SqlServerReorderDraft.BindRecovery(review,source,src,dst,target,restored,data.Rows) is null,"Copy cannot bind different original review catalog");
+    var recoveryPlan=SqlServerReorderDraft.PreviewPlan(state.Report,selection,withRecovery);
+    var trial=SqlServerReorderPreparation.Bind(recoveryPlan,recoveryPlan,withRecovery)??throw new Exception("Missing typed trial");
+    Check(!SqlServerReorderPreparation.NativeGatePassed,"Native preparation gate stays closed");
+    Check(trial.CreateShadow=="CREATE TABLE [dbo].[__bluegate_reorder_trial] ([code] int NOT NULL, [id] int NOT NULL);"&&
+        trial.CopyRows=="INSERT INTO [dbo].[__bluegate_reorder_trial] ([code], [id]) SELECT [code], [id] FROM [dbo].[items];",
+        "Fixed shadow and named bounded copy only");
+    Check(SqlServerReorderPreparation.Bind(preview,preview,review) is null,"Preparation requires recovered copy");
+    Check(SqlServerReorderPreparation.Bind(recoveryPlan,preview,withRecovery) is null,"Preparation requires unchanged reviewed plan");
+    Check(SqlServerReorderPreparation.Bind(recoveryPlan,recoveryPlan,withRecovery with {ReviewHash="different"}) is null,"Preparation binds exact review evidence");
+    Check(trial.Accepts(recoveryPlan,trial.ConsentHash,trial.Consent,true,true,true,true),"Separate preparation approval binds exact evidence");
+    Check(!trial.Accepts(recoveryPlan,trial.ConsentHash,"APLICAR fixture",true,true,true,true),"Ordinary Apply confirmation cannot authorize trial");
+    Check(!trial.Accepts(recoveryPlan,"different",trial.Consent,true,true,true,true)&&
+        !trial.Accepts(recoveryPlan,trial.ConsentHash,trial.Consent,true,true,true,false)&&
+        !trial.Accepts(recoveryPlan,trial.ConsentHash,trial.Consent,true,false,true,true),"Missing evidence or separate consent refused");
+
+    Check(recoveryPlan.PlanSha256!=preview.PlanSha256&&recoveryPlan.Script.Contains(withRecovery.RecoveryHash!)&&
+        !recoveryPlan.Script.Contains("restored-copy")&&!recoveryPlan.Script.Contains("10.1.1.4")&&
+        recoveryPlan.Script.Split('\n',StringSplitOptions.RemoveEmptyEntries).All(l=>l.StartsWith("--"))&&
+        SqlServerAdapter.IsReorderPreview(recoveryPlan),"Recovery proof in normal review without connection or executable SQL");
+    var mixedBlocked=false;
+    try { SqlServerReorderDraft.PreviewPlan(state.Report,selection with { AllowDestructive=true },review); }
+    catch(PlanBlockedException) { mixedBlocked=true; }
+    Check(mixedBlocked,"Destructive opt-in is not accepted in read-only review");
+    var catalogBlocked=false;
+    try { SqlServerAdapter.PlanCatalog(state,selection); }
+    catch(PlanBlockedException e) { catalogBlocked=e.Code=="reorder_read_scope"; }
+    Check(catalogBlocked,"Generic catalog planner cannot manufacture reorder preview without read");
+
+    foreach (var other in new[] { target, Side(true,true), Side(true,indexed:true), CatalogSnapshot.Create(Engine.SqlServer,source.Objects,[]) })
+        Check(SqlServerReorderDraft.Plan(other,target,src,dst,selection with { SourceFingerprint=other.Fingerprint },data) is null,
+            "No reorder, conversion, index or missing proof excluded");
+    return 0;
+}
 static void PermissionColumns(System.Data.DataTable table)
 {
     foreach (var name in new[] { "class_id", "major_id", "minor_id" }) table.Columns.Add(name, typeof(int));

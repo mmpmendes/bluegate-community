@@ -30,6 +30,7 @@ static class DdlApply
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report,bool allowNullableGuidApply=true,
         PostgreSqlAdapter.NullFillReview? fill=null,SqlServerNullFillExecution? sqlFill=null)
     {
+        if(SqlServerAdapter.IsReorderPreview(plan))return null; // Non-executable review, never generic DDL.
         if(sqlFill is not null||plan.Changes.Any(c=>SqlServerNullFillExecution.Marked(c.SelectionGranularity)))
             return fill is null&&sqlFill is not null&&sqlFill.Plan().PlanSha256==plan.PlanSha256&&report.SourceFingerprint==plan.SourceFingerprint&&report.TargetFingerprint==plan.TargetFingerprint&&report.SourceEndpoint==plan.SourceEndpoint&&report.TargetEndpoint==plan.TargetEndpoint?DdlSqlFill.Spec(sqlFill):null;
         if(fill is not null || plan.Changes.Any(c=>PostgreSqlAdapter.NullFillReview.Marked(c.SelectionGranularity)))
@@ -512,9 +513,56 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         catch(OperationCanceledException) when(!token.IsCancellationRequested)
         {throw new PlanBlockedException("pg_schema_table_current_timeout","Current destination catalog observation could not be established.");}
     }
+    // Distinct preparation review, never the committing Apply path. No HTTP
+    // route is admitted while the exact native ordinary product gate is closed.
+    internal static async Task<ApplyOutcome> ExecuteReorderPreparation(Endpoint source,Endpoint target,Endpoint writer,
+        ExportPlan plan,SqlServerReorderPreparation trial,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,
+        string trialHash,string consent,bool reviewed,bool backup,bool maintenance,bool preparationConfirmed,CancellationToken token)
+    {
+        if(!SqlServerReorderPreparation.NativeGatePassed||!SqlServerAdapter.IsReorderPreview(plan)||
+            !trial.Accepts(plan,trialHash,consent,reviewed,backup,maintenance,preparationConfirmed))
+            throw new PlanBlockedException("reorder_trial_not_qualified","Preparation requires a separate exact qualified rollback-only approval.");
+        if(source.Engine!=Engine.SqlServer||target.Engine!=Engine.SqlServer||writer.Engine!=Engine.SqlServer)
+            throw new PlanBlockedException("reorder_trial_engine","SQL Server preparation only.");
+        await using var sourceRead=await DataSession.Open(source,true,token);
+        await using var targetRead=await DataSession.Open(target,true,token);
+        var a=await sourceRead.ActualIdentity(token);var b=await targetRead.ActualIdentity(token);
+        if(a!=reviewedSource||b!=reviewedTarget)throw new PlanBlockedException("reorder_trial_identity","Reviewed physical endpoints changed.");
+        var readLogin=await sourceRead.ActualPrincipal(token);var targetLogin=await targetRead.ActualPrincipal(token);
+        // Do not retain target read transaction while obtaining the exclusive lock.
+        await targetRead.Rollback(CancellationToken.None);
+        await using var session=await DataSession.Open(writer,true,token,write:true);
+        var login=await session.ActualPrincipal(token);var effective=await session.ActualDatabasePrincipal(token);
+        if(string.IsNullOrWhiteSpace(login)||string.Equals(login,readLogin,StringComparison.OrdinalIgnoreCase)||string.Equals(login,targetLogin,StringComparison.OrdinalIgnoreCase))
+            throw new PlanBlockedException("reorder_trial_writer","Separate named destination writer required.");
+        return await RollbackOnlyTrial.Run(async ct=>{
+            await session.PrepareWrite(ct);DatabaseGuard.Check(a,b,await session.ActualIdentity(ct));
+            await session.CheckDdlTriggerSafety(ct);
+            await session.LockTable(new TableRef(trial.Table.Schema,trial.Table.Name),ct);
+            DatabaseGuard.Check(a,b,await session.ActualIdentity(ct));
+            if(await session.ActualPrincipal(ct)!=login||await session.ActualDatabasePrincipal(ct)!=effective)
+                throw new PlanBlockedException("reorder_trial_principal","Writer principal changed.");
+            await session.CheckDdlTriggerSafety(ct);
+            await trial.PrepareInsideRollbackOnly((SqlConnection)sourceRead.Connection,(SqlTransaction)sourceRead.Transaction,
+                (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,ct);
+            await session.CheckDdlTriggerSafety(ct);
+        },session.Rollback,async ct=>{
+            await using var independentSource=await DataSession.Open(source,true,ct);
+            await using var independentTarget=await DataSession.Open(writer,true,ct);
+            DatabaseGuard.Check(a,b,await independentTarget.ActualIdentity(ct));
+            if(await independentSource.ActualIdentity(ct)!=a||await independentTarget.ActualPrincipal(ct)!=login||await independentTarget.ActualDatabasePrincipal(ct)!=effective)
+                throw new PlanBlockedException("reorder_trial_cleanup_identity","Cleanup observation identity changed.");
+            await independentTarget.CheckDdlTriggerSafety(ct);
+            await trial.VerifyCleanup((SqlConnection)independentSource.Connection,(SqlTransaction)independentSource.Transaction,
+                (SqlConnection)independentTarget.Connection,(SqlTransaction)independentTarget.Transaction,ct);
+        },token);
+    }
+
     public static async Task<ApplyOutcome> Execute(Endpoint source,Endpoint target,Endpoint writer,IDdlAdapter adapter,ExportPlan plan,DdlExecutionSpec spec,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token,string? approvedRequiredEffect=null,bool requiredEffectConfirmed=false,bool requiredReviewed=false,bool requiredBackupConfirmed=false,bool requiredMaintenanceConfirmed=false)
     {
         // Independent fail-closed admission at the executor boundary, not just UI or preparation.
+        if(SqlServerAdapter.IsReorderPreview(plan))
+            throw new PlanBlockedException("reorder_not_validated","Rebuild review is non-executable.");
         var fill = spec.Fill;
         var sqlFill=spec.SqlFill;
         if(sqlFill is not null||plan.Changes.Any(c=>SqlServerNullFillExecution.Marked(c.SelectionGranularity)))

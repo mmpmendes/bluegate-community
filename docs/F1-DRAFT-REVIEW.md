@@ -19,3 +19,7 @@ Este rascunho contém a árvore de produto do candidato local validado, sobre a 
 - A matriz principal conserva as capacidades da versão pública, exceto linhas assinaladas expressamente como candidato em revisão, não integrado na main. Os novos recortes continuam em revisão e as lacunas F1 não são tratadas como concluídas.
 
 O rascunho não contém imagem Docker, executáveis, histórico privado ou os ensaios experimentais locais. Não fazer merge até completar as verificações de aceitação.
+
+### Reconstrução SQL Server (revisão não executável)
+
+O candidato inclui a [revisão de reconstrução e preparação transacional](SQLSERVER-REORDER-DRAFT.md), limitada à inversão ordinal de duas colunas `int NOT NULL` de uma heap independente. A verificação da cópia restaurada e do multiconjunto de dados foi demonstrada em bancada. O ensaio nativo de preparação de uma substituta com reversão obrigatória também passou, sem retirar ou renomear a tabela original. O contrato de preparação está fechado, sem admissão HTTP; nem a preparação através do Bluegate nem a substituição definitiva estão qualificadas para Apply. Não se altera o estado da matriz de capacidades para execução automática, nem se considera concluída a validação integral.

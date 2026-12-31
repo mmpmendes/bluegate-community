@@ -1,0 +1,119 @@
+using System.Collections.Immutable;
+using System.Data;
+using System.Text.Json.Nodes;
+using DbCompare.Core;
+using Microsoft.Data.SqlClient;
+
+namespace DbCompare.SqlServer;
+
+// A bounded typed trial never retires the original table. The executor owns
+// rollback and independent cleanup. No general SQL or writer capability is
+// accepted from the caller. Native product-route qualification remains closed.
+internal sealed class SqlServerReorderPreparation
+{
+    public static bool NativeGatePassed => false;
+    private const string ShadowName="__bluegate_reorder_trial";
+    private static readonly ObjectKey Shadow=new(ObjectKind.Table,"dbo",ShadowName);
+    private readonly ExportPlan plan;
+    private readonly SqlServerReorderDraft.Review review;
+    private SqlServerReorderPreparation(ExportPlan plan,SqlServerReorderDraft.Review review)
+    {this.plan=plan;this.review=review;}
+    public ObjectKey Table=>review.Table;
+    public string Consent=>"PREPARAR E REVERTER "+plan.TargetEndpoint!.Database;
+    public string ConsentHash=>ModelJson.Hash(ModelJson.Serialize(new{Kind="sql2022-reorder-preparation-trial-v1",plan.PlanSha256,review.ReviewHash,review.RecoveryHash,Shadow,Consent}));
+    internal static SqlServerReorderPreparation? Bind(ExportPlan approved,ExportPlan fresh,SqlServerReorderDraft.Review review)
+    {
+        if(!SqlServerAdapter.IsReorderPreview(approved)||approved.Engine!=Engine.SqlServer||approved.PlanSha256!=fresh.PlanSha256||approved.Script!=fresh.Script||
+            approved.Included is not [var selected]||selected!=review.Table.Id||approved.Requested is not [var requested]||requested!=selected||
+            approved.DependenciesAllowed||approved.DestructiveAllowed||approved.TargetEndpoint is null||review.RecoveryHash is null||
+            !fresh.Script.Split('\n').Contains("-- Review fingerprint: "+review.ReviewHash)||
+            !fresh.Script.Split('\n').Contains("-- Observed recovery copy fingerprint: "+review.RecoveryHash)||
+            review.Table.Schema!="dbo"||string.Equals(review.Table.Name,ShadowName,StringComparison.OrdinalIgnoreCase)||
+            review.First.From!=2||review.First.To!=1||review.Second.From!=1||review.Second.To!=2||review.Rows is <0 or >10000||
+            review.First.Name.Length is <1 or >128||review.Second.Name.Length is <1 or >128||
+            string.Equals(review.First.Name,review.Second.Name,StringComparison.OrdinalIgnoreCase))return null;
+        return new(approved,review);
+    }
+    public bool Accepts(ExportPlan approved,string fingerprint,string consent,bool reviewed,bool backup,bool maintenance,bool preparationConfirmed)=>
+        approved.PlanSha256==plan.PlanSha256&&fingerprint==ConsentHash&&consent==Consent&&reviewed&&backup&&maintenance&&preparationConfirmed;
+    private static string Q(string name)=>"["+name.Replace("]","]]")+"]";
+    private static string Name(ObjectKey key)=>Q(key.Schema)+"."+Q(key.Name);
+    // The source is the existing selected destination; the destination is a
+    // fixed reserved name, proven absent. No DROP, RENAME, UPDATE, or caller SQL.
+    internal string CreateShadow=>"CREATE TABLE "+Name(Shadow)+" ("+Q(review.First.Name)+" int NOT NULL, "+Q(review.Second.Name)+" int NOT NULL);";
+    internal string CopyRows=>"INSERT INTO "+Name(Shadow)+" ("+Q(review.First.Name)+", "+Q(review.Second.Name)+") SELECT "+Q(review.First.Name)+", "+Q(review.Second.Name)+" FROM "+Name(Table)+";";
+    private static void Require(bool ok,string code)
+    {if(!ok)throw new PlanBlockedException(code,"Ordinary rollback-only preparation evidence unavailable or changed.");}
+    private static void RequireTx(SqlConnection db,SqlTransaction tx)=>Require(ReferenceEquals(tx.Connection,db)&&tx.IsolationLevel==IsolationLevel.Serializable,"reorder_trial_transaction");
+    private async Task CheckWriter(SqlConnection db,SqlTransaction tx,CancellationToken token)
+    {
+        RequireTx(db,tx);
+        await using var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=10;
+        q.CommandText="SELECT CASE WHEN ("+SqlServerCatalogVisibility.CompleteMetadataQuery+")=1 AND XACT_STATE()=1 AND IS_SRVROLEMEMBER('sysadmin')=0 AND IS_MEMBER('db_owner')=0 AND HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CREATE TABLE')=1 AND HAS_PERMS_BY_NAME('dbo','SCHEMA','ALTER')=1 AND HAS_PERMS_BY_NAME(@table,'OBJECT','SELECT')=1 THEN 1 ELSE 0 END;";
+        q.Parameters.Add("@table",SqlDbType.NVarChar,517).Value=Name(Table);
+        Require(await q.ExecuteScalarAsync(token) is 1,"reorder_trial_authority");
+    }
+    private bool Absent(SqlServerAdapter.ObservedCatalog c)=>
+        !c.Snapshot.Objects.Any(o=>o.Key.Schema==Shadow.Schema&&string.Equals(o.Key.Name,Shadow.Name,StringComparison.OrdinalIgnoreCase)||o.Key.Schema==Shadow.Schema&&string.Equals(o.Key.Parent,Shadow.Name,StringComparison.OrdinalIgnoreCase))&&
+        !c.Drop.Objects.Values.Any(o=>o.Key.Schema==Shadow.Schema&&string.Equals(o.Key.Name,Shadow.Name,StringComparison.OrdinalIgnoreCase));
+    private async Task<bool> NativeAbsent(SqlConnection db,SqlTransaction tx,CancellationToken token)
+    {
+        await using var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=10;
+        q.CommandText="SELECT CASE WHEN ("+SqlServerCatalogVisibility.CompleteMetadataQuery+")=1 AND OBJECT_ID(@shadow) IS NULL THEN 1 ELSE 0 END;";
+        q.Parameters.Add("@shadow",SqlDbType.NVarChar,517).Value=Name(Shadow);
+        return await q.ExecuteScalarAsync(token) is 1;
+    }
+    private bool Baseline(SqlServerAdapter.ObservedCatalog source,SqlServerAdapter.ObservedCatalog target)=>
+        source.Snapshot.Fingerprint==plan.SourceFingerprint&&source.Drop.Identity==review.SourceDatabase&&source.Drop.DdlSafe&&
+        target.Snapshot.Fingerprint==review.OriginalCatalog&&target.Drop.Identity==review.Postcondition.Database&&target.Drop.DdlSafe&&
+        target.Drop.Objects.TryGetValue(Table.Id,out var original)&&original==review.Postcondition.Original&&
+        SqlServerReorderDraft.PhysicalDigest(target.Drop,Table)==review.Postcondition.UnselectedPhysical&&Absent(target);
+    private async Task<ImmutableArray<SqlServerReorderDraft.Row>> OriginalRows(SqlConnection db,SqlTransaction tx,CancellationToken token)=>
+        await SqlServerAdapter.ReadReorderRows(db,tx,Table,(review.First,review.Second),token);
+    private bool ExactOriginal(ImmutableArray<SqlServerReorderDraft.Row> rows)=>
+        SqlServerReorderDraft.PreservesRows(review,rows,rows.Select(review.Map).ToImmutableArray());
+    private bool OnlyShadowAdded(SqlServerAdapter.ObservedCatalog before,SqlServerAdapter.ObservedCatalog after,SqlServerAdapter.ObservedCatalog source)
+    {
+        if(after.Drop.Identity!=before.Drop.Identity||!after.Drop.DdlSafe||
+            !after.Drop.Objects.TryGetValue(Shadow.Id,out var shadow)||shadow.Type!="U"||shadow.ObjectId<=0||
+            before.Drop.Objects.Values.Any(o=>o.ObjectId==shadow.ObjectId)||after.Drop.Objects.Count!=before.Drop.Objects.Count+1||
+            before.Drop.Objects.Any(x=>!after.Drop.Objects.TryGetValue(x.Key,out var v)||v!=x.Value))return false;
+        var keys=new[]{Shadow,new ObjectKey(ObjectKind.Column,Shadow.Schema,review.First.Name,Shadow.Name),new ObjectKey(ObjectKind.Column,Shadow.Schema,review.Second.Name,Shadow.Name)}.Select(o=>o.Id).ToHashSet(StringComparer.Ordinal);
+        if(after.Snapshot.Objects.Count(o=>keys.Contains(o.Id))!=3)return false;
+        var allowedCoverage=before.Snapshot.CoverageLimits.Append(SqlServerSimpleIndexApply.UniqueTableEvidence(Shadow)).Distinct(StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+        if(!after.Snapshot.CoverageLimits.ToHashSet(StringComparer.Ordinal).SetEquals(allowedCoverage))return false;
+        var filtered=CatalogSnapshot.Create(Engine.SqlServer,after.Snapshot.Objects.Where(o=>!keys.Contains(o.Id)),before.Snapshot.CoverageLimits);
+        var shadowHeap=SqlServerReorderDraft.Heap(after.Snapshot,Shadow);var desired=SqlServerReorderDraft.Heap(source.Snapshot,Table);
+        return filtered.Fingerprint==before.Snapshot.Fingerprint&&shadowHeap is not null&&desired is not null&&JsonNode.DeepEquals(shadowHeap["columns"],desired["columns"]);
+    }
+    // Called only inside the existing protected write transaction, after
+    // actual identity, login, locks and DDL triggers have been checked.
+    // Never commits; the caller MUST use the mandatory rollback lifecycle.
+    public async Task PrepareInsideRollbackOnly(SqlConnection source,SqlTransaction sourceTx,SqlConnection writer,SqlTransaction tx,CancellationToken token)
+    {
+        Require(NativeGatePassed,"reorder_trial_not_qualified");
+        Require(!ReferenceEquals(source,writer)&&ReferenceEquals(sourceTx.Connection,source),"reorder_trial_identity");
+        await CheckWriter(writer,tx,token);
+        var a=await SqlServerAdapter.ObserveCatalogInTransaction(source,sourceTx,token);
+        var before=await SqlServerAdapter.ObserveCatalogInTransaction(writer,tx,token);
+        Require(Baseline(a,before)&&await NativeAbsent(writer,tx,token),"reorder_trial_baseline");
+        var rows=await OriginalRows(writer,tx,token);Require(ExactOriginal(rows),"reorder_trial_rows");
+        await using(var q=writer.CreateCommand()){q.Transaction=tx;q.CommandTimeout=30;q.CommandText=CreateShadow;await q.ExecuteNonQueryAsync(token);
+            q.CommandText="SELECT CASE WHEN HAS_PERMS_BY_NAME(@shadow,'OBJECT','INSERT')=1 AND HAS_PERMS_BY_NAME(@shadow,'OBJECT','SELECT')=1 THEN 1 ELSE 0 END;";
+            q.Parameters.Add("@shadow",SqlDbType.NVarChar,517).Value=Name(Shadow);
+            Require(await q.ExecuteScalarAsync(token) is 1,"reorder_trial_shadow_authority");q.Parameters.Clear();
+            q.CommandText=CopyRows;Require(await q.ExecuteNonQueryAsync(token)==review.Rows,"reorder_trial_copy_count");}
+        // The shadow rows are read in desired order, with a bounded int pair.
+        var shadowRows=await SqlServerAdapter.ReadReorderRows(writer,tx,Shadow,(review.Second,review.First),token);
+        var after=await SqlServerAdapter.ObserveCatalogInTransaction(writer,tx,token);
+        Require(SqlServerReorderDraft.PreservesRows(review,rows,shadowRows)&&ExactOriginal(await OriginalRows(writer,tx,token))&&OnlyShadowAdded(before,after,a),"reorder_trial_postcondition");
+    }
+    // Independent read transactions after confirmed rollback. No write API.
+    public async Task VerifyCleanup(SqlConnection source,SqlTransaction sourceTx,SqlConnection target,SqlTransaction targetTx,CancellationToken token)
+    {
+        Require(!ReferenceEquals(source,target)&&ReferenceEquals(sourceTx.Connection,source)&&ReferenceEquals(targetTx.Connection,target),"reorder_trial_cleanup_identity");
+        var a=await SqlServerAdapter.ObserveCatalogInTransaction(source,sourceTx,token);
+        var b=await SqlServerAdapter.ObserveCatalogInTransaction(target,targetTx,token);
+        Require(Baseline(a,b)&&await NativeAbsent(target,targetTx,token)&&ExactOriginal(await OriginalRows(target,targetTx,token)),"reorder_trial_cleanup");
+    }
+}

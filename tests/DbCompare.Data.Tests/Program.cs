@@ -8,6 +8,22 @@ using Microsoft.Data.SqlClient;
 using Npgsql;
 
 static void Check(bool success,string label){if(!success)throw new Exception(label);Console.WriteLine("PASS "+label);}
+if (args is ["--rollback-only-trial"])
+{
+    foreach (var fail in new[]{"none","prepare","rollback","verify","cancel"})
+    {
+        var calls=new List<string>();using var cancellation=new CancellationTokenSource();
+        if(fail=="cancel")cancellation.Cancel();
+        var result=await RollbackOnlyTrial.Run(ct=>{calls.Add("prepare");if(fail=="prepare")throw new InvalidOperationException();return Task.CompletedTask;},
+            ct=>{calls.Add("rollback");Check(!ct.IsCancellationRequested,"Mandatory rollback independent of cancellation");if(fail=="rollback")throw new InvalidOperationException();return Task.CompletedTask;},
+            ct=>{calls.Add("verify");Check(!ct.IsCancellationRequested,"Independent verify not using operator token");if(fail=="verify")throw new InvalidOperationException();return Task.CompletedTask;},cancellation.Token);
+        Check(result.Changes==0&&result.State!=("committed"),"Trial never commits or reports mutation");
+        Check(calls.SequenceEqual(fail=="cancel"?["rollback","verify"]:fail=="rollback"?["prepare","rollback"]:["prepare","rollback","verify"]),"Lifecycle "+fail);
+        Check(result.Code==(fail=="none"?"trial_preparation_verified":fail=="rollback"?"trial_rollback_unconfirmed":fail=="verify"?"trial_cleanup_unconfirmed":"trial_preparation_failed"),"Terminal result "+fail);
+        Check(result.State==(fail is "rollback" or "verify"?"unknown":"rolled_back"),"Terminal state "+fail);
+    }
+    return 0;
+}
 var denied=new PostgresException("sensitive relation and server details","ERROR","ERROR",PostgresErrorCodes.InsufficientPrivilege);
 try{await ApplyPreflight.Read<int>(()=>Task.FromException<int>(denied));throw new Exception("Permission failure was accepted");}
 catch(PlanBlockedException e){Check(e.Code=="preflight_permission_denied"&&!e.Message.Contains("sensitive")&&e.InnerException is null,"Preflight PostgreSQL permission failure is safely rejected");}

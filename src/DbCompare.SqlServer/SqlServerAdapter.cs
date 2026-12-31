@@ -592,6 +592,12 @@ ORDER BY s.name,t.name;
                     [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":module.AutoEmptySchema?"Independent reviewed empty schema creation":module.AutoIndexTable is not null?(module.AutoUniqueIndex?"Independent reviewed UNIQUE index creation":"Independent reviewed nonunique index creation"):key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?(module.AutoNullabilityTable is not null?(module.AutoNullabilityTighten?"Independent reviewed integer nullability tightening":"Independent reviewed integer nullability relaxation"):module.RequiresPhysicalObservation?"Catalog-verified integer nullability relaxation (manual review)":(SqlServerFiniteWideningApply.NativeGatePassed&&a is not null&&b is not null&&key.Parent is not null&&SqlServerFiniteWideningApply.Candidate(ac,bc,a,b,new ObjectKey(ObjectKind.Table,key.Schema,key.Parent))?"Independent reviewed finite widening (fresh physical and statistics evidence required)":"Catalog-verified lossless widening export only (manual review)")):"Catalog-verified module export only (manual review)"));
                 continue;
             }
+            if(action==ChangeAction.Change && SqlServerReorderDraft.Candidate(ac,bc,sourceDrop,targetDrop,key) is not null)
+            {
+                diffs.Add(new(id,key,action,a!.Definition,b!.Definition,true,null,[],
+                    [Risk.Locking,Risk.Dependency,Risk.Security,Risk.Unknown],null,SqlServerReorderDraft.PreviewLabel));
+                continue;
+            }
             // Pure inventory begins with a blocked structural review. Only
             // BuildState can promote the dedicated candidate after a new
             // complete physical/catalog observation; no generic export path.
@@ -937,11 +943,106 @@ ORDER BY s.name,t.name;
         if(requirePhysical&&!stable)throw new PlanBlockedException("stale_drop_identity","Physical identities or object metadata changed during guarded manual review");
         return stable;
     }
+    public static bool IsReorderPreview(ExportPlan plan) =>
+        plan.Engine==Engine.SqlServer && plan.Changes.Any(c=>c.SelectionGranularity==SqlServerReorderDraft.PreviewLabel);
+
+    private static async Task<(ExportPlan Plan, SqlServerReorderDraft.Review Review)> ObserveReorderReview(State state, SelectionRequest selection,
+        string sourceConnection, string targetConnection, CancellationToken token, Endpoint? restoredBackup=null)
+    {
+        var included=Planning.CloseSelection(state.Report,selection);
+        if(included is not [var id] || selection.ObjectIds.Length!=1 || selection.AllowDestructive || selection.IncludeDependencies ||
+            !state.Report.Differences.Any(c=>c.Id==id&&c.SelectionGranularity==SqlServerReorderDraft.PreviewLabel))
+            throw new PlanBlockedException("reorder_scope","Select one ordinary table reorder only, without dependencies or destructive options.");
+        var table=state.Report.Differences.Single(c=>c.Id==id).Key;
+        var mapping=SqlServerReorderDraft.Candidate(state.Report.Source,state.Report.Target,state.SourceDrop,state.TargetDrop,table)
+            ??throw new PlanBlockedException("reorder_scope","Ordinary reorder catalog evidence unavailable.");
+        var source=await CaptureCatalog(sourceConnection,token);
+        if(source.Snapshot.Fingerprint!=state.Report.SourceFingerprint || !SqlServerDropExport.SameObservation(source.Drop,state.SourceDrop))
+            throw new PlanBlockedException("reorder_stale","Source catalog or observed identity changed.");
+        await using var db=new SqlConnection(targetConnection);
+        await db.OpenAsync(token);
+        await using var tran=(SqlTransaction)await db.BeginTransactionAsync(IsolationLevel.Serializable,token);
+        var target=await ObserveCatalogInTransaction(db,tran,token);
+        if(target.Snapshot.Fingerprint!=state.Report.TargetFingerprint || !SqlServerDropExport.SameObservation(target.Drop,state.TargetDrop))
+            throw new PlanBlockedException("reorder_stale","Target catalog or observed identity changed.");
+        var rows=await ReadReorderRows(db,tran,table,mapping,token);
+        var after=await ObserveCatalogInTransaction(db,tran,token);
+        if(after.Snapshot.Fingerprint!=target.Snapshot.Fingerprint || !SqlServerDropExport.SameObservation(target.Drop,after.Drop))
+            throw new PlanBlockedException("reorder_stale","Target catalog or observed identity changed during read.");
+        // Retain the validated logical endpoints in the export plan; bind the
+        // internal row review to independently observed physical identities.
+        var a=source.Drop.Identity!;var b=target.Drop.Identity!;
+        var physical=selection with { SourceEndpoint=new EndpointIdentity(a.Server,a.Database), TargetEndpoint=new EndpointIdentity(b.Server,b.Database) };
+        var review=SqlServerReorderDraft.Plan(source.Snapshot,target.Snapshot,source.Drop,target.Drop,physical,
+            new(table,b,target.Drop.Objects[id].ObjectId,target.Snapshot.Fingerprint,rows.Length,rows,null))
+            ??throw new PlanBlockedException("reorder_read_scope","Ordinary reorder read could not be bound to exact catalog observations.");
+        if(restoredBackup is not null)
+        {
+            await using var recoveryDb=new SqlConnection(ConnectionString(restoredBackup));
+            await recoveryDb.OpenAsync(token);
+            await using var recoveryTran=(SqlTransaction)await recoveryDb.BeginTransactionAsync(IsolationLevel.Serializable,token);
+            var recovered=await ObserveCatalogInTransaction(recoveryDb,recoveryTran,token);
+            if(!SqlServerReorderDraft.RecoveryScope(target.Snapshot,source.Drop,target.Drop,recovered.Snapshot,recovered.Drop,table))
+                throw new PlanBlockedException("reorder_recovery_scope","Recovery copy is not distinct or the selected table metadata does not match.");
+            var recoveryRows=await ReadReorderRows(recoveryDb,recoveryTran,table,mapping,token);
+            var recoveryAfter=await ObserveCatalogInTransaction(recoveryDb,recoveryTran,token);
+            if(recoveryAfter.Snapshot.Fingerprint!=recovered.Snapshot.Fingerprint||!SqlServerDropExport.SameObservation(recoveryAfter.Drop,recovered.Drop))
+                throw new PlanBlockedException("reorder_recovery_stale","Recovery copy observation changed during read.");
+            await recoveryTran.CommitAsync(token);
+            review=SqlServerReorderDraft.BindRecovery(review,target.Snapshot,source.Drop,target.Drop,recovered.Snapshot,recovered.Drop,recoveryRows)
+                ??throw new PlanBlockedException("reorder_recovery_rows","Recovery copy rows do not match the reviewed target table.");
+        }
+        var targetAfter=await ObserveCatalogInTransaction(db,tran,token);
+        if(targetAfter.Snapshot.Fingerprint!=target.Snapshot.Fingerprint||!SqlServerDropExport.SameObservation(targetAfter.Drop,target.Drop))
+            throw new PlanBlockedException("reorder_stale","Target catalog or observed identity changed during read.");
+        await tran.CommitAsync(token);
+        var sourceAfter=await CaptureCatalog(sourceConnection,token);
+        if(sourceAfter.Snapshot.Fingerprint!=source.Snapshot.Fingerprint || !SqlServerDropExport.SameObservation(source.Drop,sourceAfter.Drop))
+            throw new PlanBlockedException("reorder_stale","Source catalog or observed identity changed during read.");
+        return (SqlServerReorderDraft.PreviewPlan(state.Report,selection,review),review);
+    }
+
+    internal static async Task<ImmutableArray<SqlServerReorderDraft.Row>> ReadReorderRows(SqlConnection db,SqlTransaction tran,
+        ObjectKey table,(SqlServerReorderDraft.Mapping First,SqlServerReorderDraft.Mapping Second) mapping,CancellationToken token)
+    {
+        var rows=ImmutableArray.CreateBuilder<SqlServerReorderDraft.Row>();
+        await using var read=new SqlCommand("SELECT TOP (10001) "+Q(mapping.Second.Name)+", "+Q(mapping.First.Name)+" FROM "+Qualified(table)+";",db,tran);
+        read.CommandTimeout=15;
+        await using var reader=await read.ExecuteReaderAsync(token);
+        while(await reader.ReadAsync(token))
+        {
+            if(rows.Count>=10000||reader.IsDBNull(0)||reader.IsDBNull(1))
+                throw new PlanBlockedException("reorder_read_bound","Preview requires at most 10 000 complete int pairs.");
+            rows.Add(new(reader.GetInt32(0),reader.GetInt32(1)));
+        }
+        return rows.ToImmutable();
+    }
+
+    // This is a separate typed preparation contract, not an executable export.
+    // Native ordinary product-route qualification is still deliberately closed.
+    internal async Task<SqlServerReorderPreparation?> PrepareReorderTrialAsync(Endpoint source,Endpoint target,
+        Endpoint restoredBackup,SelectionRequest selection,ExportPlan approved,CancellationToken token)
+    {
+        if(!SqlServerReorderPreparation.NativeGatePassed||!IsReorderPreview(approved))return null;
+        var state=await BuildState(source,target,token);
+        var fresh=await ObserveReorderReview(state,selection,ConnectionString(source),ConnectionString(target),token,restoredBackup);
+        return SqlServerReorderPreparation.Bind(approved,fresh.Plan,fresh.Review);
+    }
+
+    // Explicit read-only preview for a selected reorder, no generic fallthrough.
+    public async Task<ExportPlan> ExportReorderRecoveryAsync(Endpoint source,Endpoint target,Endpoint restoredBackup,SelectionRequest selection,CancellationToken token)
+    {
+        var state=await BuildState(source,target,token);
+        return (await ObserveReorderReview(state,selection,ConnectionString(source),ConnectionString(target),token,restoredBackup)).Plan;
+    }
+
     public async Task<ComparisonReport> CompareAsync(Endpoint source,Endpoint target,CancellationToken cancellationToken) =>
         (await BuildState(source,target,cancellationToken)).Report;
     public async Task<ExportPlan> ExportAsync(Endpoint source,Endpoint target,SelectionRequest selection,CancellationToken cancellationToken)
     {
         var state=await BuildState(source,target,cancellationToken);
+        if(state.Report.Differences.Any(d=>selection.ObjectIds.Contains(d.Id)&&d.SelectionGranularity==SqlServerReorderDraft.PreviewLabel))
+            return (await ObserveReorderReview(state,selection,ConnectionString(source),ConnectionString(target),cancellationToken)).Plan;
         var plan=PlanCatalog(state,selection);
         var a=ConnectionString(source);var b=ConnectionString(target);
         var stable=await Revalidate(state,a,b,cancellationToken,plan.Included.Any(id=>state.DropSql.ContainsKey(id)||state.ModuleSql.TryGetValue(id,out var m)&&m.RequiresPhysicalObservation||state.Report.Differences.Any(d=>d.Id==id&&d.SelectionGranularity==SqlServerSchemaTableApply.PreviewLabel)));
@@ -1004,6 +1105,8 @@ ORDER BY s.name,t.name;
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)
     {
         var selected=Planning.CloseSelection(state.Report,selection);
+        if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerReorderDraft.PreviewLabel))
+            throw new PlanBlockedException("reorder_read_scope","Reorder requires explicit bounded destination read for non-executable preview.");
         var groupDrafts=state.Report.Differences.Where(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerSchemaTableApply.PreviewLabel).ToArray();
         if(groupDrafts.Length!=0)
         {
