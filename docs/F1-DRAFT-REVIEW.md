@@ -14,6 +14,8 @@ Este rascunho contém a árvore de produto do candidato local validado, sobre a 
 
 - A criação composta tipada de uma nova tabela SQL Server com IDENTITY inteiro, DEFAULT literal nomeado e CHECK nomeado foi qualificada em recorte independente com 18/18 provas nativas e 26/26 verificações pela aplicação normal, commit, recomparação igual e preservação do contador e dados da origem, objetos não selecionados, ACL observada e backup restaurado. [Limites](F1-SQL-COMPOUND-CREATE-WEB-CANDIDATE.md). A regressão 745/745 refere-se à árvore de produto anterior; a nova composição não está incluída nela.
 
+- A extensão parametrizada da tabela composta SQL Server teve 56/56 provas nativas e 44/44 pela aplicação normal em duas variantes, com preservação dos dados, alocadores e objetos existentes. [Recorte e limites](F1-SQL-COMPOUND-PARAMETERS-WEB-CANDIDATE.md). A regressão 745/745 não inclui esta extensão.
+
 ## Validações pendentes antes do merge
 - O CI de build/testes unitários da revisão de produto `cb35b35` passou. A regressão funcional ordinária nessa árvore de produto passou 745/745 verificações em 27 cenários, com origem do código, build e inventário preservados. A antiga fixture SQL Server com perfil fora do catálogo admitido não foi reclassificada como aprovada.
 - A alteração direta SQL Server NULL ↔ NOT NULL com ACL explícita legítima foi qualificada nos dois sentidos num recorte distinto e limitado: uma coluna `int` independente, proprietário real como leitor e writer ordinário separado, dois commits reais, recomparação igual e dados, identidade e atribuições observadas preservados. [Limites](SQLSERVER-EXPLICIT-ACL-NULLABILITY.md).

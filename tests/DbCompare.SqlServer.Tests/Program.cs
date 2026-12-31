@@ -1679,4 +1679,30 @@ Check(ordinaryCompoundScope is not null&&ordinaryCompoundScope.Expected.Length==
 Check(SqlServerCompoundTableCreate.NativeGatePassed&&SqlServerCompoundTableCreate.IsScope(ordinaryCompoundPlan)&&SqlServerCompoundTableCreate.Prepare(ordinaryCompoundPlan,ordinaryCompoundState.Report) is null&&
     SqlServerTableCreateApply.Prepare(ordinaryCompoundPlan,ordinaryCompoundState.Report) is null&&SqlServerNamedCheckTableApply.Prepare(ordinaryCompoundPlan,ordinaryCompoundState.Report) is null,
     "Ordinary compound planner does not imply live review or automatic execution");
+// Bounded compound parameters: exercise only the pure ordinary catalog/AST
+// planner. No live or fabricated native review is used in these unit checks.
+SqlServerCompoundTableCreate.Scope? OrdinaryParameterizedCompound(int seed,int step,int literal,int minimum)
+{
+    var changed=ChangeExtended(ordinaryCompound,"columns","id",c=>{c["identitySeed"]=seed.ToString(System.Globalization.CultureInfo.InvariantCulture);c["identityIncrement"]=step.ToString(System.Globalization.CultureInfo.InvariantCulture);});
+    var rawDefault=FormattableString.Invariant($"(({literal}))");
+    changed=ChangeExtended(changed,"columns","n",c=>c["defaultDefinition"]=rawDefault);
+    changed=ChangeExtended(changed,"children","DF_one",c=>c["definition"]=rawDefault);
+    changed=ChangeExtended(changed,"children","CK_one",c=>c["definition"]=FormattableString.Invariant($"([n]>=({minimum}))"));
+    var source=OrdinaryCompoundSnapshot(changed,true);
+    var state=DropState(source,ordinaryCompoundTarget,DropObs("source-instance","10.0.0.2",source),DropObs("target-instance","10.0.0.3",ordinaryCompoundTarget));
+    if(state.Report.Differences.Single(d=>d.Id==ordinaryCompoundKey.Id).ExportSupported!=true)return null;
+    var plan=SqlServerAdapter.PlanCatalog(state,Selection(state.Report,ordinaryCompoundKey.Id));
+    return SqlServerCompoundTableCreate.For(plan);
+}
+foreach(var sample in new[]{new SqlServerCompoundTableCreate.ParameterValues(3,2,11,5),new SqlServerCompoundTableCreate.ParameterValues(7,4,-3,-9),
+    new SqlServerCompoundTableCreate.ParameterValues(1,1,-1_000_000,-1_000_000),new SqlServerCompoundTableCreate.ParameterValues(1_000_000,1_000_000,1_000_000,-1_000_000)})
+{
+    var scope=OrdinaryParameterizedCompound(sample.Seed,sample.Increment,sample.Default,sample.Minimum);
+    Check(sample.Valid&&scope?.Parameters==sample&&scope.Expected.Length==5,"Ordinary bounded compound catalog equals generated literal AST parameters");
+}
+foreach(var sample in new[]{new SqlServerCompoundTableCreate.ParameterValues(0,1,7,0),new SqlServerCompoundTableCreate.ParameterValues(1,0,7,0),
+    new SqlServerCompoundTableCreate.ParameterValues(1_000_001,1,7,0),new SqlServerCompoundTableCreate.ParameterValues(1,1_000_001,7,0),
+    new SqlServerCompoundTableCreate.ParameterValues(1,1,1_000_001,0),new SqlServerCompoundTableCreate.ParameterValues(1,1,0,-1_000_001),new SqlServerCompoundTableCreate.ParameterValues(2,3,4,5)})
+    Check(!sample.Valid,"Compound outside ordinary numeric bounds or incompatible DEFAULT remains unsupported");
+Check(OrdinaryParameterizedCompound(2,3,4,5) is null,"Compound ordinary planner requires DEFAULT compatible with the selected CHECK");
 return 0;
