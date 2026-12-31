@@ -1,0 +1,7 @@
+# F1 — criação de DEFAULT ABS(-7) no SQL Server (candidato em revisão)
+
+SQL Server 2022, uma única coluna `int NULL` existente em heap ordinária independente, sem DEFAULT no destino. Nova constraint explicitamente nomeada com chamada nativa determinística `ABS(-7)`, resultado int 7. A análise tipada exige AST exata, literal fixo, sem operadores adicionais, SQL arbitrário ou `WITH VALUES`; não admite outras funções ou argumentos por inferência.
+
+Revisão individual do catálogo, identidade e SQL exato, escritor ordinário distinto com ALTER e SELECT efetivos já existentes, backup e manutenção exclusiva. Lock e transação serializável habituais, revalidação e pós-condições de catálogo e multiconjunto completo até 100 000 linhas. Valores existentes não mudam; futuras omissões recebem 7. O artefacto de revisão isolado não é executável autonomamente. Não modifica permissões nem altera o percurso existente de DEFAULT literal/DATEFROMPARTS.
+
+Prova nativa positiva separada: 19/19, com rollback, commit, resultado nativo e preservação de dados/identidade/ACL/backup. Prova normal pela aplicação no candidato combinado: 30/30, revisão e comando exatos, commit, nova comparação igual, dados e objetos não selecionados, ACL, identidade e backup restaurado intactos. Inserção futura por omissão devolve 7, testemunha revertida. 1 020 testes unitários habituais e 2 testes específicos de expressão passaram. Fixtures locais descartáveis não incluídas nesta PR. Não constitui aceitação integral de F1, de outros tipos, expressões, dependências ou publicação de imagem.

@@ -685,13 +685,16 @@ ORDER BY s.name,t.name;
         // Separate DATEFROMPARTS review route remains unavailable until native validation.
         if(SqlServerDateDefaultApply.NativeGatePassed&&state.DefaultReplacement is null&&state.AddDefaultReview is null&&SqlServerRemoveDefaultApply.For(state.Report) is null)
             state=await ObserveDateDefault(state,a,b,token);
+        // Separate fixed ABS(-7) candidate; independent native evidence is required.
+        if(SqlServerAbsDefaultApply.NativeGatePassed&&state.DefaultReplacement is null&&state.AddDefaultReview is null&&SqlServerRemoveDefaultApply.For(state.Report) is null&&SqlServerDateDefaultApply.For(state.Report) is null)
+            state=await ObserveAbsDefault(state,a,b,token);
         // Separate modulo CHECK review route remains unavailable until native validation.
-        if(SqlServerModuloCheckApply.NativeGatePassed&&state.DefaultReplacement is null&&state.AddDefaultReview is null&&SqlServerRemoveDefaultApply.For(state.Report) is null&&SqlServerDateDefaultApply.For(state.Report) is null)
+        if(SqlServerModuloCheckApply.NativeGatePassed&&state.DefaultReplacement is null&&state.AddDefaultReview is null&&SqlServerRemoveDefaultApply.For(state.Report) is null&&SqlServerDateDefaultApply.For(state.Report) is null&&SqlServerAbsDefaultApply.For(state.Report) is null)
             state=await ObserveModuloCheck(state,a,b,token);
         // The required-column review is independent of the nullable route and
         // remains export-only while its native execution gate is closed.
         if(state.DefaultReplacement is null&&state.AddDefaultReview is null&&SqlServerRemoveDefaultApply.For(state.Report) is null&&
-            SqlServerDateDefaultApply.For(state.Report) is null&&SqlServerModuloCheckApply.For(state.Report) is null)
+            SqlServerDateDefaultApply.For(state.Report) is null&&SqlServerAbsDefaultApply.For(state.Report) is null&&SqlServerModuloCheckApply.For(state.Report) is null)
         {
             var required=ac.Snapshot.Objects.Where(c=>c.Key.Kind==ObjectKind.Constraint&&c.Key.Parent is not null&&!targets.ContainsKey(c.Id))
                 .Select(c=>
@@ -829,6 +832,20 @@ ORDER BY s.name,t.name;
         catch(PlanBlockedException){return null;}
         catch(InvalidOperationException){return null;}
     }
+    private static async Task<SqlServerAbsDefaultClosedReview.Review?> CaptureAbsDefault(string a,string b,AbsDefaultProposal p,CancellationToken token)
+    {
+        async Task<SqlServerDateDefaultEvidence.Bound?> Capture(string connection,bool present)
+        {
+            await using var db=new SqlConnection(connection);await db.OpenAsync(token);
+            await using var tx=(SqlTransaction)await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
+            var observed=await SqlServerDateDefaultEvidence.Read(db,tx,p.Constraint,p.Column,present,token);
+            await tx.CommitAsync(token);return observed;
+        }
+        try{return SqlServerAbsDefaultClosedReview.Bind(await Capture(a,true),await Capture(b,false),p.Constraint);}
+        catch(SqlException){return null;}
+        catch(PlanBlockedException){return null;}
+        catch(InvalidOperationException){return null;}
+    }
     private static async Task<State> ObserveRemoveDefault(State state,string a,string b,CancellationToken token)
     {
         var report=state.Report;
@@ -860,6 +877,23 @@ ORDER BY s.name,t.name;
         var promoted=report with{Differences=report.Differences.Select(d=>d.Id==p.Constraint.Id?d with{ExportSupported=true,UnsupportedReason=null,SourceDefinition=SqlServerDateDefaultApply.Artifact(reviewed),
             Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerDateDefaultApply.Granularity}:d).ToImmutableArray()};
         SqlServerDateDefaultApply.Remember(promoted,reviewed);
+        SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
+        return state with{Report=promoted};
+    }
+    private static async Task<State> ObserveAbsDefault(State state,string a,string b,CancellationToken token)
+    {
+        var report=state.Report;
+        var candidates=report.Differences.Where(d=>d.Key.Kind==ObjectKind.Constraint&&d.Action==ChangeAction.Add&&!d.ExportSupported)
+            .Select(d=>SqlServerExistingDefaultReview.AnalyzeAbsDefault(report.Source,report.Target,d.Key)).OfType<AbsDefaultProposal>().Take(2).ToArray();
+        if(candidates.Length!=1)return state;
+        var p=candidates[0];var observed=await CaptureAbsDefault(a,b,p,token);
+        if(observed is null||!SqlServerDropExport.SameObservation(state.SourceDrop,observed.Source.Physical)||
+            !SqlServerDropExport.SameObservation(state.TargetDrop,observed.Target.Physical))return state;
+        var reviewed=SqlServerAbsDefaultCandidate.Prepare(report,new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[p.Constraint.Id],false,false,report.SourceEndpoint,report.TargetEndpoint),observed);
+        if(reviewed is null)return state;
+        var promoted=report with{Differences=report.Differences.Select(d=>d.Id==p.Constraint.Id?d with{ExportSupported=true,UnsupportedReason=null,SourceDefinition=SqlServerAbsDefaultApply.Artifact(reviewed),
+            Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerAbsDefaultApply.Granularity}:d).ToImmutableArray()};
+        SqlServerAbsDefaultApply.Remember(promoted,reviewed);
         SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
         return state with{Report=promoted};
     }
@@ -904,7 +938,7 @@ ORDER BY s.name,t.name;
     {
         var old=state.Report;var p=review.Proposal;
         if(state.DefaultReplacement is not null||state.AddDefaultReview is not null||state.RequiredDefaultReview is not null||
-            SqlServerRemoveDefaultApply.For(old) is not null||SqlServerDateDefaultApply.For(old) is not null||SqlServerModuloCheckApply.For(old) is not null)return state;
+            SqlServerRemoveDefaultApply.For(old) is not null||SqlServerDateDefaultApply.For(old) is not null||SqlServerAbsDefaultApply.For(old) is not null||SqlServerModuloCheckApply.For(old) is not null)return state;
         if(old.SourceFingerprint!=review.Source.Catalog.Fingerprint||old.TargetFingerprint!=review.Target.Catalog.Fingerprint||
             old.Differences.SingleOrDefault(x=>x.Id==p.Column.Id) is not {Action:ChangeAction.Add,ExportSupported:false}||
             old.Differences.SingleOrDefault(x=>x.Id==p.Constraint.Id) is not {Action:ChangeAction.Add,ExportSupported:false})return state;
@@ -1074,6 +1108,12 @@ ORDER BY s.name,t.name;
             if(observed is null||observed.Digest!=dateDefault.Evidence.Digest)
                 throw new PlanBlockedException("stale_date_default_review","Catalog or physical observation changed; compare again.");
         }
+        if(SqlServerAbsDefaultApply.For(state.Report) is { } absDefault&&plan.Included.Contains(absDefault.Proposal.Constraint.Id))
+        {
+            var observed=await CaptureAbsDefault(a,b,absDefault.Proposal,cancellationToken);
+            if(observed is null||observed.Digest!=absDefault.Evidence.Digest)
+                throw new PlanBlockedException("stale_abs_default_review","Catalog or physical observation changed; compare again.");
+        }
         if(SqlServerModuloCheckApply.For(state.Report) is { } moduloCheck&&plan.Included.Contains(moduloCheck.Proposal.Constraint.Id))
         {
             var observed=await CaptureModuloCheck(a,b,moduloCheck.Proposal,cancellationToken);
@@ -1137,6 +1177,8 @@ ORDER BY s.name,t.name;
             return SqlServerRemoveDefaultApply.Plan(state.Report,selection,selected,removal);
         if(SqlServerDateDefaultApply.For(state.Report) is { } dateDefault&&selected.Contains(dateDefault.Proposal.Constraint.Id))
             return SqlServerDateDefaultApply.Plan(state.Report,selection,selected,dateDefault);
+        if(SqlServerAbsDefaultApply.For(state.Report) is { } absDefault&&selected.Contains(absDefault.Proposal.Constraint.Id))
+            return SqlServerAbsDefaultApply.Plan(state.Report,selection,selected,absDefault);
         if(SqlServerModuloCheckApply.For(state.Report) is { } moduloCheck&&selected.Contains(moduloCheck.Proposal.Constraint.Id))
             return SqlServerModuloCheckApply.Plan(state.Report,selection,selected,moduloCheck);
         if(state.RequiredDefaultReview is { } required&&selected.Contains(required.Proposal.Column.Id))

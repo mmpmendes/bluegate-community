@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using DbCompare.Core;
 using DbCompare.SqlServer;
+if(args is ["--abs-default-closed-offline"])return AbsDefaultClosedLab.Offline();
 if (args is ["--reorder-draft"])
 {
     static CatalogSnapshot Side(bool reverse, bool nullable = false, bool indexed = false)
@@ -1786,4 +1787,5 @@ var originalIntProposal=SqlServerAddRequiredDefaultProposal.Analyze(intRequiredC
 var reviewedIntProposal=SqlServerAddRequiredDefaultProposal.AnalyzeReviewed(intRequiredCatalog,bigRequiredB,intRequiredOrdinary[2].Key,intRequiredOrdinary[3].Key);
 Check(originalIntProposal is {ValueType:RequiredDefaultValueType.Int32,Literal:7}&&reviewedIntProposal is {ValueType:RequiredDefaultValueType.Int32,Literal:7}&&
     originalIntProposal.Sql==reviewedIntProposal.Sql&&originalIntProposal.ExpectedTarget.Fingerprint==reviewedIntProposal.ExpectedTarget.Fingerprint,"Required int original and reviewed planner preserve exact SQL and catalog");
+if(AbsDefaultClosedLab.Offline()!=0)return 1;
 return 0;

@@ -106,6 +106,10 @@ A prova de cada motor incluiu aplicação real em bases descartáveis e recompar
 
 Outras expressões, substituição de DEFAULT ou migração de dados não ficam elegíveis por este recorte. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
 
+## Criar DEFAULT com expressão SQL Server
+
+**Candidato em revisão, não integrado na main.** SQL Server 2022, criação de constraint DEFAULT explicitamente nomeada com expressão determinística fixa `ABS(-7)` numa única coluna `int NULL` de heap ordinária independente sem default anterior. AST exata, resultado 7 para futuras omissões, sem alterar dados existentes. Escritor ordinário legitimamente autorizado, revisão, backup, manutenção exclusiva e verificação de catálogo/linhas dentro da transação. Não permite outras funções, argumentos, tipos ou estruturas por inferência. [Escopo e provas](F1-SQL-ABS-DEFAULT-CLOSED-REFERENCE.md).
+
 ## Remover DEFAULT nomeado SQL Server
 
 **Recorte validado, candidato em revisão.** SQL Server 2022, uma coluna int ou bigint NULL de heap ordinária independente, uma constraint DEFAULT nomeada explícita com literal inteiro positivo canónico. A remoção não modifica os valores existentes; futuras inserções que omitem a coluna passam a aceitar NULL em vez do DEFAULT anterior. O SQL e esse efeito são revistos, com confirmação explícita, backup, manutenção exclusiva e writer ordinário legitimamente autorizado. Multiconjunto completo até 100 000 valores, identidade/ACL/estatísticas e dependências comprovadas, verificação dentro da transação. Não abrange NOT NULL, outros tipos, expressões, DEFAULT de sistema, ACL explícita ou dependentes. [Escopo e provas](F1-SQL-REMOVE-INT-DEFAULT-WEB-CANDIDATE.md).
