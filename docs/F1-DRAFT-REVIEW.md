@@ -20,12 +20,14 @@ Este rascunho contém a árvore de produto do candidato local validado, sobre a 
 
 - O alargamento SQL Server `varchar(10) NULL → varchar(40) NULL` passou 16/16 provas nativas e 27/27 pela aplicação normal, com commit e recomparação igual, preservação binária dos dados/NULL, identidade/estatísticas observadas e backup. [Limites](F1-SQL-NULLABLE-VARCHAR-WIDENING-WEB-CANDIDATE.md). A regressão 745/745 não inclui este recorte.
 
+- A remoção de DEFAULT nomeado em SQL Server int NULL teve 18/18 provas nativas, 30/30 pela aplicação normal e 30/30 no controlo bigint anterior, com efeito de inserções futuras revisto, preservação dos dados/identidade/ACL/backup e recomparação. [Limites](F1-SQL-REMOVE-INT-DEFAULT-WEB-CANDIDATE.md). A regressão 745/745 não inclui este recorte.
+
 ## Validações pendentes antes do merge
 - O CI de build/testes unitários da revisão de produto `cb35b35` passou. A regressão funcional ordinária nessa árvore de produto passou 745/745 verificações em 27 cenários, com origem do código, build e inventário preservados. A antiga fixture SQL Server com perfil fora do catálogo admitido não foi reclassificada como aprovada.
 - A alteração direta SQL Server NULL ↔ NOT NULL com ACL explícita legítima foi qualificada nos dois sentidos num recorte distinto e limitado: uma coluna `int` independente, proprietário real como leitor e writer ordinário separado, dois commits reais, recomparação igual e dados, identidade e atribuições observadas preservados. [Limites](SQLSERVER-EXPLICIT-ACL-NULLABILITY.md).
 - A regressão funcional selecionada, os dois commits diretos e a reconstrução real não demonstram por si só aceitação integral; a validação de segurança/concorrência restante é separada.
 - Cobertura transversal de segurança e concorrência ainda por comprovar na revisão final. Sem relaxar as guardas existentes, sem usar dados de produção.
-- A matriz principal conserva as capacidades da versão pública, exceto linhas assinaladas expressamente como candidato em revisão, não integrado na main. Os novos recortes continuam em revisão e as lacunas F1 não são tratadas como concluídas. A matriz atual tem 39 linhas F1, das quais 13 têm pelo menos uma célula de motor Não (19 células). Isto não é uma percentagem de conclusão nem significa que as restantes famílias estejam completas.
+- A matriz principal conserva as capacidades da versão pública, exceto linhas assinaladas expressamente como candidato em revisão, não integrado na main. Os novos recortes continuam em revisão e as lacunas F1 não são tratadas como concluídas. A matriz atual tem 39 linhas F1, das quais 13 têm pelo menos uma célula de motor Não (18 células). Isto não é uma percentagem de conclusão nem significa que as restantes famílias estejam completas.
 
 O rascunho não contém imagem Docker, executáveis, histórico privado ou os ensaios experimentais locais. Não fazer merge até completar as verificações de aceitação.
 

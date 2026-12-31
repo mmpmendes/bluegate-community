@@ -720,7 +720,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             throw new PlanBlockedException("add_default_not_validated","ADD DEFAULT requires an exact independently validated execution review.");
         if(plan.Engine==Engine.SqlServer&&plan.Changes.Any(c=>c.Action==ChangeAction.Remove)&&spec.RemoveDefault is null)
             throw new PlanBlockedException("remove_default_not_validated","DDL removal requires the exact dedicated typed execution policy.");
-        if(spec.RemoveDefault is { } removal&&(!SqlServerRemoveDefaultApply.NativeGatePassed||plan.Engine!=Engine.SqlServer||
+        if(spec.RemoveDefault is { } removal&&(!SqlServerRemoveDefaultApply.NativeGatePassed||!removal.ExecutionQualified||plan.Engine!=Engine.SqlServer||
             plan.Changes.Length!=1||plan.Changes[0].Key!=removal.Removed||plan.Changes[0].Action!=ChangeAction.Remove||!plan.DestructiveAllowed||
             plan.Included.Length!=1||plan.Included[0]!=removal.Removed.Id||spec.Sql!=removal.Sql||spec.Tables.Length!=1||spec.Tables[0]!=new TableRef(removal.Table.Schema,removal.Table.Name)||
             !spec.RequireUnselectedCatalogUnchanged||!spec.RequireCoverageUnchanged))

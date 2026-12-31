@@ -588,6 +588,27 @@ static CatalogObject[] BigintDefaultFixture(string literal)
     var table=JsonNode.Parse(result[0].Definition)!.AsObject();table["columns"]![0]=column.DeepClone();
     result[0]=result[0] with{Definition=table.ToJsonString()};return result;
 }
+// Ordinary named DEFAULT removal uses explicit native type rather than
+// guessing from the literal; both old and new scope keep exact catalog shape.
+static CatalogObject[] RemovalSource(CatalogObject[] target)
+{
+    var col=JsonNode.Parse(target[1].Definition)!.AsObject();col["defaultDefinition"]=null;
+    var table=JsonNode.Parse(target[0].Definition)!.AsObject();table["columns"]![0]=col.DeepClone();table["children"]=null;
+    return [target[0] with{Definition=table.ToJsonString()},target[1] with{Definition=col.ToJsonString()}];
+}
+foreach(var (native,targetSet) in new[]{(RemoveDefaultValueType.Int32,ExistingDefaultFixture("((7))")),(RemoveDefaultValueType.Int64,BigintDefaultFixture("((7))"))})
+{
+    var sourceSet=RemovalSource(targetSet);var sourceSnap=VersionSnap(16,sourceSet);var targetSnap=VersionSnap(16,targetSet);
+    var removal=SqlServerExistingDefaultReview.AnalyzeRemoval(sourceSnap,targetSnap,targetSet[^1].Key);
+    Check(removal is not null&&removal.ValueType==native&&removal.Definition=="((7))"&&removal.Sql=="ALTER TABLE [dbo].[defaults] DROP CONSTRAINT [DF_one];"&&
+        removal.ExpectedSelected.Length==2&&removal.ExpectedTarget.Fingerprint==sourceSnap.Fingerprint,"Named DEFAULT removal exact typed nullable "+native+" contract");
+}
+var removeIntMax=ExistingDefaultFixture("((2147483647))");
+Check(SqlServerExistingDefaultReview.AnalyzeRemoval(VersionSnap(16,RemovalSource(removeIntMax)),VersionSnap(16,removeIntMax),removeIntMax[^1].Key)?.ValueType==RemoveDefaultValueType.Int32,"Named int DEFAULT removal canonical positive upper bound");
+var removeIntZero=ExistingDefaultFixture("((0))");
+Check(SqlServerExistingDefaultReview.AnalyzeRemoval(VersionSnap(16,RemovalSource(removeIntZero)),VersionSnap(16,removeIntZero),removeIntZero[^1].Key) is null,"Named int zero DEFAULT remains outside positive literal slice");
+var removeTypedInt=ExistingDefaultFixture("((7))");var removeTypedBig=BigintDefaultFixture("((7))");
+Check(SqlServerExistingDefaultReview.AnalyzeRemoval(VersionSnap(16,RemovalSource(removeTypedInt)),VersionSnap(16,removeTypedBig),removeTypedBig[^1].Key) is null,"Named DEFAULT removal cannot change native column type");
 var bigintSrc=BigintDefaultFixture("((-9223372036854775808))");var bigintDst=BigintDefaultFixture("((9223372036854775807))");
 var bigintProposal=ReviewDefault(VersionSnap(16,bigintSrc),VersionSnap(16,bigintDst),bigintSrc[^1]);
 Check(bigintProposal is not null&&bigintProposal.NewValue==long.MinValue&&bigintProposal.OldValue==long.MaxValue,

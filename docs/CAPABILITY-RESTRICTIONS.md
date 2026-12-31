@@ -106,6 +106,10 @@ A prova de cada motor incluiu aplicação real em bases descartáveis e recompar
 
 Outras expressões, substituição de DEFAULT ou migração de dados não ficam elegíveis por este recorte. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
 
+## Remover DEFAULT nomeado SQL Server
+
+**Recorte validado, candidato em revisão.** SQL Server 2022, uma coluna int ou bigint NULL de heap ordinária independente, uma constraint DEFAULT nomeada explícita com literal inteiro positivo canónico. A remoção não modifica os valores existentes; futuras inserções que omitem a coluna passam a aceitar NULL em vez do DEFAULT anterior. O SQL e esse efeito são revistos, com confirmação explícita, backup, manutenção exclusiva e writer ordinário legitimamente autorizado. Multiconjunto completo até 100 000 valores, identidade/ACL/estatísticas e dependências comprovadas, verificação dentro da transação. Não abrange NOT NULL, outros tipos, expressões, DEFAULT de sistema, ACL explícita ou dependentes. [Escopo e provas](F1-SQL-REMOVE-INT-DEFAULT-WEB-CANDIDATE.md).
+
 ## Alterar DEFAULT existente
 
 - **SQL Server 2022 — validado em bancada:** seleção única de uma constraint DEFAULT explícita e nomeada já existente, na mesma coluna ordinária `bigint NULL` (heap independente de uma só coluna em schema dbo-owned); nome, tabela, coluna, ownership e restante catálogo equivalentes. Ambos os literais devem ser inteiros positivos na forma canónica nativa `((n))`, de 1 a 2147483647. Sem outras constraints, índices, dependentes, ACL ou propriedades especiais no objeto, nem metadata incompleta. O writer distinto ordinário (não sysadmin/db_owner) necessita de SELECT e ALTER efetivos já existentes, com visibilidade integral necessária. Não concede direitos.

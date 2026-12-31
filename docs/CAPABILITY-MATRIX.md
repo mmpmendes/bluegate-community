@@ -86,7 +86,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Criar DEFAULT literal elegível em coluna sem default (PG: int4 não negativo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-default-literal) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-default-literal) | F1 |
 | Criar DEFAULT com outras expressões/funções válidas | ❌ Não — só deteta | ❌ Não — só gera SQL | F1 |
 | Alterar DEFAULT existente | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#alterar-default-existente) | ❌ Não — só gera SQL | F1 |
-| Remover DEFAULT existente | ❌ Não — só deteta | ❌ Não — só gera SQL | F1 |
+| Remover DEFAULT existente | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#remover-default-nomeado-sql-server) | ❌ Não — só gera SQL | F1 |
 | Criar CHECK nomeado e validado (PG: integer ≥ literal não negativo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-nomeado) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-nomeado) | F1 |
 | Criar CHECK com outros predicados válidos | ❌ Não — só deteta | ❌ Não — só gera SQL | F1 |
 | Criar PRIMARY KEY lógica (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#pk-postgresql-em-validação) | F1 |

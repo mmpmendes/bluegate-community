@@ -75,7 +75,10 @@ WHERE CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         if(p is null||!ValidAbsent(source,p)||!ValidPresent(target,p))return null;
         object Side(Bound b)=>new{Fingerprint=b.Catalog.Fingerprint,b.Physical.Identity,b.Physical.DdlSafe,
             Objects=b.Physical.Objects.OrderBy(x=>x.Key,StringComparer.Ordinal).Select(x=>x.Value).ToArray(),b.Statistics,b.Present,b.Absent};
-        return new(source,target,p,ModelJson.Hash(ModelJson.Serialize(new{Version=1,Source=Side(source),Target=Side(target),p.Constraint,p.Column,p.Sql,Expected=p.ExpectedTarget.Fingerprint})));
+        var digest=p.ValueType==RemoveDefaultValueType.Int32
+            ?ModelJson.Hash(ModelJson.Serialize(new{Version=2,Source=Side(source),Target=Side(target),p.Constraint,p.Column,p.Sql,p.ValueType,Expected=p.ExpectedTarget.Fingerprint}))
+            :ModelJson.Hash(ModelJson.Serialize(new{Version=1,Source=Side(source),Target=Side(target),p.Constraint,p.Column,p.Sql,Expected=p.ExpectedTarget.Fingerprint}));
+        return new(source,target,p,digest);
     }
     internal static bool Same(Bound reviewed,Bound? fresh,ObjectKey table)=>fresh is not null&&
         reviewed.Catalog.Fingerprint==fresh.Catalog.Fingerprint&&reviewed.Present==fresh.Present&&reviewed.Absent==fresh.Absent&&

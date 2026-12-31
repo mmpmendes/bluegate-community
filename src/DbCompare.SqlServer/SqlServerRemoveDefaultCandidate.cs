@@ -6,8 +6,10 @@ using DbCompare.Core;
 
 namespace DbCompare.SqlServer;
 
+internal enum RemoveDefaultValueType { Int64, Int32 }
+
 internal sealed record RemoveDefaultProposal(ObjectKey Table,ObjectKey Column,ObjectKey Constraint,string Definition,
-    ImmutableArray<CatalogObject> ExpectedSelected,CatalogSnapshot ExpectedTarget)
+    ImmutableArray<CatalogObject> ExpectedSelected,CatalogSnapshot ExpectedTarget,RemoveDefaultValueType ValueType=RemoveDefaultValueType.Int64)
 {
     private static string Q(string value)=>"["+value.Replace("]","]]",StringComparison.Ordinal)+"]";
     internal string Sql=>"ALTER TABLE "+Q(Table.Schema)+"."+Q(Table.Name)+" DROP CONSTRAINT "+Q(Constraint.Name)+";";
@@ -16,8 +18,9 @@ internal sealed record RemoveDefaultProposal(ObjectKey Table,ObjectKey Column,Ob
 internal static partial class SqlServerExistingDefaultReview
 {
     // Reuses the exact existing DEFAULT shape/feature checks; only an explicitly
-    // named positive canonical integer default on one ordinary bigint NULL
-    // column may be removed. A separate physical review is mandatory.
+    // named positive canonical integer DEFAULT on one ordinary bigint NULL
+    // or independently qualified int NULL column may be removed. A separate
+    // physical review and exact writer native row type remain mandatory.
     internal static RemoveDefaultProposal? AnalyzeRemoval(CatalogSnapshot source,CatalogSnapshot target,ObjectKey key)
     {
         try
@@ -39,8 +42,11 @@ internal static partial class SqlServerExistingDefaultReview
                 !Literal(text,"bigint",out var value)||value<1||value>int.MaxValue||text!="(("+value.ToString(CultureInfo.InvariantCulture)+"))"||
                 st["columns"] is not JsonArray {Count:1} sc||tt["columns"] is not JsonArray {Count:1} tc||
                 sc[0] is not JsonObject scol||tc[0] is not JsonObject tcol||S(scol,"name")!=name||S(tcol,"name")!=name||
-                !OrdinaryColumn(scol,"bigint")||!OrdinaryColumn(tcol,"bigint")||!Flag(scol,"is_nullable",true)||!Flag(tcol,"is_nullable",true)||
+                S(scol,"typeName") is not ("bigint" or "int")||S(scol,"typeName") is not { } type||
+                !OrdinaryColumn(scol,type)||!OrdinaryColumn(tcol,type)||!Flag(scol,"is_nullable",true)||!Flag(tcol,"is_nullable",true)||
                 !Null(scol,"defaultDefinition")||S(tcol,"defaultDefinition")!=text)return null;
+            var valueType=type=="int"?RemoveDefaultValueType.Int32:RemoveDefaultValueType.Int64;
+            if(!SqlServerRemoveDefaultApply.Qualified(valueType))return null;
             var column=new ObjectKey(ObjectKind.Column,table.Schema,name,table.Name);
             if(new[]{table.Schema,table.Name,column.Name,key.Name}.Any(n=>string.IsNullOrWhiteSpace(n)||n.Length>128||n.Any(char.IsControl)))return null;
             var left=source.Objects.SingleOrDefault(x=>x.Id==column.Id);var right=target.Objects.SingleOrDefault(x=>x.Id==column.Id);
@@ -54,7 +60,7 @@ internal static partial class SqlServerExistingDefaultReview
             if(!JsonNode.DeepEquals(scol,tcol)||!JsonNode.DeepEquals(st,tt))return null;
             var expected=CatalogSnapshot.Create(Engine.SqlServer,target.Objects.Where(x=>x.Id!=key.Id)
                 .Select(x=>x.Id==a.Id?a:x.Id==left.Id?left:x),target.CoverageLimits);
-            return new(table,column,key,text,[a,left],expected);
+            return new(table,column,key,text,[a,left],expected,valueType);
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or FormatException or OverflowException){return null;}
     }
@@ -69,7 +75,7 @@ internal sealed class SqlServerRemoveDefaultCandidate
     private SqlServerRemoveDefaultCandidate(RemoveDefaultProposal p,SqlServerRemoveDefaultEvidence.Review e,SelectionRequest request)
     {
         Proposal=p;Evidence=e;
-        ReviewSha256=ModelJson.Hash(ModelJson.Serialize(new {Kind="sqlserver-remove-default-draft-v1",request.SourceEndpoint,request.TargetEndpoint,
+        ReviewSha256=ModelJson.Hash(ModelJson.Serialize(new {Kind=p.ValueType==RemoveDefaultValueType.Int32?"sqlserver-remove-default-int-v1":"sqlserver-remove-default-draft-v1",request.SourceEndpoint,request.TargetEndpoint,
             request.SourceFingerprint,request.TargetFingerprint,request.ObjectIds,request.IncludeDependencies,request.AllowDestructive,
             Evidence=e.Digest,Expected=p.ExpectedTarget.Fingerprint,SqlSha256}));
     }
