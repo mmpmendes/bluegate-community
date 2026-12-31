@@ -130,6 +130,14 @@ Outras expressões, substituição de DEFAULT ou migração de dados não ficam 
 
 Valida as linhas existentes; uma violação provoca rollback. Outros predicados não são automaticamente abrangidos. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
 
+## Criar CHECK com outros predicados SQL Server
+
+**Candidato em revisão.** SQL Server 2022, CHECK explicitamente nomeado e trusted em heap ordinária independente de uma coluna `int NULL`, predicado `n >= -5 AND n <= 12` e dados compatíveis. O caminho tipado existente reviu e aplicou a constraint com preservação das linhas, incluindo NULL, limites e duplicados, e identidade/catálogo/ACL/backup observados. Prova normal 29/29 repetida na árvore que inclui a PK clustered DESC. Não implica admissão de qualquer expressão arbitrária; outros predicados e estruturas permanecem limitados ao catálogo e à gramática comprovados. A prova histórica independente do predicado módulo não é a regressão deste candidato.
+
+## Criar PK clustered SQL Server
+
+**Candidato em revisão.** SQL Server 2022, uma PK clustered explicitamente nomeada, uma coluna nativa `int NOT NULL`, heap independente de uma coluna, valores únicos, filegroup normal e metadados completos. Prova nativa DESC 17/17 e aplicação normal 29/29. Os percursos existentes PK ASC e UNIQUE ASC (mesmo recorte de heap/coluna, constraint nomeada) passaram também 28/28 cada na árvore combinada. UNIQUE DESC permanece fora. Converte o layout físico: requer espaço, log, backup, manutenção exclusiva e revisão da direção, não é uma operação metadata-only. Mantém valores, identidade da tabela, catálogo não selecionado e ACL observada. Não abrange chaves compostas, tipos diferentes, estruturas dependentes ou PK/UNIQUE clustered especiais. [Escopo e provas](F1-SQL-CLUSTERED-PK-DESC-WEB-CANDIDATE.md).
+
 ## Criar PK ou UNIQUE em tabela existente
 
 - **SQL Server:** PK/UNIQUE nomeada nonclustered elegível em tabela ordinária; backing index, chave, dependências, duplicados e bloqueios comprovados. Não clustered/rebuild arbitrário.

@@ -1421,6 +1421,41 @@ Check(!SqlServerNullableVarcharWideningRows.Equivalent(vwValues,vwValues.RemoveA
 Check(!SqlServerNullableVarcharWideningRows.Equivalent(["N","V"],["V","V"]),"nullable varchar null remains distinct from empty bytes");
 Check(!SqlServerNullableVarcharWideningRows.Equivalent(["V"+new string('A',22)],["V"+new string('A',22)]),"nullable varchar old byte-capacity bound");
 Check(SqlServerNullableVarcharWideningRows.Equivalent([],[]),"nullable varchar empty complete multiset");
+// Native-qualified descending PK only. Keep ordinary ASC PK/UNIQUE
+// policy and review digest layout unchanged; direction is separately bound.
+static CatalogObject[] ClusterDirectionSet(bool pk,bool descending)
+{
+    var set=RelaxSet("cluster_direction",false);
+    var name=pk?"PK_direction":"UQ_direction";
+    var key=KeyP1(name,pk);var ix=KeyIndexP1(name,"n",pk:pk,uniqueConstraint:!pk,type:"CLUSTERED");
+    ix["columns"]![0]!["is_descending_key"]=descending;
+    var root=JsonNode.Parse(set[0].Definition)!.AsObject();root["children"]=new JsonArray(key.DeepClone());root["indexes"]=new JsonArray(ix.DeepClone());
+    set[0]=set[0] with{Definition=root.ToJsonString()};
+    return [..set,new(new(ObjectKind.Constraint,"dbo",name,"cluster_direction"),key.ToJsonString(),true,null,[set[0].Id]),
+        new(new(ObjectKind.Index,"dbo",name,"cluster_direction"),ix.ToJsonString(),true,null,[set[0].Id])];
+}
+var cdHeap=AutoRelaxSnap(RelaxSet("cluster_direction",false));
+var cdObjects=ClusterDirectionSet(true,true);var cdSource=AutoRelaxSnap(cdObjects);
+var cdCandidate=SqlServerClusteredPrimaryKeyApply.Analyze(cdSource,cdHeap,cdObjects[2].Key);
+Check(cdCandidate is {Descending:true,Kind:SqlServerClusteredPrimaryKeyApply.ConstraintKind.PrimaryKey}&&cdCandidate.Sql.Contains("PRIMARY KEY CLUSTERED ([n] DESC)",StringComparison.Ordinal)&&cdCandidate.Expected.Length==3,"Clustered PK DESC exact independent typed export");
+var caObjects=ClusterDirectionSet(true,false);var caCandidate=SqlServerClusteredPrimaryKeyApply.Analyze(AutoRelaxSnap(caObjects),cdHeap,caObjects[2].Key);
+Check(caCandidate is {Descending:false}&&caCandidate.Sql.Contains("PRIMARY KEY CLUSTERED ([n] ASC)",StringComparison.Ordinal),"Clustered PK ASC existing typed scope unchanged");
+var cuObjects=ClusterDirectionSet(false,false);var cuCandidate=SqlServerClusteredPrimaryKeyApply.AnalyzeUnique(AutoRelaxSnap(cuObjects),cdHeap,cuObjects[2].Key);
+Check(cuCandidate is {Descending:false}&&cuCandidate.Sql.Contains("UNIQUE CLUSTERED ([n] ASC)",StringComparison.Ordinal),"Clustered UNIQUE ASC existing typed scope unchanged");
+var udObjects=ClusterDirectionSet(false,true);
+Check(SqlServerClusteredPrimaryKeyApply.AnalyzeUnique(AutoRelaxSnap(udObjects),cdHeap,udObjects[2].Key) is null&&
+    !SqlServerClusteredPrimaryKeyApply.Gate(SqlServerClusteredPrimaryKeyApply.ConstraintKind.Unique,true),"Clustered UNIQUE DESC remains outside independently qualified PK slice");
+Check(SqlServerClusteredPrimaryKeyApply.Gate(SqlServerClusteredPrimaryKeyApply.ConstraintKind.PrimaryKey,true),"Clustered DESC PK has independent native gate");
+if(cdCandidate is { } cd)
+{
+    var cp=DropObs("src","10.0.0.2",cdSource);var physical=cp.Objects[cd.Table.Id];
+    var layout=new SqlServerClusteredPrimaryKeyApply.Layout(physical.ObjectId,physical.SchemaId,"2026-01-01",1,1,cd.Index.Name,cd.Filegroup,200,"2026-01-01",1,"PK",true,false,true);
+    var stats=new SqlServerWideningStatistics.Observation(physical.ObjectId,cd.Table.Schema,cd.Table.Name,[new(1,cd.Index.Name,false,false,1,1,cd.Column.Name)]);
+    var bound=new SqlServerClusteredPrimaryKeyApply.Bound(cdSource.Fingerprint,cp,stats,layout);
+    Check(SqlServerClusteredPrimaryKeyApply.ValidShape(cd,bound,true),"Clustered DESC precise expected native layout evidence");
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(cd,bound with{Layout=layout with{Descending=false}},true),"Clustered DESC candidate requires explicit native direction");
+    Check(!ModelJson.Serialize(layout).Contains("descending",StringComparison.OrdinalIgnoreCase),"Legacy layout digest bytes unchanged; new DESC review binds direction separately");
+}
 var autoRelaxA=AutoRelaxSnap(relaxA);var autoRelaxB=AutoRelaxSnap(relaxB);var autoRelaxState=AutoRelaxState(autoRelaxA,autoRelaxB);
 // Dedicated explicit ACL path is only a structural candidate here, never native proof.
 CatalogSnapshot Acl(CatalogSnapshot snap,string rows)=>CatalogSnapshot.Create(Engine.SqlServer,
