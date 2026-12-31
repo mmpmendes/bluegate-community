@@ -63,6 +63,10 @@ Exige selecionar a diferença, rever o SQL e cumprir as guardas do plano. Não e
 
 **Recorte validado, candidato em revisão.** SQL Server 2022, heap ordinária independente de uma coluna, `varchar(10) NULL → varchar(40) NULL`, collation SQL_Latin1_General_CP1_CI_AS idêntica, até 10 000 linhas. Sem outros tipos, reduções, conversão, dependências, ACL explícita ou configurações especiais. O SQL exato revisto preserva o multiconjunto binário incluindo NULL, duplicados e espaços finais, identidade e estatísticas observadas, sob as guardas transacionais habituais. A observação de alocação estável não é prova absoluta de ausência de reescrita física. [Escopo e provas](F1-SQL-NULLABLE-VARCHAR-WIDENING-WEB-CANDIDATE.md).
 
+## Alargamento VARCHAR PostgreSQL
+
+**Candidato em revisão, percurso já existente.** PostgreSQL 17.12, uma coluna nativa `VARCHAR` numa heap independente ordinária, sem DEFAULT, geração ou dependentes e com nullability/collation idênticas. O contrato atual admite comprimento inicial 1 a 256 e destino maior até 400, com limite de 10 000 linhas; as provas reais são representativas, não exaustivas do domínio. A variante `VARCHAR(12) NOT NULL → VARCHAR(48) NOT NULL` passou 26/26 pela aplicação no candidato atual, com valores e multiplicidade integral, identidades físicas observadas e backup preservados. Não abrange widening inteiro, redução, alteração de tipo/NULL, dependências ou outras estruturas. A observação do filenode não é garantia universal sobre todas as operações de DDL.
+
 ## Relaxar NOT NULL
 
 - **PostgreSQL 17:** uma única coluna `int4` existente em heap ordinária independente equivalente; apenas `DROP NOT NULL`, sem mudar tipo, valores ou demais metadados. Sem dependências incompatíveis; writer proprietário ordinário, lock exclusivo, definição e objetos não selecionados revalidados.
@@ -110,6 +114,10 @@ Outras expressões, substituição de DEFAULT ou migração de dados não ficam 
 
 **Candidato em revisão, não integrado na main.** SQL Server 2022, criação de constraint DEFAULT explicitamente nomeada com expressão determinística fixa `ABS(-7)` numa única coluna `int NULL` de heap ordinária independente sem default anterior. AST exata, resultado 7 para futuras omissões, sem alterar dados existentes. Escritor ordinário legitimamente autorizado, revisão, backup, manutenção exclusiva e verificação de catálogo/linhas dentro da transação. Não permite outras funções, argumentos, tipos ou estruturas por inferência. [Escopo e provas](F1-SQL-ABS-DEFAULT-CLOSED-REFERENCE.md).
 
+## Criar DEFAULT com função PostgreSQL
+
+**Candidato em revisão, percurso já existente.** PostgreSQL 17.12, coluna nativa `date NULL` existente em heap ordinária independente, sem DEFAULT no destino. Função nativa `pg_catalog.make_date` com três literais inteiros válidos, AST e dependências nativas comprovadas; não abrange argumentos dinâmicos ou funções arbitrárias. Exemplo histórico `make_date(2024,2,29)` aprovado e nova prova normal `make_date(2032,2,29)` 23/23, commit e recomparação igual, valores existentes/identidades preservados, futura omissão recebe a data e testemunha revertida. Não qualifica substituição ou remoção de DEFAULT nem adição de coluna.
+
 ## Remover DEFAULT nomeado SQL Server
 
 **Recorte validado, candidato em revisão.** SQL Server 2022, uma coluna int ou bigint NULL de heap ordinária independente, uma constraint DEFAULT nomeada explícita com literal inteiro positivo canónico. A remoção não modifica os valores existentes; futuras inserções que omitem a coluna passam a aceitar NULL em vez do DEFAULT anterior. O SQL e esse efeito são revistos, com confirmação explícita, backup, manutenção exclusiva e writer ordinário legitimamente autorizado. Multiconjunto completo até 100 000 valores, identidade/ACL/estatísticas e dependências comprovadas, verificação dentro da transação. Não abrange NOT NULL, outros tipos, expressões, DEFAULT de sistema, ACL explícita ou dependentes. [Escopo e provas](F1-SQL-REMOVE-INT-DEFAULT-WEB-CANDIDATE.md).
@@ -144,6 +152,11 @@ Valida as linhas existentes; uma violação provoca rollback. Outros predicados 
 - **PostgreSQL 17:** apenas constraint UNIQUE única nova e independente sobre uma coluna `int4` existente já `NOT NULL`, NULLS DISTINCT padrão, não deferrable, btree implícito exato e heap equivalente sem índices/constraints/FK/dependentes adicionais. Não cria PK numa tabela existente, não torna a coluna NOT NULL, nem cria um índice autónomo por este recorte.
 
 O índice implícito faz parte da constraint, não uma seleção independente; duplicados provocam rollback. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
+
+## UNIQUE composto PostgreSQL
+
+**Candidato em revisão, percurso já existente.** PostgreSQL 17.12, constraint UNIQUE independente nova e não deferrable sobre duas ou três colunas nativas `int4 NOT NULL` distintas, índice btree implícito e ordem de chaves exatos, NULLS DISTINCT padrão, owner e dependências observadas, heap independente. O recorte de duas colunas `(code,id)` passou 28/28 pela aplicação no candidato atual: repetição por coluna, tuplos distintos, commit, recomparação igual, preservação de dados/identidade/ACL/backup. A prova histórica de três colunas 22/22 é distinta, não a regressão atual. Não se infere suporte universal de outros tipos, composições, nullability, índices ou dependências. O catálogo também contém percurso separado bigint NOT NULL, sem afirmar novo ensaio aqui.
+
 
 <a id="pk-postgresql-em-validação"></a>
 

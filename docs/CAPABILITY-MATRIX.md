@@ -69,7 +69,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Reconstrução para inverter a ordem ordinal de duas colunas (candidato em revisão, não integrado na main) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#reconstrucao-ordinal-sql-server) | ❌ Não | F1 |
 | Criar coluna computed/generated, com dependências da expressão | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Adicionar coluna NOT NULL ou com default, incluindo migração de dados | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#adicionar-coluna-obrigatória-com-default-sql-server) | ❌ Não — só deteta | F1 |
-| Aumentar tamanho/capacidade de coluna (widening) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#alargamento-varchar-nullable-sql-server) | ❌ Não — só deteta | F1 |
+| Aumentar tamanho/capacidade de coluna (widening) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#alargamento-varchar-nullable-sql-server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#alargamento-varchar-postgresql) | F1 |
 | Reduzir tamanho de coluna com prova de valores e dependências | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Converter tipo de coluna com estratégia de conversão revista | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Alterar collation com validação de valores e dependências | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
@@ -84,7 +84,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Operação esperada | SQL Server | PostgreSQL | Alvo |
 |---|---|---|---|
 | Criar DEFAULT literal elegível em coluna sem default (PG: int4 não negativo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-default-literal) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-default-literal) | F1 |
-| Criar DEFAULT com outras expressões/funções válidas (candidato em revisão) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-default-com-expressão-sql-server) | ❌ Não — só gera SQL | F1 |
+| Criar DEFAULT com outras expressões/funções válidas (candidato em revisão) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-default-com-expressão-sql-server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-default-com-função-postgresql) | F1 |
 | Alterar DEFAULT existente | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#alterar-default-existente) | ❌ Não — só gera SQL | F1 |
 | Remover DEFAULT existente | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#remover-default-nomeado-sql-server) | ❌ Não — só gera SQL | F1 |
 | Criar CHECK nomeado e validado (PG: integer ≥ literal não negativo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-nomeado) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-nomeado) | F1 |
@@ -92,7 +92,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Criar PRIMARY KEY lógica (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#pk-postgresql-em-validação) | F1 |
 | Criar PRIMARY KEY lógica independente sobre uma coluna PostgreSQL int4 já NOT NULL | — Não aplicável | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#pk-postgresql-em-validação) | F1 |
 | Criar constraint UNIQUE independente numa coluna int já NOT NULL (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | F1 |
-| Criar outras constraints UNIQUE ordinárias (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | ❌ Não — só gera SQL | F1 |
+| Criar outras constraints UNIQUE ordinárias (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#unique-composto-postgresql) | F1 |
 | Criar PRIMARY KEY clustered ou equivalente físico em heap (candidato em revisão) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-clustered-sql-server) | ❌ Não — só deteta | F1 |
 | Criar constraint UNIQUE clustered ou equivalente físico em heap (candidato em revisão) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-clustered-sql-server) | ❌ Não — só deteta | F1 |
 | Criar FK NO ACTION com constraint UNIQUE referenciada já existente (PG: simples ou composta elegível) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-fk-no-action) | F1 |
