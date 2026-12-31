@@ -540,7 +540,8 @@ string? CompositeEvidence(string child,string parent,string index,string kind="u
 foreach(var kind in new[]{"u","p"})
     Check(CompositeEvidence("region, account, item","zone, id, sku","zone, id, sku",kind) is not null,"PG three-column FK retains positional mapping");
 Check(CompositeEvidence("a, b","x, y","y, x") is null,"PG composite FK reversed index");
-Check(CompositeEvidence("a, b","x, y","x, y","i") is null,"PG composite FK standalone index excluded");
+Check(CompositeEvidence("a, b","x, y","x, y","i") is not null,"PG two-column composite FK standalone index observation prepared");
+Check(CompositeEvidence("a, b, c","x, y, z","x, y, z","i") is null,"PG standalone composite FK remains limited to two columns");
 Check(CompositeEvidence("a","x, y","x, y") is null,"PG composite FK arity mismatch");
 Check(CompositeEvidence("a, a","x, y","x, y") is null,"PG composite FK repeated child");
 Check(CompositeEvidence("a, b","x, x","x, x") is null,"PG composite FK repeated parent");
