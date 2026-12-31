@@ -24,7 +24,7 @@ internal sealed record ExistingDefaultProposal(ObjectKey Table,ObjectKey Column,
     internal string ProposedSql=>DropSql+"\n"+AddSql;
 }
 
-internal static class SqlServerExistingDefaultReview
+internal static partial class SqlServerExistingDefaultReview
 {
     internal const string Blocked="Named integer DEFAULT replacement candidate; catalog review only. Physical observation recorded; writer, external dependencies, locks and engine validation are unproven; export and execution blocked";
     private static string? S(JsonNode? n,string key)=>n?[key]?.GetValue<string>();
@@ -41,13 +41,13 @@ internal static class SqlServerExistingDefaultReview
            number<long.MinValue||number>long.MaxValue||type=="int"&&(number<int.MinValue||number>int.MaxValue))return false;
         value=(long)number;return true;
     }
-    private static bool OrdinaryTable(JsonObject t)=>S(t,"objectType")=="USER_TABLE"&&
+    internal static bool OrdinaryTable(JsonObject t)=>S(t,"objectType")=="USER_TABLE"&&
         new[]{"has_explicit_owner","has_security_policy","is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table","has_change_tracking","has_fulltext_index","has_extended_properties","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled"}.All(x=>Flag(t,x,false))&&
         Zero(t,"temporal_type")&&Zero(t,"ledger_type")&&Zero(t,"text_in_row_limit")&&Zero(t,"durability")&&
         Flag(t,"uses_ansi_nulls",true)&&S(t,"lock_escalation_desc")=="TABLE"&&
         !string.IsNullOrEmpty(S(t,"databaseCollation"))&&!string.IsNullOrEmpty(S(t,"defaultTableFilegroup"))&&Empty(t,"indexes");
-    private static bool OrdinaryColumn(JsonObject c,string type)=>S(c,"typeSchema")=="sys"&&S(c,"typeName")==type&&
-        c["ordinal"]?.GetValue<int>()==1&&c["max_length"]?.GetValue<int>()==(type=="int"?4:8)&&
+    internal static bool OrdinaryColumn(JsonObject c,string type,int ordinal=1)=>S(c,"typeSchema")=="sys"&&S(c,"typeName")==type&&
+        c["ordinal"]?.GetValue<int>()==ordinal&&c["max_length"]?.GetValue<int>()==(type=="int"?4:8)&&
         c["precision"]?.GetValue<int>()==(type=="int"?10:19)&&Zero(c,"scale")&&
         (Flag(c,"is_nullable",true)||Flag(c,"is_nullable",false))&&(Flag(c,"is_ansi_padded",true)||Flag(c,"is_ansi_padded",false))&&
         new[]{"is_identity","is_computed","is_sparse","is_hidden","is_rowguidcol","is_filestream","is_column_set","is_masked","is_sensitive","has_user_statistics","has_legacy_default","has_bound_rule"}.All(x=>Flag(c,x,false))&&

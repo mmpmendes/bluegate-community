@@ -25,19 +25,19 @@ internal static class SqlServerNullabilityExport
     private static readonly Dictionary<string,(int Length,int Precision)> Types=new(StringComparer.Ordinal)
     { ["tinyint"]=(1,3),["smallint"]=(2,5),["int"]=(4,10),["bigint"]=(8,19) };
 
-    private static bool OrdinaryColumn(JsonObject c)=>S(c,"typeSchema")=="sys"&&ColumnFlags.All(n=>Flag(c,n,false))&&
+    internal static bool OrdinaryColumn(JsonObject c)=>S(c,"typeSchema")=="sys"&&ColumnFlags.All(n=>Flag(c,n,false))&&
         Zero(c,"generated_always_type")&&Zero(c,"xml_collection_id")&&Null(c,"encryption_type")&&Null(c,"defaultDefinition")&&
         Null(c,"computedDefinition")&&Null(c,"identitySeed")&&Null(c,"identityIncrement")&&Null(c,"identityNotForReplication")&&
         (Flag(c,"is_ansi_padded",false)||Flag(c,"is_ansi_padded",true));
 
-    private static bool OrdinaryTable(CatalogObject o,JsonObject p)=>o.Supported&&S(p,"objectType")=="USER_TABLE"&&TableFlags.All(n=>Flag(p,n,false))&&
+    internal static bool OrdinaryTable(CatalogObject o,JsonObject p)=>o.Supported&&S(p,"objectType")=="USER_TABLE"&&TableFlags.All(n=>Flag(p,n,false))&&
         Zero(p,"temporal_type")&&Zero(p,"ledger_type")&&Zero(p,"text_in_row_limit")&&Flag(p,"uses_ansi_nulls",true)&&S(p,"lock_escalation_desc")=="TABLE"&&Zero(p,"durability")&&!string.IsNullOrEmpty(S(p,"databaseCollation"))&&!string.IsNullOrEmpty(S(p,"defaultTableFilegroup"))&&
         Empty(p,"children")&&Empty(p,"indexes")&&p["columns"] is JsonArray a&&a.Count!=0&&a.All(c=>c is JsonObject x&&OrdinaryColumn(x));
-    private static bool DboSchema(CatalogObject s)=>s.Supported&&JsonNode.Parse(s.Definition) is JsonObject o&&S(o,"owner")=="dbo";
+    internal static bool DboSchema(CatalogObject s)=>s.Supported&&JsonNode.Parse(s.Definition) is JsonObject o&&S(o,"owner")=="dbo";
 
     // Any unknown object or module proof defeats absence of dependencies.
     // Unknown consumers outside the database still require operator review.
-    private static bool Independent(CatalogSnapshot snap,ObjectKey table)
+    internal static bool Independent(CatalogSnapshot snap,ObjectKey table)
     {
         if(snap.Objects.Any(o=>o.Key.Kind==ObjectKind.Other))return false;
         var ids=snap.Objects.Select(o=>o.Id).ToHashSet(StringComparer.Ordinal);

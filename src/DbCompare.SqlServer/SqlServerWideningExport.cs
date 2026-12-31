@@ -57,6 +57,26 @@ internal static class SqlServerWideningExport
                 a["collation_name"] is not null||b["collation_name"] is not null)return null;
             return ["max_length","precision","scale"];
         }
+        // Increasing fractional-second precision of the same native temporal
+        // type preserves every value representable at the former precision.
+        // Require the engine's exact scale, display precision and byte length
+        // on each side. This remains manual export only; the automatic finite
+        // widening policy independently admits only its existing string scope.
+        if(at==bt&&at is "time" or "datetime2" or "datetimeoffset")
+        {
+            int basePrecision=at switch {"time"=>8,"datetime2"=>19,_=>26};
+            int addedBytes=at switch {"time"=>0,"datetime2"=>3,_=>5};
+            bool Valid(JsonObject x)
+            {
+                var scale=N(x,"scale");
+                if(scale is <0 or >7||!x.ContainsKey("collation_name")||x["collation_name"] is not null)return false;
+                var expectedPrecision=basePrecision+(scale==0?0:scale+1);
+                var expectedLength=addedBytes+(scale<=2?3:scale<=4?4:5);
+                return N(x,"precision")==expectedPrecision&&N(x,"max_length")==expectedLength;
+            }
+            if(!Valid(a)||!Valid(b)||N(a,"scale")<=N(b,"scale"))return null;
+            return ["max_length","precision","scale"];
+        }
         return null;
     }
     private static string? Candidate(CatalogObject from,CatalogObject to,CatalogObject parentSource,CatalogObject parentTarget,CatalogSnapshot source,CatalogSnapshot target)

@@ -350,7 +350,9 @@ internal static class SqlServerModuleExport
         var compoundUniqueWarning=selected.Length==1&&modules[selected[0]].AutoUniqueIndexComposite?
             "\n-- SQL Server two-column UNIQUE validates the ordered tuple; duplicates of the entire tuple reject CREATE. Both keys must already be NOT NULL; existing rows and nullability are not changed.":"";
         var guidUniqueWarning=selected.Length==1&&modules[selected[0]].AutoUniqueIndexGuid?
-            "\n-- SQL Server native uniqueidentifier UNIQUE validates one existing NOT NULL ASC key; duplicates reject CREATE. Existing rows and nullability are not changed.":"";
+            (modules[selected[0]].AutoUniqueIndexNullable?
+                "\n-- SQL Server native uniqueidentifier UNIQUE validates one existing nullable ASC key; IGNORE_DUP_KEY stays OFF.":
+                "\n-- SQL Server native uniqueidentifier UNIQUE validates one existing NOT NULL ASC key; duplicates reject CREATE. Existing rows and nullability are not changed."):"";
         return header+nullableUniqueWarning+compoundUniqueWarning+guidUniqueWarning+"\nSET XACT_ABORT ON;\n"+(selected.Any(id=>modules[id].RequiresPhysicalObservation)?"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;\n":"")+"SET ANSI_NULLS ON;\nSET ANSI_PADDING ON;\nSET ANSI_WARNINGS ON;\nSET ARITHABORT ON;\nSET CONCAT_NULL_YIELDS_NULL ON;\nSET QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\nIF DB_NAME() <> "+Literal(database)+" THROW 50000, 'Review target database', 1;\nBEGIN TRY\nBEGIN TRANSACTION;\n"+
             string.Join("\n",ordered.Select(id=>"EXEC sys.sp_executesql "+Literal(modules[id].Sql)+";"))+"\nCOMMIT;\nEND TRY\nBEGIN CATCH\nIF @@TRANCOUNT > 0 ROLLBACK;\nTHROW;\nEND CATCH;\n";
     }

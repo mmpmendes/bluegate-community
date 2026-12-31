@@ -14,7 +14,8 @@ public sealed record SimpleIndexExecution(string Sql,ImmutableArray<ObjectKey> T
 // two distinct existing int keys both already NOT NULL. No row, ownership
 // or grant is changed. Single-column nullable UNIQUE keeps its native
 // one-NULL policy; compound uniqueness is on the ordered tuple.
-// A distinct native uniqueidentifier key class is exactly NOT NULL and ASC.
+// A native uniqueidentifier key is always single and ASC. The nullable
+// form is enabled only for the explicit local lab.
 // IGNORE_DUP_KEY always stays OFF.
 public static class SqlServerSimpleIndexApply
 {
@@ -64,7 +65,12 @@ public static class SqlServerSimpleIndexApply
     internal static bool IsGuidCandidate(CatalogSnapshot source,CatalogSnapshot target,CatalogObject index,CatalogObject src,CatalogObject dst) =>
         IsAutomaticCore(source,target,index,src,dst,true);
 
-    private static bool IsAutomaticCore(CatalogSnapshot source,CatalogSnapshot target,CatalogObject index,CatalogObject src,CatalogObject dst,bool guidCandidate)
+    internal static bool IsNullableGuidCandidate(CatalogSnapshot source,CatalogSnapshot target,CatalogObject index,CatalogObject src,CatalogObject dst) =>
+        source.Engine==Engine.SqlServer&&target.Engine==Engine.SqlServer&&
+        IsAutomaticCore(source,target,index,src,dst,guidCandidate:true,nullableGuid:true);
+
+    private static bool IsAutomaticCore(CatalogSnapshot source,CatalogSnapshot target,CatalogObject index,CatalogObject src,CatalogObject dst,
+        bool guidCandidate,bool nullableGuid=false)
     {
         try
         {
@@ -107,10 +113,11 @@ public static class SqlServerSimpleIndexApply
                 {
                     if(Text(c,"typeSchema")!="sys")return false;
                     if(Text(c,"typeName")=="int")continue;
-                    // The only new type is the selected single native integer
-                    // key, already NOT NULL; no wider table or NULL policy.
-                    if(singleKey is null||Text(c,"name")!=singleKey||!Flag(c,"is_nullable",false))return false;
-                    var shape=Text(c,"typeName") switch {"smallint"=>(2,5),"bigint"=>(8,19),"uniqueidentifier" when guidCandidate=>(16,0),_=>(0,0)};
+                    // Additional native types are restricted to the single selected key.
+                    var nativeType=Text(c,"typeName");
+                    var expectedNullable=nullableGuid&&nativeType=="uniqueidentifier";
+                    if(singleKey is null||Text(c,"name")!=singleKey||!Flag(c,"is_nullable",expectedNullable))return false;
+                    var shape=nativeType switch {"smallint"=>(2,5),"bigint"=>(8,19),"uniqueidentifier" when guidCandidate=>(16,0),_=>(0,0)};
                     if(shape.Item1==0||c?["max_length"]?.GetValue<int>()!=shape.Item1||
                         c?["precision"]?.GetValue<int>()!=shape.Item2||!Zero(c,"scale"))return false;
                 }
@@ -149,20 +156,27 @@ public static class SqlServerSimpleIndexApply
     }
 
     private static bool Version(CatalogSnapshot snapshot)=>snapshot.CoverageLimits.Any(x=>x is "SQL Server catalog major version: 16" or "SQL Server catalog major version: 17");
-    public static SimpleIndexExecution? Prepare(ExportPlan plan,ComparisonReport report)
+    public static SimpleIndexExecution? Prepare(ExportPlan plan,ComparisonReport report) =>
+        Prepare(plan,report,allowNullableGuidApply:true);
+
+    public static SimpleIndexExecution? Prepare(ExportPlan plan,ComparisonReport report,bool allowNullableGuidApply)
     {
         if(plan.Engine!=Engine.SqlServer||report.Engine!=Engine.SqlServer||plan.SourceEndpoint!=report.SourceEndpoint||plan.TargetEndpoint!=report.TargetEndpoint||
             plan.SourceFingerprint!=report.SourceFingerprint||plan.TargetFingerprint!=report.TargetFingerprint||plan.TargetEndpoint is null||plan.Included.Length==0||
             !Version(report.Source)||!Version(report.Target)||plan.Changes.Any(c=>c.Key.Kind!=ObjectKind.Index||c.Action!=ChangeAction.Add)||
             !plan.Changes.Select(c=>c.Id).ToHashSet(StringComparer.Ordinal).SetEquals(plan.Included))return null;
-        var candidates=SqlServerIndexExport.Build(report.Source,report.Target);
+        var candidates=SqlServerIndexExport.Build(report.Source,report.Target,allowNullableGuidApply);
         if(plan.Included.Any(id=>!candidates.TryGetValue(id,out var c)||c.AutoIndexTable is null||c.Dependencies.Length!=0))return null;
         var unique=plan.Included.Any(id=>candidates[id].AutoUniqueIndex);
         if(unique&&(plan.Included.Length!=1||plan.Requested.Length!=1||plan.Requested[0]!=plan.Included[0]||
             !plan.AddedDependencies.IsEmpty||plan.Changes.Length!=1||plan.Changes[0].Id!=plan.Included[0]))return null;
+        var nullableGuid=unique&&candidates[plan.Included[0]].AutoUniqueIndexGuid&&candidates[plan.Included[0]].AutoUniqueIndexNullable;
+        if(nullableGuid&&(plan.SourceEndpoint is null||plan.SourceEndpoint==plan.TargetEndpoint||
+            !plan.Changes[0].Dependencies.IsEmpty||plan.Changes[0].Risks.Contains(Risk.PossibleDataLoss)))return null;
         if(plan.Script!=SqlServerModuleExport.Script(plan.TargetEndpoint.Database,plan.Included,candidates))return null;
         var selected=plan.Included.Order(StringComparer.Ordinal).ToArray();
         var source=report.Source.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);var target=report.Target.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
+        if(nullableGuid&&plan.Changes[0].Key!=source[selected[0]].Key)return null;
         var tables=selected.Select(id=>candidates[id].AutoIndexTable!).Distinct().OrderBy(t=>t.Schema,StringComparer.Ordinal).ThenBy(t=>t.Name,StringComparer.Ordinal).ToImmutableArray();
         var expected=new Dictionary<string,CatalogObject>(StringComparer.Ordinal);
         try

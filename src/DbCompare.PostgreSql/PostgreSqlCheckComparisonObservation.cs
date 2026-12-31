@@ -4,8 +4,9 @@ using NpgsqlTypes;
 
 namespace DbCompare.PostgreSql;
 
-// Research-only observation: no caller in inventory, planning, review or apply.
+// Native observation for the additional CHECK comparison draft.
 // This is not a table-safety/owner/lock proof and cannot authorize execution.
+// The product catalog caller stays gated until native validation.
 internal static class PostgreSqlCheckComparisonObservation
 {
     internal sealed record Candidate(string Schema,string Table,string Constraint,string Column,string Operator,int Literal);
@@ -31,8 +32,8 @@ internal static class PostgreSqlCheckComparisonObservation
     // Query a single known constraint OID in an existing transaction. OIDs are
     // verified locally and are deliberately not compared across databases.
     // Missing privileges, wrong version/path or incomplete proof never yields a
-    // candidate. The statement remains disconnected from CatalogSnapshot.
-    internal const string ObservationSql="""
+    // candidate. The single-object method is used by the isolated native lab.
+    private const string ObservationSqlBase="""
 SELECT n.nspname,t.relname,c.conname,a.attname,pg_catalog.quote_ident(a.attname),o.oprname,
  pg_catalog.pg_get_expr(c.conbin,c.conrelid,true),pg_catalog.pg_get_constraintdef(c.oid,true),
  (pg_catalog.current_setting('server_version_num')::int >= 170000 AND pg_catalog.current_setting('server_version_num')::int < 180000
@@ -40,6 +41,7 @@ SELECT n.nspname,t.relname,c.conname,a.attname,pg_catalog.quote_ident(a.attname)
   AND pg_catalog.has_table_privilege('pg_catalog.pg_constraint','SELECT') AND pg_catalog.has_table_privilege('pg_catalog.pg_class','SELECT')
   AND pg_catalog.has_table_privilege('pg_catalog.pg_namespace','SELECT') AND pg_catalog.has_table_privilege('pg_catalog.pg_attribute','SELECT')
   AND pg_catalog.has_table_privilege('pg_catalog.pg_operator','SELECT') AND pg_catalog.has_table_privilege('pg_catalog.pg_proc','SELECT')
+  AND pg_catalog.has_table_privilege('pg_catalog.pg_language','SELECT')
   AND pg_catalog.has_table_privilege('pg_catalog.pg_depend','SELECT') AND pg_catalog.has_table_privilege('pg_catalog.pg_description','SELECT')
   AND pg_catalog.has_table_privilege('pg_catalog.pg_seclabel','SELECT')),
  (c.contype='c' AND c.convalidated AND c.conislocal AND c.coninhcount=0 AND c.conparentid=0 AND NOT c.connoinherit
@@ -48,6 +50,9 @@ SELECT n.nspname,t.relname,c.conname,a.attname,pg_catalog.quote_ident(a.attname)
  (o.oprnamespace='pg_catalog'::regnamespace AND o.oprleft='pg_catalog.int4'::regtype AND o.oprright='pg_catalog.int4'::regtype
   AND o.oprresult='pg_catalog.bool'::regtype AND p.pronamespace='pg_catalog'::regnamespace AND p.prorettype='pg_catalog.bool'::regtype
   AND p.pronargs=2 AND p.proargtypes='23 23'::oidvector AND p.prokind='f' AND NOT p.proretset AND p.proisstrict AND p.provolatile='i'
+  AND NOT p.prosecdef AND p.provariadic=0 AND p.proconfig IS NULL AND l.lanname='internal'
+  AND p.proname=CASE o.oprname WHEN '<=' THEN 'int4le' WHEN '=' THEN 'int4eq' END
+  AND p.prosrc=CASE o.oprname WHEN '<=' THEN 'int4le' WHEN '=' THEN 'int4eq' END
   AND ((o.oprname='<=' AND o.oid='pg_catalog.<=(integer,integer)'::regoperator AND p.oid='pg_catalog.int4le(integer,integer)'::regprocedure)
     OR (o.oprname='=' AND o.oid='pg_catalog.=(integer,integer)'::regoperator AND p.oid='pg_catalog.int4eq(integer,integer)'::regprocedure))),
  (pg_catalog.strpos(c.conbin::text,'{OPEXPR :opno '||o.oid||' :opfuncid '||p.oid||' :opresulttype 16 ')=1
@@ -64,9 +69,25 @@ JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
 JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid AND a.attnum=c.conkey[1]
 JOIN pg_catalog.pg_operator o ON o.oprname IN ('<=','=')
 JOIN pg_catalog.pg_proc p ON p.oid=o.oprcode
-WHERE c.oid=@constraint_oid AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_'
+JOIN pg_catalog.pg_language l ON l.oid=p.prolang
+WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_'
  AND pg_catalog.strpos(c.conbin::text,'{OPEXPR :opno '||o.oid||' :opfuncid '||p.oid||' :opresulttype 16 ')=1
 """;
+    internal const string ObservationSql=ObservationSqlBase+" AND c.oid=@constraint_oid";
+
+    // Set-based catalog observation; no per-object network round-trip. A
+    // duplicate observation is left for the catalog caller to reject.
+    internal static async Task<IReadOnlyList<Observation>> ObserveCatalog(NpgsqlConnection connection,NpgsqlTransaction transaction,CancellationToken token)
+    {
+        await using var command=connection.CreateCommand();command.Transaction=transaction;command.CommandTimeout=45;command.CommandText=ObservationSqlBase;
+        await using var reader=await command.ExecuteReaderAsync(token);
+        var observations=new List<Observation>();
+        while(await reader.ReadAsync(token))observations.Add(Read(reader));
+        return observations;
+    }
+    private static Observation Read(NpgsqlDataReader reader)=>new(reader.GetString(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetString(4),reader.GetString(5),
+        reader.IsDBNull(6)?null:reader.GetString(6),reader.GetString(7),reader.GetBoolean(8),reader.GetBoolean(9),reader.GetBoolean(10),
+        reader.GetBoolean(11),reader.GetBoolean(12),reader.GetBoolean(13));
 
     internal static async Task<Candidate?> Observe(NpgsqlConnection connection,NpgsqlTransaction transaction,uint constraintOid,CancellationToken token)
     {
@@ -74,9 +95,7 @@ WHERE c.oid=@constraint_oid AND n.nspname NOT IN ('pg_catalog','information_sche
         command.Parameters.AddWithValue("constraint_oid",NpgsqlDbType.Oid,constraintOid);
         await using var reader=await command.ExecuteReaderAsync(token);
         if(!await reader.ReadAsync(token))return null;
-        var raw=new Observation(reader.GetString(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetString(4),reader.GetString(5),
-            reader.IsDBNull(6)?null:reader.GetString(6),reader.GetString(7),reader.GetBoolean(8),reader.GetBoolean(9),reader.GetBoolean(10),
-            reader.GetBoolean(11),reader.GetBoolean(12),reader.GetBoolean(13));
+        var raw=Read(reader);
         var proof=Prove(raw);
         return await reader.ReadAsync(token)?null:proof;
     }

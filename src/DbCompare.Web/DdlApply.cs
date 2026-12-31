@@ -11,11 +11,55 @@ using Endpoint=DbCompare.Core.Endpoint;
 
 // A deliberately narrow DDL execution policy. The wider M1 catalogue remains exportable.
 sealed record ExpectedDefinition(string Id,string Definition,bool IgnoreOrdinal=false,[property:System.Text.Json.Serialization.JsonIgnore] bool CompareJson=false);
-sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,string? RequiredDatabasePrincipal=null,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedRemovedCoverage=default,[property:System.Text.Json.Serialization.JsonIgnore] bool UniqueConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireCoverageUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] bool ForeignKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool StandaloneUniqueIndex=false,[property:System.Text.Json.Serialization.JsonIgnore] bool NullabilityChange=false,[property:System.Text.Json.Serialization.JsonIgnore] bool PrimaryKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool SqlServerNullabilityTightening=false,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerExistingDefaultExecution? ExistingDefault=null);
+sealed record ExistingRowsDefaultEffect(TableRef Table,string Column,int Literal);
+sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,string? RequiredDatabasePrincipal=null,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedRemovedCoverage=default,[property:System.Text.Json.Serialization.JsonIgnore] bool UniqueConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireCoverageUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] bool ForeignKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool StandaloneUniqueIndex=false,[property:System.Text.Json.Serialization.JsonIgnore] bool NullabilityChange=false,[property:System.Text.Json.Serialization.JsonIgnore] bool PrimaryKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool SqlServerNullabilityTightening=false,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerExistingDefaultExecution? ExistingDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerFiniteWideningExecution? Widening=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? WideningEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerAddNullableDefaultExecution? AddDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerClusteredPrimaryKeyExecution? ClusteredPrimaryKey=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ClusteredEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerRemoveDefaultExecution? RemoveDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlIdentityCreateExecution? IdentityCreate=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerTableCreateExecution? TableCreate=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? TableCreateEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerDateDefaultExecution? DateDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ExistingRowsDefaultEffect? ExistingRowsDefaultEffect=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlAddDefaultHistoryProof? AddDefaultHistory=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] AddDefaultRelationProof? AddDefaultRelations=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlExistingDefaultReplacementExecution? PgExistingDefaultReplacement=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerNamedCheckTableExecution? NamedCheckTable=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? NamedCheckTableEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerModuloCheckExecution? ModuloCheck=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerAddRequiredDefaultExecution? RequiredDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RequiredDefaultEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RequiredDefaultEffectSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlRemoveDefaultExecution? PgRemoveDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlSingleTableSchemaExecution? PgSingleTableSchema=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgSingleTableSchemaEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlLiteralTableExecution? PgLiteralTable=null,[property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.DateCreateExecution? PgDateCreate=null);
 static class DdlApply
 {
-    public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report)
+    static DdlExecutionSpec VarcharSpec(PostgreSqlAdapter.VarcharExecution value)=>
+        new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],
+            [new ExpectedDefinition(value.Expected.Id,value.Expected.Definition)],
+            RequireUnselectedCatalogUnchanged:true,RequiredDatabasePrincipal:value.Owner,RequireCoverageUnchanged:true);
+
+    static DdlExecutionSpec DateCreateSpec(PostgreSqlAdapter.DateCreateExecution value)=>
+        new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],
+            [new ExpectedDefinition(value.Expected.Id,value.Expected.Definition)],RequireUnselectedCatalogUnchanged:true,
+            ExpectedAddedCoverage:value.ExpectedCoverage,RequiredDatabasePrincipal:value.Owner,PgDateCreate:value);
+
+    public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report,bool allowNullableGuidApply=true)
     {
+        if(PostgreSqlAdapter.IsVarcharReview(plan))return VarcharSpec(PostgreSqlAdapter.VarcharExecution.Bind(plan,report));
+        if(PostgreSqlAdapter.IsDateCreateScope(plan))return PostgreSqlAdapter.PrepareDateCreateExecution(plan,report) is { } dateCreate?DateCreateSpec(dateCreate):null;
+        // Required ADD DEFAULT only enters its own exact typed path, never generic execution.
+        if(plan.Changes.Any(c=>c.SelectionGranularity==SqlServerAddRequiredDefaultApply.Granularity))
+            return plan.Engine==Engine.SqlServer&&SqlServerAddRequiredDefaultApply.ExecutionQualified?PrepareRequiredDefaultExecution(plan,report):null;
+        if(plan.Engine==Engine.SqlServer&&plan.Changes.Any(c=>c.SelectionGranularity==SqlServerAddNullableDefaultApply.Granularity))
+        {
+            var spec=SqlServerAddNullableDefaultApply.Prepare(plan,report);
+            if(spec is null)return null;
+            return new(spec.Sql,[new TableRef(spec.Table.Schema,spec.Table.Name)],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+                RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,AddDefault:spec);
+        }
+        if(plan.Engine==Engine.SqlServer&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Constraint&&plan.Changes[0].Action==ChangeAction.Remove)
+        {
+            var removal=SqlServerRemoveDefaultApply.Prepare(plan,report);
+            if(removal is null)return null;
+            return new(removal.Sql,[new TableRef(removal.Table.Schema,removal.Table.Name)],removal.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+                RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,RemoveDefault:removal);
+        }
+        if(SqlServerDateDefaultApply.IsScope(plan))
+        {
+            var dateDefault=SqlServerDateDefaultApply.Prepare(plan,report);
+            if(dateDefault is null)return null;
+            return new(dateDefault.Sql,[new TableRef(dateDefault.Table.Schema,dateDefault.Table.Name)],dateDefault.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+                RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,DateDefault:dateDefault);
+        }
+        if(SqlServerModuloCheckApply.IsScope(plan))
+        {
+            var moduloCheck=SqlServerModuloCheckApply.Prepare(plan,report);
+            if(moduloCheck is null)return null;
+            return new(moduloCheck.Sql,[new TableRef(moduloCheck.Table.Schema,moduloCheck.Table.Name)],moduloCheck.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+                RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,ModuloCheck:moduloCheck);
+        }
         if(plan.Engine==Engine.SqlServer&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Constraint&&plan.Changes[0].Action==ChangeAction.Change)
         {
             var spec=SqlServerExistingDefaultApply.Prepare(plan,report);
@@ -23,23 +67,72 @@ static class DdlApply
             return new(spec.Sql,[new TableRef(spec.Table.Schema,spec.Table.Name)],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
                 RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,ExistingDefault:spec);
         }
+        // A schema-plus-table group cannot fall through to a generic writer.
+        // Its native metadata and concurrency gate are not yet established.
+        if(SqlServerSchemaTableApply.IsGroupScope(plan))return null;
+        if(plan.Engine==Engine.SqlServer&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Table&&plan.Changes[0].Action==ChangeAction.Add)
+        {
+            var create=SqlServerTableCreateApply.Prepare(plan,report);
+            if(create is not null)
+            {
+                if(!SqlServerTableCreateApply.ExecutionQualified)return null;
+                return new(create.Sql,[],create.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+                    RequireUnselectedCatalogUnchanged:true,TableCreate:create,TableCreateEvidenceSha256:create.EvidenceSha256);
+            }
+        }
         // A column change is eligible only through its independently verified policy.
         if(plan.Engine==Engine.SqlServer&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Column&&plan.Changes[0].Action==ChangeAction.Change)
         {
             var spec=SqlServerNullabilityApply.Prepare(plan,report);
-            if(spec is null)return null;
-            return new(spec.Sql,[new TableRef(spec.Table.Schema,spec.Table.Name)],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
-                RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,NullabilityChange:true,SqlServerNullabilityTightening:spec.Tightening);
+            if(spec is not null)
+                return new(spec.Sql,[new TableRef(spec.Table.Schema,spec.Table.Name)],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+                    RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,NullabilityChange:true,SqlServerNullabilityTightening:spec.Tightening);
+            var widening=SqlServerFiniteWideningApply.Prepare(plan,report);
+            if(widening is null||!SqlServerFiniteWideningApply.NativeGatePassed)return null;
+            return new(widening.Sql,[new TableRef(widening.Table.Schema,widening.Table.Name)],widening.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+                RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,Widening:widening,WideningEvidenceSha256:widening.EvidenceSha256);
         }
         if(plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Column&&plan.Changes[0].Action==ChangeAction.Change)
         {
             var spec=PostgreSqlAdapter.PrepareDefaultApply(plan,report);
             if(spec is not null)
                 return new(spec.Sql,[new TableRef(spec.Table.Schema,spec.Table.Name)],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:spec.ExpectedCoverage,RequiredDatabasePrincipal:spec.RequiredOwner);
+            if(PostgreSqlAdapter.IsBoundRemoveDefaultPlan(plan))
+            {
+                var removal=PostgreSqlAdapter.PrepareRemoveDefaultApply(plan,report);
+                return removal is null?null:new(removal.Sql,[new TableRef(removal.Table.Schema,removal.Table.Name)],
+                    removal.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
+                    RequireUnselectedCatalogUnchanged:true,RequiredDatabasePrincipal:removal.RequiredOwner,
+                    ExpectedRemovedCoverage:removal.ExpectedRemovedCoverage,PgRemoveDefault:removal);
+            }
+            var replacement=PostgreSqlAdapter.PrepareExistingDefaultReplacementApply(plan,report);
+            if(replacement is not null)
+                return new(replacement.Sql,[new TableRef(replacement.Table.Schema,replacement.Table.Name)],replacement.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
+                    RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:replacement.ExpectedAddedCoverage,RequiredDatabasePrincipal:replacement.RequiredOwner,
+                    ExpectedRemovedCoverage:replacement.ExpectedRemovedCoverage,PgExistingDefaultReplacement:replacement);
             var change=PostgreSqlAdapter.PrepareNullabilityApply(plan,report);
             return change is null?null:new(change.Sql,[new TableRef(change.Table.Schema,change.Table.Name)],
                 [new ExpectedDefinition(change.Expected.Id,change.Expected.Definition)],RequireUnselectedCatalogUnchanged:true,
                 RequiredDatabasePrincipal:change.RequiredOwner,RequireCoverageUnchanged:true,NullabilityChange:true);
+        }
+        if(PostgreSqlAdapter.IsIdentityCreateScope(plan,report))
+        {
+            var identity=PostgreSqlAdapter.PrepareIdentityCreateApply(plan,report);
+            return identity is null?null:new(identity.Sql,[],[],RequiredDatabasePrincipal:identity.RequiredOwner,IdentityCreate:identity);
+        }
+        if(PostgreSqlAdapter.IsLiteralTableScope(plan,report))
+        {
+            var literal=PostgreSqlAdapter.PrepareLiteralTableApply(plan,report);
+            return literal is null?null:new(literal.Sql,[],literal.ExpectedChanges.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
+                RequireUnselectedCatalogUnchanged:true,RequiredDatabasePrincipal:literal.RequiredOwner,PgLiteralTable:literal);
+        }
+        if(plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Column&&plan.Changes[0].Action==ChangeAction.Add)
+        {
+            var added=PostgreSqlAdapter.PrepareNewIntegerDefaultApply(plan,report);
+            if(added is not null)return new(added.Sql,[new TableRef(added.Table.Schema,added.Table.Name)],[new ExpectedDefinition(added.Expected.Id,added.Expected.Definition)],
+                RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:added.ExpectedCoverage,RequiredDatabasePrincipal:added.RequiredOwner,
+                ExistingRowsDefaultEffect:new(new TableRef(added.Table.Schema,added.Table.Name),added.Expected.Key.Name,added.Literal));
+            if(PostgreSqlAdapter.IsNewIntegerDefaultPreviewMarker(plan.Changes[0].SelectionGranularity))return null;
         }
         if(plan.Changes.Length==0||plan.Changes.Any(c=>c.Action!=ChangeAction.Add||c.Risks.Contains(Risk.PossibleDataLoss)))return null;
         if(plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.Key.Kind==ObjectKind.View))
@@ -47,6 +140,13 @@ static class DdlApply
             var spec=PostgreSqlAdapter.PrepareViewApply(plan,report);
             if(spec is null)return null;
             return new(spec.Sql,[new TableRef(spec.Table.Schema,spec.Table.Name)],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:spec.ExpectedCoverage,RequiredDatabasePrincipal:spec.RequiredOwner,ExpectedRemovedCoverage:spec.RemovedCoverage);
+        }
+        if(PostgreSqlAdapter.IsSingleTableSchemaScope(plan))
+        {
+            var spec=PostgreSqlAdapter.PrepareSingleTableSchemaApply(plan,report);
+            if(spec is null)return null;
+            return new(spec.Sql,[],spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),RequireUnselectedCatalogUnchanged:true,
+                ExpectedAddedCoverage:spec.ExpectedCoverage,RequiredDatabasePrincipal:spec.RequiredOwner,PgSingleTableSchema:spec,PgSingleTableSchemaEvidenceSha256:spec.EvidenceSha256);
         }
         if(plan.Engine==Engine.PostgreSql&&plan.Changes.All(c=>c.Key.Kind==ObjectKind.Schema))
         {
@@ -105,7 +205,7 @@ static class DdlApply
         }
         if(plan.Engine==Engine.SqlServer&&plan.Changes.All(c=>c.Key.Kind==ObjectKind.Index))
         {
-            var spec=SqlServerSimpleIndexApply.Prepare(plan,report);
+            var spec=SqlServerSimpleIndexApply.Prepare(plan,report,allowNullableGuidApply);
             if(spec is null)return null;
             return new(spec.Sql,spec.Tables.Select(t=>new TableRef(t.Schema,t.Name)).ToImmutableArray(),
                 spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:spec.RequireCoverageUnchanged);
@@ -119,10 +219,17 @@ static class DdlApply
         }
         if(plan.Engine==Engine.SqlServer&&plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint))
         {
+            var clustered=SqlServerClusteredPrimaryKeyApply.Prepare(plan,report);
+            if(clustered is not null)return new(clustered.Sql,[new TableRef(clustered.Table.Schema,clustered.Table.Name)],clustered.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,ClusteredPrimaryKey:clustered,ClusteredEvidenceSha256:clustered.EvidenceSha256);
             var spec=SqlServerSimpleConstraintApply.Prepare(plan,report);
             if(spec is null)return null;
             return new(spec.Sql,spec.Tables.Select(t=>new TableRef(t.Schema,t.Name)).ToImmutableArray(),
                 spec.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),RequireUnselectedCatalogUnchanged:true);
+        }
+        if(plan.Engine==Engine.SqlServer&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Table)
+        {
+            var checkTable=SqlServerNamedCheckTableApply.Prepare(plan,report);
+            if(checkTable is not null)return new(checkTable.Sql,[],checkTable.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:checkTable.ExpectedCoverage,NamedCheckTable:checkTable,NamedCheckTableEvidenceSha256:checkTable.EvidenceSha256);
         }
         var newTables=plan.Changes.Where(c=>c.Key.Kind==ObjectKind.Table).Select(c=>new TableRef(c.Key.Schema,c.Key.Name)).ToHashSet();
         var tables=plan.Changes.Where(c=>c.Key.Kind is ObjectKind.Column or ObjectKind.Constraint).Select(c=>new TableRef(c.Key.Schema,c.Key.Parent!)).Where(t=>!newTables.Contains(t)).Distinct().OrderBy(t=>t.Schema,StringComparer.Ordinal).ThenBy(t=>t.Table,StringComparer.Ordinal).ToImmutableArray();
@@ -162,6 +269,35 @@ static class DdlApply
         var sql=plan.Script[prefix.Length..^suffix.Length];if(string.IsNullOrWhiteSpace(sql))return null;
         return new(sql,tables,expected.ToImmutable());
     }
+    // Dedicated builder: both fixed native prerequisites and exact reviewed typed evidence are mandatory.
+    internal static DdlExecutionSpec? PrepareRequiredDefaultExecution(ExportPlan plan,ComparisonReport report)
+    {
+        var typed=SqlServerAddRequiredDefaultApply.Prepare(plan,report);
+        if(typed is null)return null;
+        var spec=RequiredDefaultSpec(typed);
+        return MatchesRequiredDefaultExecution(plan,spec,typed.ExistingRowsEffect)?spec:null;
+    }
+    static DdlExecutionSpec RequiredDefaultSpec(SqlServerAddRequiredDefaultExecution typed)=>
+        new(typed.Sql,[new TableRef(typed.Table.Schema,typed.Table.Name)],typed.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+            RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,RequiredDefault:typed,
+            RequiredDefaultEvidenceSha256:typed.EvidenceSha256,RequiredDefaultEffectSha256:typed.EffectSha256);
+    // All stages use the same deliberately narrow execution shape. Comparing
+    // the complete record to the typed constructor's shape also keeps newly
+    // introduced mutually exclusive execution families out of this operation.
+    internal static bool MatchesRequiredDefaultExecution(ExportPlan plan,DdlExecutionSpec? spec,string? effect)
+    {
+        if(spec?.RequiredDefault is not { } typed||
+            !typed.MatchesReviewedExecution(plan,spec.Sql,spec.RequiredDefaultEvidenceSha256,spec.RequiredDefaultEffectSha256,effect))
+            return false;
+        var expected=RequiredDefaultSpec(typed);
+        if(spec.Tables.IsDefault||spec.ExpectedDefinitions.IsDefault||
+            !spec.Tables.SequenceEqual(expected.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions)||
+            !spec.ExpectedAddedCoverage.IsDefaultOrEmpty||!spec.ExpectedRemovedCoverage.IsDefaultOrEmpty)return false;
+        // ImmutableArray record equality is reference-based; normalize only
+        // arrays whose contents have already been compared above.
+        return (spec with{Tables=expected.Tables,ExpectedDefinitions=expected.ExpectedDefinitions,
+            ExpectedAddedCoverage=expected.ExpectedAddedCoverage,ExpectedRemovedCoverage=expected.ExpectedRemovedCoverage})==expected;
+    }
     static bool DefinitionMatches(ExpectedDefinition expected,CatalogObject actual)
     {
         if(expected.Id!=actual.Id)return false;
@@ -170,6 +306,79 @@ static class DdlApply
         if(expected.IgnoreOrdinal){a.Remove("ordinal");a.Remove("position");b.Remove("ordinal");b.Remove("position");}return JsonNode.DeepEquals(a,b);
     }
     static async Task<CatalogSnapshot> Catalog(DataSession s,CancellationToken token)=>s.Engine==Engine.SqlServer?await SqlServerAdapter.CatalogInTransaction((SqlConnection)s.Connection,(SqlTransaction)s.Transaction,token):await PostgreSqlAdapter.CatalogInTransaction((NpgsqlConnection)s.Connection,(NpgsqlTransaction)s.Transaction,token);
+    private static Task<PostgreSqlAddDefaultHistory?> AddHistory(DataSession session,ExistingRowsDefaultEffect effect,CancellationToken token,bool freshRaw=false)
+    {
+        if(session.Engine!=Engine.PostgreSql)throw new PlanBlockedException("default_history_unavailable","ADD DEFAULT history requires PostgreSQL");
+        var table=new ObjectKey(ObjectKind.Table,effect.Table.Schema,effect.Table.Table);
+        var db=(NpgsqlConnection)session.Connection;var tx=(NpgsqlTransaction)session.Transaction;
+        return freshRaw?PostgreSqlAdapter.ObserveAddDefaultHistoryWithoutDefaults(db,tx,table,token):PostgreSqlAdapter.ObserveAddDefaultHistory(db,tx,table,token);
+    }
+    public static async Task<DdlExecutionSpec> BindAddDefaultHistory(DdlExecutionSpec spec,ExportPlan plan,Endpoint source,DataSession target,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token)
+    {
+        if(!PostgreSqlAdapter.NewIntegerDefaultApplyValidated||!PostgreSqlAdapter.AddDefaultCatalogWitnessNativeGatePassed||spec.ExistingRowsDefaultEffect is not { } effect||spec.RequiredDatabasePrincipal is not { } owner||await target.ActualIdentity(token)!=reviewedTarget)
+            throw new PlanBlockedException("default_history_unavailable","Cannot establish the reviewed ADD DEFAULT history");
+        await using var read=await DataSession.Open(source,true,token);
+        if(await read.ActualIdentity(token)!=reviewedSource||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint||(await Catalog(target,token)).Fingerprint!=plan.TargetFingerprint)
+            throw new PlanBlockedException("stale_catalog","Source or target changed during ADD DEFAULT review");
+        var proof=PostgreSqlAdapter.PrepareAddDefaultHistoryProof(await AddHistory(read,effect,token),await AddHistory(target,effect,token),effect.Column,effect.Literal,owner);
+        var ar=await DdlAddDefaultPreview.ObserveRelation(read,effect.Table,token);var br=await DdlAddDefaultPreview.ObserveRelation(target,effect.Table,token);
+        if(proof is null||ar is null||br is null||ar.Relation.ObjectId!=proof.Source.TableOid.ToString(System.Globalization.CultureInfo.InvariantCulture)||br.Relation.ObjectId!=proof.Target.TableOid.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            throw new PlanBlockedException("default_history_unavailable","Cannot establish complete selected table history and relation identity");
+        var relations=new AddDefaultRelationProof(ar,br);
+        var marker=PostgreSqlAdapter.NewIntegerDefaultPreviewMarker(plan.SourceFingerprint,plan.TargetFingerprint,new(ObjectKind.Column,effect.Table.Schema,effect.Column,effect.Table.Table),proof,DdlAddDefaultPreview.PhysicalIdentityHash(reviewedSource,reviewedTarget,relations));
+        if(marker is null||plan.Changes.Length!=1||plan.Changes[0].SelectionGranularity!=marker)
+            throw new PlanBlockedException("stale_default_history","Reviewed scoped history or physical identity changed before ADD DEFAULT approval");
+        // Establish the narrow no-current-default global admissibility before
+        // presenting an eligible review. The distinct writer independently
+        // captures its own complete baseline at dispatch; reader hashes are
+        // not reused across different authenticated principals.
+        var admissible=await PostgreSqlAdapter.CaptureAddDefaultCatalogWitness((NpgsqlConnection)target.Connection,(NpgsqlTransaction)target.Transaction,token);
+        if(admissible.Catalog.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","ADD DEFAULT catalog admissibility changed during review");
+        return spec with{AddDefaultHistory=proof,AddDefaultRelations=relations};
+    }
+    private sealed record AddDefaultRows(long Count,string Digest);
+    // The writer owns the exclusive lock. A streaming, typed multiset digest
+    // checks old destination values without putting any row values in a review,
+    // file or log. The review deliberately assumes no pre-lock row count.
+    private static async Task<AddDefaultRows> ReadAddDefaultRows(DataSession session,ExistingRowsDefaultEffect effect,PostgreSqlAddDefaultHistoryProof proof,bool after,CancellationToken token)
+    {
+        if(session.Engine!=Engine.PostgreSql||proof.Target.Columns.IsDefaultOrEmpty||proof.Target.Columns.Length>64||
+            proof.Target.Columns.Select(c=>c.Name).Distinct(StringComparer.Ordinal).Count()!=proof.Target.Columns.Length||proof.Target.Columns.Any(c=>c.Name==effect.Column))
+            throw new PlanBlockedException("pg_add_default_rows_scope","Exact bounded int4 destination row scope required");
+        var old=proof.Target.Columns.Select(c=>session.Q(c.Name)).ToArray();var select=string.Join(",",old)+(after?","+session.Q(effect.Column):"");
+        var qualified=session.Q(effect.Table.Schema)+"."+session.Q(effect.Table.Table);
+        var sql="SELECT "+select+" FROM "+qualified+" ORDER BY "+string.Join(",",old.Select(x=>x+" NULLS FIRST"));
+        await using var q=new NpgsqlCommand(sql,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction){CommandTimeout=30};
+        await using var reader=await q.ExecuteReaderAsync(token);using var digest=System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        var buffer=new byte[5];long count=0;
+        if(reader.FieldCount!=old.Length+(after?1:0)||Enumerable.Range(0,reader.FieldCount).Any(i=>reader.GetFieldType(i)!=typeof(int)||reader.GetDataTypeName(i) is not("integer" or "int4")))
+            throw new PlanBlockedException("pg_add_default_rows_scope","Native int4 row shape differs from reviewed table");
+        while(await reader.ReadAsync(token))
+        {
+            if(++count>2000000)throw new PlanBlockedException("pg_add_default_rows_bound","Bounded destination row preservation proof exceeded");
+            for(int i=0;i<old.Length;i++)
+            {
+                var absent=reader.IsDBNull(i);buffer[0]=(byte)(absent?0:1);System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(1),absent?0:reader.GetInt32(i));digest.AppendData(buffer);
+            }
+            if(after&&(reader.IsDBNull(old.Length)||reader.GetInt32(old.Length)!=effect.Literal))throw new PlanBlockedException("pg_add_default_rows_effect","An existing destination row lacks the reviewed literal");
+        }
+        return new(count,Convert.ToHexString(digest.GetHashAndReset()).ToLowerInvariant());
+    }
+    private static async Task RequireFreshAddDefaultWitness(Endpoint writer,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,string principal,string owner,PostgreSqlAddDefaultCatalogWitness witness,ExistingRowsDefaultEffect effect,PostgreSqlAddDefaultHistoryProof proof,AddDefaultRelationProof relations,CancellationToken token)
+    {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        try
+        {
+            await using var observation=await DataSession.Open(writer,true,deadline.Token);
+            DatabaseGuard.Check(reviewedSource,reviewedTarget,await observation.ActualIdentity(deadline.Token));
+            if(await observation.ActualPrincipal(deadline.Token)!=principal||await observation.ActualDatabasePrincipal(deadline.Token)!=owner||
+                await DdlAddDefaultPreview.ObserveRelation(observation,effect.Table,deadline.Token)!=relations.Target||
+                !PostgreSqlAdapter.SameAddDefaultHistory(await AddHistory(observation,effect,deadline.Token,true),proof.Target)||
+                !await witness.MatchesFresh((NpgsqlConnection)observation.Connection,(NpgsqlTransaction)observation.Transaction,deadline.Token))
+                throw new PlanBlockedException("stale_default_history","Current global catalog or scoped ADD DEFAULT history changed behind writer lock");
+        }
+        catch(OperationCanceledException) when(!token.IsCancellationRequested){throw new PlanBlockedException("default_history_timeout","Current global ADD DEFAULT catalog witness timed out");}
+    }
     // Boundary checks supplement the earlier checks, not the exclusive-maintenance
     // requirement. PostgreSQL's writer keeps a SERIALIZABLE snapshot, so catalog
     // reads within it are not current. A new read-only authenticated session is
@@ -274,14 +483,170 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         if(await q.ExecuteScalarAsync(token) is not int allowed||allowed!=1)
             throw new PlanBlockedException("nullability_update_permission","Native NOT NULL tightening requires an already authorized writer with effective UPDATE permission on the reviewed table; no rights are granted.");
     }
-    public static async Task<ApplyOutcome> Execute(Endpoint source,Endpoint target,Endpoint writer,IDdlAdapter adapter,ExportPlan plan,DdlExecutionSpec spec,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token)
+    // Read-only independent destination observation, using the same already
+    // authenticated writer identity. At either boundary it must see the exact
+    // pre-transaction catalog (uncommitted new objects are private to writer).
+    // Failure to obtain current metadata never counts as a successful proof.
+    static async Task RequireCurrentSingleTableSchemaTarget(PostgreSqlSingleTableSchemaExecution execution,
+        Endpoint writer,PhysicalDatabase source,PhysicalDatabase target,string principal,string effectivePrincipal,CancellationToken token)
     {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        try
+        {
+            await using var observation=await DataSession.Open(writer,true,deadline.Token);
+            DatabaseGuard.Check(source,target,await observation.ActualIdentity(deadline.Token));
+            if(await observation.ActualPrincipal(deadline.Token)!=principal||await observation.ActualDatabasePrincipal(deadline.Token)!=effectivePrincipal)
+                throw new PlanBlockedException("pg_schema_table_current_target","Current destination observation principal differs from reviewed writer.");
+            await execution.VerifyCurrentTarget((NpgsqlConnection)observation.Connection,(NpgsqlTransaction)observation.Transaction,deadline.Token);
+        }
+        catch(OperationCanceledException) when(!token.IsCancellationRequested)
+        {throw new PlanBlockedException("pg_schema_table_current_timeout","Current destination catalog observation could not be established.");}
+    }
+    public static async Task<ApplyOutcome> Execute(Endpoint source,Endpoint target,Endpoint writer,IDdlAdapter adapter,ExportPlan plan,DdlExecutionSpec spec,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token,string? approvedRequiredEffect=null,bool requiredEffectConfirmed=false,bool requiredReviewed=false,bool requiredBackupConfirmed=false,bool requiredMaintenanceConfirmed=false)
+    {
+        // Independent fail-closed admission at the executor boundary, not just UI or preparation.
+        bool requiredSelection=plan.Changes.Any(c=>c.SelectionGranularity==SqlServerAddRequiredDefaultApply.Granularity);
+        bool requiredExecution=spec.RequiredDefault is not null||spec.RequiredDefaultEvidenceSha256 is not null||spec.RequiredDefaultEffectSha256 is not null;
+        if(requiredSelection||requiredExecution)
+        {
+            if(!requiredSelection||!requiredExecution||plan.Engine!=Engine.SqlServer||!SqlServerAddRequiredDefaultApply.ExecutionQualified||
+                !requiredEffectConfirmed||!requiredReviewed||!requiredBackupConfirmed||!requiredMaintenanceConfirmed||
+                !MatchesRequiredDefaultExecution(plan,spec,approvedRequiredEffect))
+                throw new PlanBlockedException("required_default_not_validated","Required DEFAULT requires exact independent native qualification, reviewed execution and explicit effect, backup and maintenance approval.");
+        }
+        if(plan.Changes.Any(c=>c.SelectionGranularity==SqlServerAddNullableDefaultApply.Granularity)!=(spec.AddDefault is not null)||spec.AddDefault is not null&&(!SqlServerAddNullableDefaultApply.NativeGatePassed||plan.Engine!=Engine.SqlServer||spec.Sql!=spec.AddDefault.Sql||spec.Tables.Length!=1||spec.Tables[0]!=new TableRef(spec.AddDefault.Table.Schema,spec.AddDefault.Table.Name)))
+            throw new PlanBlockedException("add_default_not_validated","ADD DEFAULT requires an exact independently validated execution review.");
+        if(plan.Engine==Engine.SqlServer&&plan.Changes.Any(c=>c.Action==ChangeAction.Remove)&&spec.RemoveDefault is null)
+            throw new PlanBlockedException("remove_default_not_validated","DDL removal requires the exact dedicated typed execution policy.");
+        if(spec.RemoveDefault is { } removal&&(!SqlServerRemoveDefaultApply.NativeGatePassed||plan.Engine!=Engine.SqlServer||
+            plan.Changes.Length!=1||plan.Changes[0].Key!=removal.Removed||plan.Changes[0].Action!=ChangeAction.Remove||!plan.DestructiveAllowed||
+            plan.Included.Length!=1||plan.Included[0]!=removal.Removed.Id||spec.Sql!=removal.Sql||spec.Tables.Length!=1||spec.Tables[0]!=new TableRef(removal.Table.Schema,removal.Table.Name)||
+            !spec.RequireUnselectedCatalogUnchanged||!spec.RequireCoverageUnchanged))
+            throw new PlanBlockedException("remove_default_not_validated","DEFAULT removal requires its exact reviewed scope and native validation.");
+        if(PostgreSqlAdapter.IsSingleTableSchemaScope(plan)!=(spec.PgSingleTableSchema is not null)||
+            (spec.PgSingleTableSchema is null)!=(spec.PgSingleTableSchemaEvidenceSha256 is null))
+            throw new PlanBlockedException("pg_schema_table_review","A populated schema selection requires the dedicated typed review.");
+        if(spec.PgSingleTableSchema is { } schemaTable&&(!PostgreSqlAdapter.SingleTableSchemaValidated||!schemaTable.MatchesFreshPlan(plan)||
+            spec.Sql!=schemaTable.Sql||schemaTable.SqlSha256!=ModelJson.Hash(spec.Sql)||spec.PgSingleTableSchemaEvidenceSha256!=schemaTable.EvidenceSha256||
+            spec.RequiredDatabasePrincipal!=schemaTable.RequiredOwner||!spec.Tables.IsEmpty||!spec.RequireUnselectedCatalogUnchanged||
+            !spec.ExpectedAddedCoverage.SequenceEqual(schemaTable.ExpectedCoverage)||!spec.ExpectedRemovedCoverage.IsDefaultOrEmpty||
+            !spec.ExpectedDefinitions.SequenceEqual(schemaTable.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)))))
+            throw new PlanBlockedException("pg_schema_table_gate","Populated schema creation requires the exact reviewed scope and normal route qualification.");
+        if(spec.PgLiteralTable is { } literal&&(!literal.AdmissionValidated||!literal.MatchesPlan(plan)||
+            plan.Engine!=Engine.PostgreSql||spec.Sql!=literal.Sql||literal.SqlSha256!=ModelJson.Hash(spec.Sql)||
+            spec.RequiredDatabasePrincipal!=literal.RequiredOwner||!spec.Tables.IsEmpty||!spec.RequireUnselectedCatalogUnchanged||
+            !spec.ExpectedDefinitions.SequenceEqual(literal.ExpectedChanges.Select(o=>new ExpectedDefinition(o.Id,o.Definition)))))
+            throw new PlanBlockedException("pg_literal_table_gate","Ordinary literal CREATE requires the exact reviewed execution and complete product qualification.");
+        if(spec.IdentityCreate is { } identity&&(!PostgreSqlAdapter.IdentityCreateNativeGatePassed||plan.Engine!=Engine.PostgreSql||
+            spec.Sql!=identity.Sql||identity.SqlSha256!=ModelJson.Hash(spec.Sql)||spec.RequiredDatabasePrincipal!=identity.RequiredOwner||
+            plan.Changes.Length!=1||plan.Changes[0].Key!=identity.Table||spec.Tables.Length!=0))
+            throw new PlanBlockedException("pg_identity_create_gate","PostgreSQL identity CREATE requires the exact reviewed native validation gate.");
+        // A forged spec cannot bypass the fixed native CREATE gate.
+        if(spec.TableCreate is not null&&!SqlServerTableCreateApply.ExecutionQualified)throw new PlanBlockedException("table_create_not_validated","SQL Server table CREATE requires the native concurrency gate");
+        if((spec.TableCreate is null)!=(spec.TableCreateEvidenceSha256 is null)||spec.TableCreate is not null&&
+            (plan.Engine!=Engine.SqlServer||spec.Sql!=spec.TableCreate.Sql||spec.TableCreateEvidenceSha256!=spec.TableCreate.EvidenceSha256||!spec.Tables.IsEmpty))
+            throw new PlanBlockedException("table_create_review","The CREATE execution and scoped evidence do not match review");
+        if(SqlServerDateDefaultApply.IsScope(plan)!=(spec.DateDefault is not null)||spec.DateDefault is { } dateDefault&&
+            (!SqlServerDateDefaultApply.NativeGatePassed||plan.Engine!=Engine.SqlServer||plan.Changes.Length!=1||
+             plan.Changes[0].Key!=dateDefault.Constraint||plan.Changes[0].Action!=ChangeAction.Add||plan.DestructiveAllowed||
+             plan.Included.Length!=1||plan.Included[0]!=dateDefault.Constraint.Id||spec.Sql!=dateDefault.Sql||spec.Tables.Length!=1||
+             spec.Tables[0]!=new TableRef(dateDefault.Table.Schema,dateDefault.Table.Name)||!spec.RequireUnselectedCatalogUnchanged||!spec.RequireCoverageUnchanged))
+            throw new PlanBlockedException("date_default_not_validated","DATEFROMPARTS DEFAULT requires the exact typed execution policy and native validation.");
+        if(plan.Changes.Any(c=>PostgreSqlAdapter.IsNewIntegerDefaultPreviewMarker(c.SelectionGranularity))!= (spec.ExistingRowsDefaultEffect is not null)||
+           spec.ExistingRowsDefaultEffect is not null&&(!PostgreSqlAdapter.NewIntegerDefaultApplyValidated||!PostgreSqlAdapter.AddDefaultCatalogWitnessNativeGatePassed||
+                plan.Engine!=Engine.PostgreSql||spec.AddDefaultHistory is null||spec.AddDefaultRelations is null||spec.Tables.Length!=1||spec.Tables[0]!=spec.ExistingRowsDefaultEffect.Table))
+            throw new PlanBlockedException("pg_add_default_gate","ADD DEFAULT requires the exact reviewed history and validated global catalog witness");
+        // Existing PostgreSQL DEFAULT requires both native scope and a complete
+        // fresh global catalog witness under the original writer lock. Fail
+        // before a database connection even if an execution spec were forged.
+        if(PostgreSqlAdapter.IsBoundRemoveDefaultPlan(plan)!=(spec.PgRemoveDefault is not null))
+            throw new PlanBlockedException("pg_remove_default_review","A bound DEFAULT removal must not use a generic execution specification.");
+        if(spec.PgRemoveDefault is { } pgRemoval)
+        {
+            if(!pgRemoval.MatchesPlan(plan)||spec.Sql!=pgRemoval.Sql||pgRemoval.SqlSha256!=ModelJson.Hash(spec.Sql)||
+                spec.Tables.Length!=1||spec.Tables[0]!=new TableRef(pgRemoval.Table.Schema,pgRemoval.Table.Name)||spec.RequiredDatabasePrincipal!=pgRemoval.RequiredOwner||
+                !spec.RequireUnselectedCatalogUnchanged||!spec.ExpectedAddedCoverage.IsDefaultOrEmpty||
+                !spec.ExpectedRemovedCoverage.SequenceEqual(pgRemoval.ExpectedRemovedCoverage)||
+                !spec.ExpectedDefinitions.SequenceEqual(pgRemoval.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)))||
+                !pgRemoval.RequiresExplicitDestructiveConfirmation)
+                throw new PlanBlockedException("pg_remove_default_review","DEFAULT removal execution does not bind the exact reviewed scope.");
+            // No actual writer hooks or admission until the complete independent
+            // global witness is available. This must fail before connections.
+            pgRemoval.RequireExecutionAvailable();
+            throw new PlanBlockedException("pg_remove_default_transaction","DEFAULT removal writer orchestration not yet admitted.");
+        }
+        if(PostgreSqlAdapter.IsBoundExistingDefaultReplacementPlan(plan)&&spec.PgExistingDefaultReplacement is null)
+            throw new PlanBlockedException("pg_existing_default_review","A scoped existing DEFAULT replacement cannot use a generic execution specification.");
+        if(spec.PgExistingDefaultReplacement is { } pgReplacement)
+        {
+            if(!pgReplacement.MatchesPlan(plan)||spec.Sql!=pgReplacement.Sql||pgReplacement.SqlSha256!=ModelJson.Hash(spec.Sql)||
+                spec.Tables.Length!=1||spec.Tables[0]!=new TableRef(pgReplacement.Table.Schema,pgReplacement.Table.Name)||spec.RequiredDatabasePrincipal!=pgReplacement.RequiredOwner||
+                !spec.RequireUnselectedCatalogUnchanged||!spec.ExpectedAddedCoverage.SequenceEqual(pgReplacement.ExpectedAddedCoverage)||
+                !spec.ExpectedRemovedCoverage.SequenceEqual(pgReplacement.ExpectedRemovedCoverage)||
+                !spec.ExpectedDefinitions.SequenceEqual(pgReplacement.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition))))
+                throw new PlanBlockedException("pg_existing_default_review","Existing PostgreSQL DEFAULT execution does not bind the exact approved scope.");
+            pgReplacement.RequireExecutionAvailable();
+        }
+        if(SqlServerModuloCheckApply.IsScope(plan)!=(spec.ModuloCheck is not null)||spec.ModuloCheck is { } moduloCheck&&
+            (!SqlServerModuloCheckApply.NativeGatePassed||plan.Engine!=Engine.SqlServer||plan.Changes.Length!=1||
+             plan.Changes[0].Key!=moduloCheck.Constraint||plan.Changes[0].Action!=ChangeAction.Add||plan.DestructiveAllowed||
+             plan.Included.Length!=1||plan.Included[0]!=moduloCheck.Constraint.Id||spec.Sql!=moduloCheck.Sql||spec.Tables.Length!=1||
+             spec.Tables[0]!=new TableRef(moduloCheck.Table.Schema,moduloCheck.Table.Name)||!spec.RequireUnselectedCatalogUnchanged||!spec.RequireCoverageUnchanged))
+            throw new PlanBlockedException("modulo_check_not_validated","modulo CHECK requires the exact typed execution policy and native validation.");
+        // The native widening gate is closed even for a forged execution spec.
+        if(spec.Widening is not null&&!SqlServerFiniteWideningApply.NativeGatePassed)throw new PlanBlockedException("widening_not_validated","SQL Server widening requires the disposable native validation gate");
+        if((spec.Widening is null)!=(spec.WideningEvidenceSha256 is null)||spec.Widening is not null&&
+            (plan.Engine!=Engine.SqlServer||spec.Sql!=spec.Widening.Sql||spec.WideningEvidenceSha256!=spec.Widening.EvidenceSha256||
+             spec.Tables.Length!=1||spec.Tables[0]!=new TableRef(spec.Widening.Table.Schema,spec.Widening.Table.Name)))
+            throw new PlanBlockedException("widening_review_evidence","Widening review does not bind the exact scoped execution and evidence");
+        if(spec.ClusteredPrimaryKey is not null&&!spec.ClusteredPrimaryKey.NativeValidationPassed)throw new PlanBlockedException("clustered_not_validated","This clustered constraint kind requires its own disposable native validation gate");
+        if((spec.ClusteredPrimaryKey is null)!=(spec.ClusteredEvidenceSha256 is null)||spec.ClusteredPrimaryKey is not null&&
+            (plan.Engine!=Engine.SqlServer||spec.Sql!=spec.ClusteredPrimaryKey.Sql||spec.ClusteredEvidenceSha256!=spec.ClusteredPrimaryKey.EvidenceSha256||
+             spec.Tables.Length!=1||spec.Tables[0]!=new TableRef(spec.ClusteredPrimaryKey.Table.Schema,spec.ClusteredPrimaryKey.Table.Name)))
+            throw new PlanBlockedException("clustered_review_evidence","Clustered PK review does not bind exact execution and evidence");
+        if(spec.NamedCheckTable is not null&&!SqlServerNamedCheckTableApply.NativeGatePassed)throw new PlanBlockedException("create_check_not_validated","Named CHECK table creation requires the disposable native validation gate");
+        if((spec.NamedCheckTable is null)!=(spec.NamedCheckTableEvidenceSha256 is null)||spec.NamedCheckTable is not null&&
+            (plan.Engine!=Engine.SqlServer||spec.Sql!=spec.NamedCheckTable.Sql||spec.NamedCheckTableEvidenceSha256!=spec.NamedCheckTable.EvidenceSha256||
+             spec.Tables.Length!=0||plan.Changes.Length!=1||plan.Changes[0].Key!=spec.NamedCheckTable.Table||!spec.NamedCheckTable.MatchesFreshPlan(plan)||
+             !spec.RequireUnselectedCatalogUnchanged||spec.RequireCoverageUnchanged||!spec.ExpectedRemovedCoverage.IsDefaultOrEmpty||
+             !spec.ExpectedDefinitions.SequenceEqual(spec.NamedCheckTable.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)))||
+             !spec.ExpectedAddedCoverage.SequenceEqual(spec.NamedCheckTable.ExpectedCoverage)))
+            throw new PlanBlockedException("create_check_review_evidence","Named CHECK table review does not bind exact execution and namespace evidence");
         var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
-        var fresh=await ApplyPreflight.Read(()=>adapter.ExportAsync(source,target,request,token));if(fresh.PlanSha256!=plan.PlanSha256)throw new PlanBlockedException("stale_plan","Revalidated DDL plan differs from reviewed plan");
+        var fresh=await ApplyPreflight.Read(()=>spec.ExistingRowsDefaultEffect is not null?DdlAddDefaultPreview.RebuildApproved(plan,adapter,source,target,request,token):adapter.ExportAsync(source,target,request,token));if(fresh.PlanSha256!=plan.PlanSha256)throw new PlanBlockedException("stale_plan","Revalidated DDL plan differs from reviewed plan");
+        if(PostgreSqlAdapter.IsDateCreateScope(plan)!=(spec.PgDateCreate is not null)||PostgreSqlAdapter.IsDateCreateScope(fresh)!=(spec.PgDateCreate is not null))
+            throw new PlanBlockedException("pg_date_create_scope","Date DEFAULT creation requires its dedicated reviewed execution.");
+        if(spec.PgDateCreate is { } pgDate)
+        {
+            var expected=DateCreateSpec(pgDate);
+            if(!pgDate.MatchesPlan(plan)||!pgDate.MatchesPlan(fresh)||
+                spec with {Tables=expected.Tables,ExpectedDefinitions=expected.ExpectedDefinitions,ExpectedAddedCoverage=expected.ExpectedAddedCoverage}!=expected||
+                !spec.Tables.SequenceEqual(expected.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions)||
+                !spec.ExpectedAddedCoverage.SequenceEqual(expected.ExpectedAddedCoverage))
+                throw new PlanBlockedException("pg_date_create_spec","Reviewed date DEFAULT creation execution differs.");
+        }
+        PostgreSqlAdapter.VarcharExecution? varchar=null;
+        if(PostgreSqlAdapter.IsVarcharReview(plan)||PostgreSqlAdapter.IsVarcharReview(fresh))
+        {
+            varchar=PostgreSqlAdapter.VarcharExecution.Bind(plan);
+            var expected=VarcharSpec(PostgreSqlAdapter.VarcharExecution.Bind(fresh));
+            if(spec with {Tables=expected.Tables,ExpectedDefinitions=expected.ExpectedDefinitions}!=expected||
+               !spec.Tables.SequenceEqual(expected.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions))
+                throw new PlanBlockedException("pg_varchar_spec","Reviewed VARCHAR execution differs.");
+        }
+        if(spec.PgSingleTableSchema is not null&&!spec.PgSingleTableSchema.MatchesFreshPlan(fresh))throw new PlanBlockedException("pg_schema_table_review","Fresh populated schema review differs from approved native evidence.");
+        if(spec.PgLiteralTable is not null&&!spec.PgLiteralTable.MatchesPlan(fresh))throw new PlanBlockedException("pg_literal_table_review","Fresh ordinary table plan differs from review.");
+        if(spec.TableCreate is not null&&!spec.TableCreate.MatchesFreshPlan(fresh))throw new PlanBlockedException("table_create_review","Fresh CREATE plan differs from review");
+        if(spec.Widening is not null&&!spec.Widening.MatchesFreshPlan(fresh))throw new PlanBlockedException("widening_review_evidence","Fresh widening evidence differs from the reviewed scope");
+        if(spec.ClusteredPrimaryKey is not null&&!spec.ClusteredPrimaryKey.MatchesFreshPlan(fresh))throw new PlanBlockedException("clustered_review_evidence","Fresh clustered key evidence differs from review");
+        if(spec.NamedCheckTable is not null&&!spec.NamedCheckTable.MatchesFreshPlan(fresh))throw new PlanBlockedException("create_check_review_evidence","Fresh CHECK table evidence differs from review");
         var sa=await ApplyPreflight.Read(()=>DatabaseGuard.Read(source,token));var tb=await ApplyPreflight.Read(()=>DatabaseGuard.Read(target,token));if(sa!=reviewedSource||tb!=reviewedTarget)throw new PlanBlockedException("endpoint_changed","Actual source/destination changed since review");
         DatabaseGuard.Check(sa,tb,await ApplyPreflight.Read(()=>DatabaseGuard.Read(writer,token)));var principal=await ApplyPreflight.Read(()=>DatabaseGuard.CheckWriterPrincipal(source,target,writer,token));await using var session=await ApplyPreflight.Read(()=>DataSession.Open(writer,true,token,write:true));
         if(session.Identity!=plan.TargetEndpoint)throw new PlanBlockedException("destination_identity","Writer endpoint must match reviewed destination");
-        bool sent=false,commitStarted=false;string stage="locks";
+        SqlServerTableCreateExecution.Witness? tableCreateWitness=null;
+        SqlServerNamedCheckTableExecution.Witness? namedCheckWitness=null;
+        SqlServerAddRequiredDefaultExecution.Witness? requiredDefaultWitness=null;
+        bool sent=false,commitStarted=false;string stage="locks";long? addDefaultRows=null;string? removalRows=null;string? dateDefaultRows=null;string? moduloCheckRows=null;
         try {
             // Establish the actual physical destination and principal before
             // taking exclusive table locks, not only before executing DDL.
@@ -298,7 +663,30 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             // owner. Neither path switches roles or grants privileges.
             if(spec.RequiredDatabasePrincipal is { } owner&&(effectivePrincipal!=owner||session.Engine==Engine.PostgreSql&&principal!=owner))
                 throw new PlanBlockedException(session.Engine==Engine.PostgreSql?(plan.Changes.All(c=>c.Key.Kind==ObjectKind.Index)?"index_owner":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Schema)?"schema_owner":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?(spec.PrimaryKeyConstraint?"primary_key_owner":spec.UniqueConstraint?"unique_owner":spec.ForeignKeyConstraint?"fk_owner":"check_owner"):plan.Changes.All(c=>c.Key.Kind==ObjectKind.Column)?(spec.NullabilityChange?"nullability_owner":"default_owner"):plan.Changes.Any(c=>c.Key.Kind==ObjectKind.View)?"view_owner":"enum_owner"):"schema_owner",session.Engine==Engine.PostgreSql?"The distinct destination writer and effective principal must be the reviewed object owner":"Existing writer must already be the observed schema owner");
+            if(spec.RequiredDefault is { } requiredWriter)await requiredWriter.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+            if(spec.AddDefault is { } addWriter)await addWriter.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
             if(spec.ExistingDefault is { } defaultWriter)await defaultWriter.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+            if(spec.ModuloCheck is { } moduloCheckWriter)await moduloCheckWriter.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+            if(spec.RemoveDefault is { } removalWriter)await removalWriter.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+            if(spec.DateDefault is { } dateDefaultWriter)await dateDefaultWriter.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+            PostgreSqlAddDefaultCatalogWitness? addDefaultWitness=null;
+            AddDefaultRows? pgAddDefaultRows=null;
+            if(spec.ExistingRowsDefaultEffect is { } reviewedEffect)
+            {
+                stage="default_history_baseline";
+                if(spec.RequiredDatabasePrincipal is not { } addOwner||spec.AddDefaultHistory is not { } addProof||spec.AddDefaultRelations is not { } addRelations||
+                    PostgreSqlAdapter.PrepareAddDefaultHistoryProof(addProof.Source,addProof.Target,reviewedEffect.Column,reviewedEffect.Literal,addOwner) is null)
+                    throw new PlanBlockedException("default_history_unavailable","Approved ADD DEFAULT history and owner unavailable");
+                await using var baseline=await DataSession.Open(writer,true,token);
+                DatabaseGuard.Check(sa,tb,await baseline.ActualIdentity(token));
+                if(await baseline.ActualPrincipal(token)!=principal||await baseline.ActualDatabasePrincipal(token)!=effectivePrincipal||
+                    await DdlAddDefaultPreview.ObserveRelation(baseline,reviewedEffect.Table,token)!=addRelations.Target||
+                    !PostgreSqlAdapter.SameAddDefaultHistory(await AddHistory(baseline,reviewedEffect,token),addProof.Target))
+                    throw new PlanBlockedException("stale_default_history","Writer baseline differs from reviewed history");
+                addDefaultWitness=await PostgreSqlAdapter.CaptureAddDefaultCatalogWitness((NpgsqlConnection)baseline.Connection,(NpgsqlTransaction)baseline.Transaction,token);
+                if(addDefaultWitness.Catalog.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","Writer baseline full catalog differs from reviewed destination");
+            }
+            stage="locks";
             foreach(var t in spec.Tables)await session.LockTable(t,token);
             if(spec.Tables.Length!=0)
             {
@@ -308,9 +696,43 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 await session.CheckDdlTriggerSafety(token);
             }
             stage="catalog_pre";var current=await Catalog(session,token);if(current.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","Destination catalog changed inside write transaction");
+            if(spec.ExistingRowsDefaultEffect is { } effect)
+            {
+                stage="default_history_pre";
+                if(await DdlAddDefaultPreview.ObserveRelation(session,effect.Table,token)!=spec.AddDefaultRelations!.Target||!PostgreSqlAdapter.SameAddDefaultHistory(await AddHistory(session,effect,token),spec.AddDefaultHistory!.Target))
+                    throw new PlanBlockedException("stale_default_history","Reviewed destination history changed inside write transaction");
+                stage="default_rows_pre";pgAddDefaultRows=await ReadAddDefaultRows(session,effect,spec.AddDefaultHistory!,false,token);
+            }
             stage="source_pre";await using(var read=await DataSession.Open(source,true,token))
             {
-                if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before apply");
+                if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("stale_source","Source identity changed before apply");
+                var sourceCurrent=await Catalog(read,token);
+                if(sourceCurrent.Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before apply");
+                if(spec.PgExistingDefaultReplacement is { } pgDefault)
+                {
+                    stage="pg_existing_default_pre";
+                    await pgDefault.VerifyBefore((NpgsqlConnection)read.Connection,(NpgsqlTransaction)read.Transaction,
+                        (NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,sourceCurrent,current,token);
+                    if(spec.Sql!=pgDefault.Sql||pgDefault.SqlSha256!=ModelJson.Hash(spec.Sql))throw new PlanBlockedException("pg_existing_default_review","Approved PostgreSQL DEFAULT command differs from review.");
+                }
+                if(spec.RequiredDefault is { } required)
+                {
+                    stage="required_default_pre";
+                    if(!MatchesRequiredDefaultExecution(plan,spec,required.ExistingRowsEffect)||
+                       !MatchesRequiredDefaultExecution(fresh,spec,required.ExistingRowsEffect))
+                        throw new PlanBlockedException("required_default_review","The required DEFAULT execution, effect or evidence differs from review.");
+                    await required.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                    requiredDefaultWitness=await required.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                }
+                if(spec.AddDefault is { } addition)
+                {
+                    stage="add_default_pre";await addition.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                    addDefaultRows=await addition.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                    if(addition.SqlSha256!=ModelJson.Hash(spec.Sql))throw new PlanBlockedException("add_default_review","Approved ADD DEFAULT command differs from reviewed SQL");
+                }
+                if(spec.ExistingRowsDefaultEffect is { } sourceEffect&&
+                    (await DdlAddDefaultPreview.ObserveRelation(read,sourceEffect.Table,token)!=spec.AddDefaultRelations!.Source||!PostgreSqlAdapter.SameAddDefaultHistory(await AddHistory(read,sourceEffect,token),spec.AddDefaultHistory!.Source)))
+                    throw new PlanBlockedException("stale_default_history","Reviewed source history changed before ADD DEFAULT");
                 if(spec.ExistingDefault is { } replacement)
                 {
                     stage="default_pre";
@@ -318,15 +740,81 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     await replacement.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
                     if(spec.Sql!=replacement.Sql||replacement.SqlSha256!=ModelJson.Hash(spec.Sql))throw new PlanBlockedException("default_review","Approved DEFAULT command pair differs from the review");
                 }
+                if(spec.RemoveDefault is { } remove)
+                {
+                    stage="remove_default_pre";
+                    await remove.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                    if(spec.Sql!=remove.Sql||remove.SqlSha256!=ModelJson.Hash(spec.Sql))throw new PlanBlockedException("remove_default_review","Approved SQL differs from reviewed removal.");
+                    removalRows=await remove.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                }
+                if(spec.PgSingleTableSchema is { } pgSchemaTable)
+                {
+                    stage="pg_schema_table_pre";
+                    await pgSchemaTable.VerifyBefore((NpgsqlConnection)read.Connection,(NpgsqlTransaction)read.Transaction,
+                        (NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);
+                }
+                if(spec.PgLiteralTable is { } literalCreate)
+                {
+                    stage="pg_literal_table_pre";
+                    await literalCreate.VerifyBefore((NpgsqlConnection)read.Connection,(NpgsqlTransaction)read.Transaction,
+                        (NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,sourceCurrent,current,token);
+                }
+                if(spec.IdentityCreate is { } idCreate)
+                {
+                    stage="pg_identity_create_pre";
+                    await idCreate.VerifyBefore((NpgsqlConnection)read.Connection,(NpgsqlTransaction)read.Transaction,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);
+                }
+                if(spec.TableCreate is { } create)
+                {
+                    stage="table_create_pre";
+                    await create.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                    tableCreateWitness=await create.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                }
+                if(spec.DateDefault is { } addDateDefault)
+                {
+                    stage="date_default_pre";
+                    await addDateDefault.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                    if(spec.Sql!=addDateDefault.Sql||addDateDefault.SqlSha256!=ModelJson.Hash(spec.Sql))throw new PlanBlockedException("date_default_review","Approved SQL differs from the reviewed DEFAULT.");
+                    dateDefaultRows=await addDateDefault.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                }
+                if(spec.ModuloCheck is { } addModuloCheck)
+                {
+                    stage="modulo_check_pre";
+                    await addModuloCheck.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                    if(spec.Sql!=addModuloCheck.Sql||addModuloCheck.SqlSha256!=ModelJson.Hash(spec.Sql))throw new PlanBlockedException("modulo_check_review","Approved SQL differs from the reviewed CHECK.");
+                    moduloCheckRows=await addModuloCheck.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                }
+                if(spec.Widening is not null)await spec.Widening.CheckSource((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,token);
+                if(spec.ClusteredPrimaryKey is not null)await spec.ClusteredPrimaryKey.CheckSource((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,token);
+                if(spec.NamedCheckTable is { } namedCheck)
+                {
+                    stage="create_check_pre";
+                    namedCheckWitness=await namedCheck.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                }
             }
+            if(spec.Widening is not null){stage="widening_statistics_pre";await spec.Widening.CheckWriterBefore((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);}
+            if(spec.ClusteredPrimaryKey is not null){stage="clustered_heap_pre";await spec.ClusteredPrimaryKey.CheckWriterBefore((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);}
             if(spec.SqlServerNullabilityTightening){stage="nullability_permission_pre";await CheckSqlServerTighteningPermission(session,spec,token);}
             stage="dbo_schema_pre";await CheckSqlServerDboSchemaWriter(session,plan,spec,token);
             stage="ddl_trigger_pre";await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token,spec.PrimaryKeyConstraint);
+            if(spec.ExistingRowsDefaultEffect is { } currentEffect)
+            {
+                stage="default_history_current";
+                if(addDefaultWitness is null)throw new PlanBlockedException("default_history_unavailable","Global catalog witness unavailable");
+                await RequireFreshAddDefaultWitness(writer,sa,tb,principal,effectivePrincipal,addDefaultWitness,currentEffect,spec.AddDefaultHistory!,spec.AddDefaultRelations!,token);
+            }
+            if(spec.PgSingleTableSchema is { } currentSchemaTable)
+            {
+                stage="pg_schema_table_current_before";await RequireCurrentSingleTableSchemaTarget(currentSchemaTable,writer,sa,tb,principal,effectivePrincipal,token);
+            }
+            if(spec.PgDateCreate is { } dateBefore){stage="pg_date_create_pre";await dateBefore.Verify(false,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
+            if(varchar is not null){stage="pg_varchar_pre";await varchar.Verify(false,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
             stage="ddl_body";token.ThrowIfCancellationRequested();sent=true;await session.ExecuteApproved(spec.Sql,[],token);
-            stage="catalog_post";var after=await Catalog(session,token);if(plan.Included.Any(id=>!after.Objects.Any(o=>o.Id==id))||spec.ExpectedDefinitions.Any(e=>!after.Objects.Any(o=>DefinitionMatches(e,o))))throw new PlanBlockedException("postcondition","Selected object missing or reviewed definition differs after DDL");
+            stage="catalog_post";var after=await Catalog(session,token);if(plan.Included.Any(id=>spec.RemoveDefault?.Removed.Id==id?after.Objects.Any(o=>o.Id==id):!after.Objects.Any(o=>o.Id==id))||spec.ExpectedDefinitions.Any(e=>!after.Objects.Any(o=>DefinitionMatches(e,o))))throw new PlanBlockedException("postcondition","Selected object missing or reviewed definition differs after DDL");
             if(spec.RequireUnselectedCatalogUnchanged)
             {
                 var allowed=spec.ExpectedDefinitions.Select(e=>e.Id).ToHashSet(StringComparer.Ordinal);
+                if(spec.RemoveDefault is { } removedDefault)allowed.Add(removedDefault.Removed.Id);
                 var beforeById=current.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);var afterById=after.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
                 if(beforeById.Values.Where(o=>!allowed.Contains(o.Id)).Any(o=>!afterById.TryGetValue(o.Id,out var actual)||
                     o.Definition!=actual.Definition||o.Supported!=actual.Supported||o.UnsupportedReason!=actual.UnsupportedReason||!o.Dependencies.SequenceEqual(actual.Dependencies))||
@@ -334,8 +822,8 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     throw new PlanBlockedException("unselected_postcondition","Unselected catalog object changed during reviewed DDL");
             }
             if(spec.RequireCoverageUnchanged&&!current.CoverageLimits.ToHashSet(StringComparer.Ordinal).SetEquals(after.CoverageLimits))
-                throw new PlanBlockedException(spec.ExistingDefault is not null?"default_postcondition":spec.NullabilityChange?"nullability_postcondition":"index_postcondition",
-                    spec.ExistingDefault is not null?"Reviewed DEFAULT or unselected catalog coverage changed":spec.NullabilityChange?"Reviewed column dependencies or unselected catalog coverage changed":"Reviewed independent index dependency evidence or unselected catalog coverage changed");
+                throw new PlanBlockedException(spec.Widening is not null?"widening_postcondition":spec.ExistingDefault is not null?"default_postcondition":spec.NullabilityChange?"nullability_postcondition":"index_postcondition",
+                    spec.Widening is not null?"Reviewed widening dependencies or unselected catalog coverage changed":spec.ExistingDefault is not null?"Reviewed DEFAULT or unselected catalog coverage changed":spec.NullabilityChange?"Reviewed column dependencies or unselected catalog coverage changed":"Reviewed independent index dependency evidence or unselected catalog coverage changed");
             if(!spec.ExpectedAddedCoverage.IsDefaultOrEmpty||!spec.ExpectedRemovedCoverage.IsDefaultOrEmpty)
             {
                 var removed=spec.ExpectedRemovedCoverage.IsDefaultOrEmpty?ImmutableArray<string>.Empty:spec.ExpectedRemovedCoverage;
@@ -346,10 +834,58 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 var independentPrimary=spec.PrimaryKeyConstraint&&plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Constraint&&plan.Changes[0].Action==ChangeAction.Add;
                 var independentFk=spec.ForeignKeyConstraint&&plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Constraint&&plan.Changes[0].Action==ChangeAction.Add;
                 var independentUniqueIndex=spec.StandaloneUniqueIndex&&plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Index&&plan.Changes[0].Action==ChangeAction.Add;
-                if((removed.Length!=0&&!directView&&!independentUnique&&!independentPrimary&&!independentFk&&!independentUniqueIndex)||removed.Any(e=>!beforeCoverage.Contains(e))||
+                var independentPgExistingDefault=spec.PgExistingDefaultReplacement is { } reviewedDefault&&reviewedDefault.MatchesPlan(plan)&&
+                    plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Column&&plan.Changes[0].Action==ChangeAction.Change;
+                if((removed.Length!=0&&!directView&&!independentUnique&&!independentPrimary&&!independentFk&&!independentUniqueIndex&&!independentPgExistingDefault)||removed.Any(e=>!beforeCoverage.Contains(e))||
                     !beforeCoverage.Except(removed,StringComparer.Ordinal).Concat(added).ToHashSet(StringComparer.Ordinal).SetEquals(after.CoverageLimits))
                     throw new PlanBlockedException(directView?"view_postcondition":independentUnique?"unique_postcondition":independentPrimary?"primary_key_postcondition":independentFk?"fk_postcondition":independentUniqueIndex?"unique_index_postcondition":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?"check_postcondition":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Column)?"default_postcondition":"schema_postcondition",
                         directView?"Reviewed view, implicit type/array or dependency evidence changed":independentUnique?"Reviewed UNIQUE, backing index or dependency evidence changed":independentPrimary?"Reviewed PRIMARY KEY, backing index or replication-context evidence changed":independentFk?"Reviewed NO ACTION FK, referenced key or internal RI dependency evidence changed":independentUniqueIndex?"Reviewed standalone UNIQUE index or dependency evidence changed":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?"Reviewed CHECK metadata or unselected catalog evidence changed":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Column)?"Reviewed DEFAULT metadata or unselected catalog evidence changed":"Reviewed namespace is not empty or unselected catalog evidence changed");
+            }
+            if(spec.RequiredDefault is { } appliedRequired)
+            {
+                stage="required_default_post";
+                if(requiredDefaultWitness is null||!MatchesRequiredDefaultExecution(fresh,spec,appliedRequired.ExistingRowsEffect))
+                    throw new PlanBlockedException("required_default_witness","Required DEFAULT row witness or exact reviewed execution unavailable.");
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source changed before commit.");
+                await appliedRequired.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                await appliedRequired.VerifyAfter(requiredDefaultWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+            }
+            if(spec.AddDefault is { } appliedAdd)
+            {
+                stage="add_default_post";await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||addDefaultRows is null)throw new PlanBlockedException("stale_source","Source identity or row observation unavailable before commit");
+                await appliedAdd.VerifyAfter((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,addDefaultRows.Value,token);
+            }
+            if(spec.RemoveDefault is { } appliedRemoval)
+            {
+                stage="remove_default_post";
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||removalRows is null)throw new PlanBlockedException("remove_default_postcondition","Source identity or reviewed rows unavailable.");
+                await appliedRemoval.VerifyAfter((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,removalRows,token);
+            }
+            if(spec.DateDefault is { } appliedDateDefault)
+            {
+                stage="date_default_post";
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||dateDefaultRows is null)throw new PlanBlockedException("date_default_postcondition","Source identity or reviewed rows unavailable.");
+                await appliedDateDefault.VerifyAfter((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,dateDefaultRows,token);
+            }
+            if(spec.PgExistingDefaultReplacement is { } appliedPgDefault)
+            {
+                stage="pg_existing_default_post";
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("stale_source","Source identity changed before commit");
+                var sourceAfter=await Catalog(read,token);
+                await appliedPgDefault.VerifyAfter((NpgsqlConnection)read.Connection,(NpgsqlTransaction)read.Transaction,
+                    (NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,sourceAfter,after,token);
+            }
+            if(spec.ModuloCheck is { } appliedModuloCheck)
+            {
+                stage="modulo_check_post";
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||moduloCheckRows is null)throw new PlanBlockedException("modulo_check_postcondition","Source identity or reviewed rows unavailable.");
+                await appliedModuloCheck.VerifyAfter((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,moduloCheckRows,token);
             }
             if(spec.ExistingDefault is { } appliedDefault)
             {
@@ -358,8 +894,82 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("stale_source","Source identity changed before commit");
                 await appliedDefault.VerifyAfter((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
             }
+            if(spec.Widening is not null)
+            {
+                stage="widening_statistics_post";await spec.Widening.CheckWriterAfter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                stage="widening_source_post";await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before widening commit");
+                await spec.Widening.CheckSource((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,token);
+            }
+            if(spec.ClusteredPrimaryKey is not null)
+            {
+                stage="clustered_heap_post";await spec.ClusteredPrimaryKey.CheckWriterAfter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                stage="clustered_source_post";await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before clustered key commit");
+                await spec.ClusteredPrimaryKey.CheckSource((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,token);
+            }
+            if(spec.PgSingleTableSchema is { } appliedSchemaTable)
+            {
+                stage="pg_schema_table_post";await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("stale_source","Source identity changed before populated schema commit");
+                await appliedSchemaTable.VerifyAfter((NpgsqlConnection)read.Connection,(NpgsqlTransaction)read.Transaction,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);
+            }
+            if(spec.PgLiteralTable is { } appliedLiteral)
+            {
+                stage="pg_literal_table_post";
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("stale_source","Source identity changed before literal table CREATE commit");
+                var sourceAfter=await Catalog(read,token);
+                await appliedLiteral.VerifyAfter((NpgsqlConnection)read.Connection,(NpgsqlTransaction)read.Transaction,
+                    (NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,sourceAfter,after,token);
+            }
+            if(spec.IdentityCreate is { } appliedIdentity)
+            {
+                stage="pg_identity_create_post";
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("stale_source","Source identity changed before identity CREATE commit");
+                await appliedIdentity.VerifyAfter((NpgsqlConnection)read.Connection,(NpgsqlTransaction)read.Transaction,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,after,token);
+            }
+            if(spec.TableCreate is { } created)
+            {
+                stage="table_create_post";
+                if(tableCreateWitness is null)throw new PlanBlockedException("table_create_precondition","CREATE precondition witness is missing");
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before CREATE commit");
+                await created.CheckWriter((SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                await created.VerifyAfter(tableCreateWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+            }
+            if(spec.ExistingRowsDefaultEffect is { } afterEffect)
+            {
+                stage="default_history_post";
+                if(!DdlAddDefaultPreview.SameTableFile(spec.AddDefaultRelations!.Target,await DdlAddDefaultPreview.ObserveRelation(session,afterEffect.Table,token))||
+                   !PostgreSqlAdapter.MatchesAddDefaultHistoryAfter(spec.AddDefaultHistory!,await AddHistory(session,afterEffect,token),afterEffect.Column,afterEffect.Literal,spec.RequiredDatabasePrincipal!))
+                    throw new PlanBlockedException("default_history_postcondition","Reviewed ADD DEFAULT missing metadata, file identity or unselected column history differs");
+                stage="default_rows_post";if(pgAddDefaultRows is null||await ReadAddDefaultRows(session,afterEffect,spec.AddDefaultHistory!,true,token)!=pgAddDefaultRows)
+                    throw new PlanBlockedException("pg_add_default_rows_postcondition","Existing destination rows or old values changed during reviewed ADD DEFAULT");
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint||
+                    await DdlAddDefaultPreview.ObserveRelation(read,afterEffect.Table,token)!=spec.AddDefaultRelations.Source||!PostgreSqlAdapter.SameAddDefaultHistory(await AddHistory(read,afterEffect,token),spec.AddDefaultHistory!.Source))
+                    throw new PlanBlockedException("stale_default_history","Source changed before ADD DEFAULT commit");
+                stage="default_history_current_post";
+                await RequireFreshAddDefaultWitness(writer,sa,tb,principal,effectivePrincipal,addDefaultWitness!,afterEffect,spec.AddDefaultHistory,spec.AddDefaultRelations,token);
+            }
+            if(spec.NamedCheckTable is { } createdCheck)
+            {
+                stage="create_check_post";
+                if(namedCheckWitness is null)throw new PlanBlockedException("create_check_precondition","CREATE CHECK precondition witness unavailable");
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before CHECK table commit");
+                await createdCheck.VerifyAfter(namedCheckWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+            }
             stage="dbo_schema_post";await CheckSqlServerDboSchemaWriter(session,plan,spec,token);
             stage="ddl_trigger_post";await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token,spec.PrimaryKeyConstraint);
+            if(spec.PgSingleTableSchema is { } finalSchemaTable)
+            {
+                stage="pg_schema_table_current_after";await RequireCurrentSingleTableSchemaTarget(finalSchemaTable,writer,sa,tb,principal,effectivePrincipal,token);
+            }
+            if(spec.PgDateCreate is { } dateAfter){stage="pg_date_create_post";await dateAfter.Verify(true,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
+            if(varchar is not null){stage="pg_varchar_post";await varchar.Verify(true,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
             token.ThrowIfCancellationRequested();commitStarted=true;await session.Commit(CancellationToken.None);return new("committed",plan.Included.Length,"ok","Committed. Recompare the destination to verify the result.");
         }catch(Exception ex){var code=ex is SqlException se?"sql_"+se.Number:ex is PostgresException pg?"pg_"+pg.SqlState:ex is PlanBlockedException pbx?pbx.Code:ex is OperationCanceledException?"cancelled":ex.GetType().Name;code=stage+":"+code;if(commitStarted)return new("unknown",0,"commit_unknown","Commit acknowledgement unavailable. Do not retry; inspect destination and recompare.");try{await session.Rollback(CancellationToken.None);}catch{return new(sent?"unknown":"rejected",0,"rollback_unconfirmed:"+code,"Rollback acknowledgement unavailable; inspect destination before retrying.");}return new(sent?"rolled_back":"rejected",0,code,"Transaction rolled back. Recompare before another attempt.");}
     }

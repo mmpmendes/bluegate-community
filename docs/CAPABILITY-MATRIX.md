@@ -1,5 +1,7 @@
 # Matriz de capacidades — Bluegate Community
 
+> **Candidato F1 em revisão:** [estado funcional e validações pendentes](F1-DRAFT-REVIEW.md). A matriz abaixo continua a representar a versão pública anterior até à aceitação final.
+
 **Estado atual ≠ objetivo final.** As colunas SQL Server e PostgreSQL mostram o que está validado hoje; a coluna **Alvo** indica em que fase do [roadmap](ROADMAP.md) queremos concluir a funcionalidade esperada. O objetivo é implementar **todas as operações no âmbito**, incluindo as que hoje estão restritas, só geram SQL, só detetam diferenças ou não estão implementadas, e não simplesmente aumentar o número de células verdes.
 
 - **Comparar:** estrutura (DDL) e dados, entre bases do mesmo motor.

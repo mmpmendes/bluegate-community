@@ -32,7 +32,7 @@ public sealed class SqlServerAdapter : IDdlAdapter
             throw new PlanBlockedException("tls_required","SQL Server TLS validation is required");
         return builder.ConnectionString;
     }
-    private static ObjectKind Kind(string name) => name.ToLowerInvariant() switch
+    internal static ObjectKind Kind(string name) => name.ToLowerInvariant() switch
     {
         "table" or "u" => ObjectKind.Table, "view" or "v" => ObjectKind.View, "schema" => ObjectKind.Schema,
         "sequence" or "sequenceobject" or "so" => ObjectKind.Sequence,
@@ -343,7 +343,7 @@ ORDER BY s.name,t.name;
         }
         return CatalogSnapshot.Create(Engine.SqlServer,objects,Limits.Append("SQL Server catalog major version: "+major).Append(SqlServerExtendedTableExport.ContextPrefix+ddlContext).Concat(schemaEvidence).Concat(uniqueIndexEvidence));
     }
-    internal sealed record State(ComparisonReport Report,Dictionary<string,string> TypedColumnSql,Dictionary<string,ModuleExport> ModuleSql,Dictionary<string,DropCandidate> DropSql,DropObservation? SourceDrop,DropObservation? TargetDrop,SqlServerExistingDefaultReplacementCandidate? DefaultReplacement=null);
+    internal sealed record State(ComparisonReport Report,Dictionary<string,string> TypedColumnSql,Dictionary<string,ModuleExport> ModuleSql,Dictionary<string,DropCandidate> DropSql,DropObservation? SourceDrop,DropObservation? TargetDrop,SqlServerExistingDefaultReplacementCandidate? DefaultReplacement=null,SqlServerAddNullableDefaultEvidence.Review? AddDefaultReview=null,SqlServerAddRequiredDefaultEvidence.Review? RequiredDefaultReview=null);
     private static int ColumnOrdinal(CatalogObject column){using var json=JsonDocument.Parse(column.Definition);return json.RootElement.GetProperty("ordinal").GetInt32();}
     private static string? SafeNullableColumnSql(CatalogObject? column)
     {var definition=SafeColumnDefinition(column,true);return definition is null?null:"ALTER TABLE "+Q(column!.Key.Schema)+"."+Q(column.Key.Parent!)+" ADD "+definition+";";}
@@ -410,7 +410,7 @@ ORDER BY s.name,t.name;
         a.Remove("columns");b.Remove("columns");
         return JsonNode.DeepEquals(a,b);
     }
-    internal static State CatalogOnly(CatalogSnapshot ac,CatalogSnapshot bc,string sourceConnection,string targetConnection,DropObservation? sourceDrop=null,DropObservation? targetDrop=null,ExistingDefaultReviewEvidence? defaultReview=null)
+    internal static State CatalogOnly(CatalogSnapshot ac,CatalogSnapshot bc,string sourceConnection,string targetConnection,DropObservation? sourceDrop=null,DropObservation? targetDrop=null,ExistingDefaultReviewEvidence? defaultReview=null,bool allowNullableGuidApply=true)
     {
         var am=ac.Objects.ToDictionary(x=>x.Id);var bm=bc.Objects.ToDictionary(x=>x.Id);
         var typed=new Dictionary<string,string>(StringComparer.Ordinal);
@@ -428,7 +428,7 @@ ORDER BY s.name,t.name;
         }
         foreach(var table in am.Values.Where(o=>proven&&o.Key.Kind==ObjectKind.Table&&!bm.ContainsKey(o.Id)))if(SafeSimpleCreateTable(ac,bc,table) is { } sql){typed.Add(table.Id,sql);foreach(var child in am.Values.Where(o=>o.Key.Schema==table.Key.Schema&&o.Key.Parent==table.Key.Name&&o.Key.Kind is ObjectKind.Column or ObjectKind.Constraint or ObjectKind.Index))explained.Add(child.Id);}
         var modules=proven?SqlServerModuleExport.Build(ac,bc):new Dictionary<string,ModuleExport>(StringComparer.Ordinal);
-        if(proven)foreach(var pair in SqlServerIndexExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
+        if(proven)foreach(var pair in SqlServerIndexExport.Build(ac,bc,allowNullableGuidApply))modules.Add(pair.Key,pair.Value);
         if(proven)foreach(var pair in SqlServerStructuralExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
         if(proven)foreach(var pair in SqlServerConstraintExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
         if(proven)foreach(var pair in SqlServerWideningExport.Build(ac,bc))modules.Add(pair.Key,pair.Value);
@@ -440,6 +440,9 @@ ORDER BY s.name,t.name;
             var key=am[pair.Key].Key;
             foreach(var child in am.Values.Where(o=>o.Key.Schema==key.Schema&&o.Key.Parent==key.Name&&o.Key.Kind is ObjectKind.Column or ObjectKind.Constraint or ObjectKind.Index))explained.Add(child.Id);
         }
+        var schemaDrafts=am.Values.Where(o=>o.Key.Kind==ObjectKind.Table&&!bm.ContainsKey(o.Id)&&!typed.ContainsKey(o.Id)&&!modules.ContainsKey(o.Id))
+            .Select(o=>SqlServerSchemaTableApply.CatalogDraft(ac,bc,o,sourceDrop,targetDrop))
+            .OfType<SqlServerSchemaTableApply.Draft>().Where(d=>modules.ContainsKey(d.Schema.Id)).ToDictionary(d=>d.Table.Id,StringComparer.Ordinal);
         var drops=proven?SqlServerDropExport.Build(ac,bc,sourceDrop,targetDrop):new Dictionary<string,DropCandidate>(StringComparer.Ordinal);
         var diffs=new List<Difference>();
         foreach(var id in am.Keys.Union(bm.Keys,StringComparer.Ordinal).Where(id=>!explained.Contains(id)))
@@ -447,6 +450,12 @@ ORDER BY s.name,t.name;
             am.TryGetValue(id,out var a);bm.TryGetValue(id,out var b);
             if(a?.Definition==b?.Definition)continue;
             var key=(a??b!).Key;var action=a is null?ChangeAction.Remove:b is null?ChangeAction.Add:ChangeAction.Change;
+            if(schemaDrafts.TryGetValue(id,out var draft))
+            {
+                diffs.Add(new(id,key,action,string.Join("\n",draft.Sql.Split('\n').Select(line=>"-- "+line)),b?.Definition,true,null,[draft.Schema.Id],[Risk.Locking,Risk.Dependency,Risk.Security,Risk.Unknown],
+                    TableComponents(ac,key),SqlServerSchemaTableApply.PreviewLabel));
+                continue;
+            }
             if(extended.TryGetValue(id,out var grouped))
             {
                 diffs.Add(new(id,key,action,grouped.Sql,b?.Definition,true,null,grouped.Dependencies,[Risk.Locking,Risk.Dependency,Risk.Security],TableComponents(ac,key),"Catalog-verified extended table creation (atomic columns, defaults, checks, identity configuration and keys; manual review only)"));
@@ -460,7 +469,7 @@ ORDER BY s.name,t.name;
             if(modules.TryGetValue(id,out var module))
             {
                 diffs.Add(new(id,key,action,module.Sql,b?.Definition,true,null,module.Dependencies,
-                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":module.AutoEmptySchema?"Independent reviewed empty schema creation":module.AutoIndexTable is not null?(module.AutoUniqueIndex?"Independent reviewed UNIQUE index creation":"Independent reviewed nonunique index creation"):key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?(module.AutoNullabilityTable is not null?(module.AutoNullabilityTighten?"Independent reviewed integer nullability tightening":"Independent reviewed integer nullability relaxation"):module.RequiresPhysicalObservation?"Catalog-verified integer nullability relaxation (manual review)":"Catalog-verified lossless widening export only (manual review)"):"Catalog-verified module export only (manual review)"));
+                    [Risk.Locking,Risk.Dependency,Risk.Security],null,module.AutoViewTable is not null?"Independent reviewed simple view creation":module.AutoConstraintTable is not null?"Independent reviewed named constraint creation":module.AutoEmptySchema?"Independent reviewed empty schema creation":module.AutoIndexTable is not null?(module.AutoUniqueIndex?"Independent reviewed UNIQUE index creation":"Independent reviewed nonunique index creation"):key.Kind==ObjectKind.Index?"Catalog-verified index export only (manual review)":key.Kind is ObjectKind.Schema or ObjectKind.Sequence?"Catalog-verified schema/sequence creation or configuration export only (manual review)":key.Kind==ObjectKind.Constraint?"Catalog-verified independent named constraint export only (manual review; key constraint includes backing index)":key.Kind==ObjectKind.Column?(module.AutoNullabilityTable is not null?(module.AutoNullabilityTighten?"Independent reviewed integer nullability tightening":"Independent reviewed integer nullability relaxation"):module.RequiresPhysicalObservation?"Catalog-verified integer nullability relaxation (manual review)":(SqlServerFiniteWideningApply.NativeGatePassed&&a is not null&&b is not null&&key.Parent is not null&&SqlServerFiniteWideningApply.Candidate(ac,bc,a,b,new ObjectKey(ObjectKind.Table,key.Schema,key.Parent))?"Independent reviewed finite widening (fresh physical and statistics evidence required)":"Catalog-verified lossless widening export only (manual review)")):"Catalog-verified module export only (manual review)"));
                 continue;
             }
             // Pure inventory begins with a blocked structural review. Only
@@ -514,12 +523,89 @@ ORDER BY s.name,t.name;
         }
         var state=CatalogOnly(ac.Snapshot,bc.Snapshot,a,b,ac.Drop,bc.Drop,review);
         if(!await Revalidate(state,a,b,token,false))return CatalogOnly(ac.Snapshot,bc.Snapshot,a,b);
-        if(review is null)return state;
-        var promoted=PromoteExistingDefault(state,review);
-        if(promoted.DefaultReplacement is null)return state;
-        try{await RevalidateExistingDefault(promoted,a,b,token);return promoted;}
-        catch(PlanBlockedException){return state;}
-        catch(SqlException){return state;}
+        if(review is not null)
+        {
+            var promoted=PromoteExistingDefault(state,review);
+            if(promoted.DefaultReplacement is not null)
+            {
+                try{await RevalidateExistingDefault(promoted,a,b,token);state=promoted;}
+                catch(PlanBlockedException){ /* Keep the unpromoted state. */ }
+                catch(SqlException){ /* Keep the unpromoted state. */ }
+            }
+        }
+        // The atomic ADD DEFAULT proposal is separate from generic nullable
+        // addition/constraint export. Its review is never standalone executable.
+        if(state.DefaultReplacement is null)
+        {
+            var additions=ac.Snapshot.Objects.Where(c=>c.Key.Kind==ObjectKind.Constraint&&c.Key.Parent is not null&&!targets.ContainsKey(c.Id))
+                .Select(c=>
+                {
+                    var metadata=JsonNode.Parse(c.Definition) as JsonObject;
+                    if(metadata?["type_desc"]?.GetValue<string>()!="DEFAULT_CONSTRAINT"||metadata["constraintColumn"]?.GetValue<string>() is not {Length:>0} name)return null;
+                    var key=new ObjectKey(ObjectKind.Column,c.Key.Schema,name,c.Key.Parent);
+                    return SqlServerAddNullableDefaultProposal.Analyze(ac.Snapshot,bc.Snapshot,key,c.Key);
+                }).Where(x=>x is not null).Take(2).ToArray();
+            if(additions.Length==1&&additions[0] is { } proposal)
+            {
+                var addReview=await CaptureAddDefaultReview(a,b,proposal,ac.Drop,bc.Drop,token);
+                if(addReview is not null&&addReview.Source.Catalog.Fingerprint==ac.Snapshot.Fingerprint&&addReview.Target.Catalog.Fingerprint==bc.Snapshot.Fingerprint)
+                    state=PromoteAddDefault(state,addReview);
+            }
+        }
+        // Initial native validation has not yet authorized this operation.
+        // This independent draft route is not a runtime override.
+        if(SqlServerRemoveDefaultApply.NativeGatePassed&&state.DefaultReplacement is null&&state.AddDefaultReview is null)
+            state=await ObserveRemoveDefault(state,a,b,token);
+        // Separate DATEFROMPARTS review route remains unavailable until native validation.
+        if(SqlServerDateDefaultApply.NativeGatePassed&&state.DefaultReplacement is null&&state.AddDefaultReview is null&&SqlServerRemoveDefaultApply.For(state.Report) is null)
+            state=await ObserveDateDefault(state,a,b,token);
+        // Separate modulo CHECK review route remains unavailable until native validation.
+        if(SqlServerModuloCheckApply.NativeGatePassed&&state.DefaultReplacement is null&&state.AddDefaultReview is null&&SqlServerRemoveDefaultApply.For(state.Report) is null&&SqlServerDateDefaultApply.For(state.Report) is null)
+            state=await ObserveModuloCheck(state,a,b,token);
+        // The required-column review is independent of the nullable route and
+        // remains export-only while its native execution gate is closed.
+        if(state.DefaultReplacement is null&&state.AddDefaultReview is null&&SqlServerRemoveDefaultApply.For(state.Report) is null&&
+            SqlServerDateDefaultApply.For(state.Report) is null&&SqlServerModuloCheckApply.For(state.Report) is null)
+        {
+            var required=ac.Snapshot.Objects.Where(c=>c.Key.Kind==ObjectKind.Constraint&&c.Key.Parent is not null&&!targets.ContainsKey(c.Id))
+                .Select(c=>
+                {
+                    var metadata=JsonNode.Parse(c.Definition) as JsonObject;
+                    if(metadata?["type_desc"]?.GetValue<string>()!="DEFAULT_CONSTRAINT"||metadata["constraintColumn"]?.GetValue<string>() is not {Length:>0} name)return null;
+                    return SqlServerAddRequiredDefaultProposal.Analyze(ac.Snapshot,bc.Snapshot,new ObjectKey(ObjectKind.Column,c.Key.Schema,name,c.Key.Parent),c.Key);
+                }).Where(x=>x is not null).Take(2).ToArray();
+            if(required.Length==1&&required[0] is { } proposal)
+            {
+                var requiredReview=await CaptureRequiredDefaultReview(a,b,proposal,ac.Drop,bc.Drop,token);
+                if(requiredReview is not null&&requiredReview.Source.Catalog.Fingerprint==ac.Snapshot.Fingerprint&&requiredReview.Target.Catalog.Fingerprint==bc.Snapshot.Fingerprint)
+                    state=PromoteRequiredDefault(state,requiredReview);
+            }
+        }
+        // Observe statistics only for a single finite string widening candidate.
+        // This is additional evidence, not an authorization to apply the DDL.
+        // Existing manual export and all other operation policies are unchanged.
+        var wideningCandidates=SqlServerWideningExport.Build(ac.Snapshot,bc.Snapshot).Keys.Where(id=>
+        {
+            var column=ac.Snapshot.Objects.SingleOrDefault(o=>o.Id==id);
+            var targetColumn=bc.Snapshot.Objects.SingleOrDefault(o=>o.Id==id);
+            if(column is null||targetColumn is null||column.Key.Parent is null)return false;
+            var table=new ObjectKey(ObjectKind.Table,column.Key.Schema,column.Key.Parent);
+            return SqlServerFiniteWideningApply.Candidate(ac.Snapshot,bc.Snapshot,column,targetColumn,table);
+        }).ToArray();
+        if(wideningCandidates.Length==1&&ac.Drop.Identity is not null&&bc.Drop.Identity is not null)
+        {
+            var column=ac.Snapshot.Objects.Single(o=>o.Id==wideningCandidates[0]);
+            var table=new ObjectKey(ObjectKind.Table,column.Key.Schema,column.Key.Parent!);
+            SqlServerWideningStatisticsReview.Remember(state.Report,
+                await CaptureWideningReview(a,b,table,ac.Drop,bc.Drop,token));
+        }
+        if((SqlServerClusteredPrimaryKeyApply.NativeGatePassed||SqlServerClusteredPrimaryKeyApply.NativeUniqueGatePassed)&&
+            await SqlServerClusteredPrimaryKeyApply.Capture(a,b,state.Report,state.SourceDrop,state.TargetDrop,token) is { } clustered)
+            SqlServerClusteredPrimaryKeyApply.Remember(state.Report,clustered);
+        if(SqlServerNamedCheckTableApply.NativeGatePassed&&
+            await SqlServerNamedCheckTableApply.Capture(a,b,state.Report,state.SourceDrop,state.TargetDrop,token) is { } checkedTable)
+            SqlServerNamedCheckTableApply.Remember(state.Report,checkedTable);
+        return state;
     }
     // Promote only a fully proven server-side review. CatalogOnly remains a
     // pure, nonselectable inventory result; no runtime/test activation flag.
@@ -545,12 +631,188 @@ ORDER BY s.name,t.name;
             new(source.Snapshot.Fingerprint,target.Snapshot.Fingerprint,source.Drop,target.Drop,source.DefaultEvidence,target.DefaultEvidence)))
             throw new PlanBlockedException("stale_default_review","Existing DEFAULT catalog or physical observation changed; compare again");
     }
+    private static async Task<SqlServerAddNullableDefaultEvidence.Review?> CaptureAddDefaultReview(string a,string b,SqlServerAddNullableDefaultProposal proposal,DropObservation? sourceExpected,DropObservation? targetExpected,CancellationToken token)
+    {
+        if(sourceExpected is null||targetExpected is null)return null;
+        async Task<SqlServerAddNullableDefaultEvidence.Bound?> Capture(string connection,DropObservation expected,bool present)
+        {
+            try
+            {
+                await using var db=new SqlConnection(connection);await db.OpenAsync(token);
+                await using var tx=(SqlTransaction)await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
+                var bound=await SqlServerAddNullableDefaultEvidence.Read(db,tx,proposal.Table,proposal.Seed,proposal.Column,proposal.Constraint,present,token);
+                await tx.CommitAsync(token);return bound is not null&&SqlServerDropExport.SameObservation(expected,bound.Physical)?bound:null;
+            }
+            catch(SqlException){return null;}
+            catch(InvalidOperationException){return null;}
+        }
+        var source=await Capture(a,sourceExpected,true);var target=await Capture(b,targetExpected,false);
+        return SqlServerAddNullableDefaultEvidence.Bind(source,target,proposal.Column,proposal.Constraint);
+    }
+    internal static State PromoteAddDefault(State state,SqlServerAddNullableDefaultEvidence.Review review)
+    {
+        var old=state.Report;var p=review.Proposal;
+        if(old.SourceFingerprint!=review.Source.Catalog.Fingerprint||old.TargetFingerprint!=review.Target.Catalog.Fingerprint||
+            old.Differences.SingleOrDefault(x=>x.Id==p.Column.Id) is not {Action:ChangeAction.Add,ExportSupported:false}||
+            old.Differences.SingleOrDefault(x=>x.Id==p.Constraint.Id) is not {Action:ChangeAction.Add,ExportSupported:false})return state;
+        var promoted=old with{Differences=old.Differences.Select(d=>d.Id==p.Column.Id?d with{ExportSupported=true,SourceDefinition=SqlServerAddNullableDefaultApply.Artifact(review),UnsupportedReason=null,
+            Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerAddNullableDefaultApply.Granularity,
+            Components=[new NativeComponent("Column",p.Column.DisplayName,"Add",false,0),new NativeComponent("Constraint",p.Constraint.DisplayName,"Add",false,1)]}:d).ToImmutableArray()};
+        SqlServerAddNullableDefaultApply.Remember(promoted,review);SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
+        return state with{Report=promoted,AddDefaultReview=review};
+    }
+    private static async Task<SqlServerRemoveDefaultEvidence.Review?> CaptureRemoveDefault(string a,string b,RemoveDefaultProposal p,CancellationToken token)
+    {
+        async Task<SqlServerRemoveDefaultEvidence.Bound?> Capture(string connection,bool present)
+        {
+            await using var db=new SqlConnection(connection);await db.OpenAsync(token);
+            await using var tx=(SqlTransaction)await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
+            var observed=await SqlServerRemoveDefaultEvidence.Read(db,tx,p.Constraint,p.Column,present,token);
+            await tx.CommitAsync(token);return observed;
+        }
+        try{return SqlServerRemoveDefaultEvidence.Bind(await Capture(a,false),await Capture(b,true),p.Constraint);}
+        catch(SqlException){return null;}
+        catch(PlanBlockedException){return null;}
+        catch(InvalidOperationException){return null;}
+    }
+    private static async Task<SqlServerModuloCheckEvidence.Review?> CaptureModuloCheck(string a,string b,ModuloCheckProposal p,CancellationToken token)
+    {
+        async Task<SqlServerModuloCheckEvidence.Bound?> Capture(string connection,bool present)
+        {
+            await using var db=new SqlConnection(connection);await db.OpenAsync(token);
+            await using var tx=(SqlTransaction)await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
+            var observed=await SqlServerModuloCheckEvidence.Read(db,tx,p.Constraint,p.Column,present,token);
+            await tx.CommitAsync(token);return observed;
+        }
+        try{return SqlServerModuloCheckEvidence.Bind(await Capture(a,true),await Capture(b,false),p.Constraint);}
+        catch(SqlException){return null;}
+        catch(PlanBlockedException){return null;}
+        catch(InvalidOperationException){return null;}
+    }
+    private static async Task<SqlServerDateDefaultEvidence.Review?> CaptureDateDefault(string a,string b,DateDefaultProposal p,CancellationToken token)
+    {
+        async Task<SqlServerDateDefaultEvidence.Bound?> Capture(string connection,bool present)
+        {
+            await using var db=new SqlConnection(connection);await db.OpenAsync(token);
+            await using var tx=(SqlTransaction)await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
+            var observed=await SqlServerDateDefaultEvidence.Read(db,tx,p.Constraint,p.Column,present,token);
+            await tx.CommitAsync(token);return observed;
+        }
+        try{return SqlServerDateDefaultEvidence.Bind(await Capture(a,true),await Capture(b,false),p.Constraint);}
+        catch(SqlException){return null;}
+        catch(PlanBlockedException){return null;}
+        catch(InvalidOperationException){return null;}
+    }
+    private static async Task<State> ObserveRemoveDefault(State state,string a,string b,CancellationToken token)
+    {
+        var report=state.Report;
+        var candidates=report.Differences.Where(d=>d.Key.Kind==ObjectKind.Constraint&&d.Action==ChangeAction.Remove&&!d.ExportSupported)
+            .Select(d=>SqlServerExistingDefaultReview.AnalyzeRemoval(report.Source,report.Target,d.Key)).OfType<RemoveDefaultProposal>().Take(2).ToArray();
+        if(candidates.Length!=1)return state;
+        var p=candidates[0];var observed=await CaptureRemoveDefault(a,b,p,token);
+        if(observed is null||!SqlServerDropExport.SameObservation(state.SourceDrop,observed.Source.Physical)||
+            !SqlServerDropExport.SameObservation(state.TargetDrop,observed.Target.Physical))return state;
+        var reviewed=SqlServerRemoveDefaultCandidate.Prepare(report,new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[p.Constraint.Id],false,true,report.SourceEndpoint,report.TargetEndpoint),observed);
+        if(reviewed is null)return state;
+        var promoted=report with{Differences=report.Differences.Select(d=>d.Id==p.Constraint.Id?d with{ExportSupported=true,UnsupportedReason=null,
+            Risks=[Risk.Locking,Risk.Dependency,Risk.Security,Risk.PossibleDataLoss],SelectionGranularity=SqlServerRemoveDefaultApply.Granularity}:d).ToImmutableArray()};
+        SqlServerRemoveDefaultApply.Remember(promoted,reviewed);
+        SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
+        return state with{Report=promoted};
+    }
+    private static async Task<State> ObserveDateDefault(State state,string a,string b,CancellationToken token)
+    {
+        var report=state.Report;
+        var candidates=report.Differences.Where(d=>d.Key.Kind==ObjectKind.Constraint&&d.Action==ChangeAction.Add&&!d.ExportSupported)
+            .Select(d=>SqlServerExistingDefaultReview.AnalyzeDateDefault(report.Source,report.Target,d.Key)).OfType<DateDefaultProposal>().Take(2).ToArray();
+        if(candidates.Length!=1)return state;
+        var p=candidates[0];var observed=await CaptureDateDefault(a,b,p,token);
+        if(observed is null||!SqlServerDropExport.SameObservation(state.SourceDrop,observed.Source.Physical)||
+            !SqlServerDropExport.SameObservation(state.TargetDrop,observed.Target.Physical))return state;
+        var reviewed=SqlServerDateDefaultCandidate.Prepare(report,new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[p.Constraint.Id],false,false,report.SourceEndpoint,report.TargetEndpoint),observed);
+        if(reviewed is null)return state;
+        var promoted=report with{Differences=report.Differences.Select(d=>d.Id==p.Constraint.Id?d with{ExportSupported=true,UnsupportedReason=null,SourceDefinition=SqlServerDateDefaultApply.Artifact(reviewed),
+            Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerDateDefaultApply.Granularity}:d).ToImmutableArray()};
+        SqlServerDateDefaultApply.Remember(promoted,reviewed);
+        SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
+        return state with{Report=promoted};
+    }
+    private static async Task<State> ObserveModuloCheck(State state,string a,string b,CancellationToken token)
+    {
+        var report=state.Report;
+        var candidates=report.Differences.Where(d=>d.Key.Kind==ObjectKind.Constraint&&d.Action==ChangeAction.Add&&!d.ExportSupported)
+            .Select(d=>SqlServerExistingDefaultReview.AnalyzeModuloCheck(report.Source,report.Target,d.Key)).OfType<ModuloCheckProposal>().Take(2).ToArray();
+        if(candidates.Length!=1)return state;
+        var p=candidates[0];var observed=await CaptureModuloCheck(a,b,p,token);
+        if(observed is null||!SqlServerDropExport.SameObservation(state.SourceDrop,observed.Source.Physical)||
+            !SqlServerDropExport.SameObservation(state.TargetDrop,observed.Target.Physical))return state;
+        var reviewed=SqlServerModuloCheckCandidate.Prepare(report,new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[p.Constraint.Id],false,false,report.SourceEndpoint,report.TargetEndpoint),observed);
+        if(reviewed is null)return state;
+        var promoted=report with{Differences=report.Differences.Select(d=>d.Id==p.Constraint.Id?d with{ExportSupported=true,UnsupportedReason=null,SourceDefinition=SqlServerModuloCheckApply.Artifact(reviewed),
+            Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerModuloCheckApply.Granularity}:d).ToImmutableArray()};
+        SqlServerModuloCheckApply.Remember(promoted,reviewed);
+        SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
+        return state with{Report=promoted};
+    }
+    private static async Task<SqlServerAddRequiredDefaultEvidence.Review?> CaptureRequiredDefaultReview(string a,string b,SqlServerAddRequiredDefaultProposal proposal,DropObservation? sourceExpected,DropObservation? targetExpected,CancellationToken token)
+    {
+        if(sourceExpected is null||targetExpected is null)return null;
+        async Task<SqlServerAddNullableDefaultEvidence.Bound?> Capture(string connection,DropObservation expected,bool present)
+        {
+            try
+            {
+                await using var db=new SqlConnection(connection);await db.OpenAsync(token);
+                await using var tx=(SqlTransaction)await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
+                var bound=await SqlServerAddNullableDefaultEvidence.Read(db,tx,proposal.Table,proposal.Seed,proposal.Column,proposal.Constraint,present,token);
+                await tx.CommitAsync(token);return bound is not null&&SqlServerDropExport.SameObservation(expected,bound.Physical)?bound:null;
+            }
+            catch(SqlException){return null;}
+            catch(PlanBlockedException){return null;}
+            catch(InvalidOperationException){return null;}
+        }
+        var source=await Capture(a,sourceExpected,true);var target=await Capture(b,targetExpected,false);
+        return SqlServerAddRequiredDefaultEvidence.Bind(source,target,proposal.Column,proposal.Constraint);
+    }
+    internal static State PromoteRequiredDefault(State state,SqlServerAddRequiredDefaultEvidence.Review review)
+    {
+        var old=state.Report;var p=review.Proposal;
+        if(state.DefaultReplacement is not null||state.AddDefaultReview is not null||state.RequiredDefaultReview is not null||
+            SqlServerRemoveDefaultApply.For(old) is not null||SqlServerDateDefaultApply.For(old) is not null||SqlServerModuloCheckApply.For(old) is not null)return state;
+        if(old.SourceFingerprint!=review.Source.Catalog.Fingerprint||old.TargetFingerprint!=review.Target.Catalog.Fingerprint||
+            old.Differences.SingleOrDefault(x=>x.Id==p.Column.Id) is not {Action:ChangeAction.Add,ExportSupported:false}||
+            old.Differences.SingleOrDefault(x=>x.Id==p.Constraint.Id) is not {Action:ChangeAction.Add,ExportSupported:false})return state;
+        var request=new SelectionRequest(old.SourceFingerprint,old.TargetFingerprint,[p.Column.Id],SourceEndpoint:old.SourceEndpoint,TargetEndpoint:old.TargetEndpoint);
+        var artifact=SqlServerAddRequiredDefaultDraft.SyntheticReview(review,old,request);if(artifact is null)return state;
+        var promoted=old with{Differences=old.Differences.Select(d=>d.Id==p.Column.Id?d with{ExportSupported=true,SourceDefinition=artifact.Script,UnsupportedReason=null,
+            Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerAddRequiredDefaultApply.Granularity,
+            Components=[new NativeComponent("Column",p.Column.DisplayName,"Add",false,0),new NativeComponent("Constraint",p.Constraint.DisplayName,"Add",false,1)]}:d).ToImmutableArray()};
+        SqlServerAddRequiredDefaultApply.Remember(promoted,review);SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
+        return state with{Report=promoted,RequiredDefaultReview=review};
+    }
+    private static async Task<SqlServerWideningStatisticsReview.Review?> CaptureWideningReview(string a,string b,ObjectKey table,DropObservation? sourceExpected,DropObservation? targetExpected,CancellationToken token)
+    {
+        if(sourceExpected is null||targetExpected is null)return null;
+        async Task<SqlServerWideningStatisticsReview.Bound?> Capture(string connection,DropObservation expected)
+        {
+            try
+            {
+                await using var db=new SqlConnection(connection);await db.OpenAsync(token);
+                await using var tx=(SqlTransaction)await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
+                var bound=await SqlServerWideningStatisticsReview.Capture(db,tx,table,Kind,token,expected);
+                await tx.CommitAsync(token);return bound;
+            }
+            catch(SqlException){return null;}
+            catch(InvalidOperationException){return null;}
+        }
+        var source=await Capture(a,sourceExpected);var target=await Capture(b,targetExpected);
+        return SqlServerWideningStatisticsReview.Make(source,target);
+    }
     private static async Task<bool> Revalidate(State state,string a,string b,CancellationToken token,bool requirePhysical)
     {
         var ac=await CaptureCatalog(a,token);var bc=await CaptureCatalog(b,token);
         Planning.VerifyUnchanged(state.Report,ac.Snapshot,bc.Snapshot);
         var needsPhysical=state.DropSql.Count!=0||state.ModuleSql.Values.Any(x=>x.RequiresPhysicalObservation)||
-            state.Report.Differences.Any(x=>x.UnsupportedReason?.StartsWith(SqlServerExistingDefaultReview.Blocked,StringComparison.Ordinal)==true);
+            state.Report.Differences.Any(x=>x.UnsupportedReason?.StartsWith(SqlServerExistingDefaultReview.Blocked,StringComparison.Ordinal)==true||x.SelectionGranularity==SqlServerSchemaTableApply.PreviewLabel);
         var stable=!needsPhysical||(SqlServerDropExport.SameObservation(state.SourceDrop,ac.Drop)&&SqlServerDropExport.SameObservation(state.TargetDrop,bc.Drop));
         if(requirePhysical&&!stable)throw new PlanBlockedException("stale_drop_identity","Physical identities or object metadata changed during guarded manual review");
         return stable;
@@ -561,16 +823,90 @@ ORDER BY s.name,t.name;
     {
         var state=await BuildState(source,target,cancellationToken);
         var plan=PlanCatalog(state,selection);
-        await Revalidate(state,ConnectionString(source),ConnectionString(target),cancellationToken,plan.Included.Any(id=>state.DropSql.ContainsKey(id)||state.ModuleSql.TryGetValue(id,out var m)&&m.RequiresPhysicalObservation));
+        var a=ConnectionString(source);var b=ConnectionString(target);
+        var stable=await Revalidate(state,a,b,cancellationToken,plan.Included.Any(id=>state.DropSql.ContainsKey(id)||state.ModuleSql.TryGetValue(id,out var m)&&m.RequiresPhysicalObservation||state.Report.Differences.Any(d=>d.Id==id&&d.SelectionGranularity==SqlServerSchemaTableApply.PreviewLabel)));
         if(state.DefaultReplacement is { } candidate&&plan.Included.Contains(candidate.Constraint.Id))
-            await RevalidateExistingDefault(state,ConnectionString(source),ConnectionString(target),cancellationToken);
+            await RevalidateExistingDefault(state,a,b,cancellationToken);
+        if(state.AddDefaultReview is { } add&&plan.Included.Contains(add.Proposal.Column.Id))
+        {
+            var fresh=await CaptureAddDefaultReview(a,b,add.Proposal,state.SourceDrop,state.TargetDrop,cancellationToken);
+            if(fresh?.Digest!=add.Digest)throw new PlanBlockedException("stale_add_default_review","ADD DEFAULT catalog or physical evidence changed; compare again");
+        }
+        if(SqlServerRemoveDefaultApply.For(state.Report) is { } removal&&plan.Included.Contains(removal.Proposal.Constraint.Id))
+        {
+            var observed=await CaptureRemoveDefault(a,b,removal.Proposal,cancellationToken);
+            if(observed is null||observed.Digest!=removal.Evidence.Digest)
+                throw new PlanBlockedException("stale_remove_default_review","Catalog or physical observation changed; compare again.");
+        }
+        if(SqlServerDateDefaultApply.For(state.Report) is { } dateDefault&&plan.Included.Contains(dateDefault.Proposal.Constraint.Id))
+        {
+            var observed=await CaptureDateDefault(a,b,dateDefault.Proposal,cancellationToken);
+            if(observed is null||observed.Digest!=dateDefault.Evidence.Digest)
+                throw new PlanBlockedException("stale_date_default_review","Catalog or physical observation changed; compare again.");
+        }
+        if(SqlServerModuloCheckApply.For(state.Report) is { } moduloCheck&&plan.Included.Contains(moduloCheck.Proposal.Constraint.Id))
+        {
+            var observed=await CaptureModuloCheck(a,b,moduloCheck.Proposal,cancellationToken);
+            if(observed is null||observed.Digest!=moduloCheck.Evidence.Digest)
+                throw new PlanBlockedException("stale_modulo_check_review","Catalog or physical observation changed; compare again.");
+        }
+        if(state.RequiredDefaultReview is { } required&&plan.Included.Contains(required.Proposal.Column.Id))
+        {
+            var fresh=await CaptureRequiredDefaultReview(a,b,required.Proposal,state.SourceDrop,state.TargetDrop,cancellationToken);
+            if(fresh?.Digest!=required.Digest)throw new PlanBlockedException("stale_required_default_review","Required DEFAULT catalog or physical evidence changed; compare again");
+        }
+        // An eligible widening must be bound to the exact fresh preview plan,
+        // not just an earlier comparison. Unavailable or changed observations
+        // leave this manual export unchanged and incapable of automatic apply.
+        var widening=SqlServerWideningStatisticsReview.For(state.Report);
+        if(stable&&widening is not null&&plan.Changes.Length==1&&plan.Included.Length==1&&
+            plan.Changes[0].Action==ChangeAction.Change&&plan.Changes[0].Key.Kind==ObjectKind.Column&&
+            plan.Changes[0].Key.Schema==widening.Source.Table.Schema&&plan.Changes[0].Key.Parent==widening.Source.Table.Name&&
+            SqlServerWideningExport.Build(state.Report.Source,state.Report.Target).ContainsKey(plan.Included[0]))
+        {
+            var fresh=await CaptureWideningReview(a,b,widening.Source.Table,state.SourceDrop,state.TargetDrop,cancellationToken);
+            if(SqlServerWideningStatisticsReview.SameReview(widening,fresh))SqlServerWideningStatisticsReview.RememberPlan(plan,fresh);
+        }
+        var clustered=SqlServerClusteredPrimaryKeyApply.For(state.Report);
+        if(stable&&clustered is not null&&plan.Included.Length==1&&plan.Included[0]==clustered.Candidate.Constraint.Id)
+        {
+            var fresh=await SqlServerClusteredPrimaryKeyApply.Capture(a,b,state.Report,state.SourceDrop,state.TargetDrop,cancellationToken);
+            if(SqlServerClusteredPrimaryKeyApply.SameReview(clustered,fresh))SqlServerClusteredPrimaryKeyApply.RememberPlan(plan,clustered);
+        }
+        var checkedTable=SqlServerNamedCheckTableApply.For(state.Report);
+        if(stable&&checkedTable is not null&&plan.Included.Length==1&&plan.Included[0]==checkedTable.Candidate.Table.Id)
+        {
+            var fresh=await SqlServerNamedCheckTableApply.Capture(a,b,state.Report,state.SourceDrop,state.TargetDrop,cancellationToken);
+            if(SqlServerNamedCheckTableApply.SameReview(checkedTable,fresh))SqlServerNamedCheckTableApply.RememberPlan(plan,checkedTable);
+        }
         return plan;
     }
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)
     {
         var selected=Planning.CloseSelection(state.Report,selection);
+        var groupDrafts=state.Report.Differences.Where(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerSchemaTableApply.PreviewLabel).ToArray();
+        if(groupDrafts.Length!=0)
+        {
+            if(groupDrafts.Length!=1)throw new PlanBlockedException("schema_table_review_scope","Review exactly one schema/table group");
+            var table=state.Report.Source.Objects.Single(o=>o.Id==groupDrafts[0].Id);
+            var draft=SqlServerSchemaTableApply.CatalogDraft(state.Report.Source,state.Report.Target,table,state.SourceDrop,state.TargetDrop)
+                ??throw new PlanBlockedException("schema_table_review_scope","Schema/table draft evidence changed");
+            var stopped=SqlServerSchemaTableApply.Preview(draft,state.Report,selection,selected);
+            SqlServerSchemaTableTransaction.RememberStoppedPlan(stopped,state.Report,state.SourceDrop,state.TargetDrop);
+            return stopped;
+        }
         if(state.DefaultReplacement is { } replacement&&selected.Contains(replacement.Constraint.Id))
             return SqlServerExistingDefaultApply.Plan(state.Report,selection,selected,replacement);
+        if(state.AddDefaultReview is { } add&&selected.Contains(add.Proposal.Column.Id))
+            return SqlServerAddNullableDefaultApply.Plan(state.Report,selection,selected,add);
+        if(SqlServerRemoveDefaultApply.For(state.Report) is { } removal&&selected.Contains(removal.Proposal.Constraint.Id))
+            return SqlServerRemoveDefaultApply.Plan(state.Report,selection,selected,removal);
+        if(SqlServerDateDefaultApply.For(state.Report) is { } dateDefault&&selected.Contains(dateDefault.Proposal.Constraint.Id))
+            return SqlServerDateDefaultApply.Plan(state.Report,selection,selected,dateDefault);
+        if(SqlServerModuloCheckApply.For(state.Report) is { } moduloCheck&&selected.Contains(moduloCheck.Proposal.Constraint.Id))
+            return SqlServerModuloCheckApply.Plan(state.Report,selection,selected,moduloCheck);
+        if(state.RequiredDefaultReview is { } required&&selected.Contains(required.Proposal.Column.Id))
+            return SqlServerAddRequiredDefaultApply.Plan(state.Report,selection,selected,required);
         string script;
         string[] warnings;
         if(selected.Any(id=>state.ModuleSql.TryGetValue(id,out var m)&&m.RequiresPhysicalObservation))
@@ -611,6 +947,8 @@ ORDER BY s.name,t.name;
                             :["Only source-only independently empty schemas with a matching observed SQL user owner; the existing destination writer must already be that effective database user. CREATE SCHEMA never replaces a namespace; no grants, users or objects copied.", "Reviewed writer, identity, complete metadata, namespace locking, no DDL triggers and exact selected/unselected catalogue postconditions are required. Review backup and maintenance window."])
                     :selected.Length==1&&state.ModuleSql[selected[0]].AutoUniqueIndexComposite
                         ?["Only one standalone source-only ordinary unfiltered UNIQUE nonclustered index on exactly two distinct existing NOT NULL int columns of a matching independent SQL Server 2022 heap, preserving ASC key order. IGNORE_DUP_KEY is explicitly OFF; duplicate tuples roll back, no row or nullability is changed.","Existing writer needs legitimate ALTER, reviewed SQL and exclusive lock, complete metadata, trigger checks, backup/maintenance and exact selected/unselected catalogue and dependency evidence postconditions."]
+                    :selected.Length==1&&state.ModuleSql[selected[0]].AutoUniqueIndexGuid&&state.ModuleSql[selected[0]].AutoUniqueIndexNullable
+                        ?["One standalone unfiltered UNIQUE nonclustered index on one existing nullable native uniqueidentifier ASC key of a matching independent SQL Server 2022 heap. IGNORE_DUP_KEY is explicitly OFF. The key permits at most one NULL and duplicates reject CREATE.","The existing writer needs ALTER, reviewed SQL and an exclusive table lock. Complete metadata, trigger checks, backup/maintenance and exact selected and unselected catalogue and dependency postconditions are required."]
                     :selected.Length==1&&state.ModuleSql[selected[0]].AutoUniqueIndexGuid
                         ?["Only one standalone source-only ordinary unfiltered UNIQUE nonclustered index on an existing native NOT NULL uniqueidentifier column of a matching independent SQL Server 2022 heap, preserving ASC key order. IGNORE_DUP_KEY is explicitly OFF; duplicates roll back, no row or nullability is changed.","Existing writer needs legitimate ALTER, reviewed SQL and exclusive lock, complete metadata, trigger checks, backup/maintenance and exact selected/unselected catalogue and dependency evidence postconditions."]
                     :selected.Length==1&&state.ModuleSql[selected[0]].AutoUniqueIndex
@@ -628,6 +966,8 @@ ORDER BY s.name,t.name;
             warnings=hasTables?["Typed simple table creation includes all columns and supported PK/unique constraints as one atomic selection; not raw SQLCMD.","SQL Server appends columns: selective order can leave ordinal drift, no table rebuild is attempted.","DDL transaction; review target and locking."]:["Independent nullable-column selection generated from typed catalog, not inferred from an unverified DDL delta.","SQL Server appends columns: selective order can leave ordinal drift, no table rebuild is attempted.","DDL transaction; review target and locking."];
         }
         else throw new PlanBlockedException("catalog_export_unsupported","Selected DDL is outside the catalog-only verified export policy");
-        return Planning.CreatePlan(state.Report,selection,selected,script,warnings);
+        var plan=Planning.CreatePlan(state.Report,selection,selected,script,warnings);
+        SqlServerCompoundTableCreate.Remember(plan,state.Report,state.SourceDrop,state.TargetDrop);
+        return plan;
     }
 }
