@@ -101,6 +101,12 @@ if (args is ["--reorder-draft"])
     Check(SqlServerReorderPreparation.Bind(recoveryPlan,preview,withRecovery) is null,"Preparation requires unchanged reviewed plan");
     Check(SqlServerReorderPreparation.Bind(recoveryPlan,recoveryPlan,withRecovery with {ReviewHash="different"}) is null,"Preparation binds exact review evidence");
     Check(trial.Accepts(recoveryPlan,trial.ConsentHash,trial.Consent,true,true,true,true),"Separate preparation approval binds exact evidence");
+    Check(trial.FinalConsentHash.Length==64&&trial.FinalConsentHash!=trial.ConsentHash&&trial.FinalConsent!=trial.Consent,"Final approval distinct from rollback trial");
+    Check(trial.AcceptsFinal(recoveryPlan,trial.FinalConsentHash,trial.FinalConsent,true,true,true,true),"Final approval exact recovery plan, typed operation and distinct identity confirmation");
+    Check(!trial.AcceptsFinal(recoveryPlan,trial.ConsentHash,trial.Consent,true,true,true,true)&&!trial.AcceptsFinal(recoveryPlan,trial.FinalConsentHash,trial.FinalConsent,true,true,true,false)&&!trial.AcceptsFinal(recoveryPlan,trial.FinalConsentHash,trial.FinalConsent,true,false,true,true),"Trial or missing destructive/backup confirmation cannot authorize replacement");
+    Check(!trial.AcceptsFinal(preview,trial.FinalConsentHash,trial.FinalConsent,true,true,true,true),"Final rejects plan without reviewed recovery");
+    Check(trial.FinalCommands==trial.CreateShadow+"\n"+trial.CopyRows+"\nDROP TABLE [dbo].[items];\nEXEC sys.sp_rename @objname=N'[dbo].[__bluegate_reorder_trial]', @newname=N'items', @objtype=N'OBJECT';", "Exact bounded final typed commands");
+
     var trialShadow=new ObjectKey(ObjectKind.Table,"dbo","__bluegate_reorder_trial");
     var shadowObjects=source.Objects.Where(o=>o.Key==table||o.Key.Kind==ObjectKind.Column&&o.Key.Parent==table.Name&&o.Key.Schema==table.Schema)
         .Select(o=>o.Key==table?o with {Key=trialShadow}:o with {Key=new(ObjectKind.Column,trialShadow.Schema,o.Key.Name,trialShadow.Name),Dependencies=[trialShadow.Id]});
@@ -109,6 +115,9 @@ if (args is ["--reorder-draft"])
     var sourceObserved=new SqlServerAdapter.ObservedCatalog(source,src,null);var originalObserved=new SqlServerAdapter.ObservedCatalog(target,dst,null);
     var shadowObserved=new SqlServerAdapter.ObservedCatalog(shadowSnapshot,shadowObservation,null);
     Check(trial.Baseline(sourceObserved,originalObserved),"Exact original independent baseline");
+    Check(trial.FinalSource(sourceObserved),"Final source physical identity matches exact review");
+    Check(!trial.FinalSource(sourceObserved with {Drop=src with {Objects=src.Objects.SetItem(table.Id,src.Objects[table.Id] with {ObjectId=src.Objects[table.Id].ObjectId+1000})}}),"Replaced source physical identity is refused even with equal logical catalog");
+
     Check(!trial.Baseline(sourceObserved,shadowObserved),"Shadow must be absent before trial and after rollback");
     Check(trial.OnlyShadowAdded(originalObserved,shadowObserved,sourceObserved),"Only expected typed shadow differs, original retained");
     Check(!trial.OnlyShadowAdded(originalObserved,shadowObserved with { Drop=shadowObservation with {Objects=shadowObservation.Objects.SetItem(table.Id,originalPhysical with {Modified="unexpected"})}},sourceObserved),"Original physical drift rejected");

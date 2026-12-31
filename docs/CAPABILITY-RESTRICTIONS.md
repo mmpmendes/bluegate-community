@@ -38,6 +38,12 @@ A criação é um grupo atómico dos componentes elegíveis da tabela. Tabelas c
 
 Não equivale a criar uma PK/UNIQUE em tabela existente ou reorganizar índices físicos: essas operações têm recortes distintos. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
 
+## Reconstrução ordinal SQL Server
+
+<a id="reconstrucao-ordinal-sql-server"></a>
+
+**Candidato em revisão, não integrado na main.** SQL Server 2022, exatamente uma heap ordinária independente no schema dbo, com exatamente duas colunas `int NOT NULL` cuja única alteração é a inversão da ordem ordinal. Limite de 10 000 linhas. Não abrange ACL explícitas aplicáveis, dependências, módulos locais, triggers, RLS, outras estruturas, outros tipos ou reconstruções arbitrárias. A leitura do destino exige o proprietário efetivo da base, autenticado sem impersonação, exclusivamente para observação; o writer nativo já autorizado é separado, ordinário e não administrador. Exige cópia restaurada independente verificada, capacidade observada dos ficheiros e log, manutenção exclusiva, revisão tipada e consentimento específico de mudança de identidade física. A referência independente do owner é adquirida com lock antes de alterações; o writer comprova a visibilidade nativa exigida e os metadados/atribuições observadas. A cópia auxiliar é verificada por multiconjunto de linhas antes da substituição transacional e confirmada por observação independente após commit. A aplicação genérica não admite reconstrução. Prova funcional real em base descartável no recorte; não certifica cobertura universal de permissões, regressão integral ou preparação para produção. [Detalhe e limites](SQLSERVER-REORDER-DRAFT.md).
+
 ## Adicionar coluna nullable simples
 
 - **SQL Server:** **Sim, aplica** uma coluna nova independente que aceita `NULL`, de tipo nativo comprovado, a tabela ordinária compatível. Sem default, computed, identity, geração, metadata especial ou efeitos indiretos não comprovados. A adição pode deixar diferença de ordinal; o motor acrescenta a coluna, não reconstrói a tabela.

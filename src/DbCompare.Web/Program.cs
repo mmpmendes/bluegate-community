@@ -82,6 +82,7 @@ app.MapGet("/api/preview", (HttpContext c) => W(c).Preview());
 app.MapGet("/api/review", (HttpContext c) => W(c).Review());
 app.MapPost("/api/apply", (HttpContext c, ApplyRequest r) => W(c).StartApply(r));
 app.MapPost("/api/reorder/prepare", (HttpContext c, ReorderTrialRequest r) => W(c).StartReorderTrial(r));
+app.MapPost("/api/reorder/replace", (HttpContext c, ReorderFinalRequest r) => W(c).StartReorderFinal(r));
 app.MapGet("/api/export/sql", (HttpContext c) => W(c).Export(false,c.Request.Query["hash"].ToString()));
 app.MapGet("/api/export/plan", (HttpContext c) => W(c).Export(true,c.Request.Query["hash"].ToString()));
 app.MapGet("/api/history", (HttpContext c) => W(c).History());
@@ -103,10 +104,16 @@ record ApplyRequest(string RevisionId,string ReviewHash,string PlanHash,string C
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 record ReorderTrialRequest(string RevisionId,string ReviewHash,string PlanHash,string TrialHash,string Confirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,bool PreparationConfirmed,string Writer,string RestoredBackup);
 record ReorderTrialReview(string TrialHash,string Confirmation,int Rows,string Commands);
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+record ReorderFinalRequest(string RevisionId,string ReviewHash,string PlanHash,string FinalHash,string Confirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,bool ReplaceConfirmed,string Writer,string RestoredBackup);
+record ReorderFinalReview(string FinalHash,string Confirmation,int Rows,string Commands);
+
 record ExecutionReview(string RevisionId,string ReviewHash,string PlanHash,string Mode,PhysicalDatabase? Source,PhysicalDatabase? Target,DateTimeOffset ExpiresUtc,bool Eligible,string? Reason,bool Destructive,string Confirmation,string? DestructiveConfirmation,DdlExecutionSpec? Ddl,ImmutableArray<DataOperation> Data,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ExistingRowsEffect=null)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ReorderTrialReview? Preparation {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ReorderFinalReview? Reconstruction {get;init;}
     // Presentation only, derived from the server-held reviewed execution.
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? SqlServerNullability => Eligible && Target?.Engine == Engine.SqlServer &&
@@ -236,6 +243,15 @@ sealed class Workspace
                 var a=await DatabaseGuard.Read(source!,token);var b=await DatabaseGuard.Read(target!,token);DatabaseGuard.Check(a,b,b);
                 execution=execution with {Source=a,Target=b,Preparation=new(trial.ConsentHash,trial.Consent,trial.Rows,trial.CreateShadow+"\n"+trial.CopyRows+"\n-- Reversão obrigatória pelo Bluegate; não executar autonomamente."),
                     ReviewHash=ModelJson.Hash(ModelJson.Serialize(new{execution.ReviewHash,a,b,trial.ConsentHash,trial.Consent}))};
+                // Final review is only shown to the already authenticated actual
+                // database owner reader. It never changes ordinary Apply eligibility.
+                try {
+                    await using var ownerRead=await DataSession.Open(target!,true,token);
+                    if(await ownerRead.ActualIdentity(token)==b&&await SqlServerReorderPreparation.IsActualDatabaseOwner((SqlConnection)ownerRead.Connection,(SqlTransaction)ownerRead.Transaction,token))
+                        execution=execution with {Reconstruction=new(trial.FinalConsentHash,trial.FinalConsent,trial.Rows,trial.FinalCommands),
+                            ReviewHash=ModelJson.Hash(ModelJson.Serialize(new{execution.ReviewHash,trial.FinalConsentHash,trial.FinalConsent}))};
+                } catch(OperationCanceledException){throw;} catch { /* No final review if owner observation is unavailable. */ }
+
             }
             lock(gate){review=execution;preview=result;script=result.Script;plan=ModelJson.Serialize(result);previewHash=result.PlanSha256;
                 AddHistory("DDL preview",result.SourceEndpoint,result.TargetEndpoint,result.Included.Length,result.PlanSha256);}
@@ -306,6 +322,43 @@ sealed class Workspace
                 catch(Exception ex){result=new("unknown",0,"trial_unconfirmed:preflight:"+RollbackOnlyTrial.FailureKind(ex),"Preparation could not be confirmed. Inspect destination; do not retry.");}
                 finally {writer=null!;restored=null!;}
                 lock(gate){outcome=result;AddHistory("Preparation "+result.State,planValue.SourceEndpoint,planValue.TargetEndpoint,0,approval.ReviewHash);ddl=null;ddlRows=[];ClearData();}
+            });
+        }
+    }
+    public IResult StartReorderFinal(ReorderFinalRequest r)
+    {
+        lock(gate){Idle();Connected();var approval=review;
+            if(approval is null||approval.Eligible||approval.Reconstruction is not {} finalReview||approval.Source is null||approval.Target is null||
+                preview is not ExportPlan planValue||!SqlServerAdapter.IsReorderPreview(planValue)||adapter is not SqlServerAdapter sql||ddl is not {} report||
+                approval.ExpiresUtc<=DateTimeOffset.UtcNow||approval.RevisionId!=r.RevisionId||approval.ReviewHash!=r.ReviewHash||approval.PlanHash!=r.PlanHash||
+                finalReview.FinalHash!=r.FinalHash||finalReview.Confirmation!=r.Confirmation)
+                throw new PlanBlockedException("reorder_final_approval","A fresh separate final reconstruction review is required.");
+            if(!r.BackupConfirmed||!r.Reviewed||!r.MaintenanceConfirmed||!r.ReplaceConfirmed||
+                string.IsNullOrWhiteSpace(r.Writer)||r.Writer.Length>8192||string.IsNullOrWhiteSpace(r.RestoredBackup)||r.RestoredBackup.Length>8192)
+                throw new PlanBlockedException("reorder_final_confirmation","Confirm backup, maintenance, and permanent replacement identity change; supply separate writer and restored-copy read credentials.");
+            var writer=SafeEndpoint(Engine.SqlServer,r.Writer,target!.AllowInsecureLocalLab);var restored=SafeEndpoint(Engine.SqlServer,r.RestoredBackup,target.AllowInsecureLocalLab);
+            var wb=new SqlConnectionStringBuilder(writer.GetConnectionString());var rb=new SqlConnectionStringBuilder(restored.GetConnectionString());
+            var sb=new SqlConnectionStringBuilder(source!.GetConnectionString());var tb=new SqlConnectionStringBuilder(target.GetConnectionString());
+            EndpointIdentity Identity(SqlConnectionStringBuilder b)=>new(b.DataSource,b.InitialCatalog);
+            if(Identity(wb)!=planValue.TargetEndpoint||Identity(wb)==planValue.SourceEndpoint||Identity(rb)==planValue.TargetEndpoint||Identity(rb)==planValue.SourceEndpoint||
+                wb.IntegratedSecurity||string.IsNullOrWhiteSpace(wb.UserID)||string.Equals(wb.UserID,sb.UserID,StringComparison.OrdinalIgnoreCase)||string.Equals(wb.UserID,tb.UserID,StringComparison.OrdinalIgnoreCase))
+                throw new PlanBlockedException("reorder_final_endpoints","Select the reviewed destination writer and a separate restored copy; no write connection opened.");
+            var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,planValue.Requested,false,false,report.SourceEndpoint,report.TargetEndpoint);
+            var oldSource=source;var oldTarget=target;
+            // Capture only approvals, not the request record with plaintext connections.
+            var finalHash=r.FinalHash;var consent=r.Confirmation;var reviewed=r.Reviewed;var backup=r.BackupConfirmed;var maintenance=r.MaintenanceConfirmed;var confirmed=r.ReplaceConfirmed;
+            AddHistory("Reconstruction started — reconcile if no terminal result",planValue.SourceEndpoint,planValue.TargetEndpoint,0,approval.ReviewHash);
+            // Start consumes the review before dispatch. Fresh recovery observation
+            // occurs before opening the ordinary writer; no secret is persisted.
+            return Start("apply",async token=>{using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromMinutes(2));token=deadline.Token;ApplyOutcome result;
+                try{
+                    var trial=await sql.PrepareReorderTrialAsync(oldSource,oldTarget,restored,request,planValue,token)??throw new PlanBlockedException("reorder_final_stale","Fresh recovery and review evidence unavailable.");
+                    result=await DdlApply.ExecuteReorderFinal(oldSource,oldTarget,writer,planValue,trial,approval.Source,approval.Target,finalHash,consent,reviewed,backup,maintenance,confirmed,token);
+                }catch(PlanBlockedException e){result=new("rejected",0,e.Code,e.Message);}
+                catch(OperationCanceledException){result=new("rejected",0,"cancelled","Reconstruction cancelled before dispatch. Recompare.");}
+                catch(Exception ex){result=new("unknown",0,"reorder_final_unconfirmed:preflight:"+RollbackOnlyTrial.FailureKind(ex),"Reconstruction could not be confirmed. Inspect destination; do not retry.");}
+                finally {writer=null!;restored=null!;}
+                lock(gate){outcome=result;AddHistory("Reconstruction "+result.State,planValue.SourceEndpoint,planValue.TargetEndpoint,0,approval.ReviewHash);ddl=null;ddlRows=[];ClearData();}
             });
         }
     }

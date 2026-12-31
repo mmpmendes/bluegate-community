@@ -43,7 +43,7 @@ internal static class SqlServerReorderDraft
     }
 
     internal sealed record Review(ObjectKey Table, Mapping First, Mapping Second, int Rows,
-        long? ExistingReservedBytes, string ValuesHash, ObservedPostcondition Postcondition, string ReviewHash, ObservedSqlDatabase SourceDatabase, string OriginalCatalog, string? RecoveryHash=null)
+        long? ExistingReservedBytes, string ValuesHash, ObservedPostcondition Postcondition, string ReviewHash, ObservedSqlDatabase SourceDatabase, string OriginalCatalog, DropPhysicalObject SourceObject, string? RecoveryHash=null)
     {
         internal long PayloadBytes => 8L * Rows;
         internal string Preview => $"Pré-visualização não executável. {Table.DisplayName}: " +
@@ -137,7 +137,7 @@ internal static class SqlServerReorderDraft
             targetObject = to.Objects[id], first, second, data.ReservedBytes, data.TotalRows, values,
             observedPostcondition = postcondition.Fingerprint
         }));
-        return new(table,first,second,data.TotalRows,data.ReservedBytes,values,postcondition,hash,a,target.Fingerprint);
+        return new(table,first,second,data.TotalRows,data.ReservedBytes,values,postcondition,hash,a,target.Fingerprint,from.Objects[id]);
     }
 
     // The comparison may identify an ordinary reorder candidate without reading

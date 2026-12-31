@@ -572,6 +572,96 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         },token,()=>stage);
     }
 
+    // Separate typed final reconstruction. The generic DDL executor and its
+    // explicit reorder refusal remain unchanged. Only this exact reviewed
+    // ordinary operation may replace the selected table, inside one transaction.
+    internal static async Task<ApplyOutcome> ExecuteReorderFinal(Endpoint source,Endpoint target,Endpoint writer,
+        ExportPlan plan,SqlServerReorderPreparation trial,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,
+        string finalHash,string consent,bool reviewed,bool backup,bool maintenance,bool replaceConfirmed,CancellationToken token)
+    {
+        if(!SqlServerAdapter.IsReorderPreview(plan)||!trial.AcceptsFinal(plan,finalHash,consent,reviewed,backup,maintenance,replaceConfirmed)||
+            source.Engine!=Engine.SqlServer||target.Engine!=Engine.SqlServer||writer.Engine!=Engine.SqlServer)
+            throw new PlanBlockedException("reorder_final_approval","Separate exact final reconstruction approval required.");
+        await using var sourceRead=await DataSession.Open(source,true,token);
+        await using var initialOwner=await DataSession.Open(target,true,token);
+        var a=await sourceRead.ActualIdentity(token);var b=await initialOwner.ActualIdentity(token);
+        DatabaseGuard.Check(a,b,b);
+        if(a!=reviewedSource||b!=reviewedTarget||!await SqlServerReorderPreparation.IsActualDatabaseOwner((SqlConnection)initialOwner.Connection,(SqlTransaction)initialOwner.Transaction,token))
+            throw new PlanBlockedException("reorder_final_owner_reader","Actual reviewed destination database owner reader required.");
+        var sourceLogin=await sourceRead.ActualPrincipal(token);var ownerLogin=await initialOwner.ActualPrincipal(token);
+        await trial.VerifyCleanup((SqlConnection)sourceRead.Connection,(SqlTransaction)sourceRead.Transaction,(SqlConnection)initialOwner.Connection,(SqlTransaction)initialOwner.Transaction,token);
+        await initialOwner.Rollback(CancellationToken.None);
+        await using var session=await DataSession.Open(writer,true,token,write:true);
+        var login=await session.ActualPrincipal(token);var effective=await session.ActualDatabasePrincipal(token);
+        if(string.IsNullOrWhiteSpace(login)||string.Equals(login,sourceLogin,StringComparison.OrdinalIgnoreCase)||string.Equals(login,ownerLogin,StringComparison.OrdinalIgnoreCase))
+            throw new PlanBlockedException("reorder_final_writer","Separate named destination writer required.");
+        string stage="preflight";bool sent=false,commitStarted=false;
+        SqlServerReorderPreparation.OwnerReference? owner=null;
+        try
+        {
+            await session.PrepareWrite(token);DatabaseGuard.Check(a,b,await session.ActualIdentity(token));
+            stage="trigger";await session.CheckDdlTriggerSafety(token);
+            stage="lock";await session.LockTable(new TableRef(trial.Table.Schema,trial.Table.Name),token);
+            DatabaseGuard.Check(a,b,await session.ActualIdentity(token));
+            if(await session.ActualPrincipal(token)!=login||await session.ActualDatabasePrincipal(token)!=effective)
+                throw new PlanBlockedException("reorder_final_principal","Writer principal changed.");
+            await session.CheckDdlTriggerSafety(token);
+            // Existing actual owner credentials are used for SELECTs only, after
+            // original is locked, before first DDL, and then released. No
+            // impersonation, grant, or authority substitution for the writer.
+            stage="owner_reference";
+            await using(var exactOwner=await DataSession.Open(target,false,token))
+            {
+                if(await exactOwner.ActualIdentity(token)!=b||await exactOwner.ActualPrincipal(token)!=ownerLogin)
+                    throw new PlanBlockedException("reorder_final_owner_identity","Owner reference changed.");
+                await exactOwner.CheckDdlTriggerSafety(token);
+                owner=await trial.CaptureFinalOwner((SqlConnection)sourceRead.Connection,(SqlTransaction)sourceRead.Transaction,(SqlConnection)exactOwner.Connection,(SqlTransaction)exactOwner.Transaction,token);
+                await exactOwner.Rollback(CancellationToken.None);
+            }
+            // Typed shadow/copy and final replacement run under one writer tx.
+            sent=true;var replacement=await trial.ReplaceInsideTransaction((SqlConnection)sourceRead.Connection,(SqlTransaction)sourceRead.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,owner,token,x=>stage=x.ToString().ToLowerInvariant());
+            stage="trigger";await session.CheckDdlTriggerSafety(token);DatabaseGuard.Check(a,b,await session.ActualIdentity(token));
+            if(await session.ActualPrincipal(token)!=login||await session.ActualDatabasePrincipal(token)!=effective)
+                throw new PlanBlockedException("reorder_final_principal","Writer principal changed.");
+            token.ThrowIfCancellationRequested();stage="commit";commitStarted=true;await session.Commit(CancellationToken.None);
+            // Acknowledged commit is independently observed. If verification
+            // cannot be confirmed, never auto-retry; it cannot undo the commit.
+            stage="postcommit";using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(45));var ct=deadline.Token;
+            await using var independentSource=await DataSession.Open(source,true,ct);
+            await using var independentOwner=await DataSession.Open(target,true,ct);
+            if(await independentSource.ActualIdentity(ct)!=a||await independentOwner.ActualIdentity(ct)!=b||await independentOwner.ActualPrincipal(ct)!=ownerLogin)
+                throw new PlanBlockedException("reorder_final_post_identity","Independent observation identity changed.");
+            await independentOwner.CheckDdlTriggerSafety(ct);
+            await trial.VerifyFinal((SqlConnection)independentSource.Connection,(SqlTransaction)independentSource.Transaction,(SqlConnection)independentOwner.Connection,(SqlTransaction)independentOwner.Transaction,replacement.ObjectId,owner,true,ct,false);
+            await using var independentWriter=await DataSession.Open(writer,true,ct);
+            if(await independentWriter.ActualIdentity(ct)!=b||await independentWriter.ActualPrincipal(ct)!=login||await independentWriter.ActualDatabasePrincipal(ct)!=effective)
+                throw new PlanBlockedException("reorder_final_post_identity","Independent writer observation identity changed.");
+            await trial.VerifyFinal((SqlConnection)independentSource.Connection,(SqlTransaction)independentSource.Transaction,(SqlConnection)independentWriter.Connection,(SqlTransaction)independentWriter.Transaction,replacement.ObjectId,owner,false,ct,false);
+            return new("committed",1,"reorder_final_verified","Reviewed ordinary reconstruction committed and independently re-observed. Recompare before other work.");
+        }
+        catch(Exception ex)
+        {
+            var code=stage+":"+RollbackOnlyTrial.FailureKind(ex);
+            if(commitStarted)return new("unknown",0,"reorder_final_commit_unconfirmed:"+code,"Commit or independent confirmation unavailable. Inspect destination; do not retry.");
+            try{await session.Rollback(CancellationToken.None);}catch{return new("unknown",0,"reorder_final_rollback_unconfirmed:"+code,"Rollback acknowledgement unavailable. Inspect destination; do not retry.");}
+            if(!sent)return new("rejected",0,code,"Final reconstruction rejected before creating the shadow.");
+            try
+            {
+                using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(45));var ct=deadline.Token;
+                await using var independentSource=await DataSession.Open(source,true,ct);await using var independentOwner=await DataSession.Open(target,true,ct);
+                if(await independentSource.ActualIdentity(ct)!=a||await independentOwner.ActualIdentity(ct)!=b||await independentOwner.ActualPrincipal(ct)!=ownerLogin)
+                    throw new PlanBlockedException("reorder_final_cleanup_identity","Rollback observation identity changed.");
+                var after=await trial.CaptureFinalOwner((SqlConnection)independentSource.Connection,(SqlTransaction)independentSource.Transaction,(SqlConnection)independentOwner.Connection,(SqlTransaction)independentOwner.Transaction,ct);
+                if(owner is null||!owner.Permissions.PreservedBy(after.Permissions))throw new PlanBlockedException("reorder_final_cleanup_acl","Rollback permission reference unavailable.");
+                await using var independentWriter=await DataSession.Open(writer,true,ct);
+                if(await independentWriter.ActualIdentity(ct)!=b||await independentWriter.ActualPrincipal(ct)!=login||await independentWriter.ActualDatabasePrincipal(ct)!=effective)
+                    throw new PlanBlockedException("reorder_final_cleanup_identity","Rollback writer observation identity changed.");
+                await trial.VerifyCleanup((SqlConnection)independentSource.Connection,(SqlTransaction)independentSource.Transaction,(SqlConnection)independentWriter.Connection,(SqlTransaction)independentWriter.Transaction,ct);
+            }
+            catch{return new("unknown",0,"reorder_final_cleanup_unconfirmed:"+code,"Independent rollback verification unavailable. Inspect destination; do not retry.");}
+            return new("rolled_back",0,code,"Final reconstruction rolled back and original independently verified. Recompare before another review.");
+        }
+    }
     public static async Task<ApplyOutcome> Execute(Endpoint source,Endpoint target,Endpoint writer,IDdlAdapter adapter,ExportPlan plan,DdlExecutionSpec spec,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token,string? approvedRequiredEffect=null,bool requiredEffectConfirmed=false,bool requiredReviewed=false,bool requiredBackupConfirmed=false,bool requiredMaintenanceConfirmed=false)
     {
         // Independent fail-closed admission at the executor boundary, not just UI or preparation.

@@ -13,6 +13,10 @@ As suites executáveis `DbCompare.Core.Tests`, `DbCompare.Data.Tests`, `DbCompar
 
 Os dois caminhos são operações tipadas separadas do aperto de NOT NULL sem preencher valores. São necessários seleção única, limite de 10 000 linhas, autorização nativa, confirmação explícita da alteração dos dados e todas as guardas de identidade, catálogo, bloqueio, revisão e transação. A prova SQL Server não qualifica um perfil de aperto direto com ACL explícita relevante nem certifica cobertura integral de direitos efetivos. As provas de commit não substituem testes negativos, rollback, concorrência, regressão integral e CI do candidato final. [Recorte e restrições](CAPABILITY-RESTRICTIONS.md#preencher-null-com-default-existente).
 
+## Reconstrução ordinal SQL Server (recorte em revisão)
+
+Ensaios reais locais distintos em bases descartáveis: preparação de cópia tipada com reversão obrigatória (`rolled_back:trial_preparation_verified`, zero alterações); e substituição definitiva de uma heap dbo de duas colunas int NOT NULL em ordem inversa (`committed:reorder_final_verified`, uma alteração), com leitor proprietário real, writer separado ordinário, backup restaurado com cópia independente verificada e confirmação específica. O ensaio de substituição confirmou recomparação igual, ordem e identidade física nova, preservação do multiconjunto dos dados por nome (incluindo duplicados), metadados e atribuições de permissões observadas, origem, cópia restaurada e objetos não selecionados intactos, sem auxiliar. Requer seleção e escopo exatos; não qualifica ACL explícita aplicável nem outras estruturas. [Limites](SQLSERVER-REORDER-DRAFT.md). A prova não substitui validação de integração nem regressão integral do candidato final.
+
 ## Laboratório defensivo opcional (Linux x64)
 
 O laboratório cria instâncias descartáveis e aleatórias de PostgreSQL 17 e SQL Server 2022 Developer, em redes próprias, sem publicar portas de BD. Usa relays locais, verifica os rótulos dos contentores e elimina somente os recursos próprios. Nunca ligar o harness a bases reais.

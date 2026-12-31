@@ -112,7 +112,7 @@ específica. Só `rolled_back` com código `trial_preparation_verified` e zero
 alterações, após confirmação independente do catálogo, dados e ausência da
 auxiliar, representa sucesso da preparação. Uma recusa, uma falha ou resultado
 indeterminado não é sucesso nem permite repetir automaticamente. A aplicação
-normal e a substituição definitiva continuam indisponíveis.
+normal continua indisponível; a substituição definitiva tem revisão separada (abaixo).
 
 O diagnóstico da preparação admite apenas um rótulo fixo da etapa (preflight,
 identity, trigger, lock, authority, space, create, copy, catalog, rollback ou
@@ -122,3 +122,34 @@ O erro principal permanece registado antes da reversão; uma falha de reversão 
 limpeza independente continua a produzir resultado indeterminado.
 
 No SQL Server 2022, a DMV [`sys.dm_db_log_space_usage`](https://learn.microsoft.com/sql/relational-databases/system-dynamic-management-views/sys-dm-db-log-space-usage-transact-sql) exige VIEW SERVER PERFORMANCE STATE. O servidor verifica essa autorização efetiva antes de consultar a DMV; a permissão apenas de base VIEW DATABASE PERFORMANCE STATE não é suficiente neste ambiente. A alternativa de VLF com privilégio apenas de base não foi qualificada no motor alvo. A ausência de autorização recusa antes da escrita; não se altera qualquer direito nem se assume capacidade. A reserva atual de ficheiros de dados e log permanece obrigatória.
+
+
+## Substituição definitiva — candidato restrito em revisão
+
+A revisão de preparação não autoriza a troca definitiva. A revisão separada
+`review.reconstruction` exige que a ligação de leitura do destino seja a do
+proprietário efetivo da base, sem impersonação, exclusivamente para observação;
+a escrita continua a utilizar credencial ordinária distinta e sem CONTROL.
+A seleção continua a excluir ACL explícita na tabela/coluna/schema selecionados,
+dependências, módulos locais, triggers e RLS. Não se garante a cobertura
+universal de permissões efetivas ou de reconstruções arbitrárias. Exige-se a
+janela de manutenção exclusiva e a capacidade comprovada de rollback/restauro.
+
+O escritor comprova visibilidade efetiva de metadados e segurança de base,
+ALTER ANY ROLE, ALTER ANY USER, VIEW DEFINITION no schema e objeto selecionados,
+e as permissões nativas de escrita já existentes. A observação do proprietário
+independente é adquirida depois do lock original e antes do DDL; se bloquear,
+não for visível ou divergir do escritor, a operação não prossegue. O escritor
+repete as verificações de identidade, dados, dependências, ACL observadas e
+catálogo em transação. A cópia auxiliar é criada e comparada pelo mesmo
+percurso tipado da preparação; apenas depois é feita a substituição tipada na
+mesma transação. A identidade física da tabela muda explicitamente, enquanto a
+definição e o multiconjunto dos dados revistos são preservados. As observações
+independentes pós-commit do proprietário e escritor são obrigatórias; qualquer
+resultado indeterminado exige inspeção e nunca repetição automática.
+
+`POST /api/reorder/replace` recebe a revisão exata e `finalHash`, confirmação
+`RECONSTRUIR <base>`, `reviewed`, `backupConfirmed`, `maintenanceConfirmed`,
+`replaceConfirmed`, `writer`, e a mesma ligação `restoredBackup` reintroduzida.
+O Apply genérico permanece indisponível. Nenhuma credencial é conferida ou
+persistida pela revisão. Num candidato local distinto deste integrado, a aplicação real no recorte foi validada através do Bluegate em três bases descartáveis: commit confirmado, uma alteração, recomparação igual, nova identidade física e ordem, dados e metadados protegidos observados intactos, origem e backup intactos, auxiliar ausente. Este resultado não substitui a validação integral da árvore combinada nem prova suporte fora do recorte.
