@@ -4,7 +4,7 @@ As suites executáveis `DbCompare.Core.Tests`, `DbCompare.Data.Tests`, `DbCompar
 
 ## Preencher NULL com DEFAULT existente
 
-**Recortes funcionais locais, não publicados.** As duas provas foram efetuadas em candidatos locais distintos, usando exclusivamente bases descartáveis; não são um resultado de CI, uma regressão integral do candidato combinado ou uma prova universal de suporte a DEFAULT.
+**Recortes funcionais validados localmente, em revisão.** As duas provas foram efetuadas em candidatos locais distintos, usando exclusivamente bases descartáveis; não são um resultado de CI, uma regressão integral do candidato combinado ou uma prova universal de suporte a DEFAULT.
 
 | Motor e recorte | Prova funcional real | Preservação observada |
 |---|---|---|
