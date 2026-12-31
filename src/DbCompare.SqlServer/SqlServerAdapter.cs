@@ -1018,15 +1018,23 @@ ORDER BY s.name,t.name;
         return rows.ToImmutable();
     }
 
-    // This is a separate typed preparation contract, not an executable export.
-    // Native ordinary product-route qualification is still deliberately closed.
+    // Separate preparation review derives a typed candidate only; writer
+    // admission is independently checked in the protected transaction.
     internal async Task<SqlServerReorderPreparation?> PrepareReorderTrialAsync(Endpoint source,Endpoint target,
         Endpoint restoredBackup,SelectionRequest selection,ExportPlan approved,CancellationToken token)
     {
-        if(!SqlServerReorderPreparation.NativeGatePassed||!IsReorderPreview(approved))return null;
+        if(!IsReorderPreview(approved))return null;
         var state=await BuildState(source,target,token);
         var fresh=await ObserveReorderReview(state,selection,ConnectionString(source),ConnectionString(target),token,restoredBackup);
         return SqlServerReorderPreparation.Bind(approved,fresh.Plan,fresh.Review);
+    }
+
+    internal async Task<(ExportPlan Plan,SqlServerReorderPreparation? Trial)> ReviewReorderTrialAsync(Endpoint source,Endpoint target,
+        Endpoint restoredBackup,SelectionRequest selection,CancellationToken token)
+    {
+        var state=await BuildState(source,target,token);
+        var fresh=await ObserveReorderReview(state,selection,ConnectionString(source),ConnectionString(target),token,restoredBackup);
+        return (fresh.Plan,SqlServerReorderPreparation.Bind(fresh.Plan,fresh.Plan,fresh.Review));
     }
 
     // Explicit read-only preview for a selected reorder, no generic fallthrough.

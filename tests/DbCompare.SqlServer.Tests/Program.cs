@@ -93,7 +93,7 @@ if (args is ["--reorder-draft"])
     Check(SqlServerReorderDraft.BindRecovery(review,source,src,dst,target,restored,data.Rows) is null,"Copy cannot bind different original review catalog");
     var recoveryPlan=SqlServerReorderDraft.PreviewPlan(state.Report,selection,withRecovery);
     var trial=SqlServerReorderPreparation.Bind(recoveryPlan,recoveryPlan,withRecovery)??throw new Exception("Missing typed trial");
-    Check(!SqlServerReorderPreparation.NativeGatePassed,"Native preparation gate stays closed");
+    Check(!SqlServerReorderPreparation.SpaceQualified(3,null,8L*1024*1024)&&!SqlServerReorderPreparation.SpaceQualified(3,8L*1024*1024,1)&&SqlServerReorderPreparation.SpaceQualified(10000,8L*1024*1024,8L*1024*1024)&&!SqlServerReorderPreparation.SpaceQualified(10001,long.MaxValue,long.MaxValue),"Native capacity evidence required, bounded reserve");
     Check(trial.CreateShadow=="CREATE TABLE [dbo].[__bluegate_reorder_trial] ([code] int NOT NULL, [id] int NOT NULL);"&&
         trial.CopyRows=="INSERT INTO [dbo].[__bluegate_reorder_trial] ([code], [id]) SELECT [code], [id] FROM [dbo].[items];",
         "Fixed shadow and named bounded copy only");
@@ -101,6 +101,19 @@ if (args is ["--reorder-draft"])
     Check(SqlServerReorderPreparation.Bind(recoveryPlan,preview,withRecovery) is null,"Preparation requires unchanged reviewed plan");
     Check(SqlServerReorderPreparation.Bind(recoveryPlan,recoveryPlan,withRecovery with {ReviewHash="different"}) is null,"Preparation binds exact review evidence");
     Check(trial.Accepts(recoveryPlan,trial.ConsentHash,trial.Consent,true,true,true,true),"Separate preparation approval binds exact evidence");
+    var trialShadow=new ObjectKey(ObjectKind.Table,"dbo","__bluegate_reorder_trial");
+    var shadowObjects=source.Objects.Where(o=>o.Key==table||o.Key.Kind==ObjectKind.Column&&o.Key.Parent==table.Name&&o.Key.Schema==table.Schema)
+        .Select(o=>o.Key==table?o with {Key=trialShadow}:o with {Key=new(ObjectKind.Column,trialShadow.Schema,o.Key.Name,trialShadow.Name),Dependencies=[trialShadow.Id]});
+    var shadowSnapshot=CatalogSnapshot.Create(Engine.SqlServer,target.Objects.Concat(shadowObjects),target.CoverageLimits.Append(SqlServerSimpleIndexApply.UniqueTableEvidence(trialShadow)));
+    var shadowObservation=dst with {Objects=dst.Objects.Add(trialShadow.Id,originalPhysical with {Key=trialShadow,ObjectId=originalPhysical.ObjectId+1000,Modified="trial-only"})};
+    var sourceObserved=new SqlServerAdapter.ObservedCatalog(source,src,null);var originalObserved=new SqlServerAdapter.ObservedCatalog(target,dst,null);
+    var shadowObserved=new SqlServerAdapter.ObservedCatalog(shadowSnapshot,shadowObservation,null);
+    Check(trial.Baseline(sourceObserved,originalObserved),"Exact original independent baseline");
+    Check(!trial.Baseline(sourceObserved,shadowObserved),"Shadow must be absent before trial and after rollback");
+    Check(trial.OnlyShadowAdded(originalObserved,shadowObserved,sourceObserved),"Only expected typed shadow differs, original retained");
+    Check(!trial.OnlyShadowAdded(originalObserved,shadowObserved with { Drop=shadowObservation with {Objects=shadowObservation.Objects.SetItem(table.Id,originalPhysical with {Modified="unexpected"})}},sourceObserved),"Original physical drift rejected");
+    Check(!trial.OnlyShadowAdded(originalObserved,shadowObserved with { Snapshot=CatalogSnapshot.Create(Engine.SqlServer,shadowSnapshot.Objects,shadowSnapshot.CoverageLimits.Append("unexpected scope"))},sourceObserved),"Unselected coverage drift rejected");
+
     Check(!trial.Accepts(recoveryPlan,trial.ConsentHash,"APLICAR fixture",true,true,true,true),"Ordinary Apply confirmation cannot authorize trial");
     Check(!trial.Accepts(recoveryPlan,"different",trial.Consent,true,true,true,true)&&
         !trial.Accepts(recoveryPlan,trial.ConsentHash,trial.Consent,true,true,true,false)&&

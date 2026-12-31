@@ -514,12 +514,12 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         {throw new PlanBlockedException("pg_schema_table_current_timeout","Current destination catalog observation could not be established.");}
     }
     // Distinct preparation review, never the committing Apply path. No HTTP
-    // route is admitted while the exact native ordinary product gate is closed.
+    // caller must supply separately approved recovery and preparation evidence.
     internal static async Task<ApplyOutcome> ExecuteReorderPreparation(Endpoint source,Endpoint target,Endpoint writer,
         ExportPlan plan,SqlServerReorderPreparation trial,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,
         string trialHash,string consent,bool reviewed,bool backup,bool maintenance,bool preparationConfirmed,CancellationToken token)
     {
-        if(!SqlServerReorderPreparation.NativeGatePassed||!SqlServerAdapter.IsReorderPreview(plan)||
+        if(!SqlServerAdapter.IsReorderPreview(plan)||
             !trial.Accepts(plan,trialHash,consent,reviewed,backup,maintenance,preparationConfirmed))
             throw new PlanBlockedException("reorder_trial_not_qualified","Preparation requires a separate exact qualified rollback-only approval.");
         if(source.Engine!=Engine.SqlServer||target.Engine!=Engine.SqlServer||writer.Engine!=Engine.SqlServer)
@@ -529,23 +529,30 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         var a=await sourceRead.ActualIdentity(token);var b=await targetRead.ActualIdentity(token);
         if(a!=reviewedSource||b!=reviewedTarget)throw new PlanBlockedException("reorder_trial_identity","Reviewed physical endpoints changed.");
         var readLogin=await sourceRead.ActualPrincipal(token);var targetLogin=await targetRead.ActualPrincipal(token);
+        // Independent reader baseline before opening the writer; actual writer
+        // must match the same reviewed physical/logical original in transaction.
+        await trial.VerifyCleanup((SqlConnection)sourceRead.Connection,(SqlTransaction)sourceRead.Transaction,
+            (SqlConnection)targetRead.Connection,(SqlTransaction)targetRead.Transaction,token);
         // Do not retain target read transaction while obtaining the exclusive lock.
         await targetRead.Rollback(CancellationToken.None);
         await using var session=await DataSession.Open(writer,true,token,write:true);
         var login=await session.ActualPrincipal(token);var effective=await session.ActualDatabasePrincipal(token);
         if(string.IsNullOrWhiteSpace(login)||string.Equals(login,readLogin,StringComparison.OrdinalIgnoreCase)||string.Equals(login,targetLogin,StringComparison.OrdinalIgnoreCase))
             throw new PlanBlockedException("reorder_trial_writer","Separate named destination writer required.");
+        var stage=RollbackTrialStage.Preflight;
+        void Mark(RollbackTrialStage value)=>stage=value;
         return await RollbackOnlyTrial.Run(async ct=>{
-            await session.PrepareWrite(ct);DatabaseGuard.Check(a,b,await session.ActualIdentity(ct));
-            await session.CheckDdlTriggerSafety(ct);
-            await session.LockTable(new TableRef(trial.Table.Schema,trial.Table.Name),ct);
-            DatabaseGuard.Check(a,b,await session.ActualIdentity(ct));
+            Mark(RollbackTrialStage.Preflight);await session.PrepareWrite(ct);
+            Mark(RollbackTrialStage.Identity);DatabaseGuard.Check(a,b,await session.ActualIdentity(ct));
+            Mark(RollbackTrialStage.Trigger);await session.CheckDdlTriggerSafety(ct);
+            Mark(RollbackTrialStage.Lock);await session.LockTable(new TableRef(trial.Table.Schema,trial.Table.Name),ct);
+            Mark(RollbackTrialStage.Identity);DatabaseGuard.Check(a,b,await session.ActualIdentity(ct));
             if(await session.ActualPrincipal(ct)!=login||await session.ActualDatabasePrincipal(ct)!=effective)
                 throw new PlanBlockedException("reorder_trial_principal","Writer principal changed.");
-            await session.CheckDdlTriggerSafety(ct);
+            Mark(RollbackTrialStage.Trigger);await session.CheckDdlTriggerSafety(ct);
             await trial.PrepareInsideRollbackOnly((SqlConnection)sourceRead.Connection,(SqlTransaction)sourceRead.Transaction,
-                (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,ct);
-            await session.CheckDdlTriggerSafety(ct);
+                (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,ct,Mark);
+            Mark(RollbackTrialStage.Trigger);await session.CheckDdlTriggerSafety(ct);
         },session.Rollback,async ct=>{
             await using var independentSource=await DataSession.Open(source,true,ct);
             await using var independentTarget=await DataSession.Open(writer,true,ct);
@@ -555,7 +562,14 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             await independentTarget.CheckDdlTriggerSafety(ct);
             await trial.VerifyCleanup((SqlConnection)independentSource.Connection,(SqlTransaction)independentSource.Transaction,
                 (SqlConnection)independentTarget.Connection,(SqlTransaction)independentTarget.Transaction,ct);
-        },token);
+            // Confirm cleanup from the original independent reader as well;
+            // disagreement cannot be reported as a verified rollback.
+            await using var independentReader=await DataSession.Open(target,true,ct);
+            if(await independentReader.ActualIdentity(ct)!=b||await independentReader.ActualPrincipal(ct)!=targetLogin)
+                throw new PlanBlockedException("reorder_trial_cleanup_reader","Independent reader identity changed.");
+            await trial.VerifyCleanup((SqlConnection)independentSource.Connection,(SqlTransaction)independentSource.Transaction,
+                (SqlConnection)independentReader.Connection,(SqlTransaction)independentReader.Transaction,ct);
+        },token,()=>stage);
     }
 
     public static async Task<ApplyOutcome> Execute(Endpoint source,Endpoint target,Endpoint writer,IDdlAdapter adapter,ExportPlan plan,DdlExecutionSpec spec,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token,string? approvedRequiredEffect=null,bool requiredEffectConfirmed=false,bool requiredReviewed=false,bool requiredBackupConfirmed=false,bool requiredMaintenanceConfirmed=false)

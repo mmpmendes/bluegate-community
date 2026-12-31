@@ -81,6 +81,7 @@ app.MapPost("/api/invalidate", (HttpContext c) => W(c).Invalidate());
 app.MapGet("/api/preview", (HttpContext c) => W(c).Preview());
 app.MapGet("/api/review", (HttpContext c) => W(c).Review());
 app.MapPost("/api/apply", (HttpContext c, ApplyRequest r) => W(c).StartApply(r));
+app.MapPost("/api/reorder/prepare", (HttpContext c, ReorderTrialRequest r) => W(c).StartReorderTrial(r));
 app.MapGet("/api/export/sql", (HttpContext c) => W(c).Export(false,c.Request.Query["hash"].ToString()));
 app.MapGet("/api/export/plan", (HttpContext c) => W(c).Export(true,c.Request.Query["hash"].ToString()));
 app.MapGet("/api/history", (HttpContext c) => W(c).History());
@@ -99,8 +100,13 @@ record ConnectRequest(Engine Engine, string Source, string Target, bool LocalLab
 record DataRequest(string Schema, string Table, string[]? Key, bool AllowLockingRead = false, int MaxSpoolMiB = 2048);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 record ApplyRequest(string RevisionId,string ReviewHash,string PlanHash,string Confirmation,string? DestructiveConfirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,string Writer,bool ExistingRowsDefaultConfirmed=false,bool ExistingRowsConfirmed=false);
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+record ReorderTrialRequest(string RevisionId,string ReviewHash,string PlanHash,string TrialHash,string Confirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,bool PreparationConfirmed,string Writer,string RestoredBackup);
+record ReorderTrialReview(string TrialHash,string Confirmation,int Rows,string Commands);
 record ExecutionReview(string RevisionId,string ReviewHash,string PlanHash,string Mode,PhysicalDatabase? Source,PhysicalDatabase? Target,DateTimeOffset ExpiresUtc,bool Eligible,string? Reason,bool Destructive,string Confirmation,string? DestructiveConfirmation,DdlExecutionSpec? Ddl,ImmutableArray<DataOperation> Data,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ExistingRowsEffect=null)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ReorderTrialReview? Preparation {get;init;}
     // Presentation only, derived from the server-held reviewed execution.
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? SqlServerNullability => Eligible && Target?.Engine == Engine.SqlServer &&
@@ -221,10 +227,16 @@ sealed class Workspace
     IResult StartRecoveryPreview(SqlServerAdapter sql,ComparisonReport report,SelectionRequest request,Endpoint? restored)
     {
         return Start("preview",async token=>{
-            ExportPlan result;
-            try { result=await sql.ExportReorderRecoveryAsync(source!,target!,restored!,request,token); }
+            ExportPlan result;SqlServerReorderPreparation? trial;
+            try { (result,trial)=await sql.ReviewReorderTrialAsync(source!,target!,restored!,request,token); }
             finally { restored=null; }
             var execution=await BuildReview(result,report,token);
+            // This is consent to attempt qualification, not an eligible final Apply.
+            if(trial is not null){
+                var a=await DatabaseGuard.Read(source!,token);var b=await DatabaseGuard.Read(target!,token);DatabaseGuard.Check(a,b,b);
+                execution=execution with {Source=a,Target=b,Preparation=new(trial.ConsentHash,trial.Consent,trial.Rows,trial.CreateShadow+"\n"+trial.CopyRows+"\n-- Reversão obrigatória pelo Bluegate; não executar autonomamente."),
+                    ReviewHash=ModelJson.Hash(ModelJson.Serialize(new{execution.ReviewHash,a,b,trial.ConsentHash,trial.Consent}))};
+            }
             lock(gate){review=execution;preview=result;script=result.Script;plan=ModelJson.Serialize(result);previewHash=result.PlanSha256;
                 AddHistory("DDL preview",result.SourceEndpoint,result.TargetEndpoint,result.Included.Length,result.PlanSha256);}
         });
@@ -260,6 +272,43 @@ sealed class Workspace
         return new(id,reviewHash,hash,mode,a,b,expires,reason is null,reason,destructive,confirm,extra,ddlSpec,operations,existingRowsEffect);
     }
     public IResult Review(){lock(gate){if(review is null)return Results.NotFound();FreshExportReview();return Results.Json(review,ModelJson.Options);}}
+    public IResult StartReorderTrial(ReorderTrialRequest r)
+    {
+        lock(gate){Idle();Connected();var approval=review;
+            if(approval is null||approval.Eligible||approval.Preparation is not {} trialReview||approval.Source is null||approval.Target is null||
+                preview is not ExportPlan planValue||!SqlServerAdapter.IsReorderPreview(planValue)||adapter is not SqlServerAdapter sql||ddl is not {} report||
+                approval.ExpiresUtc<=DateTimeOffset.UtcNow||approval.RevisionId!=r.RevisionId||approval.ReviewHash!=r.ReviewHash||approval.PlanHash!=r.PlanHash||
+                trialReview.TrialHash!=r.TrialHash||trialReview.Confirmation!=r.Confirmation)
+                throw new PlanBlockedException("reorder_trial_approval","A fresh separate preparation review is required.");
+            if(!r.BackupConfirmed||!r.Reviewed||!r.MaintenanceConfirmed||!r.PreparationConfirmed||
+                string.IsNullOrWhiteSpace(r.Writer)||r.Writer.Length>8192||string.IsNullOrWhiteSpace(r.RestoredBackup)||r.RestoredBackup.Length>8192)
+                throw new PlanBlockedException("reorder_trial_confirmation","Confirm backup, maintenance, and rollback-only preparation; supply separate writer and restored-copy read credentials.");
+            var writer=SafeEndpoint(Engine.SqlServer,r.Writer,target!.AllowInsecureLocalLab);var restored=SafeEndpoint(Engine.SqlServer,r.RestoredBackup,target.AllowInsecureLocalLab);
+            var wb=new SqlConnectionStringBuilder(writer.GetConnectionString());var rb=new SqlConnectionStringBuilder(restored.GetConnectionString());
+            var sb=new SqlConnectionStringBuilder(source!.GetConnectionString());var tb=new SqlConnectionStringBuilder(target.GetConnectionString());
+            EndpointIdentity Identity(SqlConnectionStringBuilder b)=>new(b.DataSource,b.InitialCatalog);
+            if(Identity(wb)!=planValue.TargetEndpoint||Identity(wb)==planValue.SourceEndpoint||Identity(rb)==planValue.TargetEndpoint||Identity(rb)==planValue.SourceEndpoint||
+                wb.IntegratedSecurity||string.IsNullOrWhiteSpace(wb.UserID)||string.Equals(wb.UserID,sb.UserID,StringComparison.OrdinalIgnoreCase)||string.Equals(wb.UserID,tb.UserID,StringComparison.OrdinalIgnoreCase))
+                throw new PlanBlockedException("reorder_trial_endpoints","Select the reviewed destination writer and a separate restored copy; no write connection opened.");
+            var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,planValue.Requested,false,false,report.SourceEndpoint,report.TargetEndpoint);
+            var oldSource=source;var oldTarget=target;
+            // Capture only approvals, not the request record with plaintext connections.
+            var trialHash=r.TrialHash;var consent=r.Confirmation;var reviewed=r.Reviewed;var backup=r.BackupConfirmed;var maintenance=r.MaintenanceConfirmed;var confirmed=r.PreparationConfirmed;
+            AddHistory("Preparation started — reconcile if no terminal result",planValue.SourceEndpoint,planValue.TargetEndpoint,0,approval.ReviewHash);
+            // Start consumes the review before dispatch. Fresh recovery observation
+            // occurs before opening the ordinary writer; no secret is persisted.
+            return Start("apply",async token=>{using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromMinutes(2));token=deadline.Token;ApplyOutcome result;
+                try{
+                    var trial=await sql.PrepareReorderTrialAsync(oldSource,oldTarget,restored,request,planValue,token)??throw new PlanBlockedException("reorder_trial_stale","Fresh recovery and review evidence unavailable.");
+                    result=await DdlApply.ExecuteReorderPreparation(oldSource,oldTarget,writer,planValue,trial,approval.Source,approval.Target,trialHash,consent,reviewed,backup,maintenance,confirmed,token);
+                }catch(PlanBlockedException e){result=new("rejected",0,e.Code,e.Message);}
+                catch(OperationCanceledException){result=new("rejected",0,"cancelled","Preparation cancelled before dispatch. Recompare.");}
+                catch(Exception ex){result=new("unknown",0,"trial_unconfirmed:preflight:"+RollbackOnlyTrial.FailureKind(ex),"Preparation could not be confirmed. Inspect destination; do not retry.");}
+                finally {writer=null!;restored=null!;}
+                lock(gate){outcome=result;AddHistory("Preparation "+result.State,planValue.SourceEndpoint,planValue.TargetEndpoint,0,approval.ReviewHash);ddl=null;ddlRows=[];ClearData();}
+            });
+        }
+    }
     public IResult StartApply(ApplyRequest r)
     {
         lock(gate){Idle();Connected();var approval=review;var p=preview;

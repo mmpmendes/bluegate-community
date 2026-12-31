@@ -16,12 +16,22 @@ if (args is ["--rollback-only-trial"])
         if(fail=="cancel")cancellation.Cancel();
         var result=await RollbackOnlyTrial.Run(ct=>{calls.Add("prepare");if(fail=="prepare")throw new InvalidOperationException();return Task.CompletedTask;},
             ct=>{calls.Add("rollback");Check(!ct.IsCancellationRequested,"Mandatory rollback independent of cancellation");if(fail=="rollback")throw new InvalidOperationException();return Task.CompletedTask;},
-            ct=>{calls.Add("verify");Check(!ct.IsCancellationRequested,"Independent verify not using operator token");if(fail=="verify")throw new InvalidOperationException();return Task.CompletedTask;},cancellation.Token);
+            ct=>{calls.Add("verify");Check(!ct.IsCancellationRequested,"Independent verify not using operator token");if(fail=="verify")throw new InvalidOperationException();return Task.CompletedTask;},cancellation.Token,()=>RollbackTrialStage.Space);
         Check(result.Changes==0&&result.State!=("committed"),"Trial never commits or reports mutation");
         Check(calls.SequenceEqual(fail=="cancel"?["rollback","verify"]:fail=="rollback"?["prepare","rollback"]:["prepare","rollback","verify"]),"Lifecycle "+fail);
-        Check(result.Code==(fail=="none"?"trial_preparation_verified":fail=="rollback"?"trial_rollback_unconfirmed":fail=="verify"?"trial_cleanup_unconfirmed":"trial_preparation_failed"),"Terminal result "+fail);
+        Check(result.Code==(fail=="none"?"trial_preparation_verified":fail=="rollback"?"trial_rollback_unconfirmed:rollback:invalid_operation":fail=="verify"?"trial_cleanup_unconfirmed:cleanup:invalid_operation":fail=="cancel"?"trial_preparation_failed:space:cancelled":"trial_preparation_failed:space:invalid_operation"),"Terminal result "+fail);
         Check(result.State==(fail is "rollback" or "verify"?"unknown":"rolled_back"),"Terminal state "+fail);
     }
+    foreach(var stage in Enum.GetValues<RollbackTrialStage>())
+    {
+        var res=await RollbackOnlyTrial.Run(_=>throw new InvalidOperationException("secret connection string; forbidden SQL"),_=>Task.CompletedTask,_=>Task.CompletedTask,default,()=>stage);
+        Check(res.Code=="trial_preparation_failed:"+RollbackOnlyTrial.Stage(stage)+":invalid_operation"&&!res.Message.Contains("secret")&&!res.Code.Contains("secret"),"Bounded stage-only diagnostic "+stage);
+    }
+    bool rollbackAfterBadDiagnostic=false;
+    var badDiagnostic=await RollbackOnlyTrial.Run(_=>throw new InvalidOperationException("secret"),_=>{rollbackAfterBadDiagnostic=true;return Task.CompletedTask;},_=>Task.CompletedTask,default,()=>throw new InvalidOperationException());
+    Check(rollbackAfterBadDiagnostic&&badDiagnostic.State=="rolled_back"&&badDiagnostic.Code=="trial_preparation_failed:preflight:invalid_operation","Diagnostic callback failure cannot bypass rollback");
+    Check(RollbackOnlyTrial.SqlNumber(-2)=="sql_negative_2"&&RollbackOnlyTrial.SqlNumber(2627)=="sql_2627"&&RollbackOnlyTrial.SqlNumber(int.MinValue)=="sql_negative_2147483648","Bounded native SQL numbers without exception text");
+    Check(RollbackOnlyTrial.FailureKind(new PlanBlockedException("reorder_trial_space_unqualified","secret"))=="reorder_trial_space_unqualified"&&RollbackOnlyTrial.FailureKind(new PlanBlockedException("sensitive string", "secret"))=="plan_blocked","Only bounded safe refusal code emitted");
     return 0;
 }
 var denied=new PostgresException("sensitive relation and server details","ERROR","ERROR",PostgresErrorCodes.InsufficientPrivilege);

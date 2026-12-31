@@ -58,7 +58,7 @@ A correspondência da tabela não certifica a origem do backup, a recuperação 
 base ou a cobertura absoluta de permissões. Não habilita Apply. O contrato esperado de
 pós-condição também permanece vinculado à revisão apenas não executável.
 
-## Preparação transacional com reversão obrigatória (candidato fechado)
+## Preparação transacional com reversão obrigatória (admissão nativa por operação)
 
 O contrato separado de preparação exige a mesma revisão exata da recuperação,
 consentimento específico `PREPARAR E REVERTER`, e um utilizador de escrita distinto
@@ -71,7 +71,54 @@ falha, exige reversão confirmada e uma observação independente da ausência d
 auxiliar, da definição, identidade e valores revistos do original e do catálogo.
 Se a reversão ou confirmação independente falhar, o resultado fica indeterminado.
 
-Ainda não existe admissão Web nem execução autorizada: a qualificação nativa e
-integrada desta operação distinta, incluindo visibilidade, autoridade, espaço e
-log, permanece por demonstrar. Não equivale à reconstrução ou garante preservação
-integral de todas as permissões durante uma substituição de identidade.
+A revisão Web apresenta uma confirmação separada para tentar a preparação, nunca
+para aplicar a reconstrução. A admissão depende de observação nativa fresca no
+escritor: visibilidade de metadados e segurança, ausência de política RLS, direitos
+CREATE TABLE/ALTER dbo/SELECT, sem CONTROL, espaço atualmente livre no filegroup
+predefinido e no log (VIEW SERVER PERFORMANCE STATE efetivo exigido por `sys.dm_db_log_space_usage`; nenhuma suposição de
+autogrowth). Qualquer recusa ou informação ausente impede a primeira escrita.
+A reserva conservadora não garante que a operação não falhe; a reversão obrigatória
+continua a aplicar-se. Um candidato experimental com este percurso foi validado
+num ensaio real descartável SQL Server 2022: cópia de recuperação independente
+restaurada e comparada, conta de escrita ordinária elegível, preparação revista,
+resultado `rolled_back:trial_preparation_verified` com zero alterações e ausência
+da auxiliar confirmada. As três bases conservaram os catálogos e dados observados.
+Esta prova não é uma regressão integral deste candidato combinado e não qualifica
+a reconstrução definitiva ou a preservação integral de ACL após substituição.
+
+### Qualificação ordinária do percurso de preparação
+
+A conta escritora existente tem de ser distinta das contas de leitura e não pode
+ser sysadmin, db_owner ou ter CONTROL SERVER/DATABASE. São necessárias permissões
+nativas efetivas CREATE TABLE na base, ALTER no schema dbo, SELECT na tabela
+original e SELECT/INSERT na auxiliar criada; a operação não concede permissões.
+Aplicam-se os requisitos de visibilidade de catálogo e triggers já existentes,
+VIEW SECURITY DEFINITION e VIEW SERVER PERFORMANCE STATE (para observar o log
+com a DMV nativa de SQL Server 2022). O leitor independente também tem de comprovar visibilidade
+de metadados/segurança e a definição e linhas da tabela original. Não é aceite ACL
+explícita aplicável ou política de segurança de linhas no recorte ordinário. A
+observação de permissões é das atribuições visíveis, não prova direitos ocultos.
+
+Na revisão normal, indicar a ligação de leitura da cópia efetivamente restaurada.
+`POST /api/preview` devolve a revisão de tabela não executável e, quando ligada à
+cópia independente, `review.preparation` com `trialHash`, `confirmation`, `rows`
+e os comandos tipados da preparação. `review.eligible` continua falso. O pedido
+separado `POST /api/reorder/prepare` contém `revisionId`, `reviewHash`, `planHash`,
+`trialHash`, `confirmation`, `reviewed`, `backupConfirmed`, `maintenanceConfirmed`,
+`preparationConfirmed`, `writer` e novamente `restoredBackup`. A preparação fica
+consumida antes do despacho; não se guarda a ligação da cópia ou do escritor na
+revisão. O servidor recalcula a revisão da recuperação e verifica a confirmação
+específica. Só `rolled_back` com código `trial_preparation_verified` e zero
+alterações, após confirmação independente do catálogo, dados e ausência da
+auxiliar, representa sucesso da preparação. Uma recusa, uma falha ou resultado
+indeterminado não é sucesso nem permite repetir automaticamente. A aplicação
+normal e a substituição definitiva continuam indisponíveis.
+
+O diagnóstico da preparação admite apenas um rótulo fixo da etapa (preflight,
+identity, trigger, lock, authority, space, create, copy, catalog, rollback ou
+cleanup), um código conhecido de recusa, tipo reduzido de erro ou número nativo
+SQL Server. Nunca inclui SQL, credenciais, mensagem da exceção ou stack trace.
+O erro principal permanece registado antes da reversão; uma falha de reversão ou
+limpeza independente continua a produzir resultado indeterminado.
+
+No SQL Server 2022, a DMV [`sys.dm_db_log_space_usage`](https://learn.microsoft.com/sql/relational-databases/system-dynamic-management-views/sys-dm-db-log-space-usage-transact-sql) exige VIEW SERVER PERFORMANCE STATE. O servidor verifica essa autorização efetiva antes de consultar a DMV; a permissão apenas de base VIEW DATABASE PERFORMANCE STATE não é suficiente neste ambiente. A alternativa de VLF com privilégio apenas de base não foi qualificada no motor alvo. A ausência de autorização recusa antes da escrita; não se altera qualquer direito nem se assume capacidade. A reserva atual de ficheiros de dados e log permanece obrigatória.

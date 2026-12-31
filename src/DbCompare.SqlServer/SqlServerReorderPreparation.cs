@@ -8,10 +8,10 @@ namespace DbCompare.SqlServer;
 
 // A bounded typed trial never retires the original table. The executor owns
 // rollback and independent cleanup. No general SQL or writer capability is
-// accepted from the caller. Native product-route qualification remains closed.
+// accepted from the caller. Admission is freshly derived inside the protected
+// writer transaction; it is not a static capability flag.
 internal sealed class SqlServerReorderPreparation
 {
-    public static bool NativeGatePassed => false;
     private const string ShadowName="__bluegate_reorder_trial";
     private static readonly ObjectKey Shadow=new(ObjectKind.Table,"dbo",ShadowName);
     private readonly ExportPlan plan;
@@ -19,8 +19,9 @@ internal sealed class SqlServerReorderPreparation
     private SqlServerReorderPreparation(ExportPlan plan,SqlServerReorderDraft.Review review)
     {this.plan=plan;this.review=review;}
     public ObjectKey Table=>review.Table;
+    public int Rows=>review.Rows;
     public string Consent=>"PREPARAR E REVERTER "+plan.TargetEndpoint!.Database;
-    public string ConsentHash=>ModelJson.Hash(ModelJson.Serialize(new{Kind="sql2022-reorder-preparation-trial-v1",plan.PlanSha256,review.ReviewHash,review.RecoveryHash,Shadow,Consent}));
+    public string ConsentHash=>ModelJson.Hash(ModelJson.Serialize(new{Kind="sql2022-reorder-preparation-trial-v1",plan.PlanSha256,review.ReviewHash,review.RecoveryHash,Shadow,Consent,CommandsHash=ModelJson.Hash(CreateShadow+"\n"+CopyRows)}));
     internal static SqlServerReorderPreparation? Bind(ExportPlan approved,ExportPlan fresh,SqlServerReorderDraft.Review review)
     {
         if(!SqlServerAdapter.IsReorderPreview(approved)||approved.Engine!=Engine.SqlServer||approved.PlanSha256!=fresh.PlanSha256||approved.Script!=fresh.Script||
@@ -49,9 +50,37 @@ internal sealed class SqlServerReorderPreparation
     {
         RequireTx(db,tx);
         await using var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=10;
-        q.CommandText="SELECT CASE WHEN ("+SqlServerCatalogVisibility.CompleteMetadataQuery+")=1 AND XACT_STATE()=1 AND IS_SRVROLEMEMBER('sysadmin')=0 AND IS_MEMBER('db_owner')=0 AND HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CREATE TABLE')=1 AND HAS_PERMS_BY_NAME('dbo','SCHEMA','ALTER')=1 AND HAS_PERMS_BY_NAME(@table,'OBJECT','SELECT')=1 THEN 1 ELSE 0 END;";
+        q.CommandText="SELECT CASE WHEN ("+SqlServerCatalogVisibility.CompleteMetadataQuery+")=1 AND XACT_STATE()=1 AND IS_SRVROLEMEMBER('sysadmin')=0 AND IS_MEMBER('db_owner')=0 AND HAS_PERMS_BY_NAME(NULL,NULL,'CONTROL SERVER')=0 AND HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CONTROL')=0 AND HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW SECURITY DEFINITION')=1 AND HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CREATE TABLE')=1 AND HAS_PERMS_BY_NAME('dbo','SCHEMA','ALTER')=1 AND HAS_PERMS_BY_NAME(@table,'OBJECT','SELECT')=1 AND HAS_PERMS_BY_NAME('sys.security_predicates','OBJECT','SELECT')=1 AND NOT EXISTS(SELECT 1 FROM sys.security_predicates WHERE target_object_id=OBJECT_ID(@table,'U')) THEN 1 ELSE 0 END;";
         q.Parameters.Add("@table",SqlDbType.NVarChar,517).Value=Name(Table);
         Require(await q.ExecuteScalarAsync(token) is 1,"reorder_trial_authority");
+    }
+    // Conservative, bounded space estimate from existing allocated writable
+    // default filegroup and current log only; no autogrowth assumption. This
+    // is a precondition, not a promise that SQL Server cannot run out of space.
+    internal static bool SpaceQualified(int rows,long? dataBytes,long? logBytes) => rows is >=0 and <=10000 &&
+        dataBytes is >=0 && logBytes is >=0 && dataBytes>=Math.Max(2L*1024*1024,256L*rows) &&
+        logBytes>=Math.Max(4L*1024*1024,512L*rows);
+    private async Task CheckSpace(SqlConnection db,SqlTransaction tx,CancellationToken token)
+    {
+        await using var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=10;
+        // SQL Server 2022 requires effective VIEW SERVER PERFORMANCE STATE
+        // for sys.dm_db_log_space_usage. Do not issue the DMV query on the
+        // previous (insufficient) database-scoped performance permission.
+        q.CommandText="SELECT HAS_PERMS_BY_NAME(NULL,NULL,'VIEW SERVER PERFORMANCE STATE');";
+        Require(await q.ExecuteScalarAsync(token) is 1,"reorder_trial_log_server_visibility");
+        q.CommandText="""
+            SELECT CASE WHEN COUNT_BIG(*)>0 AND COUNT_BIG(*)=COUNT_BIG(FILEPROPERTY(f.name,'SpaceUsed'))
+             AND NOT EXISTS(SELECT 1 FROM sys.database_files x WHERE x.data_space_id=g.data_space_id AND (x.state<>0 OR x.type<>0))
+             THEN SUM((CONVERT(bigint,f.size)-CONVERT(bigint,FILEPROPERTY(f.name,'SpaceUsed')))*8192) END
+            FROM sys.filegroups g JOIN sys.database_files f ON f.data_space_id=g.data_space_id
+            WHERE g.is_default=1 AND g.is_read_only=0 AND g.type='FG' GROUP BY g.data_space_id;
+            SELECT total_log_size_in_bytes-used_log_space_in_bytes FROM sys.dm_db_log_space_usage;
+            """;
+        await using var r=await q.ExecuteReaderAsync(token);
+        long? data=null,log=null;if(await r.ReadAsync(token)&&!r.IsDBNull(0))data=r.GetInt64(0);
+        Require(!await r.ReadAsync(token)&&await r.NextResultAsync(token),"reorder_trial_space_ambiguous");
+        if(await r.ReadAsync(token)&&!r.IsDBNull(0))log=r.GetInt64(0);
+        Require(!await r.ReadAsync(token)&&SpaceQualified(review.Rows,data,log),"reorder_trial_space_unqualified");
     }
     private bool Absent(SqlServerAdapter.ObservedCatalog c)=>
         !c.Snapshot.Objects.Any(o=>o.Key.Schema==Shadow.Schema&&string.Equals(o.Key.Name,Shadow.Name,StringComparison.OrdinalIgnoreCase)||o.Key.Schema==Shadow.Schema&&string.Equals(o.Key.Parent,Shadow.Name,StringComparison.OrdinalIgnoreCase))&&
@@ -63,7 +92,7 @@ internal sealed class SqlServerReorderPreparation
         q.Parameters.Add("@shadow",SqlDbType.NVarChar,517).Value=Name(Shadow);
         return await q.ExecuteScalarAsync(token) is 1;
     }
-    private bool Baseline(SqlServerAdapter.ObservedCatalog source,SqlServerAdapter.ObservedCatalog target)=>
+    internal bool Baseline(SqlServerAdapter.ObservedCatalog source,SqlServerAdapter.ObservedCatalog target)=>
         source.Snapshot.Fingerprint==plan.SourceFingerprint&&source.Drop.Identity==review.SourceDatabase&&source.Drop.DdlSafe&&
         target.Snapshot.Fingerprint==review.OriginalCatalog&&target.Drop.Identity==review.Postcondition.Database&&target.Drop.DdlSafe&&
         target.Drop.Objects.TryGetValue(Table.Id,out var original)&&original==review.Postcondition.Original&&
@@ -72,7 +101,7 @@ internal sealed class SqlServerReorderPreparation
         await SqlServerAdapter.ReadReorderRows(db,tx,Table,(review.First,review.Second),token);
     private bool ExactOriginal(ImmutableArray<SqlServerReorderDraft.Row> rows)=>
         SqlServerReorderDraft.PreservesRows(review,rows,rows.Select(review.Map).ToImmutableArray());
-    private bool OnlyShadowAdded(SqlServerAdapter.ObservedCatalog before,SqlServerAdapter.ObservedCatalog after,SqlServerAdapter.ObservedCatalog source)
+    internal bool OnlyShadowAdded(SqlServerAdapter.ObservedCatalog before,SqlServerAdapter.ObservedCatalog after,SqlServerAdapter.ObservedCatalog source)
     {
         if(after.Drop.Identity!=before.Drop.Identity||!after.Drop.DdlSafe||
             !after.Drop.Objects.TryGetValue(Shadow.Id,out var shadow)||shadow.Type!="U"||shadow.ObjectId<=0||
@@ -89,24 +118,35 @@ internal sealed class SqlServerReorderPreparation
     // Called only inside the existing protected write transaction, after
     // actual identity, login, locks and DDL triggers have been checked.
     // Never commits; the caller MUST use the mandatory rollback lifecycle.
-    public async Task PrepareInsideRollbackOnly(SqlConnection source,SqlTransaction sourceTx,SqlConnection writer,SqlTransaction tx,CancellationToken token)
+    public async Task PrepareInsideRollbackOnly(SqlConnection source,SqlTransaction sourceTx,SqlConnection writer,SqlTransaction tx,CancellationToken token,Action<RollbackTrialStage> stage)
     {
-        Require(NativeGatePassed,"reorder_trial_not_qualified");
+        stage(RollbackTrialStage.Identity);
         Require(!ReferenceEquals(source,writer)&&ReferenceEquals(sourceTx.Connection,source),"reorder_trial_identity");
+        stage(RollbackTrialStage.Authority);
         await CheckWriter(writer,tx,token);
+        stage(RollbackTrialStage.Catalog);
         var a=await SqlServerAdapter.ObserveCatalogInTransaction(source,sourceTx,token);
         var before=await SqlServerAdapter.ObserveCatalogInTransaction(writer,tx,token);
         Require(Baseline(a,before)&&await NativeAbsent(writer,tx,token),"reorder_trial_baseline");
+        var permissions=await SqlServerAdapter.ObserveNullabilityPermissions(writer,tx,before.Snapshot,token);
         var rows=await OriginalRows(writer,tx,token);Require(ExactOriginal(rows),"reorder_trial_rows");
+        stage(RollbackTrialStage.Space);
+        await CheckSpace(writer,tx,token); // all runtime checks precede first DDL
+        stage(RollbackTrialStage.Authority);
+        await CheckWriter(writer,tx,token);
+        stage(RollbackTrialStage.Create);
         await using(var q=writer.CreateCommand()){q.Transaction=tx;q.CommandTimeout=30;q.CommandText=CreateShadow;await q.ExecuteNonQueryAsync(token);
+            stage(RollbackTrialStage.Authority);
             q.CommandText="SELECT CASE WHEN HAS_PERMS_BY_NAME(@shadow,'OBJECT','INSERT')=1 AND HAS_PERMS_BY_NAME(@shadow,'OBJECT','SELECT')=1 THEN 1 ELSE 0 END;";
             q.Parameters.Add("@shadow",SqlDbType.NVarChar,517).Value=Name(Shadow);
             Require(await q.ExecuteScalarAsync(token) is 1,"reorder_trial_shadow_authority");q.Parameters.Clear();
+            stage(RollbackTrialStage.Copy);
             q.CommandText=CopyRows;Require(await q.ExecuteNonQueryAsync(token)==review.Rows,"reorder_trial_copy_count");}
+        stage(RollbackTrialStage.Catalog);
         // The shadow rows are read in desired order, with a bounded int pair.
         var shadowRows=await SqlServerAdapter.ReadReorderRows(writer,tx,Shadow,(review.Second,review.First),token);
         var after=await SqlServerAdapter.ObserveCatalogInTransaction(writer,tx,token);
-        Require(SqlServerReorderDraft.PreservesRows(review,rows,shadowRows)&&ExactOriginal(await OriginalRows(writer,tx,token))&&OnlyShadowAdded(before,after,a),"reorder_trial_postcondition");
+        Require(SqlServerReorderDraft.PreservesRows(review,rows,shadowRows)&&ExactOriginal(await OriginalRows(writer,tx,token))&&OnlyShadowAdded(before,after,a)&&permissions.PreservedBy(await SqlServerAdapter.ObserveNullabilityPermissions(writer,tx,after.Snapshot,token)),"reorder_trial_postcondition");
     }
     // Independent read transactions after confirmed rollback. No write API.
     public async Task VerifyCleanup(SqlConnection source,SqlTransaction sourceTx,SqlConnection target,SqlTransaction targetTx,CancellationToken token)
@@ -115,5 +155,6 @@ internal sealed class SqlServerReorderPreparation
         var a=await SqlServerAdapter.ObserveCatalogInTransaction(source,sourceTx,token);
         var b=await SqlServerAdapter.ObserveCatalogInTransaction(target,targetTx,token);
         Require(Baseline(a,b)&&await NativeAbsent(target,targetTx,token)&&ExactOriginal(await OriginalRows(target,targetTx,token)),"reorder_trial_cleanup");
+        _=await SqlServerAdapter.ObserveNullabilityPermissions(target,targetTx,b.Snapshot,token);
     }
 }
