@@ -48,7 +48,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Comparar objetos de origem e destino pelo catálogo | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#comparar-estrutura-e-dados) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#comparar-estrutura-e-dados) | F1 |
 | Criar schema vazio independente, owner = writer elegível | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-vazio-independente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-vazio-independente) | F1 |
 | Criar schema dbo-owned elegível (SQL Server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-vazio-independente) | — Não aplicável | F1 |
-| Criar outros schemas (com conteúdo, dependências ou owner diferente) | ❌ Não — só deteta | ❌ Não — só gera SQL | F1 |
+| Criar outros schemas (com conteúdo, dependências ou owner diferente) | ❌ Não — só deteta | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-postgresql-com-uma-tabela) | F1 |
 | Alterar owner, permissões ou configuração de schema existente | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Criar sequência inteira independente | ❌ Não — só gera SQL | ❌ Não — só gera SQL | F2 |
 | Criar sequência de outros tipos numéricos admitidos pelo motor | ❌ Não — só deteta | — Não aplicável | F2 |
@@ -88,7 +88,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Alterar DEFAULT existente | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#alterar-default-existente) | ❌ Não — só gera SQL | F1 |
 | Remover DEFAULT existente | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#remover-default-nomeado-sql-server) | ❌ Não — só gera SQL | F1 |
 | Criar CHECK nomeado e validado (PG: integer ≥ literal não negativo) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-nomeado) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-nomeado) | F1 |
-| Criar CHECK com outros predicados válidos (candidato em revisão) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-com-outros-predicados-sql-server) | ❌ Não — só gera SQL | F1 |
+| Criar CHECK com outros predicados válidos (candidato em revisão) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-com-outros-predicados-sql-server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-check-com-outros-predicados-postgresql) | F1 |
 | Criar PRIMARY KEY lógica (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#pk-postgresql-em-validação) | F1 |
 | Criar PRIMARY KEY lógica independente sobre uma coluna PostgreSQL int4 já NOT NULL | — Não aplicável | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#pk-postgresql-em-validação) | F1 |
 | Criar constraint UNIQUE independente numa coluna int já NOT NULL (SQL Server: nonclustered) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-pk-ou-unique-em-tabela-existente) | F1 |

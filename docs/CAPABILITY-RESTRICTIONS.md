@@ -24,6 +24,10 @@ Os ambientes comprovados são SQL Server 2022 e PostgreSQL 17, com bases descart
 
 [Prova técnica SQL Server](DOCKER-CATALOG-SUPPORT.md#sql-server--apenas-catálogo--scriptdom) · [PostgreSQL](DOCKER-CATALOG-SUPPORT.md#postgresql--motor-de-catálogo-anterior-mantido).
 
+## Criar schema PostgreSQL com uma tabela
+
+**Candidato em revisão, percurso já existente.** PostgreSQL 17.12, schema novo com uma única heap vazia ordinária e coluna inteira nullable, owner pretendido corresponde ao writer ordinário legitimamente autorizado. Seleção da operação composta com dependências exatas schema/tabela/coluna, revisão e transação atómica. Prova normal 27/27 no candidato atual, incluindo as três definições iguais após commit, grafo nativo, owner/ACL, origem e sentinela intactos e backup restaurado. Não inclui dois ou mais objetos de tabela, owner diferente, grants/ACL especiais, dados ou dependências adicionais. O percurso de duas tabelas permanece fechado.
+
 ## Criar tabela ordinária simples
 
 - **SQL Server:** tabela nova ordinária simples, schema existente equivalente, todos os componentes e tipos elegíveis verificados pelo catálogo. Sem rebuild ou dependências não comprovadas.
@@ -141,6 +145,10 @@ Valida as linhas existentes; uma violação provoca rollback. Outros predicados 
 ## Criar CHECK com outros predicados SQL Server
 
 **Candidato em revisão.** SQL Server 2022, CHECK explicitamente nomeado e trusted em heap ordinária independente de uma coluna `int NULL`, predicado `n >= -5 AND n <= 12` e dados compatíveis. O caminho tipado existente reviu e aplicou a constraint com preservação das linhas, incluindo NULL, limites e duplicados, e identidade/catálogo/ACL/backup observados. Prova normal 29/29 repetida na árvore que inclui a PK clustered DESC. Não implica admissão de qualquer expressão arbitrária; outros predicados e estruturas permanecem limitados ao catálogo e à gramática comprovados. A prova histórica independente do predicado módulo não é a regressão deste candidato.
+
+## Criar CHECK com outros predicados PostgreSQL
+
+**Candidato em revisão, percurso já existente.** PostgreSQL 17.12, constraint CHECK nomeada em uma coluna `int4 NULL` de heap ordinária independente, intervalo inclusivo `score >= 0 AND score <= 17`, operadores nativos e dependências comprovados. A prova normal 30/30 confirma commit, nova comparação igual, dados NULL/limites/duplicados, identidade e backup intactos e testemunhas futuras válidas revertidas. Comparações assinadas e desigualdade têm provas históricas próprias; não equivale a qualquer predicado válido. `IN` e outros predicados não comprovados ficam fora.
 
 ## Criar PK clustered SQL Server
 
