@@ -69,7 +69,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Reconstrução para inverter a ordem ordinal de duas colunas (candidato em revisão, não integrado na main) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#reconstrucao-ordinal-sql-server) | ❌ Não | F1 |
 | Criar coluna computed/generated, com dependências da expressão | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Adicionar coluna NOT NULL ou com default, incluindo migração de dados | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#adicionar-coluna-obrigatória-com-default-sql-server) | ❌ Não — só deteta | F1 |
-| Aumentar tamanho/capacidade de coluna (widening) | ❌ Não — só gera SQL | ❌ Não — só deteta | F1 |
+| Aumentar tamanho/capacidade de coluna (widening) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#alargamento-varchar-nullable-sql-server) | ❌ Não — só deteta | F1 |
 | Reduzir tamanho de coluna com prova de valores e dependências | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Converter tipo de coluna com estratégia de conversão revista | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Alterar collation com validação de valores e dependências | ❌ Não — só deteta | ❌ Não — só deteta | F2 |

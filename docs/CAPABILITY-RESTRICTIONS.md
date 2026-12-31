@@ -59,6 +59,10 @@ Exige selecionar a diferença, rever o SQL e cumprir as guardas do plano. Não e
 
 **Recorte validado, candidato em revisão.** SQL Server 2022, heap dbo independente com uma coluna bigint NOT NULL, até 10 000 linhas. Adição de uma única coluna int NOT NULL com DEFAULT literal positivo nomeado (percurso anterior) ou bigint NOT NULL com literal integral positivo canónico acima de int.MaxValue e até 9 999 999 999 (novo percurso, exemplo real 2 147 483 648). A avaliação do efeito é vinculada à revisão e exige consentimento explícito, backup, manutenção exclusiva e writer ordinário legitimamente autorizado. O multiconjunto de valores antigos permanece intacto; só a coluna adicionada passa a expor o DEFAULT e a regra de inserções futuras. Sem dependências, ACL explícita ou configurações especiais. Outros tipos, expressões, estruturas e migrações ficam fora. [Escopo e provas](F1-SQL-REQUIRED-BIGINT-WEB-CANDIDATE.md).
 
+## Alargamento VARCHAR nullable SQL Server
+
+**Recorte validado, candidato em revisão.** SQL Server 2022, heap ordinária independente de uma coluna, `varchar(10) NULL → varchar(40) NULL`, collation SQL_Latin1_General_CP1_CI_AS idêntica, até 10 000 linhas. Sem outros tipos, reduções, conversão, dependências, ACL explícita ou configurações especiais. O SQL exato revisto preserva o multiconjunto binário incluindo NULL, duplicados e espaços finais, identidade e estatísticas observadas, sob as guardas transacionais habituais. A observação de alocação estável não é prova absoluta de ausência de reescrita física. [Escopo e provas](F1-SQL-NULLABLE-VARCHAR-WIDENING-WEB-CANDIDATE.md).
+
 ## Relaxar NOT NULL
 
 - **PostgreSQL 17:** uma única coluna `int4` existente em heap ordinária independente equivalente; apenas `DROP NOT NULL`, sem mudar tipo, valores ou demais metadados. Sem dependências incompatíveis; writer proprietário ordinário, lock exclusivo, definição e objetos não selecionados revalidados.

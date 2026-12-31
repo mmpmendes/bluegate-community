@@ -1378,6 +1378,27 @@ static CatalogSnapshot AutoRelaxSnap(CatalogObject[] objects,int major=16)
             .Concat(objects.Where(o=>o.Key.Kind==ObjectKind.Table).Select(o=>SqlServerSimpleIndexApply.UniqueTableEvidence(o.Key))));
 }
 static SqlServerAdapter.State AutoRelaxState(CatalogSnapshot a,CatalogSnapshot b)=>DropState(a,b,DropObs("src-instance","10.0.0.2",a),DropObs("dst-instance","10.0.0.3",b));
+// Native qualified ordinary nullable varchar is a separate narrowly admitted
+// scope, retaining legacy finite string and independent physical evidence.
+static CatalogObject[] VarcharWidenSet(int bytes,bool nullable=true,string type="varchar",string collation="SQL_Latin1_General_CP1_CI_AS")=>
+    RelaxSet("widen_null",nullable,type,bytes,0,c=>{c["is_ansi_padded"]=true;c["collation_name"]=collation;});
+var vwOld=VarcharWidenSet(10);var vwNew=VarcharWidenSet(40);
+Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(vwNew),AutoRelaxSnap(vwOld),vwNew[1],vwOld[1],vwNew[0].Key)==SqlServerFiniteWideningApply.Scope.NullableVarchar&&
+    SqlServerFiniteWideningApply.Candidate(AutoRelaxSnap(vwNew),AutoRelaxSnap(vwOld),vwNew[1],vwOld[1],vwNew[0].Key),"nullable varchar precise native scope admitted");
+var vwOther=VarcharWidenSet(41);
+Check(!SqlServerFiniteWideningApply.Candidate(AutoRelaxSnap(vwOther),AutoRelaxSnap(vwOld),vwOther[1],vwOld[1],vwOther[0].Key),"nullable varchar other boundary remains manual");
+var vrOld=VarcharWidenSet(10,false);var vrNew=VarcharWidenSet(40,false);
+Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(vrNew),AutoRelaxSnap(vrOld),vrNew[1],vrOld[1],vrNew[0].Key)==SqlServerFiniteWideningApply.Scope.FiniteString,"legacy varchar required scope unchanged");
+var vnOld=VarcharWidenSet(20,true,"nvarchar");var vnNew=VarcharWidenSet(80,true,"nvarchar");
+Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(vnNew),AutoRelaxSnap(vnOld),vnNew[1],vnOld[1],vnNew[0].Key)==SqlServerFiniteWideningApply.Scope.FiniteString,"legacy nullable nvarchar scope unchanged");
+var vwValues=new[]{SqlServerNullableVarcharWideningRows.Encode(null),SqlServerNullableVarcharWideningRows.Encode([]),SqlServerNullableVarcharWideningRows.Encode([97]),
+    SqlServerNullableVarcharWideningRows.Encode([97,32]),SqlServerNullableVarcharWideningRows.Encode([97,32])}.Order(StringComparer.Ordinal).ToImmutableArray();
+Check(SqlServerNullableVarcharWideningRows.Equivalent(vwValues,vwValues),"nullable varchar multiset distinguishes null, empty, bytes, spaces and duplicates");
+Check(SqlServerNullableVarcharWideningRows.Equivalent(["N","V","V00","VFF"],["N","V","V00","VFF"]),"nullable varchar native arbitrary single-byte values represented exactly");
+Check(!SqlServerNullableVarcharWideningRows.Equivalent(vwValues,vwValues.RemoveAt(4)),"nullable varchar multiset requires duplicate counts");
+Check(!SqlServerNullableVarcharWideningRows.Equivalent(["N","V"],["V","V"]),"nullable varchar null remains distinct from empty bytes");
+Check(!SqlServerNullableVarcharWideningRows.Equivalent(["V"+new string('A',22)],["V"+new string('A',22)]),"nullable varchar old byte-capacity bound");
+Check(SqlServerNullableVarcharWideningRows.Equivalent([],[]),"nullable varchar empty complete multiset");
 var autoRelaxA=AutoRelaxSnap(relaxA);var autoRelaxB=AutoRelaxSnap(relaxB);var autoRelaxState=AutoRelaxState(autoRelaxA,autoRelaxB);
 // Dedicated explicit ACL path is only a structural candidate here, never native proof.
 CatalogSnapshot Acl(CatalogSnapshot snap,string rows)=>CatalogSnapshot.Create(Engine.SqlServer,

@@ -15,6 +15,7 @@ public sealed class SqlServerFiniteWideningExecution
     private SqlServerWideningStatisticsReview.Bound? writerBefore;
     private readonly SqlServerFiniteWideningApply.Scope scope;
     private SqlServerIntegerWideningRows.Snapshot? integerRows;
+    private SqlServerNullableVarcharWideningRows.Snapshot? varcharRows;
     internal SqlServerFiniteWideningExecution(string sql,ObjectKey table,ImmutableArray<CatalogObject> expected,SqlServerWideningStatisticsReview.Review review,SqlServerFiniteWideningApply.Scope scope)
         =>(Sql,Table,Expected,this.review,this.scope)=(sql,table,expected,review,scope);
     public string Sql {get;}
@@ -29,7 +30,7 @@ public sealed class SqlServerFiniteWideningExecution
     }
     public async Task CheckWriterBefore(SqlConnection db,SqlTransaction tx,CancellationToken token)
     {
-        writerBefore=null;integerRows=null;
+        writerBefore=null;integerRows=null;varcharRows=null;
         var observed=await SqlServerWideningStatisticsReview.Capture(db,tx,Table,SqlServerAdapter.Kind,token);
         if(!SqlServerWideningStatisticsReview.WriterBefore(review,observed))throw new PlanBlockedException("widening_statistics_precondition","Destination identity or empty statistics evidence changed");
         // Observe the actual writer's existing privileges under the locked
@@ -48,12 +49,21 @@ public sealed class SqlServerFiniteWideningExecution
             if(!SqlServerWideningStatisticsReview.WriterBefore(review,observed))
                 throw new PlanBlockedException("integer_widening_statistics","Destination identity or empty statistics evidence changed during value verification.");
         }
+        if(scope==SqlServerFiniteWideningApply.Scope.NullableVarchar)
+        {
+            varcharRows=await SqlServerNullableVarcharWideningRows.Before(db,tx,Table,Expected[0].Key,EvidenceSha256,token);
+            observed=await SqlServerWideningStatisticsReview.Capture(db,tx,Table,SqlServerAdapter.Kind,token);
+            if(!SqlServerWideningStatisticsReview.WriterBefore(review,observed))
+                throw new PlanBlockedException("varchar_widening_statistics","Destination identity or empty statistics evidence changed during value verification.");
+        }
         writerBefore=observed;
     }
     public async Task CheckWriterAfter(SqlConnection db,SqlTransaction tx,CancellationToken token)
     {
         if(scope==SqlServerFiniteWideningApply.Scope.SmallintToInt)
             await SqlServerIntegerWideningRows.VerifyAfter(db,tx,Table,Expected[0].Key,EvidenceSha256,integerRows,token);
+        if(scope==SqlServerFiniteWideningApply.Scope.NullableVarchar)
+            await SqlServerNullableVarcharWideningRows.VerifyAfter(db,tx,Table,Expected[0].Key,EvidenceSha256,varcharRows,token);
         var observed=await SqlServerWideningStatisticsReview.Capture(db,tx,Table,SqlServerAdapter.Kind,token);
         if(!SqlServerWideningStatisticsReview.WriterAfter(review,writerBefore,observed))throw new PlanBlockedException("widening_statistics_postcondition","Destination identity or empty statistics evidence changed");
     }
@@ -70,10 +80,14 @@ public static class SqlServerFiniteWideningApply
     // No configuration/request may open it; the qualified string scope above
     // is unchanged.
     internal static bool IntegerNativeGatePassed=>false;
-    internal enum Scope { Unsupported, FiniteString, SmallintToInt }
+    // Native evidence: ordinary SQL Server 2022 varchar(10) NULL -> varchar(40)
+    // NULL, exact SQL_Latin1_General_CP1_CI_AS; independent from other variants.
+    internal static bool NullableVarcharNativeGatePassed=>true;
+    internal enum Scope { Unsupported, FiniteString, SmallintToInt, NullableVarchar }
     private static bool Admitted(Scope scope)=>scope switch
     {
         Scope.FiniteString=>NativeGatePassed,
+        Scope.NullableVarchar=>NativeGatePassed&&NullableVarcharNativeGatePassed,
         Scope.SmallintToInt=>NativeGatePassed&&IntegerNativeGatePassed,
         _=>false
     };
@@ -109,9 +123,16 @@ public static class SqlServerFiniteWideningApply
             // Existing admitted native scope is unchanged: varchar NOT NULL or nvarchar NULL.
             if(type is "varchar" or "nvarchar")
             {
-                if(c["is_ansi_padded"] is not JsonValue ansi||!ansi.TryGetValue<bool>(out var padded)||!padded||type=="varchar"&&nullable||type=="nvarchar"&&!nullable||S(d,"typeName")!=type||S(c,"typeSchema")!="sys"||string.IsNullOrWhiteSpace(S(c,"collation_name"))||
+                if(c["is_ansi_padded"] is not JsonValue ansi||!ansi.TryGetValue<bool>(out var padded)||!padded||type=="nvarchar"&&!nullable||S(d,"typeName")!=type||S(c,"typeSchema")!="sys"||string.IsNullOrWhiteSpace(S(c,"collation_name"))||
                     narrow<=0||wide<=narrow||wide>8000||type=="nvarchar"&&(wide%2!=0||narrow%2!=0))return Scope.Unsupported;
-                scope=Scope.FiniteString;
+                if(type=="varchar"&&nullable)
+                {
+                    // Retain the exact independently proven length and collation
+                    // boundary rather than infer general nullable varchar support.
+                    if(narrow!=10||wide!=40||S(c,"collation_name")!="SQL_Latin1_General_CP1_CI_AS")return Scope.Unsupported;
+                    scope=Scope.NullableVarchar;
+                }
+                else scope=Scope.FiniteString;
                 changedFields=["max_length"];
             }
             // First integer widening slice: exact built-in smallint NOT NULL -> int
