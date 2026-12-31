@@ -1705,4 +1705,43 @@ foreach(var sample in new[]{new SqlServerCompoundTableCreate.ParameterValues(0,1
     new SqlServerCompoundTableCreate.ParameterValues(1,1,1_000_001,0),new SqlServerCompoundTableCreate.ParameterValues(1,1,0,-1_000_001),new SqlServerCompoundTableCreate.ParameterValues(2,3,4,5)})
     Check(!sample.Valid,"Compound outside ordinary numeric bounds or incompatible DEFAULT remains unsupported");
 Check(OrdinaryParameterizedCompound(2,3,4,5) is null,"Compound ordinary planner requires DEFAULT compatible with the selected CHECK");
+// New bigint required DEFAULT draft is deliberately catalog-only and does not
+// enter the existing int required writer. Positive native proof is pending.
+static CatalogObject[] BigIntRequiredDraftFixture(bool source,string expression="((2147483648.))")
+{
+    var prior=ExistingDefaultFixture(expression);var parent=prior[0];var table=JsonNode.Parse(parent.Definition)!.AsObject();
+    var added=JsonNode.Parse(prior[1].Definition)!.AsObject();added["ordinal"]=2;added["typeName"]="bigint";added["max_length"]=8;added["precision"]=19;added["is_nullable"]=false;
+    var seed=(JsonObject)added.DeepClone();seed["name"]="seed";seed["ordinal"]=1;seed["defaultDefinition"]=null;seed["is_nullable"]=false;
+    table["columns"]=source?new JsonArray(seed.DeepClone(),added.DeepClone()):new JsonArray(seed.DeepClone());if(!source)table["children"]=null;
+    parent=parent with{Definition=table.ToJsonString()};var seedObj=new CatalogObject(new(ObjectKind.Column,"dbo","seed",parent.Key.Name),seed.ToJsonString(),true,null,[parent.Id]);
+    return source?[parent,seedObj,prior[1] with{Definition=added.ToJsonString()},prior[^1]]:[parent,seedObj];
+}
+var bigRequiredSource=BigIntRequiredDraftFixture(true);var bigRequiredTarget=BigIntRequiredDraftFixture(false);
+var bigRequiredA=VersionSnap(16,bigRequiredSource);var bigRequiredB=VersionSnap(16,bigRequiredTarget);
+var bigRequiredDraft=SqlServerAddRequiredDefaultProposal.AnalyzeBigIntDraft(bigRequiredA,bigRequiredB,bigRequiredSource[2].Key,bigRequiredSource[3].Key);
+Check(bigRequiredDraft is {Literal:2147483648L}&&bigRequiredDraft.Sql.Contains(" bigint NOT NULL CONSTRAINT ",StringComparison.Ordinal)&&bigRequiredDraft.Sql.EndsWith(" DEFAULT ((2147483648.));",StringComparison.Ordinal)&&bigRequiredDraft.ExpectedSelected.Length==3,"Ordinary bigint required draft exact typed literal above int range");
+Check(SqlServerAddRequiredDefaultProposal.BigIntDraftNativeGatePassed&&SqlServerAddRequiredDefaultProposal.Analyze(bigRequiredA,bigRequiredB,bigRequiredSource[2].Key,bigRequiredSource[3].Key) is null&&
+    SqlServerAddRequiredDefaultProposal.AnalyzeReviewed(bigRequiredA,bigRequiredB,bigRequiredSource[2].Key,bigRequiredSource[3].Key) is {ValueType:RequiredDefaultValueType.Int64,Literal:2147483648L},"Bigint review candidate is native-qualified but remains distinct from the int proposal");
+Check(SqlServerAddRequiredDefaultApply.GranularityFor(RequiredDefaultValueType.Int32)==SqlServerAddRequiredDefaultApply.Granularity&&
+    SqlServerAddRequiredDefaultApply.GranularityFor(RequiredDefaultValueType.Int64)==SqlServerAddRequiredDefaultApply.BigIntGranularity&&
+    SqlServerAddRequiredDefaultApply.Granularity!=SqlServerAddRequiredDefaultApply.BigIntGranularity,"Required DEFAULT approval scope binds native value type explicitly");
+var bigRequiredBoundary=BigIntRequiredDraftFixture(true,"((9999999999.))");
+Check(SqlServerAddRequiredDefaultProposal.AnalyzeBigIntDraft(VersionSnap(16,bigRequiredBoundary),bigRequiredB,bigRequiredBoundary[2].Key,bigRequiredBoundary[3].Key) is {Literal:9999999999L},"Bigint closed catalog draft preserves exact integral canonical boundary");
+foreach(var raw in new[]{"((2147483648))","((2147483648.5))","((2147483647.))","((10000000000.))"})
+{
+    var other=BigIntRequiredDraftFixture(true,raw);
+    Check(SqlServerAddRequiredDefaultProposal.AnalyzeBigIntDraft(VersionSnap(16,other),bigRequiredB,other[2].Key,other[3].Key) is null,"Bigint closed draft admits only bounded canonical integral catalog form");
+}
+// The formerly qualified int metadata path remains exactly its own type,
+// literal and typed SQL even when the bigint review candidate is available.
+var intRequiredOrdinary=BigIntRequiredDraftFixture(true,"((7))");
+var intRequiredColumn=JsonNode.Parse(intRequiredOrdinary[2].Definition)!.AsObject();
+intRequiredColumn["typeName"]="int";intRequiredColumn["max_length"]=4;intRequiredColumn["precision"]=10;
+var intRequiredTable=JsonNode.Parse(intRequiredOrdinary[0].Definition)!.AsObject();intRequiredTable["columns"]![1]=intRequiredColumn.DeepClone();
+intRequiredOrdinary[0]=intRequiredOrdinary[0] with{Definition=intRequiredTable.ToJsonString()};intRequiredOrdinary[2]=intRequiredOrdinary[2] with{Definition=intRequiredColumn.ToJsonString()};
+var intRequiredCatalog=VersionSnap(16,intRequiredOrdinary);
+var originalIntProposal=SqlServerAddRequiredDefaultProposal.Analyze(intRequiredCatalog,bigRequiredB,intRequiredOrdinary[2].Key,intRequiredOrdinary[3].Key);
+var reviewedIntProposal=SqlServerAddRequiredDefaultProposal.AnalyzeReviewed(intRequiredCatalog,bigRequiredB,intRequiredOrdinary[2].Key,intRequiredOrdinary[3].Key);
+Check(originalIntProposal is {ValueType:RequiredDefaultValueType.Int32,Literal:7}&&reviewedIntProposal is {ValueType:RequiredDefaultValueType.Int32,Literal:7}&&
+    originalIntProposal.Sql==reviewedIntProposal.Sql&&originalIntProposal.ExpectedTarget.Fingerprint==reviewedIntProposal.ExpectedTarget.Fingerprint,"Required int original and reviewed planner preserve exact SQL and catalog");
 return 0;

@@ -20,7 +20,8 @@ public sealed class SqlServerAddRequiredDefaultExecution
     public string PlanSha256=>planHash;
     public string EffectSha256=>ModelJson.Hash(ExistingRowsEffect);
     public bool MatchesFreshPlan(ExportPlan plan)=>plan.Engine==Engine.SqlServer&&plan.PlanSha256==planHash&&plan.Changes.Length==1&&
-        plan.Changes[0].Key==review.Proposal.Column&&plan.Changes[0].Action==ChangeAction.Add&&plan.Changes[0].SelectionGranularity==SqlServerAddRequiredDefaultApply.Granularity&&
+        plan.Changes[0].Key==review.Proposal.Column&&plan.Changes[0].Action==ChangeAction.Add&&plan.Changes[0].SelectionGranularity==SqlServerAddRequiredDefaultApply.GranularityFor(review.Proposal.ValueType)&&
+        SqlServerAddRequiredDefaultApply.ExecutionQualifiedFor(review.Proposal.ValueType)&&
         plan.Requested.SequenceEqual([review.Proposal.Column.Id])&&plan.Included.SequenceEqual(plan.Requested)&&plan.AddedDependencies.IsEmpty&&!plan.DestructiveAllowed&&
         plan.Script.Contains("-- Native evidence SHA-256: "+EvidenceSha256+"\n",StringComparison.Ordinal)&&plan.Script.Contains("-- Actual command SHA-256: "+SqlSha256+"\n",StringComparison.Ordinal);
     // One ordinary review contract shared by preparation, approval and the
@@ -47,7 +48,9 @@ public sealed class SqlServerAddRequiredDefaultExecution
     private static string Q(string value)=>"["+value.Replace("]","]]",StringComparison.Ordinal)+"]";
     public async Task CheckWriter(SqlConnection db,SqlTransaction tx,CancellationToken token)
     {
-        WriterTransaction(db,tx);await using var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=10;
+        WriterTransaction(db,tx);
+        if(!SqlServerAddRequiredDefaultApply.ExecutionQualifiedFor(review.Proposal.ValueType))throw new PlanBlockedException("required_default_not_validated","Required DEFAULT type is not independently qualified.");
+        await using var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=10;
         q.CommandText="SELECT CASE WHEN ("+SqlServerCatalogVisibility.CompleteMetadataQuery+")=1 AND XACT_STATE()=1 AND IS_SRVROLEMEMBER('sysadmin')=0 AND IS_MEMBER('db_owner')=0 AND OBJECT_ID(@table,'U')=@table_id AND HAS_PERMS_BY_NAME(@table,'OBJECT','ALTER')=1 AND HAS_PERMS_BY_NAME(@table,'OBJECT','SELECT')=1 AND HAS_PERMS_BY_NAME(@table,'OBJECT','UPDATE')=1 AND HAS_PERMS_BY_NAME('sys.security_predicates','OBJECT','SELECT')=1 AND NOT EXISTS(SELECT 1 FROM sys.security_predicates WHERE target_object_id=@table_id) THEN 1 ELSE 0 END;";
         q.Parameters.Add("@table",SqlDbType.NVarChar,517).Value=Q(Table.Schema)+"."+Q(Table.Name);
         q.Parameters.Add("@table_id",SqlDbType.Int).Value=review.Target.Shape.TableId;

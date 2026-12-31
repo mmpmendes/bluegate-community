@@ -55,6 +55,10 @@ Não equivale a criar uma PK/UNIQUE em tabela existente ou reorganizar índices 
 
 Exige selecionar a diferença, rever o SQL e cumprir as guardas do plano. Não equivale a alterar uma coluna existente, nem a adicionar `NOT NULL`, enum ou coluna com defaults arbitrários. [Detalhe](CAPABILITY-DETAILS.md#1-estrutura-ddl) · [Condições técnicas por motor](DOCKER-CATALOG-SUPPORT.md).
 
+## Adicionar coluna obrigatória com DEFAULT SQL Server
+
+**Recorte validado, candidato em revisão.** SQL Server 2022, heap dbo independente com uma coluna bigint NOT NULL, até 10 000 linhas. Adição de uma única coluna int NOT NULL com DEFAULT literal positivo nomeado (percurso anterior) ou bigint NOT NULL com literal integral positivo canónico acima de int.MaxValue e até 9 999 999 999 (novo percurso, exemplo real 2 147 483 648). A avaliação do efeito é vinculada à revisão e exige consentimento explícito, backup, manutenção exclusiva e writer ordinário legitimamente autorizado. O multiconjunto de valores antigos permanece intacto; só a coluna adicionada passa a expor o DEFAULT e a regra de inserções futuras. Sem dependências, ACL explícita ou configurações especiais. Outros tipos, expressões, estruturas e migrações ficam fora. [Escopo e provas](F1-SQL-REQUIRED-BIGINT-WEB-CANDIDATE.md).
+
 ## Relaxar NOT NULL
 
 - **PostgreSQL 17:** uma única coluna `int4` existente em heap ordinária independente equivalente; apenas `DROP NOT NULL`, sem mudar tipo, valores ou demais metadados. Sem dependências incompatíveis; writer proprietário ordinário, lock exclusivo, definição e objetos não selecionados revalidados.

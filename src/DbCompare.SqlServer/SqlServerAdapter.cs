@@ -698,7 +698,7 @@ ORDER BY s.name,t.name;
                 {
                     var metadata=JsonNode.Parse(c.Definition) as JsonObject;
                     if(metadata?["type_desc"]?.GetValue<string>()!="DEFAULT_CONSTRAINT"||metadata["constraintColumn"]?.GetValue<string>() is not {Length:>0} name)return null;
-                    return SqlServerAddRequiredDefaultProposal.Analyze(ac.Snapshot,bc.Snapshot,new ObjectKey(ObjectKind.Column,c.Key.Schema,name,c.Key.Parent),c.Key);
+                    return SqlServerAddRequiredDefaultProposal.AnalyzeReviewed(ac.Snapshot,bc.Snapshot,new ObjectKey(ObjectKind.Column,c.Key.Schema,name,c.Key.Parent),c.Key);
                 }).Where(x=>x is not null).Take(2).ToArray();
             if(required.Length==1&&required[0] is { } proposal)
             {
@@ -897,7 +897,8 @@ ORDER BY s.name,t.name;
             catch(InvalidOperationException){return null;}
         }
         var source=await Capture(a,sourceExpected,true);var target=await Capture(b,targetExpected,false);
-        return SqlServerAddRequiredDefaultEvidence.Bind(source,target,proposal.Column,proposal.Constraint);
+        var review=SqlServerAddRequiredDefaultEvidence.Bind(source,target,proposal.Column,proposal.Constraint);
+        return review is not null&&review.Proposal.ValueType==proposal.ValueType&&review.Proposal.Literal==proposal.Literal&&review.Proposal.Sql==proposal.Sql?review:null;
     }
     internal static State PromoteRequiredDefault(State state,SqlServerAddRequiredDefaultEvidence.Review review)
     {
@@ -910,7 +911,7 @@ ORDER BY s.name,t.name;
         var request=new SelectionRequest(old.SourceFingerprint,old.TargetFingerprint,[p.Column.Id],SourceEndpoint:old.SourceEndpoint,TargetEndpoint:old.TargetEndpoint);
         var artifact=SqlServerAddRequiredDefaultDraft.SyntheticReview(review,old,request);if(artifact is null)return state;
         var promoted=old with{Differences=old.Differences.Select(d=>d.Id==p.Column.Id?d with{ExportSupported=true,SourceDefinition=artifact.Script,UnsupportedReason=null,
-            Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerAddRequiredDefaultApply.Granularity,
+            Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerAddRequiredDefaultApply.GranularityFor(p.ValueType),
             Components=[new NativeComponent("Column",p.Column.DisplayName,"Add",false,0),new NativeComponent("Constraint",p.Constraint.DisplayName,"Add",false,1)]}:d).ToImmutableArray()};
         SqlServerAddRequiredDefaultApply.Remember(promoted,review);SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
         return state with{Report=promoted,RequiredDefaultReview=review};

@@ -14,7 +14,7 @@ internal static class SqlServerAddRequiredDefaultEvidence
     {
         if(source is null||target is null||!source.Physical.DdlSafe||!target.Physical.DdlSafe||
             !SqlServerDropExport.Distinct(source.Physical.Identity,target.Physical.Identity))return null;
-        var p=SqlServerAddRequiredDefaultProposal.Analyze(source.Catalog,target.Catalog,column,constraint);
+        var p=SqlServerAddRequiredDefaultProposal.AnalyzeReviewed(source.Catalog,target.Catalog,column,constraint);
         if(p is null||source.Shape.SeedId!=1||target.Shape.SeedId!=1||source.Shape.TableId<=0||target.Shape.TableId<=0||source.Shape.SchemaId<=0||target.Shape.SchemaId<=0||
             string.IsNullOrWhiteSpace(source.Shape.TableCreated)||string.IsNullOrWhiteSpace(target.Shape.TableCreated)||
             source.Shape.ColumnId!=2||source.Shape.DefaultId is not >0||string.IsNullOrWhiteSpace(source.Shape.DefaultCreated)||
@@ -26,7 +26,9 @@ internal static class SqlServerAddRequiredDefaultEvidence
             a.ObjectId!=source.Shape.TableId||b.ObjectId!=target.Shape.TableId||a.SchemaId!=source.Shape.SchemaId||b.SchemaId!=target.Shape.SchemaId||
             a.Type!="U"||b.Type!="U"||string.IsNullOrWhiteSpace(a.Modified)||string.IsNullOrWhiteSpace(b.Modified))return null;
         object Evidence(SqlServerAddNullableDefaultEvidence.Bound side)=>new{Fingerprint=side.Catalog.Fingerprint,side.Physical.Identity,side.Physical.DdlSafe,Objects=side.Physical.Objects.OrderBy(x=>x.Key,StringComparer.Ordinal).Select(x=>x.Value).ToArray(),side.Statistics,side.Shape};
-        var digest=ModelJson.Hash(ModelJson.Serialize(new{Version=1,Policy="int-not-null-default",Source=Evidence(source),Target=Evidence(target),p.Column,p.Constraint,p.Sql,Expected=p.ExpectedTarget.Fingerprint}));
+        var digest=p.ValueType==RequiredDefaultValueType.Int32?
+            ModelJson.Hash(ModelJson.Serialize(new{Version=1,Policy="int-not-null-default",Source=Evidence(source),Target=Evidence(target),p.Column,p.Constraint,p.Sql,Expected=p.ExpectedTarget.Fingerprint})):
+            ModelJson.Hash(ModelJson.Serialize(new{Version=2,Policy="bigint-not-null-default",p.ValueType,p.Literal,Source=Evidence(source),Target=Evidence(target),p.Column,p.Constraint,p.Sql,Expected=p.ExpectedTarget.Fingerprint}));
         return new(source,target,p,digest);
     }
     internal static bool MatchesAfter(Review review,SqlServerAddNullableDefaultEvidence.Bound? source,SqlServerAddNullableDefaultEvidence.Bound? writer)
@@ -48,7 +50,8 @@ internal static class SqlServerAddRequiredDefaultEvidence
         static string Q(string value)=>"["+value.Replace("]","]]",StringComparison.Ordinal)+"]";
         await using var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=30;
         var p=review.Proposal;q.CommandText="SELECT COUNT_BIG(*),COUNT_BIG(CASE WHEN "+Q(p.Column.Name)+"=@literal THEN 1 END) FROM "+Q(p.Table.Schema)+"."+Q(p.Table.Name)+";";
-        q.Parameters.Add("@literal",SqlDbType.Int).Value=checked((int)p.Literal);
+        if(p.ValueType==RequiredDefaultValueType.Int64)q.Parameters.Add("@literal",SqlDbType.BigInt).Value=p.Literal;
+        else q.Parameters.Add("@literal",SqlDbType.Int).Value=checked((int)p.Literal);
         await using var r=await q.ExecuteReaderAsync(token);
         return await r.ReadAsync(token)&&!r.IsDBNull(0)&&!r.IsDBNull(1)&&r.GetInt64(0)==expectedRows&&r.GetInt64(1)==expectedRows&&!await r.ReadAsync(token);
     }

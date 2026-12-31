@@ -265,7 +265,7 @@ sealed class Workspace
         else{var d=(DataExportPlan)planValue;hash=d.PlanSha256;mode="data";db=d.TargetEndpoint.Database;destructive=d.Operations.Any(o=>o.Action==ChangeAction.Remove);operations=d.Operations;reason=DataApply.BlockReason(d,(DataManifest)report);}
         var existingRowsEffect=sqlFill is not null?sqlFill.Effect:fill is not null?fill.Effect:planValue is ExportPlan requiredPlan&&report is ComparisonReport requiredReport
             ?SqlServerAddRequiredDefaultApply.ExistingRowsEffect(requiredPlan,requiredReport):null;
-        if(planValue is ExportPlan requiredScope&&requiredScope.Changes.Any(c=>c.SelectionGranularity==SqlServerAddRequiredDefaultApply.Granularity)&&
+        if(planValue is ExportPlan requiredScope&&requiredScope.Changes.Any(c=>SqlServerAddRequiredDefaultApply.IsGranularity(c.SelectionGranularity))&&
             (existingRowsEffect is null||ddlSpec is not null&&!DdlApply.MatchesRequiredDefaultExecution(requiredScope,ddlSpec,existingRowsEffect)))
             reason="Required DEFAULT effect is not bound to the exact reviewed operation.";
         // Future removal approval must explicitly confirm changed future
@@ -370,7 +370,7 @@ sealed class Workspace
             if(!r.Reviewed||!r.BackupConfirmed||r.Confirmation!=approval.Confirmation||approval.Destructive&&r.DestructiveConfirmation!=approval.DestructiveConfirmation||approval.Mode=="ddl"&&!r.MaintenanceConfirmed||approval.Ddl?.ExistingRowsDefaultEffect is not null&&!r.ExistingRowsDefaultConfirmed)throw new PlanBlockedException("confirmation_required","Confirm exact plan, destination, verified backup and any explicitly reviewed data effects.");
             if(p is ExportPlan width&&PostgreSqlAdapter.IsVarcharReview(width)&&width.PlanSha256!=r.PlanHash)
                 throw new PlanBlockedException("pg_varchar_review","Confirm the exact VARCHAR preview.");
-            if(p is ExportPlan requiredScope&&requiredScope.Changes.Any(c=>c.SelectionGranularity==SqlServerAddRequiredDefaultApply.Granularity)&&
+            if(p is ExportPlan requiredScope&&requiredScope.Changes.Any(c=>SqlServerAddRequiredDefaultApply.IsGranularity(c.SelectionGranularity))&&
                 (approval.ExistingRowsEffect is null||!DdlApply.MatchesRequiredDefaultExecution(requiredScope,approval.Ddl,approval.ExistingRowsEffect)))
                 throw new PlanBlockedException("approval_invalid","Required DEFAULT effect or execution review unavailable.");
             if(p is ExportPlan pg && pg.Changes.Any(c=>PostgreSqlAdapter.NullFillReview.Marked(c.SelectionGranularity)) &&

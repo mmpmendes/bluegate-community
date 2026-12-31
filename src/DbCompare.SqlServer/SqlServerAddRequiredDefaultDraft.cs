@@ -20,10 +20,12 @@ internal static class SqlServerAddRequiredDefaultDraft
         var proposal=evidence.Proposal;
         var effect=new Effect(proposal.Table,proposal.Column,proposal.Literal,
             "All rows present when applied will expose the literal in the new NOT NULL column; omitted or DEFAULT values on future inserts use it.");
+        var effectHash=proposal.ValueType==RequiredDefaultValueType.Int32?ModelJson.Hash(ModelJson.Serialize(effect)):
+            ModelJson.Hash(ModelJson.Serialize(new{effect,proposal.ValueType}));
         var script="-- Synthetic application-only ADD NOT NULL DEFAULT review.\n"+
-            "-- Native evidence SHA-256: "+evidence.Digest+"\n-- Actual command SHA-256: "+ModelJson.Hash(proposal.Sql)+"\n-- Existing-row effect SHA-256: "+ModelJson.Hash(ModelJson.Serialize(effect))+"\n"+
+            "-- Native evidence SHA-256: "+evidence.Digest+"\n-- Actual command SHA-256: "+ModelJson.Hash(proposal.Sql)+"\n-- Existing-row effect SHA-256: "+effectHash+"\n"+
             "-- Existing rows will expose the reviewed literal; specific confirmation is required.\n"+
-            (SqlServerAddRequiredDefaultApply.ExecutionQualified?"THROW 50000, 'Application-only ADD NOT NULL DEFAULT; use reviewed approval', 1;\n":"THROW 50000, 'Unvalidated ADD NOT NULL DEFAULT; do not execute', 1;\n")+proposal.Sql+"\n";
+            (SqlServerAddRequiredDefaultApply.ExecutionQualifiedFor(proposal.ValueType)?"THROW 50000, 'Application-only ADD NOT NULL DEFAULT; use reviewed approval', 1;\n":"THROW 50000, 'Unvalidated ADD NOT NULL DEFAULT; do not execute', 1;\n")+proposal.Sql+"\n";
         var scriptHash=ModelJson.Hash(script);
         var hash=ModelJson.Hash(ModelJson.Serialize(new{report.SourceFingerprint,report.TargetFingerprint,report.SourceEndpoint,report.TargetEndpoint,request.ObjectIds,request.IncludeDependencies,request.AllowDestructive,effect,scriptHash,EvidenceSha256=evidence.Digest}));
         return new(effect,script,scriptHash,hash);

@@ -12,6 +12,13 @@ public static class SqlServerAddRequiredDefaultApply
     public static bool ExecutionQualified=>NativeGatePassed&&SqlServerAddRequiredDefaultDraft.NativeGatePassed;
     public static bool ConfirmationAccepted(string? effect,bool confirmed)=>effect is null||confirmed;
     public static string Granularity=>ExecutionQualified?"Independent reviewed application-only ADD int NOT NULL with named DEFAULT":"Independent reviewed ADD int NOT NULL with named DEFAULT (execution blocked)";
+    public static string BigIntGranularity=>ExecutionQualifiedFor(RequiredDefaultValueType.Int64)?"Independent reviewed application-only ADD bigint NOT NULL with named DEFAULT":"Independent reviewed ADD bigint NOT NULL with named DEFAULT (execution blocked)";
+    public static bool IsGranularity(string? value)=>value==Granularity||value==BigIntGranularity;
+    internal static string GranularityFor(RequiredDefaultValueType value)=>value==RequiredDefaultValueType.Int64?BigIntGranularity:Granularity;
+    internal static bool ExecutionQualifiedFor(RequiredDefaultValueType value)=>ExecutionQualified&&
+        (value==RequiredDefaultValueType.Int32||value==RequiredDefaultValueType.Int64&&SqlServerAddRequiredDefaultProposal.BigIntDraftNativeGatePassed);
+    public static bool ExecutionQualifiedForPlan(ExportPlan plan)=>plan.Changes is [var c]&&IsGranularity(c.SelectionGranularity)&&
+        ExecutionQualifiedFor(c.SelectionGranularity==BigIntGranularity?RequiredDefaultValueType.Int64:RequiredDefaultValueType.Int32);
     private static readonly ConditionalWeakTable<ComparisonReport,SqlServerAddRequiredDefaultEvidence.Review> Reviews=new();
     internal static void Remember(ComparisonReport report,SqlServerAddRequiredDefaultEvidence.Review review)=>Reviews.Add(report,review);
     internal static SqlServerAddRequiredDefaultEvidence.Review? For(ComparisonReport report)=>Reviews.TryGetValue(report,out var value)?value:null;
@@ -22,13 +29,13 @@ public static class SqlServerAddRequiredDefaultApply
             throw new PlanBlockedException("required_default_selection","Review one NOT NULL column and named DEFAULT separately.");
         var artifact=SqlServerAddRequiredDefaultDraft.SyntheticReview(review,report,request);
         var d=report.Differences.SingleOrDefault(x=>x.Id==p.Column.Id);
-        if(artifact is null||d is not {Action:ChangeAction.Add,ExportSupported:true}||d.SelectionGranularity!=Granularity||d.SourceDefinition!=artifact.Script||!d.Dependencies.IsEmpty)
+        if(artifact is null||d is not {Action:ChangeAction.Add,ExportSupported:true}||d.SelectionGranularity!=GranularityFor(p.ValueType)||d.SourceDefinition!=artifact.Script||!d.Dependencies.IsEmpty)
             throw new PlanBlockedException("required_default_review","The typed required DEFAULT review is unavailable.");
-        return Planning.CreatePlan(report,request,selected,artifact.Script,[ExecutionQualified?"Application-only operation; the standalone script remains blocked.":"Application-only draft; standalone script is blocked and automatic execution is not validated.","All rows present at application will expose the reviewed literal in the new NOT NULL column; future omitted or DEFAULT values use that literal. Explicit values remain explicit.","Specific confirmation of the existing-row effect is required in addition to backup and maintenance approval."]);
+        return Planning.CreatePlan(report,request,selected,artifact.Script,[ExecutionQualifiedFor(p.ValueType)?"Application-only operation; the standalone script remains blocked.":"Application-only draft; standalone script is blocked and automatic execution is not validated.","All rows present at application will expose the reviewed literal in the new NOT NULL column; future omitted or DEFAULT values use that literal. Explicit values remain explicit.","Specific confirmation of the existing-row effect is required in addition to backup and maintenance approval."]);
     }
     public static SqlServerAddRequiredDefaultExecution? Prepare(ExportPlan plan,ComparisonReport report)
     {
-        if(!ExecutionQualified)return null;
+        if(!ExecutionQualifiedForPlan(plan))return null;
         return PrepareDraft(plan,report);
     }
     internal static SqlServerAddRequiredDefaultExecution? PrepareDraft(ExportPlan plan,ComparisonReport report)
@@ -54,7 +61,9 @@ public static class SqlServerAddRequiredDefaultApply
             var req=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
             var rebuilt=Plan(report,req,plan.Included,review);
             if(rebuilt.PlanSha256!=plan.PlanSha256||rebuilt.Script!=plan.Script)return null;
-            return "Todas as linhas existentes no momento da aplicação passarão a apresentar "+review.Proposal.Literal.ToString(System.Globalization.CultureInfo.InvariantCulture)+" na nova coluna "+review.Proposal.Column.DisplayName+". Valores omitidos ou DEFAULT em inserções futuras também usarão este literal.";
+            var p=review.Proposal;
+            return "Todas as linhas existentes no momento da aplicação passarão a apresentar "+p.Literal.ToString(System.Globalization.CultureInfo.InvariantCulture)+" na nova coluna "+p.Column.DisplayName+
+                (p.ValueType==RequiredDefaultValueType.Int64?" (bigint).":".")+" Valores omitidos ou DEFAULT em inserções futuras também usarão este literal.";
         }
         catch(PlanBlockedException){return null;}
         catch(InvalidOperationException){return null;}

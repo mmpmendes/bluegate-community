@@ -45,8 +45,8 @@ static class DdlApply
         if(PostgreSqlAdapter.IsVarcharReview(plan))return VarcharSpec(PostgreSqlAdapter.VarcharExecution.Bind(plan,report));
         if(PostgreSqlAdapter.IsDateCreateScope(plan))return PostgreSqlAdapter.PrepareDateCreateExecution(plan,report) is { } dateCreate?DateCreateSpec(dateCreate):null;
         // Required ADD DEFAULT only enters its own exact typed path, never generic execution.
-        if(plan.Changes.Any(c=>c.SelectionGranularity==SqlServerAddRequiredDefaultApply.Granularity))
-            return plan.Engine==Engine.SqlServer&&SqlServerAddRequiredDefaultApply.ExecutionQualified?PrepareRequiredDefaultExecution(plan,report):null;
+        if(plan.Changes.Any(c=>SqlServerAddRequiredDefaultApply.IsGranularity(c.SelectionGranularity)))
+            return plan.Engine==Engine.SqlServer&&SqlServerAddRequiredDefaultApply.ExecutionQualifiedForPlan(plan)?PrepareRequiredDefaultExecution(plan,report):null;
         if(plan.Engine==Engine.SqlServer&&plan.Changes.Any(c=>c.SelectionGranularity==SqlServerAddNullableDefaultApply.Granularity))
         {
             var spec=SqlServerAddNullableDefaultApply.Prepare(plan,report);
@@ -707,11 +707,11 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 !spec.Tables.SequenceEqual(expected.Tables) || !spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions))
                 throw new PlanBlockedException("pg_fill_spec","The reviewed fill and execution differ.");
         }
-        bool requiredSelection=plan.Changes.Any(c=>c.SelectionGranularity==SqlServerAddRequiredDefaultApply.Granularity);
+        bool requiredSelection=plan.Changes.Any(c=>SqlServerAddRequiredDefaultApply.IsGranularity(c.SelectionGranularity));
         bool requiredExecution=spec.RequiredDefault is not null||spec.RequiredDefaultEvidenceSha256 is not null||spec.RequiredDefaultEffectSha256 is not null;
         if(requiredSelection||requiredExecution)
         {
-            if(!requiredSelection||!requiredExecution||plan.Engine!=Engine.SqlServer||!SqlServerAddRequiredDefaultApply.ExecutionQualified||
+            if(!requiredSelection||!requiredExecution||plan.Engine!=Engine.SqlServer||!SqlServerAddRequiredDefaultApply.ExecutionQualifiedForPlan(plan)||
                 !requiredEffectConfirmed||!requiredReviewed||!requiredBackupConfirmed||!requiredMaintenanceConfirmed||
                 !MatchesRequiredDefaultExecution(plan,spec,approvedRequiredEffect))
                 throw new PlanBlockedException("required_default_not_validated","Required DEFAULT requires exact independent native qualification, reviewed execution and explicit effect, backup and maintenance approval.");
