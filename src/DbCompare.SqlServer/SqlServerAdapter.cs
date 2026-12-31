@@ -50,6 +50,126 @@ public sealed class SqlServerAdapter : IDdlAdapter
     private static string SqlLiteral(string value)=>"N'"+value.Replace("'","''")+"'";
     private static string Qualified(ObjectKey key)=>Q(key.Schema)+"."+Q(key.Name);
     internal sealed record ObservedCatalog(CatalogSnapshot Snapshot,DropObservation Drop,ExistingDefaultEvidence? DefaultEvidence);
+    // Opt-in read-only observation. Keep the diagnostic rows outside the
+    // serialized catalog and the observation used by review and execution.
+    internal enum PermissionScope { Unknown, Database, Schema, Object, Column }
+    internal readonly record struct PermissionTarget(int ClassId, int MajorId, int MinorId)
+    {
+        internal PermissionScope Scope => (ClassId, MajorId, MinorId) switch
+        {
+            (0, 0, 0) => PermissionScope.Database,
+            (3, > 0, 0) => PermissionScope.Schema,
+            (1, not 0, 0) => PermissionScope.Object,
+            (1, not 0, > 0) => PermissionScope.Column,
+            _ => PermissionScope.Unknown
+        };
+    }
+
+    internal readonly record struct PermissionVisibility(bool? ViewDefinition, bool? ViewSecurityDefinition);
+
+    // Database-local keys only. Never join these records to JSON by row position.
+    internal readonly record struct PermissionRow(PermissionTarget Target, int GranteeId, int GrantorId,
+        string TypeCode, string PermissionName, string State)
+    {
+        internal bool Known => Target.Scope != PermissionScope.Unknown && GranteeId >= 0 && GrantorId >= 0 &&
+            !string.IsNullOrWhiteSpace(TypeCode) && !string.IsNullOrWhiteSpace(PermissionName) &&
+            State is "G" or "W" or "D" or "R";
+        public override string ToString() => nameof(PermissionRow);
+    }
+
+    internal sealed class ScopedCatalog(CatalogSnapshot snapshot, ImmutableArray<PermissionRow> rows,
+        PermissionVisibility visibility)
+    {
+        internal CatalogSnapshot Snapshot { get; } = snapshot;
+        // One target per visible permission row. IDs are local to this database.
+        // No positional join to the separately ordered JSON inventory is valid.
+        internal ImmutableArray<PermissionRow> Rows { get; } = rows;
+        internal ImmutableArray<PermissionTarget> Targets => Rows.Select(r => r.Target).ToImmutableArray();
+        internal PermissionVisibility Visibility { get; } = visibility;
+        internal bool? PermissionCoverageComplete => null;
+    }
+
+    internal static async Task<ScopedCatalog> CapturePermissionTargetsInTransaction(
+        SqlConnection db, SqlTransaction transaction, CancellationToken token)
+    {
+        var snapshot = await CatalogInTransaction(db, transaction, token);
+        return await CaptureTargets(db, transaction, snapshot, token);
+    }
+
+    // Opaque transaction-local evidence. Equality only concerns visible assignments, not effective rights.
+    public sealed class NullabilityPermissionEvidence
+    {
+        private readonly ImmutableArray<PermissionRow> rows;
+
+        internal NullabilityPermissionEvidence(ImmutableArray<PermissionRow> observed, PermissionVisibility visibility)
+        {
+            // Necessary for the two catalog views, never a completeness assertion.
+            if (visibility is not { ViewDefinition: true, ViewSecurityDefinition: true })
+                throw new PlanBlockedException("nullability_visibility", "Catalog read conditions not confirmed");
+            if (observed.IsDefaultOrEmpty || observed.Any(t => !t.Known))
+                throw new PlanBlockedException("nullability_permissions", "Permission rows unavailable or unsupported");
+            rows = observed;
+        }
+
+        public bool PreservedBy(NullabilityPermissionEvidence after)
+        {
+            if (rows.Length != after.rows.Length) return false;
+            var remaining = rows.CountBy(t => t).ToDictionary();
+            foreach (var row in after.rows)
+            {
+                if (!remaining.TryGetValue(row, out var count) || count == 0) return false;
+                remaining[row] = count - 1;
+            }
+            return true;
+        }
+    }
+
+    public static async Task<NullabilityPermissionEvidence> ObserveNullabilityPermissions(
+        SqlConnection db, SqlTransaction transaction, CatalogSnapshot snapshot, CancellationToken token)
+    {
+        var observed = await CaptureTargets(db, transaction, snapshot, token);
+        return new(observed.Rows, observed.Visibility);
+    }
+
+    private static async Task<ScopedCatalog> CaptureTargets(SqlConnection db, SqlTransaction transaction,
+        CatalogSnapshot snapshot, CancellationToken token)
+    {
+        await using var command = db.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT CONVERT(int, p.class) AS class_id, p.major_id, p.minor_id,
+                   p.grantee_principal_id, p.grantor_principal_id, p.type, p.permission_name, p.state
+            FROM sys.database_permissions AS p
+            ORDER BY p.class, p.major_id, p.minor_id;
+            SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') AS view_definition,
+                   HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW SECURITY DEFINITION') AS view_security_definition;
+            """;
+        await using var reader = await command.ExecuteReaderAsync(token);
+        return await ReadPermissionTargets(snapshot, reader, token);
+    }
+
+    internal static async Task<ScopedCatalog> ReadPermissionTargets(CatalogSnapshot snapshot,
+        System.Data.Common.DbDataReader reader, CancellationToken token)
+    {
+        var rows = ImmutableArray.CreateBuilder<PermissionRow>();
+        int kind = reader.GetOrdinal("class_id"), major = reader.GetOrdinal("major_id"),
+            minor = reader.GetOrdinal("minor_id"), grantee = reader.GetOrdinal("grantee_principal_id"),
+            grantor = reader.GetOrdinal("grantor_principal_id"), type = reader.GetOrdinal("type"),
+            permission = reader.GetOrdinal("permission_name"), state = reader.GetOrdinal("state");
+        while (await reader.ReadAsync(token))
+            rows.Add(new(new(reader.GetInt32(kind), reader.GetInt32(major), reader.GetInt32(minor)),
+                reader.GetInt32(grantee), reader.GetInt32(grantor), reader.GetString(type),
+                reader.GetString(permission), reader.GetString(state)));
+        static bool? Flag(object value) => value switch { 1 => true, 0 => false, _ => null };
+        PermissionVisibility visibility = default;
+        if (await reader.NextResultAsync(token) && await reader.ReadAsync(token))
+        {
+            visibility = new(Flag(reader["view_definition"]), Flag(reader["view_security_definition"]));
+            if (await reader.ReadAsync(token)) visibility = default;
+        }
+        return new(snapshot, rows.ToImmutable(), visibility);
+    }
+
     // Same read-only observations, in the caller's existing transaction. No
     // write policy, selection, authority or execution is introduced here.
     internal static async Task<ObservedCatalog> ObserveCatalogInTransaction(SqlConnection db,SqlTransaction transaction,CancellationToken token,ObjectKey? reviewDefault=null)

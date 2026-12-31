@@ -2,6 +2,17 @@
 
 As suites executáveis `DbCompare.Core.Tests`, `DbCompare.Data.Tests`, `DbCompare.SqlServer.Tests` e `DbCompare.PostgreSql.Tests` usam dados sintéticos e não necessitam de BD. Ver os comandos de build/execução no README.
 
+## Preencher NULL com DEFAULT existente
+
+**Recortes funcionais locais, não publicados.** As duas provas foram efetuadas em candidatos locais distintos, usando exclusivamente bases descartáveis; não são um resultado de CI, uma regressão integral do candidato combinado ou uma prova universal de suporte a DEFAULT.
+
+| Motor e recorte | Prova funcional real | Preservação observada |
+|---|---|---|
+| PostgreSQL 17, única coluna `int4`, mesmo DEFAULT inteiro literal não negativo existente | Comparação e revisão pela interface normal, consentimento explícito, aplicação confirmada e nova comparação igual. Dois NULL foram preenchidos com o literal 7 e a coluna passou a NOT NULL. | Origem, valores não nulos e objetos não selecionados intactos; DEFAULT e identidades físicas observadas preservados. |
+| SQL Server 2022, única coluna `int`, mesma constraint DEFAULT nomeada e literal determinístico existente | Comparação e revisão normal, escritor distinto ordinário já elegível, efeito exato aprovado e backup/restauro verificado, commit real e nova comparação igual. Dois NULL foram preenchidos com o literal 7 e a coluna passou a NOT NULL. | Origem, valores não nulos, catálogo e objetos não selecionados intactos; identidade da tabela e da constraint DEFAULT e atribuições de permissões observadas preservadas. |
+
+Os dois caminhos são operações tipadas separadas do aperto de NOT NULL sem preencher valores. São necessários seleção única, limite de 10 000 linhas, autorização nativa, confirmação explícita da alteração dos dados e todas as guardas de identidade, catálogo, bloqueio, revisão e transação. A prova SQL Server não qualifica um perfil de aperto direto com ACL explícita relevante nem certifica cobertura integral de direitos efetivos. As provas de commit não substituem testes negativos, rollback, concorrência, regressão integral e CI do candidato final. [Recorte e restrições](CAPABILITY-RESTRICTIONS.md#preencher-null-com-default-existente).
+
 ## Laboratório defensivo opcional (Linux x64)
 
 O laboratório cria instâncias descartáveis e aleatórias de PostgreSQL 17 e SQL Server 2022 Developer, em redes próprias, sem publicar portas de BD. Usa relays locais, verifica os rótulos dos contentores e elimina somente os recursos próprios. Nunca ligar o harness a bases reais.

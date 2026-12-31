@@ -12,8 +12,12 @@ public sealed partial class PostgreSqlAdapter
     internal sealed record RemoveDefaultObservation(string ColumnId, string ClusterId,long DatabaseOid,string Database,
         string Principal,string Owner,long? DefaultOid,string RelationTupleVersion,string? DefaultTupleVersion,int? Literal,MissingValueEvidence Historical,DefaultAttributeMetadata AttributeMetadata,RemoveDefaultRelationFile File);
 
-    internal static async Task<RemoveDefaultObservation?> ReadScopedRemoveDefault(
-        NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey column,bool present,CancellationToken token)
+    internal static Task<RemoveDefaultObservation?> ReadScopedRemoveDefault(
+        NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey column,bool present,CancellationToken token) =>
+        ReadDefaultCore(db,tx,column,present,false,token);
+
+    private static async Task<RemoveDefaultObservation?> ReadDefaultCore(
+        NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey column,bool present,bool fillConstant,CancellationToken token)
     {
         if(column.Kind!=ObjectKind.Column||column.Parent is null)return null;
         await using(var gate=db.CreateCommand())
@@ -76,6 +80,11 @@ AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_description d WHERE d.classoid='pg_ca
 AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_seclabel d WHERE d.classoid='pg_catalog.pg_attrdef'::regclass AND d.objoid=ad.oid)
 ))
 """;
+        // A single native CONST has no Var references. Keep the relation binding in
+        // the joins and pg_depend checks; zero is the no-Var context for pg_get_expr.
+        if (fillConstant && present)
+            q.CommandText = q.CommandText.Replace("pg_catalog.pg_get_expr(ad.adbin,ad.adrelid)",
+                "pg_catalog.pg_get_expr(ad.adbin,0::oid)", StringComparison.Ordinal);
         q.Parameters.AddWithValue("schema",column.Schema);q.Parameters.AddWithValue("table",column.Parent);q.Parameters.AddWithValue("column",column.Name);q.Parameters.AddWithValue("present",present);
         await using var reader=await q.ExecuteReaderAsync(token);
         if(!await reader.ReadAsync(token)||historical!.RelationOid!=reader.GetInt64(9)||historical.AttributeNumber!=reader.GetInt32(10))return null;

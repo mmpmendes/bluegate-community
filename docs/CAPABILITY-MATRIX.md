@@ -1,6 +1,6 @@
 # Matriz de capacidades — Bluegate Community
 
-> **Candidato F1 em revisão:** [estado funcional e validações pendentes](F1-DRAFT-REVIEW.md). A matriz abaixo continua a representar a versão pública anterior até à aceitação final.
+> **Candidato F1 em revisão:** [estado funcional e validações pendentes](F1-DRAFT-REVIEW.md). A matriz conserva a versão pública anterior, exceto as linhas identificadas explicitamente como **candidato local, não publicado**. Essas linhas representam apenas recortes comprovados em bancada, sem aceitação integral, integração ou disponibilização pública.
 
 **Estado atual ≠ objetivo final.** As colunas SQL Server e PostgreSQL mostram o que está validado hoje; a coluna **Alvo** indica em que fase do [roadmap](ROADMAP.md) queremos concluir a funcionalidade esperada. O objetivo é implementar **todas as operações no âmbito**, incluindo as que hoje estão restritas, só geram SQL, só detetam diferenças ou não estão implementadas, e não simplesmente aumentar o número de células verdes.
 
@@ -73,7 +73,8 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Converter tipo de coluna com estratégia de conversão revista | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Alterar collation com validação de valores e dependências | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Relaxar NOT NULL → NULL sem converter tipo | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#relaxar-not-null) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#relaxar-not-null) | F1 |
-| Apertar NULL → NOT NULL em coluna existente | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#apertar-not-null) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#apertar-not-null) | F1 |
+| Apertar NULL → NOT NULL em coluna existente, sem preencher valores | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#apertar-not-null) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#apertar-not-null) | F1 |
+| Preencher NULL com DEFAULT existente e impor NOT NULL (**candidato local, não publicado**) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#preencher-null-com-default-existente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#preencher-null-com-default-existente) | F1 |
 | Usar tipos de coluna nativos ordinários em DDL tipado | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#tipos-nativos-em-ddl) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#tipos-nativos-em-ddl) | F1 |
 
 ### Defaults e chaves (tabelas existentes)

@@ -58,7 +58,7 @@ public sealed partial class PostgreSqlAdapter : IDdlAdapter
     // Observation-only qualification; no plan admission or execution. Normal callers keep existing behavior.
     internal static Task<CatalogSnapshot> ObserveDateCreateCatalog(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken token)
         =>CatalogInTransactionCore(db,tx,token,null,observeDateCreate:true);
-    private static async Task<CatalogSnapshot> CatalogInTransactionCore(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken token,PostgreSqlAddDefaultCatalogWitness.Capture? addDefaultWitness,bool observeDateCreate=false)
+    private static async Task<CatalogSnapshot> CatalogInTransactionCore(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken token,PostgreSqlAddDefaultCatalogWitness.Capture? addDefaultWitness,bool observeDateCreate=false,RemoveDefaultObservation? fillDefault=null)
     {
         var objects=new Dictionary<string,CatalogObject>(StringComparer.Ordinal);
         var relationKeys=new Dictionary<long,ObjectKey>();
@@ -73,6 +73,17 @@ public sealed partial class PostgreSqlAdapter : IDdlAdapter
         {
             if(addDefaultWitness is not null)await addDefaultWitness.Observe(db,tx,sql,token);
             await using var c=db.CreateCommand();c.Transaction=tx;c.CommandTimeout=45;c.CommandText=sql;
+            if (fillDefault is not null && PostgreSqlAddDefaultCatalogWitness.RawQuery(sql).Index >= 0)
+            {
+                // Both native DEFAULT projections retain every row and every predicate.
+                // Only the already verified constant in this same snapshot has no Var.
+                c.CommandText = sql.Replace("pg_get_expr(ad.adbin,ad.adrelid,true)",
+                    "pg_get_expr(ad.adbin,CASE WHEN ad.oid::bigint=@fillOid AND ad.adrelid::bigint=@fillTable AND ad.adnum=@fillPosition THEN 0::oid ELSE ad.adrelid END,true)",
+                    StringComparison.Ordinal);
+                c.Parameters.AddWithValue("fillOid", fillDefault.DefaultOid!.Value);
+                c.Parameters.AddWithValue("fillTable", fillDefault.Historical.RelationOid);
+                c.Parameters.AddWithValue("fillPosition", fillDefault.Historical.AttributeNumber);
+            }
             await using var r=await c.ExecuteReaderAsync(token);
             while(await r.ReadAsync(token)) row(r);
         }
@@ -1249,6 +1260,8 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         var included=Planning.CloseSelection(report,selection);
         if(VarcharWideningValidated&&RequestsVarchar(report,selection with {ObjectIds=included}))
             throw new PlanBlockedException("pg_varchar_review","Native VARCHAR review required.");
+        if(report.Differences.Any(d=>included.Contains(d.Id)&&NullFillReview.Marked(d.SelectionGranularity)))
+            throw new PlanBlockedException("pg_fill_review","Review the complete destination data before generating commands.");
         if(PlanIdentityCreate(report,selection,included) is { } identityPlan)return identityPlan;
         if(PlanSingleTableSchemaReview(report,selection,included) is { } schemaTablePlan)return schemaTablePlan;
         var set=included.ToHashSet(StringComparer.Ordinal);

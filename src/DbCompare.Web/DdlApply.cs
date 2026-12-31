@@ -12,7 +12,9 @@ using Endpoint=DbCompare.Core.Endpoint;
 // A deliberately narrow DDL execution policy. The wider M1 catalogue remains exportable.
 sealed record ExpectedDefinition(string Id,string Definition,bool IgnoreOrdinal=false,[property:System.Text.Json.Serialization.JsonIgnore] bool CompareJson=false);
 sealed record ExistingRowsDefaultEffect(TableRef Table,string Column,int Literal);
-sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,string? RequiredDatabasePrincipal=null,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedRemovedCoverage=default,[property:System.Text.Json.Serialization.JsonIgnore] bool UniqueConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireCoverageUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] bool ForeignKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool StandaloneUniqueIndex=false,[property:System.Text.Json.Serialization.JsonIgnore] bool NullabilityChange=false,[property:System.Text.Json.Serialization.JsonIgnore] bool PrimaryKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool SqlServerNullabilityTightening=false,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerExistingDefaultExecution? ExistingDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerFiniteWideningExecution? Widening=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? WideningEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerAddNullableDefaultExecution? AddDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerClusteredPrimaryKeyExecution? ClusteredPrimaryKey=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ClusteredEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerRemoveDefaultExecution? RemoveDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlIdentityCreateExecution? IdentityCreate=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerTableCreateExecution? TableCreate=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? TableCreateEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerDateDefaultExecution? DateDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ExistingRowsDefaultEffect? ExistingRowsDefaultEffect=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlAddDefaultHistoryProof? AddDefaultHistory=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] AddDefaultRelationProof? AddDefaultRelations=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlExistingDefaultReplacementExecution? PgExistingDefaultReplacement=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerNamedCheckTableExecution? NamedCheckTable=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? NamedCheckTableEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerModuloCheckExecution? ModuloCheck=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerAddRequiredDefaultExecution? RequiredDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RequiredDefaultEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RequiredDefaultEffectSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlRemoveDefaultExecution? PgRemoveDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlSingleTableSchemaExecution? PgSingleTableSchema=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgSingleTableSchemaEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlLiteralTableExecution? PgLiteralTable=null,[property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.DateCreateExecution? PgDateCreate=null);
+sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,string? RequiredDatabasePrincipal=null,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedRemovedCoverage=default,[property:System.Text.Json.Serialization.JsonIgnore] bool UniqueConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireCoverageUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] bool ForeignKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool StandaloneUniqueIndex=false,[property:System.Text.Json.Serialization.JsonIgnore] bool NullabilityChange=false,[property:System.Text.Json.Serialization.JsonIgnore] bool PrimaryKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool SqlServerNullabilityTightening=false,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerExistingDefaultExecution? ExistingDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerFiniteWideningExecution? Widening=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? WideningEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerAddNullableDefaultExecution? AddDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerClusteredPrimaryKeyExecution? ClusteredPrimaryKey=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ClusteredEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerRemoveDefaultExecution? RemoveDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlIdentityCreateExecution? IdentityCreate=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerTableCreateExecution? TableCreate=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? TableCreateEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerDateDefaultExecution? DateDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ExistingRowsDefaultEffect? ExistingRowsDefaultEffect=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlAddDefaultHistoryProof? AddDefaultHistory=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] AddDefaultRelationProof? AddDefaultRelations=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlExistingDefaultReplacementExecution? PgExistingDefaultReplacement=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerNamedCheckTableExecution? NamedCheckTable=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? NamedCheckTableEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerModuloCheckExecution? ModuloCheck=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerAddRequiredDefaultExecution? RequiredDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RequiredDefaultEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RequiredDefaultEffectSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlRemoveDefaultExecution? PgRemoveDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlSingleTableSchemaExecution? PgSingleTableSchema=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgSingleTableSchemaEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlLiteralTableExecution? PgLiteralTable=null,[property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.DateCreateExecution? PgDateCreate=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.NullFillReview? Fill=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] SqlServerNullFillExecution? SqlFill=null);
 static class DdlApply
 {
     static DdlExecutionSpec VarcharSpec(PostgreSqlAdapter.VarcharExecution value)=>
@@ -25,8 +27,16 @@ static class DdlApply
             [new ExpectedDefinition(value.Expected.Id,value.Expected.Definition)],RequireUnselectedCatalogUnchanged:true,
             ExpectedAddedCoverage:value.ExpectedCoverage,RequiredDatabasePrincipal:value.Owner,PgDateCreate:value);
 
-    public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report,bool allowNullableGuidApply=true)
+    public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report,bool allowNullableGuidApply=true,
+        PostgreSqlAdapter.NullFillReview? fill=null,SqlServerNullFillExecution? sqlFill=null)
     {
+        if(sqlFill is not null||plan.Changes.Any(c=>SqlServerNullFillExecution.Marked(c.SelectionGranularity)))
+            return fill is null&&sqlFill is not null&&sqlFill.Plan().PlanSha256==plan.PlanSha256&&report.SourceFingerprint==plan.SourceFingerprint&&report.TargetFingerprint==plan.TargetFingerprint&&report.SourceEndpoint==plan.SourceEndpoint&&report.TargetEndpoint==plan.TargetEndpoint?DdlSqlFill.Spec(sqlFill):null;
+        if(fill is not null || plan.Changes.Any(c=>PostgreSqlAdapter.NullFillReview.Marked(c.SelectionGranularity)))
+            return fill is not null && fill.Plan().PlanSha256 == plan.PlanSha256 &&
+                report.SourceFingerprint == plan.SourceFingerprint && report.TargetFingerprint == plan.TargetFingerprint &&
+                report.SourceEndpoint == plan.SourceEndpoint && report.TargetEndpoint == plan.TargetEndpoint
+                ? DdlFill.Spec(fill) : null;
         if(PostgreSqlAdapter.IsVarcharReview(plan))return VarcharSpec(PostgreSqlAdapter.VarcharExecution.Bind(plan,report));
         if(PostgreSqlAdapter.IsDateCreateScope(plan))return PostgreSqlAdapter.PrepareDateCreateExecution(plan,report) is { } dateCreate?DateCreateSpec(dateCreate):null;
         // Required ADD DEFAULT only enters its own exact typed path, never generic execution.
@@ -505,6 +515,26 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
     public static async Task<ApplyOutcome> Execute(Endpoint source,Endpoint target,Endpoint writer,IDdlAdapter adapter,ExportPlan plan,DdlExecutionSpec spec,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token,string? approvedRequiredEffect=null,bool requiredEffectConfirmed=false,bool requiredReviewed=false,bool requiredBackupConfirmed=false,bool requiredMaintenanceConfirmed=false)
     {
         // Independent fail-closed admission at the executor boundary, not just UI or preparation.
+        var fill = spec.Fill;
+        var sqlFill=spec.SqlFill;
+        if(sqlFill is not null||plan.Changes.Any(c=>SqlServerNullFillExecution.Marked(c.SelectionGranularity)))
+        {
+            if(fill is not null||sqlFill is null||!requiredReviewed||!requiredBackupConfirmed||!requiredMaintenanceConfirmed||!sqlFill.Accepts(plan,approvedRequiredEffect,requiredEffectConfirmed))
+                throw new PlanBlockedException("sql_fill_review","Exact SQL Server data replacement review required.");
+            var expectedSqlFill=DdlSqlFill.Spec(sqlFill);
+            if(spec with {Tables=expectedSqlFill.Tables,ExpectedDefinitions=expectedSqlFill.ExpectedDefinitions}!=expectedSqlFill||!spec.Tables.SequenceEqual(expectedSqlFill.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expectedSqlFill.ExpectedDefinitions))
+                throw new PlanBlockedException("sql_fill_spec","The reviewed fill and execution differ.");
+        }
+        if (plan.Changes.Any(c=>PostgreSqlAdapter.NullFillReview.Marked(c.SelectionGranularity)) || fill is not null)
+        {
+            if (fill is null || !requiredReviewed || !requiredBackupConfirmed || !requiredMaintenanceConfirmed ||
+                !fill.Accepts(plan, approvedRequiredEffect, requiredEffectConfirmed))
+                throw new PlanBlockedException("pg_fill_review","Exact data change review required.");
+            var expected = DdlFill.Spec(fill);
+            if (spec with { Tables=expected.Tables, ExpectedDefinitions=expected.ExpectedDefinitions } != expected ||
+                !spec.Tables.SequenceEqual(expected.Tables) || !spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions))
+                throw new PlanBlockedException("pg_fill_spec","The reviewed fill and execution differ.");
+        }
         bool requiredSelection=plan.Changes.Any(c=>c.SelectionGranularity==SqlServerAddRequiredDefaultApply.Granularity);
         bool requiredExecution=spec.RequiredDefault is not null||spec.RequiredDefaultEvidenceSha256 is not null||spec.RequiredDefaultEffectSha256 is not null;
         if(requiredSelection||requiredExecution)
@@ -613,7 +643,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
              !spec.ExpectedAddedCoverage.SequenceEqual(spec.NamedCheckTable.ExpectedCoverage)))
             throw new PlanBlockedException("create_check_review_evidence","Named CHECK table review does not bind exact execution and namespace evidence");
         var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
-        var fresh=await ApplyPreflight.Read(()=>spec.ExistingRowsDefaultEffect is not null?DdlAddDefaultPreview.RebuildApproved(plan,adapter,source,target,request,token):adapter.ExportAsync(source,target,request,token));if(fresh.PlanSha256!=plan.PlanSha256)throw new PlanBlockedException("stale_plan","Revalidated DDL plan differs from reviewed plan");
+        var fresh=await ApplyPreflight.Read(()=>sqlFill is not null?DdlSqlFill.Rebuild(adapter,source,target,request,token):fill is not null?DdlFill.Rebuild(adapter,source,target,request,token):spec.ExistingRowsDefaultEffect is not null?DdlAddDefaultPreview.RebuildApproved(plan,adapter,source,target,request,token):adapter.ExportAsync(source,target,request,token));if(fresh.PlanSha256!=plan.PlanSha256)throw new PlanBlockedException("stale_plan","Revalidated DDL plan differs from reviewed plan");
         if(PostgreSqlAdapter.IsDateCreateScope(plan)!=(spec.PgDateCreate is not null)||PostgreSqlAdapter.IsDateCreateScope(fresh)!=(spec.PgDateCreate is not null))
             throw new PlanBlockedException("pg_date_create_scope","Date DEFAULT creation requires its dedicated reviewed execution.");
         if(spec.PgDateCreate is { } pgDate)
@@ -696,6 +726,10 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 await session.CheckDdlTriggerSafety(token);
             }
             stage="catalog_pre";var current=await Catalog(session,token);if(current.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","Destination catalog changed inside write transaction");
+            SqlServerAdapter.NullabilityPermissionEvidence? permissionTargets = null;
+            if (plan.Engine == Engine.SqlServer && spec.NullabilityChange)
+                permissionTargets = await SqlServerAdapter.ObserveNullabilityPermissions(
+                    (SqlConnection)session.Connection, (SqlTransaction)session.Transaction, current, token);
             if(spec.ExistingRowsDefaultEffect is { } effect)
             {
                 stage="default_history_pre";
@@ -809,13 +843,41 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             }
             if(spec.PgDateCreate is { } dateBefore){stage="pg_date_create_pre";await dateBefore.Verify(false,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
             if(varchar is not null){stage="pg_varchar_pre";await varchar.Verify(false,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
-            stage="ddl_body";token.ThrowIfCancellationRequested();sent=true;await session.ExecuteApproved(spec.Sql,[],token);
+            int? filled = null;
+            if (fill is not null)
+            {
+                stage="pg_fill_pre";
+                await DdlFill.Boundary(fill,source,target,session,sa,tb,null,token);
+                stage="pg_fill_update";token.ThrowIfCancellationRequested();sent=true;
+                filled=await session.ExecuteApproved(fill.Update,[],token);
+                if (filled != fill.Affected) throw new PlanBlockedException("pg_fill_count","Updated row count differs from review.");
+            }
+            if(sqlFill is not null)
+            {
+                stage="sql_fill_pre";
+                await DdlSqlFill.Boundary(sqlFill,source,session,sa,tb,null,token);
+                stage="sql_fill_update";token.ThrowIfCancellationRequested();sent=true;
+                filled=await session.ExecuteApproved(sqlFill.Update,[],token);
+                if(filled!=sqlFill.Affected)throw new PlanBlockedException("sql_fill_count","Updated row count differs from review.");
+            }
+            stage="ddl_body";token.ThrowIfCancellationRequested();sent=true;
+            await session.ExecuteApproved(sqlFill?.Tighten ?? fill?.Tighten ?? spec.Sql,[],token);
             stage="catalog_post";var after=await Catalog(session,token);if(plan.Included.Any(id=>spec.RemoveDefault?.Removed.Id==id?after.Objects.Any(o=>o.Id==id):!after.Objects.Any(o=>o.Id==id))||spec.ExpectedDefinitions.Any(e=>!after.Objects.Any(o=>DefinitionMatches(e,o))))throw new PlanBlockedException("postcondition","Selected object missing or reviewed definition differs after DDL");
+            if (permissionTargets is not null)
+            {
+                var observedTargets = await SqlServerAdapter.ObserveNullabilityPermissions(
+                    (SqlConnection)session.Connection, (SqlTransaction)session.Transaction, after, token);
+                if (!permissionTargets.PreservedBy(observedTargets))
+                    throw new PlanBlockedException("nullability_postcondition", "Destination permission assignments changed");
+            }
             if(spec.RequireUnselectedCatalogUnchanged)
             {
                 var allowed=spec.ExpectedDefinitions.Select(e=>e.Id).ToHashSet(StringComparer.Ordinal);
                 if(spec.RemoveDefault is { } removedDefault)allowed.Add(removedDefault.Removed.Id);
                 var beforeById=current.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);var afterById=after.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
+                if(plan.Engine==Engine.SqlServer && spec.NullabilityChange &&
+                    !SqlServerNullabilityApply.PreservesSelectedMetadata(plan.Changes.Single().Key,beforeById,afterById))
+                    throw new PlanBlockedException("nullability_postcondition","Selected table or column metadata changed");
                 if(beforeById.Values.Where(o=>!allowed.Contains(o.Id)).Any(o=>!afterById.TryGetValue(o.Id,out var actual)||
                     o.Definition!=actual.Definition||o.Supported!=actual.Supported||o.UnsupportedReason!=actual.UnsupportedReason||!o.Dependencies.SequenceEqual(actual.Dependencies))||
                     afterById.Keys.Any(id=>!beforeById.ContainsKey(id)&&!allowed.Contains(id)))
@@ -970,6 +1032,21 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             }
             if(spec.PgDateCreate is { } dateAfter){stage="pg_date_create_post";await dateAfter.Verify(true,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
             if(varchar is not null){stage="pg_varchar_post";await varchar.Verify(true,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
+            if (fill is not null)
+            {
+                stage="pg_fill_post";
+                if (filled is null) throw new PlanBlockedException("pg_fill_count","Missing UPDATE result.");
+                await DdlFill.Boundary(fill,source,target,session,sa,tb,filled,token);
+            }
+            if(sqlFill is not null)
+            {
+                stage="sql_fill_post";
+                if(filled is null)throw new PlanBlockedException("sql_fill_count","Missing UPDATE count.");
+                await DdlSqlFill.Boundary(sqlFill,source,session,sa,tb,filled,token);
+                if(permissionTargets is null||!permissionTargets.PreservedBy(await SqlServerAdapter.ObserveNullabilityPermissions(
+                    (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,after,token)))
+                    throw new PlanBlockedException("sql_fill_permissions","Observed destination permission assignments differ before commit.");
+            }
             token.ThrowIfCancellationRequested();commitStarted=true;await session.Commit(CancellationToken.None);return new("committed",plan.Included.Length,"ok","Committed. Recompare the destination to verify the result.");
         }catch(Exception ex){var code=ex is SqlException se?"sql_"+se.Number:ex is PostgresException pg?"pg_"+pg.SqlState:ex is PlanBlockedException pbx?pbx.Code:ex is OperationCanceledException?"cancelled":ex.GetType().Name;code=stage+":"+code;if(commitStarted)return new("unknown",0,"commit_unknown","Commit acknowledgement unavailable. Do not retry; inspect destination and recompare.");try{await session.Rollback(CancellationToken.None);}catch{return new(sent?"unknown":"rejected",0,"rollback_unconfirmed:"+code,"Rollback acknowledgement unavailable; inspect destination before retrying.");}return new(sent?"rolled_back":"rejected",0,code,"Transaction rolled back. Recompare before another attempt.");}
     }

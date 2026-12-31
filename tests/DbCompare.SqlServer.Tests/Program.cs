@@ -2,6 +2,195 @@ using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using DbCompare.Core;
 using DbCompare.SqlServer;
+static void PermissionColumns(System.Data.DataTable table)
+{
+    foreach (var name in new[] { "class_id", "major_id", "minor_id" }) table.Columns.Add(name, typeof(int));
+    table.Columns.Add("grantee_principal_id", typeof(int)).DefaultValue = 0;
+    table.Columns.Add("grantor_principal_id", typeof(int)).DefaultValue = 1;
+    table.Columns.Add("type", typeof(string)).DefaultValue = "SL  ";
+    table.Columns.Add("permission_name", typeof(string)).DefaultValue = "SELECT";
+    table.Columns.Add("state", typeof(string)).DefaultValue = "G";
+}
+if (args is ["--permission-rows"])
+{
+    static SqlServerAdapter.NullabilityPermissionEvidence Evidence(params SqlServerAdapter.PermissionRow[] rows)
+        => new([.. rows], new(true, true));
+    static bool Missing(SqlServerAdapter.PermissionRow row)
+    {
+        try { Evidence(row); return false; }
+        catch (PlanBlockedException) { return true; }
+    }
+    using var table = new System.Data.DataTable();
+    PermissionColumns(table);
+    table.Rows.Add(1, 42, 2, 7, 3, "UP  ", "UPDATE", "W");
+    using var reader = table.CreateDataReader();
+    var snapshot = CatalogSnapshot.Create(Engine.SqlServer, [], []);
+    var capture = await SqlServerAdapter.ReadPermissionTargets(snapshot, reader, default);
+    var a = capture.Rows.Single();
+    Check(a == new SqlServerAdapter.PermissionRow(new(1, 42, 2), 7, 3, "UP  ", "UPDATE", "W"), "Native mapping");
+    var b = a with { GranteeId = 0 };
+    var prior = Evidence(a, a, b);
+    Check(prior.PreservedBy(Evidence(b, a, a)), "Same assignments reordered");
+    Check(!prior.PreservedBy(Evidence(a, b, b)), "Multiplicity per assignment");
+    Check(!Evidence(a).PreservedBy(Evidence(b)), "Grantee");
+    Check(!Evidence(a).PreservedBy(Evidence(a with { GrantorId = 4 })), "Grantor");
+    Check(!Evidence(a).PreservedBy(Evidence(a with { State = "G" })), "State");
+    Check(!Evidence(a).PreservedBy(Evidence(a with { TypeCode = "SL  ", PermissionName = "SELECT" })), "Permission");
+    var c = a with { Target = new(1, 42, 3) };
+    Check(!Evidence(a, c with { GranteeId = 0 }).PreservedBy(Evidence(b, c)), "Assignments bound to columns");
+    Check(Missing(a with { State = "?" }), "Unknown state");
+    Check(Missing(a with { TypeCode = "" }), "Missing type");
+    Check(Missing(a with { GrantorId = -1 }), "Missing principal");
+    Check(capture.PermissionCoverageComplete is null, "No coverage assertion");
+    return 0;
+}
+if (args is ["--nullability-policy"])
+{
+    var key = new ObjectKey(ObjectKind.Table, "lab", "items");
+    void Profile(string? rows, SqlServerNullabilityExport.NullabilityProfile expected, bool indexed = false)
+    {
+        List<CatalogObject> objects = [new(key, "{}", true, null, [])];
+        if (rows != null) objects.Add(new(new(ObjectKind.Permission, "dbo", "database_permissions"), rows, false, null, []));
+        if (indexed) objects.Add(new(new(ObjectKind.Index, "lab", "ix", "items"), "{}", true, null, [key.Id]));
+        var catalog = CatalogSnapshot.Create(Engine.SqlServer, objects, []);
+        var result = SqlServerNullabilityExport.AssessNullability(catalog, key);
+        Check(result == expected && SqlServerNullabilityExport.Independent(catalog, key) ==
+            (expected == SqlServerNullabilityExport.NullabilityProfile.Ordinary), expected.ToString());
+    }
+    const SqlServerNullabilityExport.NullabilityProfile ordinary = SqlServerNullabilityExport.NullabilityProfile.Ordinary;
+    const SqlServerNullabilityExport.NullabilityProfile acl = SqlServerNullabilityExport.NullabilityProfile.ExplicitAclUnqualified;
+    const SqlServerNullabilityExport.NullabilityProfile missing = SqlServerNullabilityExport.NullabilityProfile.IncompleteObservation;
+    Profile("[]", ordinary);
+    Profile("""[{"class_desc":"DATABASE"}]""", ordinary);
+    Profile("""[{"class_desc":"SCHEMA","objectName":"other"}]""", ordinary);
+    Profile("""[{"class_desc":"OBJECT_OR_COLUMN","objectSchema":"lab","objectName":"other"}]""", ordinary);
+    Profile("""[{"class_desc":"OBJECT_OR_COLUMN","objectSchema":"other","objectName":"items"}]""", ordinary);
+    Profile("""[{"class_desc":"SCHEMA","objectName":"lab"}]""", acl);
+    Profile("""[{"class_desc":"OBJECT_OR_COLUMN","objectSchema":"lab","objectName":"items","columnName":null}]""", acl);
+    Profile("""[{"class_desc":"OBJECT_OR_COLUMN","objectSchema":"lab","objectName":"items","columnName":"score"}]""", acl);
+    Profile(null, missing);
+    Profile("[{}]", missing);
+    Profile("""[{"class_desc":"SCHEMA","objectName":null}]""", missing);
+    Profile("""[{"class_desc":"OBJECT_OR_COLUMN","objectName":"items"}]""", missing);
+    Profile("[]", SqlServerNullabilityExport.NullabilityProfile.IndependenceUnproven, true);
+    return 0;
+}
+if (args is ["--permission-visibility"])
+{
+    var snapshot = CatalogSnapshot.Create(Engine.SqlServer, [], []);
+    using var targets = new System.Data.DataTable();
+    PermissionColumns(targets);
+    targets.Rows.Add(1, 42, 0);
+    foreach (bool? definition in new bool?[] { true, false, null })
+    foreach (bool? security in new bool?[] { true, false, null })
+    {
+        static object Value(bool? flag) => flag switch { true => 1, false => 0, null => DBNull.Value };
+        using var flags = new System.Data.DataTable();
+        flags.Columns.Add("view_definition", typeof(int));
+        flags.Columns.Add("view_security_definition", typeof(int));
+        flags.Rows.Add(Value(definition), Value(security));
+        using var reader = new System.Data.DataTableReader([targets, flags]);
+        var capture = await SqlServerAdapter.ReadPermissionTargets(snapshot, reader, default);
+        bool confirmed;
+        try
+        {
+            _ = new SqlServerAdapter.NullabilityPermissionEvidence(capture.Rows, capture.Visibility);
+            confirmed = true;
+        }
+        catch (PlanBlockedException) { confirmed = false; }
+        Check(capture.Visibility == new SqlServerAdapter.PermissionVisibility(definition, security) &&
+            capture.PermissionCoverageComplete is null && confirmed == (definition == true && security == true),
+            $"Read conditions {definition}/{security}");
+    }
+    using var single = targets.CreateDataReader();
+    Check((await SqlServerAdapter.ReadPermissionTargets(snapshot, single, default)).Visibility == default,
+        "Missing result leaves both observations unknown");
+    return 0;
+}
+if (args is ["--nullability-permissions"])
+{
+    static SqlServerAdapter.NullabilityPermissionEvidence Evidence(params SqlServerAdapter.PermissionTarget[] rows)
+        => new([.. rows.Select(t => new SqlServerAdapter.PermissionRow(t, 0, 1, "SL  ", "SELECT", "G"))], new(true, true));
+    static bool Blocked(params SqlServerAdapter.PermissionTarget[] rows)
+    {
+        try { Evidence(rows); return false; }
+        catch (PlanBlockedException) { return true; }
+    }
+    var obj = new SqlServerAdapter.PermissionTarget(1, 32, 0);
+    var col = new SqlServerAdapter.PermissionTarget(1, 32, 2);
+    var prior = Evidence(obj, obj, col);
+    Check(prior.PreservedBy(Evidence(col, obj, obj)), "Order independent");
+    Check(!prior.PreservedBy(Evidence(obj, col, col)), "Different multiplicity at equal size");
+    Check(!prior.PreservedBy(Evidence(obj, col)), "Removed duplicate");
+    Check(!prior.PreservedBy(Evidence(obj, obj, col, col)), "Added duplicate");
+    Check(!prior.PreservedBy(Evidence(obj, obj, col with { MinorId = 3 })), "Changed column");
+    Check(!prior.PreservedBy(Evidence(obj, obj, col with { MajorId = 33 })), "Changed object");
+    Check(!Evidence(obj).PreservedBy(Evidence(new SqlServerAdapter.PermissionTarget(3, 32, 0))), "Changed class");
+    Check(Blocked(obj, new SqlServerAdapter.PermissionTarget(6, 1, 0)), "Unknown class");
+    Check(Blocked(), "No observation");
+    Check(System.Text.Json.JsonSerializer.Serialize(prior) == "{}", "Opaque evidence");
+    return 0;
+}
+if (args is ["--native-permission-targets"])
+{
+    var snapshot = CatalogSnapshot.Create(Engine.SqlServer,
+        [new(new(ObjectKind.Permission, "dbo", "database_permissions"), "[]", false, null, [])], []);
+    var original = snapshot.Fingerprint;
+    using var rows = new System.Data.DataTable();
+    PermissionColumns(rows);
+    using (var empty = rows.CreateDataReader())
+        Check((await SqlServerAdapter.ReadPermissionTargets(snapshot, empty, default)).Targets.IsEmpty, "Empty projection");
+    rows.Rows.Add(0, 0, 0);
+    rows.Rows.Add(1, 42, 0);
+    rows.Rows.Add(1, 42, 3);
+    rows.Rows.Add(1, 42, 3);
+    rows.Rows.Add(3, 7, 0);
+    rows.Rows.Add(6, 10, 0);
+    using var reader = rows.CreateDataReader();
+    var result = await SqlServerAdapter.ReadPermissionTargets(snapshot, reader, default);
+    var targets = result.Targets;
+    Check(targets[0].Scope == SqlServerAdapter.PermissionScope.Database, "Database");
+    Check(targets[1].Scope == SqlServerAdapter.PermissionScope.Object && targets[1].MinorId == 0, "Object");
+    Check(targets[2].Scope == SqlServerAdapter.PermissionScope.Column && targets[2].MinorId == 3 &&
+        targets[2].MajorId == targets[1].MajorId, "Column on same object");
+    Check(targets.Length == 6 && targets[2] == targets[3], "Repeated targets retained");
+    Check(targets[4].Scope == SqlServerAdapter.PermissionScope.Schema, "Schema");
+    Check(targets[5].Scope == SqlServerAdapter.PermissionScope.Unknown, "Other class");
+    Check(result.PermissionCoverageComplete is null, "Unknown visibility");
+    Check(ReferenceEquals(result.Snapshot, snapshot) && result.Snapshot.Fingerprint == original, "Original fingerprint");
+    Check(System.Text.Json.JsonSerializer.Serialize(result) == "{}", "Diagnostic details stay internal");
+    return 0;
+}
+if (args is ["--nullability-metadata"])
+{
+    var heapKey = new ObjectKey(ObjectKind.Table, "lab", "items");
+    var fieldKey = new ObjectKey(ObjectKind.Column, "lab", "score", "items");
+    Dictionary<string, CatalogObject> Inventory(bool nullable)
+    {
+        var field = new JsonObject { ["is_nullable"] = nullable };
+        return new()
+        {
+            [heapKey.Id] = new(heapKey, new JsonObject { ["columns"] = new JsonArray(field.DeepClone()) }.ToJsonString(), true, null, []),
+            [fieldKey.Id] = new(fieldKey, field.ToJsonString(), true, null, [heapKey.Id])
+        };
+    }
+    foreach (bool nullable in new[] { true, false })
+    {
+        var prior = Inventory(!nullable);
+        var next = Inventory(nullable);
+        bool Matches() => SqlServerNullabilityApply.PreservesSelectedMetadata(fieldKey, prior, next);
+        Check(Matches(), $"Preserved metadata nullable={nullable}");
+        next[fieldKey.Id] = next[fieldKey.Id] with { Dependencies = [] };
+        Check(!Matches(), "Missing column parent");
+        next = Inventory(nullable);
+        next[heapKey.Id] = next[heapKey.Id] with { Dependencies = [fieldKey.Id] };
+        Check(!Matches(), "Changed table dependencies");
+        next = Inventory(nullable);
+        next[fieldKey.Id] = next[fieldKey.Id] with { Supported = false, UnsupportedReason = "Inventory only" };
+        Check(!Matches(), "Column support changed");
+    }
+    return 0;
+}
 if(args.Length!=0)return args.Length==1&&args[0]=="--existing-default-typed-lab"?await ExistingDefaultTypedLab.Run():2;
 static void Check(bool success,string name){if(!success)throw new Exception(name);Console.WriteLine("PASS "+name);}
 static JsonObject Meta(params JsonObject[] refs)=>new()
@@ -306,6 +495,54 @@ Check(ReviewDefault(VersionSnap(16,changedNullability),replacementDst,changedNul
 Check(ReviewDefault(VersionSnap(17,replacementSource),replacementDst,replacementSource[^1]) is null,
     "Existing DEFAULT review restricted to SQL Server 2022");
 
+// Ordinary SQL Server NULL fill read preview remains observational, not selectable.
+var fillDst=ExistingDefaultFixture("((7))"); var fillSrc=ExistingDefaultFixture("((7))");
+var fillSourceColumn=JsonNode.Parse(fillSrc[1].Definition)!.AsObject(); fillSourceColumn["is_nullable"]=false;
+fillSrc[1]=fillSrc[1] with {Definition=fillSourceColumn.ToJsonString()};
+var fillSourceTable=JsonNode.Parse(fillSrc[0].Definition)!.AsObject(); fillSourceTable["columns"]![0]!["is_nullable"]=false;
+fillSrc[0]=fillSrc[0] with {Definition=fillSourceTable.ToJsonString()};
+var fillState=State(VersionSnap(16,fillSrc),VersionSnap(16,fillDst));
+var fillReport=fillState.Report;var fillRequest=Selection(fillReport,fillSrc[1].Id);
+var fillCandidate=SqlServerNullFillPreview.Observe(fillReport,fillRequest);
+Check(fillCandidate is {Literal:7} && fillCandidate.Column==fillSrc[1].Key && fillCandidate.Constraint==fillSrc[^1].Key,
+    "SQL NULL fill identifies same named literal DEFAULT in ordinary int heap");
+Check(!fillReport.Differences.Single(x=>x.Id==fillSrc[1].Id).ExportSupported &&
+    !fillReport.Rows.Single(x=>x.Id==fillSrc[1].Id).Selectable,"SQL NULL fill remains nonselectable");
+Check(SqlServerNullFillPreview.Observe(fillReport,fillRequest with {AllowDestructive=true}) is null &&
+    SqlServerNullFillPreview.Observe(fillReport,fillRequest with {IncludeDependencies=true}) is null &&
+    SqlServerNullFillPreview.Observe(fillReport,fillRequest with {SourceFingerprint="stale"}) is null,
+    "SQL NULL fill requires one unchanged reviewed selection");
+var fillMismatch=State(VersionSnap(16,fillSrc),VersionSnap(16,ExistingDefaultFixture("((8))"))).Report;
+Check(SqlServerNullFillPreview.Observe(fillMismatch,Selection(fillMismatch,fillSrc[1].Id)) is null,
+    "SQL NULL fill refuses mismatched DEFAULT");
+var fillSummary=SqlServerNullFillPreview.Summary(7,5,2);
+Check(fillSummary.Contains("DEFAULT: 7") && fillSummary.Contains("destino: 5") && fillSummary.Contains("Com NULL: 2") &&
+    fillSummary.Contains("não executável") && fillSummary.Contains("não autoriza aplicação"),"SQL NULL fill visible estimate, no apply claim");
+Check(SqlServerNullFillPreview.Summary(7,10001,2).Contains("indisponível") &&
+    SqlServerNullFillPreview.Summary(7,5,6).Contains("indisponível"),"SQL NULL fill count cap and malformed counts");
+
+Check(SqlServerNullFillExecution.RowsMatch([null,-2,7,0,null],[7,-2,7,0,7],7,2),"SQL fill preserves duplicates and non-NULL rows");
+Check(SqlServerNullFillExecution.RowsMatch([null,-2,7,0,null],[7,0,null,null,-2],7,null),"SQL fill binds reviewed pre-state multiset");
+Check(!SqlServerNullFillExecution.RowsMatch([null,-2,7,0,null],[7,-2,7,0,7],7,1)&&
+    !SqlServerNullFillExecution.RowsMatch([null,-2,7,0,null],[7,-2,7,1,7],7,2)&&
+    !SqlServerNullFillExecution.RowsMatch([null,-2,7,0,null],[7,-2,0,7],7,2)&&
+    !SqlServerNullFillExecution.RowsMatch([7,0],[7,0],7,0),"SQL fill refuses unreviewed counts and row changes");
+Check(SqlServerNullFillExecution.Canonical([..Enumerable.Repeat((int?)null,10001)]).IsDefault,"SQL fill exact bounded multiset cap");
+var fillProof=DefaultEvidence(fillReport.Source,fillReport.Target,fillSrc[^1]);
+var fillMarked=SqlServerNullFillExecution.Classify(fillReport,fillRequest,fillProof);
+Check(fillMarked.Differences.Single(d=>d.Id==fillSrc[1].Id).ExportSupported&&SqlServerNullFillExecution.Marked(fillMarked.Differences.Single(d=>d.Id==fillSrc[1].Id).SelectionGranularity),"SQL fill typed promotion only with same existing DEFAULT proof");
+Check(SqlServerNullFillExecution.Classify(fillReport,fillRequest,null)==fillReport&&
+    SqlServerNullFillExecution.Classify(fillReport,fillRequest,fillProof with {Target=fillProof.Target with {ConstraintId=0}})==fillReport&&
+    SqlServerNullFillExecution.Classify(fillReport,fillRequest,fillProof with {Target=fillProof.Target with {DependenciesAbsent=false}})==fillReport,"SQL fill refuses absent or incomplete native witness");
+var fillExecution=SqlServerNullFillExecution.FromEvidence(fillMarked,fillRequest,fillProof,[null,-2,7,0,null]);
+Check(fillExecution is not null&&fillExecution.Affected==2&&fillExecution.Update=="UPDATE [dbo].[defaults] SET [n] = DEFAULT WHERE [n] IS NULL;"&&
+    fillExecution.Tighten=="ALTER TABLE [dbo].[defaults] ALTER COLUMN [n] int NOT NULL;"&&fillExecution.Expected.Length==2,"SQL fill typed exact update and ALTER definitions");
+var fillPlan=fillExecution!.Plan();
+Check(fillPlan.Script.Split('\n').All(line=>line.Length==0||line.StartsWith("-- "))&&fillExecution.Accepts(fillPlan,fillExecution.Effect,true)&&
+    !fillExecution.Accepts(fillPlan,fillExecution.Effect,false)&&!fillExecution.Accepts(fillPlan,"other",true)&&!fillExecution.Accepts(fillPlan with {Script="different"},fillExecution.Effect,true),"SQL fill review binds plan digest, reviewed effect and explicit approval; script is comments only");
+Check(SqlServerNullFillExecution.FromEvidence(fillMarked,fillRequest,fillProof with {Target=fillProof.Target with {ConstraintId=999}},[null,7]) is null&&
+    SqlServerNullFillExecution.FromEvidence(fillMarked,fillRequest,fillProof,[7]) is null&&
+    SqlServerNullFillExecution.FromEvidence(fillMarked,fillRequest,fillProof,[..Enumerable.Repeat((int?)null,10001)]) is null,"SQL fill stale constraint identity, absent NULL or out-of-limit rows refuse review");
 // Disconnected, inactive typed replacement candidate. The real engine proof
 // only established native administrative semantics, not an authorized product apply.
 var typedDefaultSource=BigintDefaultFixture("((2))");var typedDefaultTarget=BigintDefaultFixture("((1))");

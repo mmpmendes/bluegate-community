@@ -37,7 +37,7 @@ internal static class SqlServerNullabilityExport
 
     // Any unknown object or module proof defeats absence of dependencies.
     // Unknown consumers outside the database still require operator review.
-    internal static bool Independent(CatalogSnapshot snap,ObjectKey table)
+    private static bool IndependentStructure(CatalogSnapshot snap,ObjectKey table)
     {
         if(snap.Objects.Any(o=>o.Key.Kind==ObjectKind.Other))return false;
         var ids=snap.Objects.Select(o=>o.Id).ToHashSet(StringComparer.Ordinal);
@@ -66,11 +66,52 @@ internal static class SqlServerNullabilityExport
                 }
             }
         }
-        // Explicit schema, table or column ACLs require separate review.
+        return true;
+    }
+
+    private enum AclObservation { Incomplete, Applicable, NoApplicableEntry }
+
+    // Shared facts only. No inference about effective rights or visibility.
+    private static AclObservation ObserveAcl(CatalogSnapshot snap, ObjectKey table)
+    {
         var permissions=snap.Objects.SingleOrDefault(o=>o.Key.Kind==ObjectKind.Permission&&o.Key.Name=="database_permissions");
-        if(permissions is null||JsonNode.Parse(permissions.Definition) is not JsonArray rows)return false;
-        return !rows.Any(r=>S(r,"class_desc") is null||S(r,"class_desc")=="SCHEMA"&&(S(r,"objectName") is null||S(r,"objectName")==table.Schema)||
-            S(r,"class_desc")=="OBJECT_OR_COLUMN"&&(S(r,"objectName") is null||S(r,"objectSchema") is null||S(r,"objectSchema")==table.Schema&&S(r,"objectName")==table.Name));
+        if (permissions is null || JsonNode.Parse(permissions.Definition) is not JsonArray rows)
+            return AclObservation.Incomplete;
+        foreach (var row in rows)
+        {
+            var kind = S(row, "class_desc");
+            if (kind is null) return AclObservation.Incomplete;
+            if (kind is not ("SCHEMA" or "OBJECT_OR_COLUMN")) continue;
+            var name = S(row, "objectName");
+            if (name is null) return AclObservation.Incomplete;
+            if (kind == "SCHEMA")
+            {
+                if (name == table.Schema) return AclObservation.Applicable;
+                continue;
+            }
+            var schema = S(row, "objectSchema");
+            if (schema is null) return AclObservation.Incomplete;
+            if (schema == table.Schema && name == table.Name) return AclObservation.Applicable;
+        }
+        return AclObservation.NoApplicableEntry;
+    }
+
+    // Existing policy for other operations.
+    internal static bool Independent(CatalogSnapshot snap, ObjectKey table) =>
+        IndependentStructure(snap, table) && ObserveAcl(snap, table) == AclObservation.NoApplicableEntry;
+
+    internal enum NullabilityProfile { IncompleteObservation, IndependenceUnproven, ExplicitAclUnqualified, Ordinary }
+
+    // Only the independence stage of nullability planning. All other checks still apply.
+    internal static NullabilityProfile AssessNullability(CatalogSnapshot snap, ObjectKey table)
+    {
+        if (!IndependentStructure(snap, table)) return NullabilityProfile.IndependenceUnproven;
+        return ObserveAcl(snap, table) switch
+        {
+            AclObservation.NoApplicableEntry => NullabilityProfile.Ordinary,
+            AclObservation.Applicable => NullabilityProfile.ExplicitAclUnqualified,
+            _ => NullabilityProfile.IncompleteObservation
+        };
     }
 
     private static string? Candidate(CatalogObject source,CatalogObject target,CatalogObject tableSource,CatalogObject tableTarget,CatalogSnapshot a,CatalogSnapshot b,string physicalGuard)
@@ -90,7 +131,8 @@ internal static class SqlServerNullabilityExport
         var targetParent=((JsonArray)q["columns"]!).OfType<JsonObject>().SingleOrDefault(x=>S(x,"name")==source.Key.Name);
         if(changed is null||targetParent is null||!JsonNode.DeepEquals(changed,original)||!JsonNode.DeepEquals(targetParent,d))return null;
         changed["is_nullable"]=tighten;if(!JsonNode.DeepEquals(p,q))return null;
-        if(!Independent(a,tableSource.Key)||!Independent(b,tableTarget.Key))return null;
+        if (AssessNullability(a, tableSource.Key) != NullabilityProfile.Ordinary ||
+            AssessNullability(b, tableTarget.Key) != NullabilityProfile.Ordinary) return null;
         var table=Q(source.Key.Schema)+"."+Q(source.Key.Parent!);var column=Q(source.Key.Name);
         var alter="ALTER TABLE "+table+" ALTER COLUMN "+definition+";";
         using var r=new StringReader(alter);var parsed=new TSql160Parser(true).Parse(r,out var errors);

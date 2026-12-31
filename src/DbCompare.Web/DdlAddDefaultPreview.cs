@@ -2,6 +2,8 @@ using DbCompare.Core;
 using DbCompare.Data;
 using DbCompare.PostgreSql;
 using Npgsql;
+using DbCompare.SqlServer;
+using Microsoft.Data.SqlClient;
 using Endpoint=DbCompare.Core.Endpoint;
 
 // Read-only candidate entry point for the ADD DEFAULT preview. Independent
@@ -27,6 +29,58 @@ static class DdlAddDefaultPreview
 
     static Task<CatalogSnapshot> Catalog(DataSession s,CancellationToken token)=>PostgreSqlAdapter.CatalogInTransaction((NpgsqlConnection)s.Connection,(NpgsqlTransaction)s.Transaction,token);
     static Task<PostgreSqlAddDefaultHistory?> Observe(DataSession s,ObjectKey table,CancellationToken token)=>PostgreSqlAdapter.ObserveAddDefaultHistory((NpgsqlConnection)s.Connection,(NpgsqlTransaction)s.Transaction,table,token);
+
+    internal static async Task<string> NullFill(ComparisonReport report, SelectionRequest selection,
+        Endpoint source, Endpoint target, CancellationToken token)
+    {
+        const string unavailable = "Estimativa indisponível. Não foi possível confirmar a identidade, o catálogo ou o acesso de leitura.";
+        try
+        {
+            if (report.Engine == Engine.SqlServer) return await SqlNullFill(report, selection, source, target, token);
+            var key = PostgreSqlAdapter.NullFillColumn(report, selection);
+            if (key is null) return "Estimativa indisponível. Não foi possível confirmar a seleção, a mudança de int4 para NOT NULL ou o mesmo DEFAULT literal nas duas bases.";
+            await using var a = await DataSession.Open(source, true, token);
+            await using var b = await DataSession.Open(target, true, token);
+            var sa = await a.ActualIdentity(token);
+            var tb = await b.ActualIdentity(token);
+            DatabaseGuard.Check(sa, tb, tb);
+            if (a.Identity != report.SourceEndpoint || b.Identity != report.TargetEndpoint) return unavailable;
+            Planning.VerifyUnchanged(report, await Catalog(a, token), await Catalog(b, token));
+            var table = new TableRef(key.Schema, key.Parent!);
+            var left = await ObserveRelation(a, table, token);
+            var right = await ObserveRelation(b, table, token);
+            if (left is null || right is null) return unavailable;
+            var summary = await PostgreSqlAdapter.ReadNullFillPreview(report, selection,
+                (NpgsqlConnection)b.Connection, (NpgsqlTransaction)b.Transaction, token);
+            return SameTableFile(left, await ObserveRelation(a, table, token)) &&
+                SameTableFile(right, await ObserveRelation(b, table, token)) ? summary : unavailable;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception e) when (e is PlanBlockedException or NpgsqlException or SqlException or InvalidOperationException or
+            ArgumentException or System.Text.Json.JsonException or IOException or TimeoutException)
+        { return unavailable; }
+    }
+
+    static async Task<string> SqlNullFill(ComparisonReport report, SelectionRequest selection,
+        Endpoint source, Endpoint target, CancellationToken token)
+    {
+        const string unavailable = "Estimativa indisponível. Não foi possível confirmar a identidade, o catálogo ou o acesso de leitura.";
+        if (SqlServerNullFillPreview.Observe(report, selection) is not { } candidate) return unavailable;
+        await using var a = await DataSession.Open(source, true, token);
+        await using var b = await DataSession.Open(target, true, token);
+        var sa = await a.ActualIdentity(token); var tb = await b.ActualIdentity(token);
+        DatabaseGuard.Check(sa, tb, tb);
+        if (a.Identity != report.SourceEndpoint || b.Identity != report.TargetEndpoint) return unavailable;
+        Planning.VerifyUnchanged(report,
+            await SqlServerAdapter.CatalogInTransaction((SqlConnection)a.Connection, (SqlTransaction)a.Transaction, token),
+            await SqlServerAdapter.CatalogInTransaction((SqlConnection)b.Connection, (SqlTransaction)b.Transaction, token));
+        var table = new TableRef(candidate.Column.Schema, candidate.Column.Parent!);
+        var left = await a.ObserveRelation(table, token); var right = await b.ObserveRelation(table, token);
+        if (left is null || right is null) return unavailable;
+        var summary = await SqlServerNullFillPreview.Read(report,selection,(SqlConnection)b.Connection,(SqlTransaction)b.Transaction,token);
+        return left == await a.ObserveRelation(table,token) && right == await b.ObserveRelation(table,token) &&
+            sa == await a.ActualIdentity(token) && tb == await b.ActualIdentity(token) ? summary : unavailable;
+    }
 
     public static async Task<ComparisonReport> Promote(ComparisonReport report,Endpoint source,Endpoint target,CancellationToken token)
     {
@@ -71,6 +125,36 @@ static class DdlAddDefaultPreview
             throw new PlanBlockedException("stale_default_history","Scoped ADD DEFAULT metadata or physical identity changed; recompare before review");
         return fresh;
     }
+    // A review is never reconstructed from the visible counts. Selection must
+    // already be admitted independently before any destination values are read.
+    internal static async Task<PostgreSqlAdapter.NullFillReview> ReviewFill(ComparisonReport report,
+        Endpoint source, Endpoint target, SelectionRequest request, CancellationToken token)
+    {
+        var key = PostgreSqlAdapter.NullFillReview.Candidate(report, request);
+        if (key is null || Planning.CloseSelection(report, request) is not [var id] || id != key.Id)
+            throw new PlanBlockedException("pg_fill_scope", "A single eligible column is required");
+        await using var a = await DataSession.Open(source, true, token);
+        await using var b = await DataSession.Open(target, true, token);
+        var sa = await a.ActualIdentity(token);
+        var tb = await b.ActualIdentity(token);
+        DatabaseGuard.Check(sa, tb, tb);
+        if (a.Identity != report.SourceEndpoint || b.Identity != report.TargetEndpoint)
+            throw new PlanBlockedException("endpoint_changed", "Review endpoints changed");
+        var left = await Catalog(a, token);
+        var right = await Catalog(b, token);
+        Planning.VerifyUnchanged(report, left, right);
+        var fresh = report with { Source = left, Target = right };
+        var table = new TableRef(key.Schema, key.Parent!);
+        var ar = await ObserveRelation(a, table, token);
+        var br = await ObserveRelation(b, table, token);
+        if (ar is null || br is null) throw new PlanBlockedException("pg_fill_identity", "Missing relation identity");
+        var review = await PostgreSqlAdapter.NullFillReview.Capture(fresh, request,
+            PhysicalIdentityHash(sa, tb, new(ar, br)), (NpgsqlTransaction)a.Transaction, (NpgsqlTransaction)b.Transaction, token);
+        if (review is null || ar != await ObserveRelation(a, table, token) || br != await ObserveRelation(b, table, token))
+            throw new PlanBlockedException("pg_fill_evidence", "Complete destination review unavailable");
+        return review;
+    }
+
     public static async Task<ExportPlan?> Prepare(ComparisonReport original,IDdlAdapter adapter,Endpoint source,Endpoint target,SelectionRequest request,CancellationToken token)
     {
         var additions=original.Differences.Where(x=>request.ObjectIds.Contains(x.Id,StringComparer.Ordinal)&&PostgreSqlAdapter.IsNewIntegerDefaultPreview(x)).ToArray();
