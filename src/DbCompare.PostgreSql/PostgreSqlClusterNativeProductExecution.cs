@@ -7,8 +7,9 @@ public sealed partial class PostgreSqlAdapter
 {
     // Native physical application admission is independent of the historical
     // draft flag and the already qualified bounded read-only preview. It remains
-    // closed until the actual owner transaction and normal Web path qualify.
-    public static bool ClusterNativeProductWriterQualified=>false;
+    // The independently proven bounded owner transaction admits this isolated
+    // Web candidate; normal Web qualification must pass before publication.
+    public static bool ClusterNativeProductWriterQualified=>true;
     public sealed record ClusterNativeProductExecutionPreview(ClusterPreferenceAction Action,ClusterKeyKind KeyKind,ObjectKey Constraint,
         string Command,string ReviewSha256,int SourceRows,int TargetRows,ImmutableArray<Risk> Risks,ImmutableArray<string> Warnings,
         string TargetDatabase,string RestoredDatabase,bool SpaceRequired,bool PhysicalRewriteRequired)
