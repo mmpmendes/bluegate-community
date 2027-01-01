@@ -299,6 +299,19 @@ internal static class SqlServerDirectNullabilityContractTests
         Check(!SqlServerNativeNullabilityReview.ComponentNativeGatePassed&&!SqlServerNativeNullabilityReview.ExplicitAclNativeGatePassed&&
             !SqlServerNativeNullabilityReview.Admitted(aclOnly!)&&!SqlServerNativeNullabilityReview.Admitted(componentsOnly!)&&!SqlServerNativeNullabilityReview.Admitted(aclAndComponents!),
             "component and explicit ACL gates remain independently closed");
+        var intOrdinary=SqlServerNativeNullabilityReview.Candidate(Side(false,false,true),Side(true,false,false),selected);
+        var intExplicit=SqlServerNativeNullabilityReview.Candidate(Side(false,true,true),Side(true,true,false),selected);
+        Check(intOrdinary is not null&&intExplicit is not null&&SqlServerNativeNullabilityReview.Admitted(intOrdinary)&&
+            SqlServerNativeNullabilityReview.Admitted(intExplicit)&&!SqlServerNativeNullabilityReview.Admitted(aclAndComponents!),
+            "initial native INT tighten ordinary/explicit symmetric profiles admitted; asymmetric ACL remains outside proof");
+        var varcharIndexed=SqlServerNativeNullabilityReview.Candidate(Side(true,false,true,1),Side(false,false,false,1),selected)!;
+        var varcharCheckOnly=varcharIndexed with{PreservedComponents=[id,data,ck]};
+        Check(SqlServerNativeNullabilityReview.Admitted(varcharCheckOnly)&&!SqlServerNativeNullabilityReview.Admitted(varcharIndexed)&&
+            !SqlServerNativeNullabilityReview.Admitted(varcharCheckOnly with{Direction=Direction.Tighten})&&
+            !SqlServerNativeNullabilityReview.Admitted(varcharCheckOnly with{TargetAcl=p.TargetAcl,SourceAcl=p.TargetAcl})&&
+            !SqlServerNativeNullabilityReview.Admitted(relax!)&&
+            !SqlServerNativeNullabilityReview.Admitted(intOrdinary! with{Before=intOrdinary.Before.RemoveAt(0)}),
+            "only ordinary unindexed VARCHAR(12) relax with unrelated CHECK; unproved directions, ACL mix, indexing and width remain closed");
         var actualOwner=b with{Access=new EffectiveAccess(true,false,true,false,true,true,true,true)};
         Check(SqlServerNativeNullabilityReview.OwnerReferenceMatches(aclAndComponents!,actualOwner)&&
             !SqlServerNativeNullabilityReview.OwnerReferenceMatches(aclAndComponents!,actualOwner with{ActualOwnerReference=false})&&
@@ -331,6 +344,42 @@ internal static class SqlServerDirectNullabilityContractTests
         var oldLabel=routePlan with{Changes=routePlan.Changes.Select(c=>c with{SelectionGranularity="Independent reviewed integer nullability tightening"}).ToImmutableArray()};
         Check(SqlServerNativeNullabilityReview.Prepare(forged,state.Report)is null&&SqlServerNativeNullabilityReview.OwnsSelection(oldLabel,state.Report)&&
             SqlServerNativeNullabilityReview.Prepare(oldLabel,state.Report)is null,"forged admitted or legacy label cannot fall through direct route");
+        // Offline registry simulation only: no native result is implied by
+        // this synthetic evidence. Exercise the exact dispatch predicate (not
+        // the global closed experimental flag) and the opaque identity/replay
+        // checks without an application test hook or database writes.
+        var ordinarySource=Side(false,false,true);var ordinaryTarget=Side(true,false,false);
+        var ordinaryReport=report with{Source=ordinarySource,Target=ordinaryTarget,Differences=[report.Differences[0] with{
+            SourceDefinition=ordinarySource.Objects.Single(o=>o.Key==selected).Definition,
+            TargetDefinition=ordinaryTarget.Objects.Single(o=>o.Key==selected).Definition}]};
+        var ordinaryReq=req with{SourceFingerprint=ordinaryReport.SourceFingerprint,TargetFingerprint=ordinaryReport.TargetFingerprint};
+        var oa=Observation("src","172.16.0.2",101,false,false,ordinarySource.Fingerprint,"reader");
+        var ob=Observation("dst","172.16.0.3",102,false,false,ordinaryTarget.Fingerprint,"reader");
+        var ordinaryNative=Bind(ordinaryReport,ordinaryReq,selected,oa,ob)!;
+        var nativeReview=new SqlServerNativeDirectNullability.Review(ordinaryNative,new(oa,Inventory(false)),new(ob,Inventory(true)),ordinarySource,ordinaryTarget);
+        var syntheticPlan=forged with{SourceFingerprint=ordinaryReport.SourceFingerprint,TargetFingerprint=ordinaryReport.TargetFingerprint,Script=ordinaryNative.Proposal.Sql};
+        var opaque=new SqlServerNativeNullabilityReview.Bound(syntheticPlan,nativeReview);
+        var exec=new SqlServerNativeNullabilityExecution(opaque);
+        Check(!exec.Admitted&&!exec.MatchesPlan(syntheticPlan),"detached synthetic native scope cannot dispatch despite admitted family");
+        var registry=(System.Runtime.CompilerServices.ConditionalWeakTable<ExportPlan,SqlServerNativeNullabilityReview.Bound>)
+            typeof(SqlServerNativeNullabilityReview).GetField("Qualified",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+        registry.Add(syntheticPlan,opaque);
+        try
+        {
+            Check(!SqlServerNativeDirectNullability.NativeGatePassed&&exec.Admitted&&exec.MatchesPlan(syntheticPlan),
+                "offline registered narrow native INT scope passes exact dispatch gate while broad native gate stays closed");
+            var detached=new SqlServerNativeNullabilityExecution(new(syntheticPlan,nativeReview));
+            Check(!detached.Admitted&&!detached.MatchesPlan(syntheticPlan)&&!exec.MatchesPlan(syntheticPlan with{}),
+                "copied bound scope and copied plan identity are not a reviewed execution");
+            var unprovedPlan=syntheticPlan with{Script=relax!.Sql};
+            var unprovedNative=nativeReview with{Contract=nativeReview.Contract with{Proposal=relax}};
+            var unproved=new SqlServerNativeNullabilityReview.Bound(unprovedPlan,unprovedNative);
+            registry.Add(unprovedPlan,unproved);
+            try{Check(!new SqlServerNativeNullabilityExecution(unproved).Admitted,"registered but unproved native family/direction remains closed");}
+            finally{registry.Remove(unprovedPlan);}
+            Check(opaque.Consume()&&!opaque.Consume()&&!exec.Admitted&&!exec.MatchesPlan(syntheticPlan),"consumed bound native scope cannot replay dispatch");
+        }
+        finally{registry.Remove(syntheticPlan);}
         var relaxHs=Heap(Side(true,false,true,2));var relaxHt=Heap(Side(false,false,false,2));
         Check(SqlServerNativeNullabilityReview.Candidate(relaxHs,relaxHt,selected)is {Direction:Direction.Relax},"reverse exact native direct route recognized");
         var legacyS=Heap(Side(false,false,true,17));var legacyT=Heap(Side(true,false,false,17));

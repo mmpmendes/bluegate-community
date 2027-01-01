@@ -1563,7 +1563,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             throw new PlanBlockedException("native_existing_fill_review","Exact native existing DEFAULT fill effect and review required.");
         if(SqlServerNativeNullabilityReview.IsScope(plan)!=(spec.SqlNativeNullability is not null)||
             (spec.SqlNativeNullability is null)!=(spec.SqlNativeNullabilityEvidenceSha256 is null)||spec.SqlNativeNullability is { } nativeNull&&
-            (!SqlServerNativeDirectNullability.NativeGatePassed||plan.Engine!=Engine.SqlServer||!requiredReviewed||!requiredBackupConfirmed||!requiredMaintenanceConfirmed||
+            (!nativeNull.Admitted||plan.Engine!=Engine.SqlServer||!requiredReviewed||!requiredBackupConfirmed||!requiredMaintenanceConfirmed||
              !spec.NullabilityChange||spec.SqlServerNullabilityTightening!=nativeNull.Tightening||spec.Sql!=nativeNull.Sql||
              spec.SqlFill is not null||spec.ExplicitAcl is not null||spec.Tables is not [var nullTable]||nullTable!=new TableRef(nativeNull.Table.Schema,nativeNull.Table.Name)||
              plan.Changes is not [var nullChange]||nullChange.Key!=nativeNull.Column||!spec.RequireUnselectedCatalogUnchanged||!spec.RequireCoverageUnchanged||

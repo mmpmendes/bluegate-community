@@ -122,6 +122,8 @@ Exige selecionar a diferença, rever o SQL e cumprir as guardas do plano. Não e
 
 [Condições e próximos recortes](CAPABILITY-DETAILS.md#1-estrutura-ddl).
 
+**F1-03 — recorte direto SQL Server adicional:** relaxamento VARCHAR(12) nativo com collation Latin1_General_100_CI_AS em heap ordinária independente, CHECK nomeada compatível e sem índices incidentes; os valores existentes e as outras propriedades não são convertidos. O produto mantém a revisão vinculada e verifica o efeito nativo. A prova Web inclui o relaxamento e o controlo de futuro NULL. [Provas](F1-03-COLUMN-OPERATIONS-EVIDENCE.md#aplicação-web-normal-de-alteração-direta-sql-server--recortes-iniciais).
+
 ## Apertar NOT NULL
 
 - **PostgreSQL 17:** uma única coluna `int4` existente em heap ordinária independente equivalente; apenas `SET NOT NULL`, sem mudar o tipo, os valores ou os demais metadados. O catálogo comprova ausência de dependências externas, índices, constraints, ACL de coluna e defaults; writer distinto deve ser o owner ordinário de sessão e efetivo. A transação adquire lock exclusivo, revalida identidade e catálogos e verifica a definição e os objetos não selecionados antes do commit. O próprio motor valida as linhas existentes; se encontrar um `NULL`, incluindo um valor inserido depois da revisão, faz rollback integral. Não preenche nenhuma linha. Se for necessário corrigir dados, isso exige decisão explícita e nova revisão. Misturar `SET NOT NULL` e `DROP NOT NULL` não é elegível nesta aplicação.
@@ -137,6 +139,8 @@ Exige selecionar a diferença, rever o SQL e cumprir as guardas do plano. Não e
 ## Alterar nullability com ACL explícita PostgreSQL
 
 **Percurso revalidado na PR #48.** PostgreSQL 17.12, ambas as direções NULL ↔ NOT NULL de uma coluna `int4` sem DEFAULT numa heap ordinária independente, sem alteração de dados ou tipo. Perfil comprovado: ACL de leitura explícita equivalente nos dois schemas/tabelas (`USAGE` no schema e `SELECT` na tabela para o leitor distinto), sem ACL de coluna, owner ordinário legitimamente autenticado para escrever. A operação não concede, revoga nem redefine direitos. 38/38 provas reais no candidato atual, com dois commits normais, recomparação igual, preservação do multiconjunto, identidade física, ACL, roles e backup restaurado. Não implica cobertura universal de perfis de permissões e dependências. Aperto exige dados compatíveis. Não é uma operação de reconstrução nem de preenchimento com DEFAULT.
+
+**F1-03 — recorte adicional de aperto SQL Server com ACL:** uma coluna INT em tabela ordinária de três colunas nativas, com componentes nomeados compatíveis e ACL explícitas simétricas no perfil qualificado, referência do proprietário real não sysadmin e writer separado legitimamente autorizado. A prova Web validou os dois casos de aperto, preservação de índices/DEFAULT/CHECK/ACL/linhas e recusa de NULL histórico com revisão consumida. Outras combinações/tipos permanecem sujeitos à qualificação própria. [Provas](F1-03-COLUMN-OPERATIONS-EVIDENCE.md#aplicação-web-normal-de-alteração-direta-sql-server--recortes-iniciais).
 
 ## Preencher NULL com DEFAULT existente
 

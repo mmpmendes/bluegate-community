@@ -41,8 +41,31 @@ internal static class SqlServerNativeNullabilityReview
     internal static bool OwnerReferenceMatches(SqlServerDirectNullabilityContract.Proposal p,SqlServerDirectNullabilityContract.NativeAclObservation? target)=>
         target is {CompleteMetadata:true,Visibility:{ViewDefinition:true,ViewSecurityDefinition:true}}&&
         (!RequiresOwnerReference(p)||target is {ActualOwnerReference:true,Access:{OriginalLogin:true,Sysadmin:false,Select:true}});
-    internal static bool Admitted(SqlServerDirectNullabilityContract.Proposal p)=>SqlServerNativeDirectNullability.NativeGatePassed&&
-        (!HasComponents(p)||ComponentNativeGatePassed)&&(!HasExplicitScope(p)||ExplicitAclNativeGatePassed);
+    // The original four native cases qualify only these finite shapes. The
+    // broader family/component/ACL product is still closed. This gate never
+    // authenticates a proposal: Candidate, opaque native review and all the
+    // original physical, permission, row and writer checks remain mandatory.
+    internal static bool InitialNativeFamilyGatePassed=>true;
+    internal static bool Admitted(SqlServerDirectNullabilityContract.Proposal p)
+    {
+        if(!InitialNativeFamilyGatePassed||p.Before.Length!=3||p.After.Length!=3||
+            p.SourceAcl.Profile!=p.TargetAcl.Profile||
+            p.Before.SingleOrDefault(c=>c.Key==p.Column) is not {Ordinal:2} selected||
+            p.Before.Where(c=>c.Key!=p.Column).Any(c=>c.Type.Kind!=NativeScalarKind.Int))return false;
+        var constraints=p.PreservedComponents.Count(c=>c.Kind==ObjectKind.Constraint);
+        var indexes=p.PreservedComponents.Count(c=>c.Kind==ObjectKind.Index);
+        // Native direct INT tightening includes named DEFAULT, unrelated
+        // CHECK, and optionally independently verified PK/backing index and
+        // nonunique index. Explicit ACL was proved on the indexed profile.
+        if(selected.Type.Kind==NativeScalarKind.Int&&p.Direction==SqlServerDirectNullabilityContract.Direction.Tighten)
+            return constraints is >=2 and <=3&&indexes<=2&&
+                (!HasExplicitScope(p)||indexes>=1);
+        // Raw native VARCHAR bytes: one independently proved finite length
+        // and collation, ordinary permissions, unindexed with unrelated CHECK.
+        return p.Direction==SqlServerDirectNullabilityContract.Direction.Relax&&
+            selected.Type is {Kind:NativeScalarKind.VarChar,Length:12,Unbounded:false,Collation:{Schema:"",Name:"Latin1_General_100_CI_AS"}}&&
+            !HasExplicitScope(p)&&constraints==1&&indexes==0;
+    }
     internal static SqlServerDirectNullabilityContract.Proposal? Candidate(CatalogSnapshot source,CatalogSnapshot target,ObjectKey column)
     {
         if(column.Kind!=ObjectKind.Column||column.Parent is null)return null;
@@ -113,7 +136,7 @@ internal static class SqlServerNativeNullabilityReview
 
     internal static SqlServerNativeNullabilityExecution? Prepare(ExportPlan p,ComparisonReport report)
     {
-        if(!Qualified.TryGetValue(p,out var bound)||bound.Consumed||!ReferenceEquals(bound.Plan,p)||
+        if(!Qualified.TryGetValue(p,out var bound)||!BoundAdmitted(bound)||!ReferenceEquals(bound.Plan,p)||
             p.Engine!=Engine.SqlServer||report.Engine!=p.Engine||p.DestructiveAllowed||!p.AddedDependencies.IsEmpty||
             p.SourceEndpoint!=report.SourceEndpoint||p.TargetEndpoint!=report.TargetEndpoint||p.SourceFingerprint!=report.SourceFingerprint||p.TargetFingerprint!=report.TargetFingerprint||
             p.Included is not [var id]||!p.Requested.SequenceEqual(p.Included)||p.Changes is not [var selected]||
@@ -126,8 +149,14 @@ internal static class SqlServerNativeNullabilityReview
             !SqlServerNativeDirectNullability.Same(native.Source,native.Source)||!SqlServerNativeDirectNullability.Same(native.Target,native.Target))return null;
         return new(bound);
     }
-    internal static bool Matches(Bound old,ExportPlan fresh)=>!old.Consumed&&Qualified.TryGetValue(fresh,out var next)&&!next.Consumed&&
-        Admitted(old.Native.Contract.Proposal)&&OwnerReferenceMatches(old.Native.Contract.Proposal,old.Native.Target.Acl)&&fresh.PlanSha256==old.Plan.PlanSha256&&fresh.Script==old.Plan.Script&&
+    // The same narrowly qualified profile must be attached to the actual
+    // opaque native plan at preview, fresh recompare and dispatch. The broad
+    // experimental direct-nullability gate is deliberately not authority.
+    internal static bool BoundAdmitted(Bound bound)=>!bound.Consumed&&
+        Qualified.TryGetValue(bound.Plan,out var registered)&&ReferenceEquals(registered,bound)&&
+        Admitted(bound.Native.Contract.Proposal)&&OwnerReferenceMatches(bound.Native.Contract.Proposal,bound.Native.Target.Acl);
+    internal static bool Matches(Bound old,ExportPlan fresh)=>BoundAdmitted(old)&&Qualified.TryGetValue(fresh,out var next)&&BoundAdmitted(next)&&
+        fresh.PlanSha256==old.Plan.PlanSha256&&fresh.Script==old.Plan.Script&&
         SqlServerNativeDirectNullability.Digest(old.Native)==SqlServerNativeDirectNullability.Digest(next.Native);
 }
 
@@ -139,11 +168,12 @@ internal sealed class SqlServerNativeNullabilityExecution(SqlServerNativeNullabi
     internal ImmutableArray<CatalogObject> Expected=>bound.Native.Contract.Proposal.ExpectedSelected;
     internal string EvidenceSha256=>SqlServerNativeDirectNullability.Digest(bound.Native);
     internal bool Tightening=>bound.Native.Contract.Proposal.RequiresNoHistoricalNulls;
+    internal bool Admitted=>SqlServerNativeNullabilityReview.BoundAdmitted(bound);
     internal bool MatchesPlan(ExportPlan p)=>SqlServerNativeNullabilityReview.Matches(bound,p);
     internal bool MatchesPhysical(ObservedSqlDatabase a,ObservedSqlDatabase b)=>bound.Native.Source.Acl.Physical.Identity==a&&bound.Native.Target.Acl.Physical.Identity==b;
     internal async Task<SqlServerNativeDirectNullability.Witness> VerifyBefore(SqlConnection source,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
     {
-        if(!SqlServerNativeNullabilityReview.Admitted(bound.Native.Contract.Proposal)||!SqlServerNativeNullabilityReview.OwnerReferenceMatches(bound.Native.Contract.Proposal,bound.Native.Target.Acl)||!bound.Consume())
+        if(!Admitted||!bound.Consume())
             throw new PlanBlockedException("native_direct_nullability_review","Exact unconsumed direct nullability review required.");
         return await SqlServerNativeDirectNullability.VerifyBefore(bound.Native,source,st,writer,wt,token);
     }
