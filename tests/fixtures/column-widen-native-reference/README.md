@@ -17,6 +17,8 @@ Os dois primeiros cenários PostgreSQL são `bg_col_widen_varchar` e `bg_col_wid
 - Comparar IDs de relação, schema/owner, tipo composto/array PostgreSQL ou create_date SQL, e **observar** alteração de relfilenode/partition/hobt; o recibo distingue expectativa de classe e evidência observada. IDs de armazenamento iguais não provam ausência de reescrita. Não pressupor custo.
 - Origem, backup restaurado e catálogo/valores/identidade dos objetos da fixture não selecionados, permissões/roles e sentinela mantêm-se exatos.
 
+O primeiro ensaio em SQL Server (cf4fa8c) aprovou VARCHAR/NVARCHAR/VARBINARY, mas o ALTER smallint→int recebeu erro nativo 229 (UPDATE necessário) do writer sintético sem esse direito. As bases foram removidas e o inventário restaurado. A revisão seguinte provisiona UPDATE no **início** de cada nova base SQL descartável, antes de criar as tabelas selecionadas; não altera permissões de utilizadores existentes nem contorna a recusa de um writer real. O produto tem de validar direitos efetivos existentes.
+
 Os nomes de casos e SQL são constantes locais da fixture, não inputs arbitrários. Qualificação real de escritor/API/CI/regressão permanece separada.
 
 ## Reproduzir
@@ -32,10 +34,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests/security -p t
 A execução real exige o checkout exato, árvore `src` ligada ao recibo, gates inalterados, espaço/memória e slot exclusivos. Só quando autorizado:
 
 ```sh
-BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_SQL_COLUMN_WIDEN_NATIVE_ONLY=1 \
+DB_SECURITY_DOTNET=/path/to/dotnet BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_SQL_COLUMN_WIDEN_NATIVE_ONLY=1 \
  python3 -B -u tests/security/column_widen_native_reference.py --engine SqlServer --candidate "$PWD" --src "$(git rev-parse HEAD:src)"
 
-BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_COLUMN_WIDEN_NATIVE_ONLY=1 \
+DB_SECURITY_DOTNET=/path/to/dotnet BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_COLUMN_WIDEN_NATIVE_ONLY=1 \
  python3 -B -u tests/security/column_widen_native_reference.py --engine PostgreSql --candidate "$PWD" --src "$(git rev-parse HEAD:src)"
 ```
 

@@ -88,6 +88,18 @@ class WidenLab(ColumnLab):
         super().__init__(h,engine)
         self.cases=PG_CASES if self.pg else SQL_CASES
 
+    def initialize(self,node,source):
+        super().initialize(node,source)
+        if not self.pg:
+            # The independent first native trial (cf4fa8c) observed error 229
+            # UPDATE permission denied on smallint -> int. This is a newly
+            # created disposable fixture, before any selected object exists,
+            # not a grant on an existing user database or a writer workaround.
+            self.admin(node,"GRANT UPDATE TO dbcmp_writer;",False)
+            self.h.check(self.login(node,"SELECT HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','UPDATE');")=='1' and
+                self.login(node,"SELECT HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','UPDATE');",'dbcmp_reader')=='0',
+                'initial synthetic SQL writer has legitimate UPDATE; reader does not')
+
     def case(self,name):
         items=[c for c in self.cases if c.name==name]
         assert len(items)==1, 'fixed disposable case only'
