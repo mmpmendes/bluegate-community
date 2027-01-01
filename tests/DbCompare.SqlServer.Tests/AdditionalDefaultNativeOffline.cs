@@ -122,6 +122,28 @@ internal static class AdditionalDefaultNativeOffline
         var nulls=CaptureRows([new(-7,A.Cell.Null),new(-7,A.Cell.Null),new(9,A.Cell.Null)],optionalBound);
         Check(nulls is not null&&nulls!=CaptureRows([new(-7,optional.Literal.Value),new(-7,A.Cell.Null),new(9,A.Cell.Null)],optionalBound),
             "nullable additional DEFAULT historical NULL differs from future literal");
+        foreach(var source in new[]{unicode,Source("nvarchar",-1,0,0,false,"(N'Å漢𝄞 ')",coll)})
+        {
+            var state=SqlServerAdapter.CatalogOnly(source,target,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",a.Bound.Physical,b.Bound.Physical);
+            var diff=state.Report.Differences.Single(d=>d.Id==column.Id);
+            Check(diff.ExportSupported&&diff.SelectionGranularity==SqlServerAdditionalDefaultReview.DraftLabel&&
+                !state.Report.Differences.Any(d=>d.Id==constraint.Id||d.Id==table.Id),"actual adapter exact additional DEFAULT column/constraint group owned");
+            var selection=new SelectionRequest(state.Report.SourceFingerprint,state.Report.TargetFingerprint,[column.Id],true,false,state.Report.SourceEndpoint,state.Report.TargetEndpoint);
+            var plan=SqlServerAdapter.PlanCatalog(state,selection);
+            var p=SqlServerAdditionalDefaultReview.Candidates(source,target)[column.Id];
+            Check(plan.Script.Contains("Application-only review")&&plan.Script.Contains(p.Sql)&&
+                SqlServerAdditionalDefaultReview.Prepare(plan,state.Report)is null&&!SqlServerAdditionalDefaultReview.Admitted(p),
+                "additional DEFAULT guarded application-only exact typed plan and distinct closed admission");
+            var forged=plan with{Changes=plan.Changes.Select(c=>c with{SelectionGranularity=SqlServerAdditionalDefaultReview.ApplyLabel}).ToImmutableArray()};
+            var fallback=plan with{Changes=plan.Changes.Select(c=>c with{SelectionGranularity="Independent typed nullable-column addition"}).ToImmutableArray()};
+            Check(SqlServerAdditionalDefaultReview.Prepare(forged,state.Report)is null&&SqlServerAdditionalDefaultReview.OwnsSelection(fallback,state.Report)&&
+                SqlServerAdditionalDefaultReview.Prepare(fallback,state.Report)is null,"forged admitted or legacy fallback cannot manufacture opaque additional DEFAULT review");
+        }
+        var rounded=SqlServerAdapter.CatalogOnly(Source("real",4,24,0,true,"(0.1)"),target,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",a.Bound.Physical,b.Bound.Physical);
+        Check(!rounded.Report.Differences.Single(d=>d.Id==column.Id).ExportSupported&&
+            !SqlServerAdditionalDefaultReview.Candidates(Source("bigint",8,19,0,true,"((7))"),target).ContainsKey(column.Id)&&
+            !SqlServerAdditionalDefaultReview.Candidates(Source("bit",1,1,0,true,"((1))"),target).ContainsKey(column.Id),
+            "rounded additional literal has no generic route; integer and finite DEFAULT routes remain independent");
         Check(!SqlServerAdditionalLiteralDefault.NativeGatePassed&&!NativeGatePassed,"all additional DEFAULT execution gates remain closed");
         Console.WriteLine("Total: "+n);return 0;
     }

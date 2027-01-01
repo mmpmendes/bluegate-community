@@ -31,6 +31,13 @@ sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,Immuta
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] long? SqlMultiDefaultAppendRequiredCells=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? SqlMultiDefaultAppendHistoryRequired=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ImmutableArray<SqlServerMultiDefaultEffectItem>? SqlMultiDefaultAppendEffects=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] SqlServerAdditionalDefaultExecution? SqlAdditionalDefault=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlAdditionalDefaultEvidenceSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlAdditionalDefaultOperation=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlAdditionalDefaultLiteral=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlAdditionalDefaultType=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlAdditionalDefaultEffectSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? SqlAdditionalDefaultHistoricalRows=null,
     [property:System.Text.Json.Serialization.JsonIgnore] SqlServerTypedDefaultExecution? SqlTypedDefault=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlTypedDefaultEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlTypedDefaultOperation=null,
@@ -200,6 +207,19 @@ static class DdlApply
             hash==effect&&rows==count&&cells==affected&&confirmed==spec.SqlMultiDefaultAppendHistoryRequired.Value;
     }
 
+    internal static bool MatchesAdditionalDefaultPhysical(ExportPlan plan,SqlServerAdditionalDefaultExecution execution,PhysicalDatabase a,PhysicalDatabase b,string? evidence)=>
+        execution.MatchesPlan(plan)&&evidence==execution.EvidenceSha256&&execution.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
+
+    internal static bool AdditionalDefaultConsentAccepted(DdlExecutionSpec? spec,string? effectSha256,int? historicalRows,bool confirmed)
+    {
+        if(spec?.SqlAdditionalDefaultOperation is null)return effectSha256 is null&&historicalRows is null;
+        if(spec.SqlAdditionalDefaultOperation=="AppendRequired")
+            return confirmed&&spec.SqlAdditionalDefaultHistoricalRows is int rows&&rows>=0&&spec.SqlAdditionalDefaultEffectSha256 is {Length:64} hash&&
+                historicalRows==rows&&effectSha256==hash;
+        return spec.SqlAdditionalDefaultOperation is "AppendNullable"&&
+            spec.SqlAdditionalDefaultHistoricalRows is null&&spec.SqlAdditionalDefaultEffectSha256 is null&&effectSha256 is null&&historicalRows is null&&!confirmed;
+    }
+
     internal static bool MatchesTypedDefaultPhysical(ExportPlan plan,SqlServerTypedDefaultExecution execution,PhysicalDatabase a,PhysicalDatabase b,string? evidence)=>
         execution.MatchesPlan(plan)&&evidence==execution.EvidenceSha256&&execution.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
 
@@ -299,6 +319,18 @@ static class DdlApply
                 SqlMultiDefaultAppendHistoricalRows:mixed.HistoricalRows,SqlMultiDefaultAppendRequiredCells:mixed.RequiredHistoricalCells,
                 SqlMultiDefaultAppendHistoryRequired:mixed.RequiresHistoricalConfirmation,SqlMultiDefaultAppendEffects:mixed.Effects);
         }
+        if(plan.Engine==Engine.SqlServer&&SqlServerAdditionalDefaultReview.OwnsSelection(plan,report))
+        {
+            if(fill is not null||sqlFill is not null||explicitAcl is not null)return null;
+            var value=SqlServerAdditionalDefaultReview.Prepare(plan,report);
+            return value is null?null:new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],
+                value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+                RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,SqlAdditionalDefault:value,
+                SqlAdditionalDefaultEvidenceSha256:value.EvidenceSha256,SqlAdditionalDefaultOperation:value.Operation,SqlAdditionalDefaultLiteral:value.Literal,SqlAdditionalDefaultType:value.Type,
+                SqlAdditionalDefaultEffectSha256:value.EffectSha256,SqlAdditionalDefaultHistoricalRows:value.HistoricalRows);
+        }
+
+
         if(plan.Engine==Engine.SqlServer&&SqlServerTypedDefaultReview.OwnsSelection(plan,report))
         {
             if(fill is not null||sqlFill is not null||explicitAcl is not null)return null;
@@ -1584,6 +1616,20 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
              !spec.ExpectedDefinitions.SequenceEqual(mixedDefault.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)))||
              spec.SqlMultiDefaultAppendEffects is not { } effectItems||!effectItems.SequenceEqual(mixedDefault.Effects)))
             throw new PlanBlockedException("multi_default_review_evidence","Exact mixed DEFAULT append, complete historical effect review and approvals required.");
+        if(SqlServerAdditionalDefaultReview.IsScope(plan)!=(spec.SqlAdditionalDefault is not null)||
+            (spec.SqlAdditionalDefault is null)!=(spec.SqlAdditionalDefaultEvidenceSha256 is null)||
+            spec.SqlAdditionalDefaultOperation!=spec.SqlAdditionalDefault?.Operation||spec.SqlAdditionalDefaultLiteral!=spec.SqlAdditionalDefault?.Literal||spec.SqlAdditionalDefaultType!=spec.SqlAdditionalDefault?.Type||
+            spec.SqlAdditionalDefaultEffectSha256!=spec.SqlAdditionalDefault?.EffectSha256||spec.SqlAdditionalDefaultHistoricalRows!=spec.SqlAdditionalDefault?.HistoricalRows||
+            spec.SqlAdditionalDefault is { } additionalDefault&&
+            (!requiredReviewed||!requiredBackupConfirmed||!requiredMaintenanceConfirmed||plan.Engine!=Engine.SqlServer||
+             !additionalDefault.Accepts(approvedRequiredEffect,requiredEffectConfirmed)||spec.Sql!=additionalDefault.Sql||
+             !MatchesAdditionalDefaultPhysical(plan,additionalDefault,reviewedSource,reviewedTarget,spec.SqlAdditionalDefaultEvidenceSha256)||
+             spec.Tables.Length!=1||spec.Tables[0]!=new TableRef(additionalDefault.Table.Schema,additionalDefault.Table.Name)||
+             !spec.RequireUnselectedCatalogUnchanged||!spec.RequireCoverageUnchanged||spec.ExistingDefault is not null||spec.AddDefault is not null||spec.RequiredDefault is not null||spec.SqlTypedDefault is not null||spec.SqlIntegerDefault is not null||spec.SqlMultiDefaultAppend is not null||
+             !spec.ExpectedDefinitions.SequenceEqual(additionalDefault.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)))))
+            throw new PlanBlockedException("additional_default_review_evidence","Exact native additional native DEFAULT and historical effect approval required.");
+
+
         if(SqlServerTypedDefaultReview.IsScope(plan)!=(spec.SqlTypedDefault is not null)||
             (spec.SqlTypedDefault is null)!=(spec.SqlTypedDefaultEvidenceSha256 is null)||
             spec.SqlTypedDefaultOperation!=spec.SqlTypedDefault?.Operation||spec.SqlTypedDefaultLiteral!=spec.SqlTypedDefault?.Literal||
@@ -1689,6 +1735,11 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         if(SqlServerMultiDefaultAppendReview.IsScope(fresh)!=(spec.SqlMultiDefaultAppend is not null)||
             spec.SqlMultiDefaultAppend is { } freshMixed&&!freshMixed.MatchesPlan(fresh))
             throw new PlanBlockedException("multi_default_stale_review","Fresh mixed DEFAULT append metadata, historical rows or physical evidence differs from review.");
+        if(SqlServerAdditionalDefaultReview.IsScope(fresh)!=(spec.SqlAdditionalDefault is not null)||
+            spec.SqlAdditionalDefault is { } freshAdditional&&!freshAdditional.MatchesPlan(fresh))
+            throw new PlanBlockedException("additional_default_stale_review","Fresh native additional native DEFAULT, historical rows or physical evidence differs from review.");
+
+
         if(SqlServerTypedDefaultReview.IsScope(fresh)!=(spec.SqlTypedDefault is not null)||
             spec.SqlTypedDefault is { } freshTyped&&!freshTyped.MatchesPlan(fresh))
             throw new PlanBlockedException("typed_default_stale_review","Fresh native typed DEFAULT, historical rows or physical evidence differs from review.");
@@ -1713,6 +1764,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         SqlServerNativeDirectNullability.Witness? nativeNullabilityWitness=null;
         SqlServerNativeWideningWriter.Witness? nativeWidenWitness=null;
         SqlServerMultiDefaultAppend.Witness? mixedDefaultWitness=null;
+        SqlServerAdditionalDefaultExecution.Witness? additionalDefaultWitness=null;
         SqlServerTypedDefaultExecution.Witness? typedDefaultWitness=null;
         SqlServerIntegerDefaultExecution.Witness? integerDefaultWitness=null;
         SqlServerAdditionalNullableAppendNative.Witness? additionalAppendWitness=null;
@@ -1861,6 +1913,14 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     mixedDefaultWitness=await nativeMixed.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
                         (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,approvedRequiredEffect,requiredEffectConfirmed,token);
                 }
+                if(spec.SqlAdditionalDefault is { } nativeAdditional)
+                {
+                    stage="additional_default_native_pre";
+                    additionalDefaultWitness=await nativeAdditional.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
+                        (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,approvedRequiredEffect,requiredEffectConfirmed,token);
+                }
+
+
                 if(spec.SqlTypedDefault is { } nativeTyped)
                 {
                     stage="typed_default_native_pre";
@@ -2281,6 +2341,19 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 await nativeMixedPost.VerifyAfter(mixedDefaultWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
                     (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
             }
+            if(spec.SqlAdditionalDefault is { } nativeAdditionalPost)
+            {
+                stage="additional_default_native_post";
+                if(additionalDefaultWitness is null)throw new PlanBlockedException("additional_default_witness","Exact native DEFAULT precondition unavailable.");
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)
+                    throw new PlanBlockedException("stale_source","Source changed before native DEFAULT commit.");
+                await read.CheckDdlTriggerSafety(token);
+                await nativeAdditionalPost.VerifyAfter(additionalDefaultWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
+                    (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+            }
+
+
             if(spec.SqlTypedDefault is { } nativeTypedPost)
             {
                 stage="typed_default_native_post";
@@ -2460,6 +2533,18 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 await read.CheckDdlTriggerSafety(verifyToken);
                 await nativeMixedCommitted.VerifyCommitted(mixedDefaultWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
             }
+            if(spec.SqlAdditionalDefault is { } nativeAdditionalCommitted)
+            {
+                stage="additional_default_native_committed";
+                if(additionalDefaultWitness is null)throw new PlanBlockedException("additional_default_witness","Exact native DEFAULT precondition unavailable.");
+                using var verifyTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));var verifyToken=verifyTimeout.Token;
+                await using var read=await DataSession.Open(target,true,verifyToken);
+                if(await read.ActualIdentity(verifyToken)!=tb)throw new PlanBlockedException("destination_identity","Destination changed during independent native DEFAULT verification.");
+                await read.CheckDdlTriggerSafety(verifyToken);
+                await nativeAdditionalCommitted.VerifyCommitted(additionalDefaultWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
+            }
+
+
             if(spec.SqlTypedDefault is { } nativeTypedCommitted)
             {
                 stage="typed_default_native_committed";

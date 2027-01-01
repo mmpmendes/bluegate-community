@@ -115,7 +115,7 @@ try { await app.RunAsync(); } finally { sweepCancel.Cancel(); await sweep; await
 record ConnectRequest(Engine Engine, string Source, string Target, bool LocalLab = false);
 record DataRequest(string Schema, string Table, string[]? Key, bool AllowLockingRead = false, int MaxSpoolMiB = 2048);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
-record ApplyRequest(string RevisionId,string ReviewHash,string PlanHash,string Confirmation,string? DestructiveConfirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,string Writer,bool ExistingRowsDefaultConfirmed=false,bool ExistingRowsConfirmed=false,bool PhysicalRewriteConfirmed=false,string? SqlIntegerDefaultEffectSha256=null,int? SqlIntegerDefaultHistoricalRows=null,string? SqlMultiDefaultAppendEffectSha256=null,int? SqlMultiDefaultAppendHistoricalRows=null,long? SqlMultiDefaultAppendRequiredCells=null,string? SqlTypedDefaultEffectSha256=null,int? SqlTypedDefaultHistoricalRows=null,string? SqlNativeFillEffectSha256=null,int? SqlNativeFillNullCount=null);
+record ApplyRequest(string RevisionId,string ReviewHash,string PlanHash,string Confirmation,string? DestructiveConfirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,string Writer,bool ExistingRowsDefaultConfirmed=false,bool ExistingRowsConfirmed=false,bool PhysicalRewriteConfirmed=false,string? SqlIntegerDefaultEffectSha256=null,int? SqlIntegerDefaultHistoricalRows=null,string? SqlMultiDefaultAppendEffectSha256=null,int? SqlMultiDefaultAppendHistoricalRows=null,long? SqlMultiDefaultAppendRequiredCells=null,string? SqlTypedDefaultEffectSha256=null,int? SqlTypedDefaultHistoricalRows=null,string? SqlNativeFillEffectSha256=null,int? SqlNativeFillNullCount=null,string? SqlAdditionalDefaultEffectSha256=null,int? SqlAdditionalDefaultHistoricalRows=null);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 record ReorderTrialRequest(string RevisionId,string ReviewHash,string PlanHash,string TrialHash,string Confirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,bool PreparationConfirmed,string Writer,string RestoredBackup);
 record ReorderTrialReview(string TrialHash,string Confirmation,int Rows,string Commands);
@@ -633,7 +633,7 @@ sealed class Workspace
             reason=compositionDigest is null?"Revisão comentada de schema composto: leitores independentes não comprovados. Aplicação indisponível.":
                 "Revisão comentada de schema composto vinculada à observação dos leitores. Âmbito e escritor ainda não qualificados para Apply. SHA-256: "+compositionDigest;
         }
-        var existingRowsEffect=ddlSpec?.SqlNativeFill?.Effect??ddlSpec?.SqlTypedDefault?.Effect??ddlSpec?.SqlMultiDefaultAppend?.Effect??ddlSpec?.SqlIntegerDefault?.Effect??(sqlFill is not null?sqlFill.Effect:fill is not null?fill.Effect:planValue is ExportPlan requiredPlan&&report is ComparisonReport requiredReport
+        var existingRowsEffect=ddlSpec?.SqlNativeFill?.Effect??ddlSpec?.SqlAdditionalDefault?.Effect??ddlSpec?.SqlTypedDefault?.Effect??ddlSpec?.SqlMultiDefaultAppend?.Effect??ddlSpec?.SqlIntegerDefault?.Effect??(sqlFill is not null?sqlFill.Effect:fill is not null?fill.Effect:planValue is ExportPlan requiredPlan&&report is ComparisonReport requiredReport
             ?SqlServerAddRequiredDefaultApply.ExistingRowsEffect(requiredPlan,requiredReport):null);
         if(ddlSpec?.PgScalarWiden is {} scalarWiden)existingRowsEffect=scalarWiden.RewriteEffect;
         if(ddlSpec?.PgRequiredDefaultProduct is {} pgRequiredDefault)existingRowsEffect=pgRequiredDefault.ExistingRowsEffect;
@@ -687,6 +687,9 @@ sealed class Workspace
                 if(ddlSpec?.SqlMultiDefaultAppend is { } mixedDefault&&
                     !DdlApply.MatchesMultiDefaultPhysical((ExportPlan)planValue,mixedDefault,a,b,ddlSpec.SqlMultiDefaultAppendEvidenceSha256))
                     throw new PlanBlockedException("multi_default_physical","Exact mixed DEFAULT review not bound to independent physical endpoints.");
+                if(ddlSpec?.SqlAdditionalDefault is { } additionalDefault&&
+                    !DdlApply.MatchesAdditionalDefaultPhysical((ExportPlan)planValue,additionalDefault,a,b,ddlSpec.SqlAdditionalDefaultEvidenceSha256))
+                    throw new PlanBlockedException("additional_default_physical","Exact native additional native DEFAULT review not bound to physical endpoints.");
                 if(ddlSpec?.SqlTypedDefault is { } typedDefault&&
                     !DdlApply.MatchesTypedDefaultPhysical((ExportPlan)planValue,typedDefault,a,b,ddlSpec.SqlTypedDefaultEvidenceSha256))
                     throw new PlanBlockedException("typed_default_physical","Exact native typed DEFAULT review not bound to physical endpoints.");
@@ -858,6 +861,8 @@ sealed class Workspace
                 throw new PlanBlockedException("native_existing_fill_confirmation","Confirm the exact historical NULL fill count and effect before dispatch.");
             if(!DdlApply.MultiDefaultConsentAccepted(approval.Ddl,r.SqlMultiDefaultAppendEffectSha256,r.SqlMultiDefaultAppendHistoricalRows,r.SqlMultiDefaultAppendRequiredCells,r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("multi_default_effect_confirmation","Confirm the exact reviewed row count, required historical cell count and combined per-column effect digest.");
+            if(!DdlApply.AdditionalDefaultConsentAccepted(approval.Ddl,r.SqlAdditionalDefaultEffectSha256,r.SqlAdditionalDefaultHistoricalRows,r.ExistingRowsConfirmed))
+                throw new PlanBlockedException("additional_default_effect_confirmation","Confirm the exact reviewed historical row count and DEFAULT effect digest; future-only operations do not confirm historical changes.");
             if(!DdlApply.TypedDefaultConsentAccepted(approval.Ddl,r.SqlTypedDefaultEffectSha256,r.SqlTypedDefaultHistoricalRows,r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("typed_default_effect_confirmation","Confirm the exact reviewed historical row count and DEFAULT effect digest; future-only operations do not confirm historical changes.");
             if(!DdlApply.IntegerDefaultConsentAccepted(approval.Ddl,r.SqlIntegerDefaultEffectSha256,r.SqlIntegerDefaultHistoricalRows,r.ExistingRowsConfirmed))

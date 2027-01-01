@@ -547,6 +547,13 @@ ORDER BY s.name,t.name;
         {
             explained.Add(p.Table.Id);foreach(var c in p.NewComponents)explained.Add(c.Id);
         }
+        var nativeAdditionalDefaults=proven?SqlServerAdditionalDefaultReview.Candidates(ac,bc):new Dictionary<string,SqlServerAdditionalDefaultNative.Proposal>(StringComparer.Ordinal);
+        foreach(var c in nativeAdditionalDefaults.Values)
+        {
+            explained.Add(c.Table.Id);
+            explained.Add(c.Constraint.Id);
+        }
+
         var nativeTypedDefaults=proven?SqlServerTypedDefaultReview.Candidates(ac,bc):new Dictionary<string,SqlServerTypedDefaultNative.Proposal>(StringComparer.Ordinal);
         foreach(var c in nativeTypedDefaults.Values)
         {
@@ -667,6 +674,12 @@ ORDER BY s.name,t.name;
                 diffs.Add(new(id,key,action,nativeWidening.Sql,b?.Definition,true,null,[],[Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerNativeWideningReview.DraftLabel));
                 continue;
             }
+            if(nativeAdditionalDefaults.TryGetValue(id,out var nativeAdditionalDefault))
+            {
+                diffs.Add(new(id,key,action,nativeAdditionalDefault.Sql,b?.Definition,true,null,[],[Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerAdditionalDefaultReview.DraftLabel));
+                continue;
+            }
+
             if(nativeTypedDefaults.TryGetValue(id,out var nativeTypedDefault))
             {
                 diffs.Add(new(id,key,action,nativeTypedDefault.Effect.Commands.Single(),b?.Definition,true,null,[],[Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerTypedDefaultReview.DraftLabel));
@@ -1251,6 +1264,8 @@ ORDER BY s.name,t.name;
         }
         if(stable&&SqlServerMultiDefaultAppendReview.IsScope(plan))
             return await SqlServerMultiDefaultAppendReview.Qualify(plan,a,b,cancellationToken);
+        if(stable&&SqlServerAdditionalDefaultReview.IsScope(plan))
+            return await SqlServerAdditionalDefaultReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerTypedDefaultReview.IsScope(plan))
             return await SqlServerTypedDefaultReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerIntegerDefaultReview.IsScope(plan))
@@ -1274,6 +1289,8 @@ ORDER BY s.name,t.name;
         var selected=Planning.CloseSelection(state.Report,selection);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerMultiDefaultAppendReview.DraftLabel))
             return SqlServerMultiDefaultAppendReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
+        if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerAdditionalDefaultReview.DraftLabel))
+            return SqlServerAdditionalDefaultReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerTypedDefaultReview.DraftLabel))
             return SqlServerTypedDefaultReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerIntegerDefaultReview.DraftLabel))
