@@ -185,14 +185,14 @@ internal static class SqlServerOrdinarySchemaComposition
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException or FormatException or NullReferenceException){return null;}
     }
-    internal static bool MatchesAfter(Draft d,Side? actual)
+    internal static bool MatchesAfter(Draft d,Side? actual,ImmutableDictionary<string,DropPhysicalObject>? physicalBaseline=null)
     {
         try
         {
             if(actual is null||!actual.Native.Physical.DdlSafe||actual.Native.Physical.Identity!=d.Target.Native.Physical.Identity||
                 actual.Owner!=d.Target.Owner||!actual.ExistingRows.SequenceEqual(d.Target.ExistingRows)||
                 actual.Native.Catalog.Fingerprint!=d.Expected.Fingerprint||!MatchesGraph(d.Proposal,actual)||
-                d.Target.Native.Physical.Objects.Any(x=>!actual.Native.Physical.Objects.TryGetValue(x.Key,out var v)||x.Value!=v)||
+                (physicalBaseline??d.Target.Native.Physical.Objects).Any(x=>!actual.Native.Physical.Objects.TryGetValue(x.Key,out var v)||x.Value!=v)||
                 actual.Native.Physical.Objects.Any(x=>!d.Target.Native.Physical.Objects.ContainsKey(x.Key)&&!d.Proposal.Graph.Closure.Contains(x.Key)))return false;
             return true;
         }
@@ -324,19 +324,60 @@ WHERE CONVERT(varbinary(256),p.name)=CONVERT(varbinary(256),@owner)
         return s is {Native.OrdinaryReader:true,WriterAuthorized:false}?s:null;
     }
 
-    internal static bool Boundary(Draft d,Side? actual,bool schemaExists)
+    internal static bool Boundary(Draft d,Side? actual,bool schemaExists)=>BoundaryFailure(d,actual,schemaExists) is null;
+    internal static string? BoundaryFailure(Draft d,Side? actual,bool schemaExists,
+        ImmutableDictionary<string,DropPhysicalObject>? physicalBaseline=null,string? acknowledgedParent=null)
     {
-        if(actual is null||!actual.WriterAuthorized||actual.Owner!=d.Target.Owner||actual.LoginSid!=d.Target.Owner.Sid||
-            actual.LoginSid==d.Target.LoginSid||actual.Native.Physical.Identity!=d.Target.Native.Physical.Identity||
-            !actual.Native.Physical.DdlSafe||(actual.Native.SchemaId.HasValue!=schemaExists)||
-            !actual.ExistingRows.SequenceEqual(d.Target.ExistingRows))return false;
+        if(actual is null)return "unavailable";
+        if(!actual.WriterAuthorized||actual.Owner!=d.Target.Owner||actual.LoginSid!=d.Target.Owner.Sid||
+            actual.LoginSid==d.Target.LoginSid)return "principal";
+        if(actual.Native.Physical.Identity!=d.Target.Native.Physical.Identity||!actual.Native.Physical.DdlSafe)return "identity";
+        if(actual.Native.SchemaId.HasValue!=schemaExists)return "namespace";
+        if(!actual.ExistingRows.SequenceEqual(d.Target.ExistingRows))return "rows";
         var ids=d.Proposal.Absent.ToHashSet(StringComparer.Ordinal);
         var a=d.Target.Native.Catalog.Objects.Where(x=>!ids.Contains(x.Id)).ToDictionary(x=>x.Id,StringComparer.Ordinal);
         var b=actual.Native.Catalog.Objects.Where(x=>!ids.Contains(x.Id)).ToDictionary(x=>x.Id,StringComparer.Ordinal);
-        return a.Count==b.Count&&a.All(x=>b.TryGetValue(x.Key,out var v)&&x.Value.Definition==v.Definition&&
-            x.Value.Supported==v.Supported&&x.Value.UnsupportedReason==v.UnsupportedReason&&x.Value.Dependencies.SequenceEqual(v.Dependencies))&&
-            d.Target.Native.Physical.Objects.All(x=>actual.Native.Physical.Objects.TryGetValue(x.Key,out var v)&&v==x.Value)&&
-            actual.Native.Physical.Objects.All(x=>d.Target.Native.Physical.Objects.ContainsKey(x.Key)||ids.Contains(x.Key));
+        if(a.Count!=b.Count)return "catalog_count";
+        foreach(var x in a)
+        {
+            if(!b.TryGetValue(x.Key,out var v))return "catalog_missing_"+x.Value.Key.Kind;
+            if(x.Value.Definition!=v.Definition)return "catalog_definition_"+x.Value.Key.Kind;
+            if(x.Value.Supported!=v.Supported||x.Value.UnsupportedReason!=v.UnsupportedReason)return "catalog_support_"+x.Value.Key.Kind;
+            if(!x.Value.Dependencies.SequenceEqual(v.Dependencies))return "catalog_dependencies_"+x.Value.Key.Kind;
+        }
+        var originalPhysical=physicalBaseline??d.Target.Native.Physical.Objects;
+        // Existing native identities (including child constraints, column and
+        // index allocator identifiers) remain exact throughout the transaction.
+        if(d.Target.Native.Objects.Any(o=>!actual.Native.Objects.Contains(o))||
+            d.Target.Native.Columns.Any(o=>!actual.Native.Columns.Contains(o))||
+            d.Target.Native.Indexes.Any(o=>!actual.Native.Indexes.Contains(o)))return "existing_native_members";
+        foreach(var x in originalPhysical)
+        {
+            if(!actual.Native.Physical.Objects.TryGetValue(x.Key,out var v))return "physical_missing_"+x.Value.Key.Kind;
+            if(v!=x.Value)
+            {
+                bool onlyDate=(v with {Modified=x.Value.Modified})==x.Value;
+                // SQL Server 2022 advances the referenced table modify_date
+                // when a selected trusted inbound FK is created. Accept this
+                // single metadata effect only immediately after that exact FK,
+                // never before, and never accept a decreasing date or new ID.
+                if(onlyDate&&x.Key==acknowledgedParent&&x.Value.Key.Kind==ObjectKind.Table&&
+                    d.Proposal.ExistingTables.Contains(x.Value.Key)&&!string.IsNullOrEmpty(v.Modified)&&
+                    !string.IsNullOrEmpty(x.Value.Modified)&&string.CompareOrdinal(v.Modified,x.Value.Modified)>=0)continue;
+                return onlyDate?"physical_modified_"+x.Value.Key.Kind:"physical_identity_"+x.Value.Key.Kind;
+            }
+        }
+        return actual.Native.Physical.Objects.All(x=>d.Target.Native.Physical.Objects.ContainsKey(x.Key)||ids.Contains(x.Key))?null:"physical_extra";
+    }
+    internal static string? ExistingInboundParent(Proposal p,Command command)
+    {
+        if(command.Kind!=K.ForeignKey)return null;
+        var node=p.Graph.Nodes.SingleOrDefault(n=>n.Kind==K.ForeignKey&&n.Key==command.Key);
+        if(node is null)return null;
+        // A partial existing child is already excluded by Build; only its
+        // reviewed distinct referenced table can be an existing table here.
+        var existing=p.ExistingTables.Where(t=>node.Dependencies.Contains(t.Id)&&t.Name!=command.Key.Parent).ToArray();
+        return existing.Length==1?existing[0].Id:null;
     }
     internal sealed record Receipt(string State,string Code,int Acknowledged);
     // Internal qualification only. Review is generated by actual independent
@@ -392,7 +433,8 @@ WHERE CONVERT(varbinary(256),p.name)=CONVERT(varbinary(256),@owner)
         async Task<bool> OtherEndpoints(CancellationToken ct)=>Same(d.Source,await ReadIndependent(sourceReader,schema,owner,true,ct),true)&&
             (restore is null||await restore(ct));
         async Task<bool> OriginalTarget(CancellationToken ct)=>Same(d.Target,await ReadIndependent(targetReader,schema,owner,p.ExistingNamespace,ct,p.ExistingTables),true);
-        int count=0;bool sent=false,commitStarted=false;
+        int count=0;bool sent=false,commitStarted=false;string stage="preflight";
+        var physicalBaseline=d.Target.Native.Physical.Objects;Side? committedBoundary=null;
         try
         {
             if(!await OtherEndpoints(token)||!await OriginalTarget(token))return new("rejected","ordinary_schema_stale",0);
@@ -405,34 +447,53 @@ WHERE CONVERT(varbinary(256),p.name)=CONVERT(varbinary(256),@owner)
                     throw new PlanBlockedException("ordinary_schema_writer","Ordinary owner or reviewed identity changed.");
                 foreach(var command in rebuilt.Proposal.Commands)
                 {
-                    if(!Boundary(d,await Read(db,tx,schema,owner,p.ExistingNamespace||count>0,token,p.ExistingTables),p.ExistingNamespace||count>0)||
+                    stage="boundary_"+command.Kind;
+                    if(BoundaryFailure(d,await Read(db,tx,schema,owner,p.ExistingNamespace||count>0,token,p.ExistingTables),p.ExistingNamespace||count>0,physicalBaseline) is not null||
                         (restore is not null&&!await OtherEndpoints(token)))
                         throw new PlanBlockedException("ordinary_schema_boundary","Reviewed scope changed.");
                     // Separate batches; never run a concatenated script or
                     // accept identifiers/SQL supplied by a caller.
                     await using var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=60;q.CommandText=command.Sql;
-                    sent=true;await q.ExecuteNonQueryAsync(token);count++;
+                    stage="dispatch_"+command.Kind;sent=true;await q.ExecuteNonQueryAsync(token);count++;
+                    if(ExistingInboundParent(p,command) is {} parent)
+                    {
+                        stage="acknowledged_inbound_fk";
+                        var observed=await Read(db,tx,schema,owner,true,token,p.ExistingTables);
+                        if(BoundaryFailure(d,observed,true,physicalBaseline,parent) is {} inboundFailure)
+                            throw new PlanBlockedException("ordinary_schema_inbound_boundary_"+inboundFailure,"Reviewed inbound FK changed other existing metadata.");
+                        // Bind the engine's exact observed new version; later
+                        // observations/commit must match this, not a wildcard.
+                        physicalBaseline=physicalBaseline.SetItem(parent,observed!.Native.Physical.Objects[parent]);
+                    }
                 }
+                stage="postcondition";
                 var after=await Read(db,tx,schema,owner,true,token,p.ExistingTables);
-                if(!Boundary(d,after,true)||!MatchesAfter(d,after)||!await OtherEndpoints(token))
-                    throw new PlanBlockedException("ordinary_schema_postcondition","New schema metadata differs from exact review.");
-                await VerifyEmpty(db,tx,p,token);
+                if(BoundaryFailure(d,after,true,physicalBaseline) is {} failed)throw new PlanBlockedException("ordinary_schema_post_boundary_"+failed,"New schema boundary differs.");
+                if(after is null||after.Native.Catalog.Fingerprint!=d.Expected.Fingerprint)
+                    throw new PlanBlockedException("ordinary_schema_post_catalog","New schema catalog differs.");
+                if(!MatchesAfter(d,after,physicalBaseline))throw new PlanBlockedException("ordinary_schema_post_physical","New schema metadata differs from exact review.");
+                if(!await OtherEndpoints(token))throw new PlanBlockedException("ordinary_schema_post_other","Other endpoints changed.");
+                stage="new_rows";await VerifyEmpty(db,tx,p,token);
+                committedBoundary=after;
                 if(rollback)await tx.RollbackAsync(CancellationToken.None);
                 else{commitStarted=true;await tx.CommitAsync(token);}
             }
-            catch
+            catch(Exception e)
             {
+                var cause=e is PlanBlockedException block?block.Code:e is SqlException sql?"sql_"+sql.Number:e.GetType().Name;
                 if(commitStarted)return new("unknown","ordinary_schema_commit_unconfirmed",count);
                 try{await tx.RollbackAsync(CancellationToken.None);}catch{return new("unknown","ordinary_schema_rollback_unconfirmed",count);}
                 using var verify=new CancellationTokenSource(TimeSpan.FromSeconds(90));
                 if(!await OtherEndpoints(verify.Token)||!await OriginalTarget(verify.Token))return new("unknown","ordinary_schema_readback",count);
-                return new(sent?"rolled_back":"rejected",sent?"ordinary_schema_rollback_verified":"ordinary_schema_preflight",count);
+                // A failed operation may roll back safely, but that is never a
+                // successful qualification trial. Preserve the distinction.
+                return new(sent?"rolled_back":"rejected",sent?"ordinary_schema_failed_rollback_verified:"+stage+":"+cause:"ordinary_schema_preflight",count);
             }
             using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(90));var ct=deadline.Token;
             if(!await OtherEndpoints(ct))return new("unknown","ordinary_schema_source_readback",count);
             if(rollback)return await OriginalTarget(ct)?new("rolled_back","ordinary_schema_rollback_verified",count):new("unknown","ordinary_schema_rollback_readback",count);
             var committed=await ReadIndependent(targetReader,schema,owner,true,ct,p.ExistingTables);
-            if(!MatchesAfter(d,committed)||committed!.LoginSid!=d.Target.LoginSid)return new("unknown","ordinary_schema_commit_readback",count);
+            if(!MatchesAfter(d,committed,physicalBaseline)||committed!.LoginSid!=d.Target.LoginSid||committedBoundary is null||!Same(committedBoundary,committed,false))return new("unknown","ordinary_schema_commit_readback",count);
             await using var readDb=new SqlConnection(new SqlConnectionStringBuilder(targetReader){Pooling=false}.ConnectionString);await readDb.OpenAsync(ct);
             await using var readTx=(SqlTransaction)await readDb.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);
             if(!Same(committed,await Read(readDb,readTx,schema,owner,true,ct,p.ExistingTables),true))return new("unknown","ordinary_schema_commit_readback",count);

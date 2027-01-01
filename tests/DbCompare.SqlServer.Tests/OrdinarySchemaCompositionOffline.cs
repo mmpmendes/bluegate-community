@@ -105,6 +105,19 @@ internal static class OrdinarySchemaCompositionOffline
         var rowDigest=new string('a',64);
         var targetSide=NativeSide("target",5,rowDigest);var sourceSide=NativeSide("source",5,rowDigest);
         var draft=new SqlServerOrdinarySchemaComposition.Draft(existingProposal,sourceSide,targetSide,Snap(all),new string('b',64));
+        var asWriter=targetSide with {LoginSid=targetSide.Owner.Sid,WriterAuthorized=true};
+        Check(SqlServerOrdinarySchemaComposition.Boundary(draft,asWriter,true),"unchanged pre-dispatch boundary accepted");
+        SqlServerOrdinarySchemaComposition.Side ChangedPhysical(Func<DropPhysicalObject,DropPhysicalObject> modify)
+        {
+            var physical=asWriter.Native.Physical;
+            return asWriter with{Native=asWriter.Native with{Physical=physical with{Objects=physical.Objects.SetItem(parentKey.Id,modify(physical.Objects[parentKey.Id]))}}};
+        }
+        Check(SqlServerOrdinarySchemaComposition.BoundaryFailure(draft,ChangedPhysical(x=>x with{Modified="new"}),true)=="physical_modified_Table",
+              "native modification metadata differs without allowing it");
+        Check(SqlServerOrdinarySchemaComposition.BoundaryFailure(draft,ChangedPhysical(x=>x with{ObjectId=x.ObjectId+1}),true)=="physical_identity_Table",
+              "physical replacement remains distinct and rejected");
+        Check(SqlServerOrdinarySchemaComposition.BoundaryFailure(draft,asWriter with{ExistingRows=[new(parentKey,2,new string('c',64))]},true)=="rows",
+              "existing target row-change boundary rejected");
         var restored=NativeSide("restored",5,rowDigest);
         var recovery=SqlServerOrdinarySchemaComposition.BindRecovery(draft,restored);
         Check(recovery is not null&&recovery.ReviewSha256.Length==64,"restored logical baseline and existing row digest bound");
