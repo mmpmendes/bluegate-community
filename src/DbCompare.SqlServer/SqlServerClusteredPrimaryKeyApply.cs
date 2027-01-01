@@ -22,6 +22,10 @@ public static class SqlServerClusteredPrimaryKeyApply
     internal static bool NativeUniqueDescGatePassed=>true;
     // Native proof independently covers precisely two ordinal int keys ASC, DESC.
     internal static bool NativeCompositePkGatePassed=>true;
+    // Separate native qualification: both ordinal permutations and all
+    // four direction pairs for each named two-int NOT NULL constraint kind.
+    internal static bool NativeCompositePkFamilyGatePassed=>true;
+    internal static bool NativeCompositeUniqueFamilyGatePassed=>true;
     internal enum ConstraintKind { PrimaryKey, Unique }
     internal static bool Gate(ConstraintKind kind,bool descending=false)=>kind switch
     {
@@ -29,8 +33,15 @@ public static class SqlServerClusteredPrimaryKeyApply
         ConstraintKind.Unique=>NativeUniqueGatePassed&&(!descending||NativeUniqueDescGatePassed),
         _=>false
     };
-    internal sealed record Candidate(ObjectKey Table,ObjectKey Column,ObjectKey Constraint,ObjectKey Index,string Filegroup,string Sql,ImmutableArray<CatalogObject> Expected,CatalogSnapshot ExpectedTarget,ConstraintKind Kind,bool Descending=false,ObjectKey? SecondColumn=null);
-    internal static bool Gate(Candidate c)=>c.SecondColumn is null?Gate(c.Kind,c.Descending):c.Kind==ConstraintKind.PrimaryKey&&!c.Descending&&NativeCompositePkGatePassed;
+    internal sealed record Candidate(ObjectKey Table,ObjectKey Column,ObjectKey Constraint,ObjectKey Index,string Filegroup,string Sql,ImmutableArray<CatalogObject> Expected,CatalogSnapshot ExpectedTarget,ConstraintKind Kind,bool Descending=false,ObjectKey? SecondColumn=null,bool SecondDescending=true,int FirstOrdinal=1,int SecondOrdinal=2);
+    internal static bool Gate(Candidate c)=>c.SecondColumn is null?Gate(c.Kind,c.Descending):
+        c.FirstOrdinal is 1 or 2&&c.SecondOrdinal==3-c.FirstOrdinal&&
+        (c.Kind switch
+        {
+            ConstraintKind.PrimaryKey=>NativeCompositePkFamilyGatePassed||(!c.Descending&&c.SecondDescending&&c.FirstOrdinal==1&&NativeCompositePkGatePassed),
+            ConstraintKind.Unique=>NativeCompositeUniqueFamilyGatePassed,
+            _=>false
+        });
     private static string? S(JsonNode? n,string key)=>n?[key]?.GetValue<string>();
     private static bool Flag(JsonNode? n,string key,bool b)=>n?[key] is JsonValue v&&v.TryGetValue<bool>(out var x)&&x==b;
     private static bool Int(JsonNode? n,string key,int i)=>n?[key] is JsonValue v&&v.TryGetValue<int>(out var x)&&x==i;
@@ -65,19 +76,24 @@ public static class SqlServerClusteredPrimaryKeyApply
                 !JsonNode.DeepEquals(children[0],constraint)||!JsonNode.DeepEquals(indexes[0],i)||S(constraint,"type_desc")!=(pk?"PRIMARY_KEY_CONSTRAINT":"UNIQUE_CONSTRAINT")||
                 S(constraint,"name")!=key.Name||S(i,"name")!=index.Name||S(i,"type_desc")!="CLUSTERED"||!Flag(i,"is_primary_key",pk)||!Flag(i,"is_unique",true)||
                 !Flag(i,"is_unique_constraint",!pk)||!Flag(i,"is_disabled",false)||!Flag(i,"has_filter",false)||!i.ContainsKey("filter_definition")||i["filter_definition"] is not null||
-                i["columns"] is not JsonArray keys||keys.Count!=ac.Count||S(keys[0],"name")!=name||!Int(keys[0],"key_ordinal",1)||!Int(keys[0],"partition_ordinal",0)||!(Flag(keys[0],"is_descending_key",false)||Flag(keys[0],"is_descending_key",true))||!Flag(keys[0],"is_included_column",false)||
+                i["columns"] is not JsonArray rawKeys||rawKeys.Count!=ac.Count||rawKeys.Any(k=>k is not JsonObject node||node["key_ordinal"] is not JsonValue v||!v.TryGetValue<int>(out _))||
                 !Int(i,"serverDefaultFillFactor",0)||!Int(q,"serverDefaultFillFactor",0)||S(i,"defaultFilegroup") is not {Length:>0} fg||fg!=S(q,"defaultTableFilegroup"))return null;
-            ObjectKey? secondColumn=null;
+            // Raw catalog array uses index_column_id, not key_ordinal. Keep
+            // raw definitions intact and independently use exact key ordinals.
+            var keys=rawKeys.OrderBy(k=>k!["key_ordinal"]!.GetValue<int>()).ToArray();
+            if(ac.Count==1&&S(keys[0],"name")!=name||!Int(keys[0],"key_ordinal",1)||!Int(keys[0],"partition_ordinal",0)||!(Flag(keys[0],"is_descending_key",false)||Flag(keys[0],"is_descending_key",true))||!Flag(keys[0],"is_included_column",false))return null;
+            ObjectKey? secondColumn=null;bool secondDescending=true;var firstOrdinal=1;var secondOrdinal=2;
             if(ac.Count==2)
             {
-                // This new scope is not a general composite-key admission. Both
-                // table columns are the reviewed key, in native ordinal order.
-                if(!pk||!Flag(keys[0],"is_descending_key",false)||ac[1] is not JsonObject other||
+                // Both native int columns must be the entire key; only their
+                // permutation and two explicit direction flags can vary.
+                if(ac[1] is not JsonObject other||
                    !SqlServerNullabilityExport.OrdinaryColumn(other)||S(other,"typeName")!="int"||!Flag(other,"is_nullable",false)||
                    !Int(other,"ordinal",2)||!Int(other,"max_length",4)||!Int(other,"precision",10)||!Int(other,"scale",0)||
                    !other.ContainsKey("collation_name")||other["collation_name"] is not null||S(other,"name") is not {Length:>0} name2||name2==name||
-                   S(keys[1],"name")!=name2||!Int(keys[1],"key_ordinal",2)||!Int(keys[1],"partition_ordinal",0)||
-                   !Flag(keys[1],"is_descending_key",true)||!Flag(keys[1],"is_included_column",false))return null;
+                   !((S(keys[0],"name")==name&&S(keys[1],"name")==name2)||(S(keys[0],"name")==name2&&S(keys[1],"name")==name))||!Int(keys[1],"key_ordinal",2)||!Int(keys[1],"partition_ordinal",0)||
+                   !(Flag(keys[1],"is_descending_key",false)||Flag(keys[1],"is_descending_key",true))||!Flag(keys[1],"is_included_column",false))return null;
+                secondDescending=Flag(keys[1],"is_descending_key",true);
                 secondColumn=new(ObjectKind.Column,table.Schema,name2,table.Name);
                 var secondSource=Get(source,secondColumn);var secondTarget=Get(target,secondColumn);
                 if(secondSource is not {Supported:true}||secondTarget is not {Supported:true}||
@@ -99,7 +115,11 @@ public static class SqlServerClusteredPrimaryKeyApply
             var exports=SqlServerConstraintExport.Build(source,target);
             if(!exports.TryGetValue(key.Id,out var export)||export.AutoConstraintTable is not null||!export.Dependencies.IsEmpty)return null;
             var expected=CatalogSnapshot.Create(target.Engine,target.Objects.Select(x=>x.Id==table.Id?a:x).Concat([c,ix]),target.CoverageLimits);
-            return new(table,column,key,index,fg,export.Sql,[a,c,ix],expected,kind,Flag(keys[0],"is_descending_key",true),secondColumn);
+            if(secondColumn is not null&&S(keys[0],"name")==secondColumn.Name)
+            {
+                (column,secondColumn)=(secondColumn,column);firstOrdinal=2;secondOrdinal=1;
+            }
+            return new(table,column,key,index,fg,export.Sql,[a,c,ix],expected,kind,Flag(keys[0],"is_descending_key",true),secondColumn,secondDescending,firstOrdinal,secondOrdinal);
         }
         catch(Exception ex) when(ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or FormatException or OverflowException){return null;}
     }
@@ -116,7 +136,7 @@ public static class SqlServerClusteredPrimaryKeyApply
     {
         object Side(Bound b)=>new{b.Catalog,b.Physical.Identity,b.Physical.DdlSafe,Objects=b.Physical.Objects.OrderBy(x=>x.Key,StringComparer.Ordinal).Select(x=>x.Value).ToArray(),b.Statistics,b.Layout};
         if(r.Candidate.SecondColumn is not null)
-            return ModelJson.Hash(ModelJson.Serialize(new{Version=3,Source=Side(r.Source),Target=Side(r.Target),SourceSecond=r.Source.SecondLayout,TargetSecond=r.Target.SecondLayout,SourceSecondDirection=r.Source.SecondLayout?.Descending,TargetSecondDirection=r.Target.SecondLayout?.Descending,r.Candidate.Constraint,r.Candidate.Kind,r.Candidate.Column,r.Candidate.SecondColumn,r.Candidate.Sql,Expected=r.Candidate.ExpectedTarget.Fingerprint}));
+            return ModelJson.Hash(ModelJson.Serialize(new{Version=4,Source=Side(r.Source),Target=Side(r.Target),SourceDirection=r.Source.Layout.Descending,TargetDirection=r.Target.Layout.Descending,SourceSecond=r.Source.SecondLayout,TargetSecond=r.Target.SecondLayout,SourceSecondDirection=r.Source.SecondLayout?.Descending,TargetSecondDirection=r.Target.SecondLayout?.Descending,r.Candidate.Constraint,r.Candidate.Kind,r.Candidate.Column,r.Candidate.SecondColumn,r.Candidate.FirstOrdinal,r.Candidate.SecondOrdinal,r.Candidate.Descending,r.Candidate.SecondDescending,r.Candidate.Sql,Expected=r.Candidate.ExpectedTarget.Fingerprint}));
         return r.Candidate.Descending
             ?ModelJson.Hash(ModelJson.Serialize(new{Version=2,Source=Side(r.Source),Target=Side(r.Target),SourceDirection=r.Source.Layout.Descending,TargetDirection=r.Target.Layout.Descending,r.Candidate.Constraint,r.Candidate.Kind,r.Candidate.Descending,r.Candidate.Sql,Expected=r.Candidate.ExpectedTarget.Fingerprint}))
             :ModelJson.Hash(ModelJson.Serialize(new{Source=Side(r.Source),Target=Side(r.Target),r.Candidate.Constraint,r.Candidate.Kind,r.Candidate.Sql,Expected=r.Candidate.ExpectedTarget.Fingerprint}));
@@ -126,14 +146,16 @@ public static class SqlServerClusteredPrimaryKeyApply
     {
         var l=b.Layout;var stats=b.Statistics;
         if(!b.Physical.DdlSafe||b.Physical.Identity is null||!b.Physical.Objects.TryGetValue(c.Table.Id,out var o)||o.Type!="U"||o.ObjectId!=l.TableId||o.SchemaId!=l.SchemaId||string.IsNullOrWhiteSpace(l.Created)||
-            string.IsNullOrWhiteSpace(o.Modified)||stats.ObjectId!=l.TableId||stats.Schema!=c.Table.Schema||stats.Table!=c.Table.Name||l.ColumnId!=1||l.Filegroup!=c.Filegroup)return false;
-        if(c.SecondColumn is null ? b.SecondLayout is not null : b.SecondLayout!=l with{ColumnId=2,Descending=clustered})return false;
+            string.IsNullOrWhiteSpace(o.Modified)||stats.ObjectId!=l.TableId||stats.Schema!=c.Table.Schema||stats.Table!=c.Table.Name||l.ColumnId!=c.FirstOrdinal||l.Filegroup!=c.Filegroup)return false;
+        if(c.SecondColumn is null ? b.SecondLayout is not null : b.SecondLayout!=l with{ColumnId=c.SecondOrdinal,Descending=clustered&&c.SecondDescending})return false;
         if(!clustered)return l.IndexId==0&&l.IndexType==0&&l.IndexName is null&&l.ConstraintId is null&&l.ConstraintCreated is null&&l.ConstraintType is null&&!l.IsPrimaryKey&&!l.IsUniqueConstraint&&!l.Descending&&SqlServerWideningStatistics.Empty(stats,c.Table);
         var pk=c.Kind==ConstraintKind.PrimaryKey;
         return l.IndexId==1&&l.IndexType==1&&l.IndexName==c.Index.Name&&l.ConstraintId is >0&&!string.IsNullOrWhiteSpace(l.ConstraintCreated)&&
             l.ConstraintType==(pk?"PK":"UQ")&&l.IsPrimaryKey==pk&&l.IsUniqueConstraint==!pk&&l.Descending==c.Descending&&!stats.Rows.IsDefault&&stats.Rows.Length==(c.SecondColumn is null?1:2)&&
-            stats.Rows[0] is {StatisticsId:1,AutoCreated:false,UserCreated:false,StatisticsColumnId:1,ColumnId:1} row&&row.StatisticsName==c.Index.Name&&row.ColumnName==c.Column.Name&&
-            (c.SecondColumn is null||stats.Rows[1] is {StatisticsId:1,AutoCreated:false,UserCreated:false,StatisticsColumnId:2,ColumnId:2} second&&second.StatisticsName==c.Index.Name&&second.ColumnName==c.SecondColumn.Name);
+            // Statistics column ordinals remain in physical table order even
+            // when the clustered key order is reversed (native SQL2022).
+            stats.Rows[0] is {StatisticsId:1,AutoCreated:false,UserCreated:false,StatisticsColumnId:1,ColumnId:1} row&&row.StatisticsName==c.Index.Name&&row.ColumnName==(c.FirstOrdinal==1?c.Column.Name:c.SecondColumn?.Name)&&
+            (c.SecondColumn is null||stats.Rows[1] is {StatisticsId:1,AutoCreated:false,UserCreated:false,StatisticsColumnId:2,ColumnId:2} second&&second.StatisticsName==c.Index.Name&&second.ColumnName==(c.FirstOrdinal==2?c.Column.Name:c.SecondColumn.Name));
     }
     internal static bool SameBefore(Candidate c,Bound a,Bound? b,bool clustered)=>b is not null&&ValidShape(c,a,clustered)&&ValidShape(c,b,clustered)&&a.Catalog==b.Catalog&&a.Layout==b.Layout&&a.SecondLayout==b.SecondLayout&&a.Statistics.Rows.SequenceEqual(b.Statistics.Rows)&&SqlServerDropExport.SameObservation(a.Physical,b.Physical);
     internal static bool MatchesAfter(Review r,Bound? after)
@@ -156,14 +178,14 @@ FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id
 JOIN sys.indexes i ON i.object_id=t.object_id JOIN sys.filegroups f ON f.data_space_id=i.data_space_id
 JOIN sys.columns c ON c.object_id=t.object_id AND CONVERT(varbinary(512),c.name)=CONVERT(varbinary(512),@column)
 LEFT JOIN sys.key_constraints k ON k.parent_object_id=t.object_id AND k.unique_index_id=i.index_id
-LEFT JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id AND i.index_id>0 AND ic.key_ordinal=@ordinal AND ic.column_id=c.column_id AND ic.is_included_column=0
+LEFT JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id AND i.index_id>0 AND ic.key_ordinal=@keyOrdinal AND ic.column_id=c.column_id AND ic.is_included_column=0
 WHERE CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16 AND USER_NAME(s.principal_id)=N'dbo' AND t.principal_id IS NULL AND f.is_default=1
  AND CONVERT(varbinary(512),s.name)=CONVERT(varbinary(512),@schema) AND CONVERT(varbinary(512),t.name)=CONVERT(varbinary(512),@table)
  AND (SELECT COUNT(*) FROM sys.indexes ix WHERE ix.object_id=t.object_id)=1
  AND (SELECT COUNT(*) FROM sys.columns cc WHERE cc.object_id=t.object_id)=@columnCount
  AND (SELECT COUNT(*) FROM sys.partitions p WHERE p.object_id=t.object_id AND p.index_id=i.index_id)=1
  AND NOT EXISTS(SELECT 1 FROM sys.partitions p WHERE p.object_id=t.object_id AND p.data_compression<>0)
- AND c.column_id=@ordinal AND c.user_type_id=c.system_type_id AND c.system_type_id=56 AND c.is_nullable=0
+ AND c.column_id=@columnOrdinal AND c.user_type_id=c.system_type_id AND c.system_type_id=56 AND c.is_nullable=0
  AND ((@clustered=0 AND i.index_id=0 AND i.type=0 AND k.object_id IS NULL AND NOT EXISTS(SELECT 1 FROM sys.objects o WHERE o.parent_object_id=t.object_id)) OR
       (@clustered=1 AND i.index_id=1 AND i.type=1 AND k.type=@kind AND k.is_system_named=0 AND i.is_unique=1
        AND ic.is_descending_key=@descending
@@ -176,7 +198,8 @@ WHERE CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16 AND USER_NAME(s.prin
         cmd.Parameters.Add(new SqlParameter("@descending",System.Data.SqlDbType.Bit){Value=c.Descending});
         cmd.Parameters.Add(new SqlParameter("@kind",System.Data.SqlDbType.VarChar,2){Value=c.Kind==ConstraintKind.PrimaryKey?"PK":"UQ"});
         cmd.Parameters.Add(new SqlParameter("@columnCount",System.Data.SqlDbType.Int){Value=c.SecondColumn is null?1:2});
-        cmd.Parameters.Add(new SqlParameter("@ordinal",System.Data.SqlDbType.Int){Value=1});
+        cmd.Parameters.Add(new SqlParameter("@keyOrdinal",System.Data.SqlDbType.Int){Value=1});
+        cmd.Parameters.Add(new SqlParameter("@columnOrdinal",System.Data.SqlDbType.Int){Value=c.FirstOrdinal});
         async Task<Layout?> ReadLayout()
         {
             await using var reader=await cmd.ExecuteReaderAsync(token);if(!await reader.ReadAsync(token))return null;
@@ -188,8 +211,9 @@ WHERE CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16 AND USER_NAME(s.prin
         if(c.SecondColumn is not null)
         {
             cmd.Parameters["@column"].Value=c.SecondColumn.Name;
-            cmd.Parameters["@ordinal"].Value=2;
-            cmd.Parameters["@descending"].Value=true;
+            cmd.Parameters["@keyOrdinal"].Value=2;
+            cmd.Parameters["@columnOrdinal"].Value=c.SecondOrdinal;
+            cmd.Parameters["@descending"].Value=c.SecondDescending;
             second=await ReadLayout();if(second is null)return null;
         }
         var b=new Bound(obs.Snapshot.Fingerprint,obs.Drop,stats,layout,second);return ValidShape(c,b,clustered)?b:null;
@@ -223,7 +247,7 @@ WHERE CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16 AND USER_NAME(s.prin
             plan.Changes[0].Key.Kind!=ObjectKind.Constraint||plan.Changes[0].Action!=ChangeAction.Add||plan.Changes[0].Id!=plan.Included[0]||plan.Changes[0].Key.Id!=plan.Included[0]||plan.Changes[0].Risks.Contains(Risk.PossibleDataLoss))return null;
         var review=For(report);if(review is null||!Plans.TryGetValue(plan,out var preview)||!SameReview(review,preview)||review.Candidate.Constraint!=plan.Changes[0].Key)return null;
         var c=AnalyzeCore(report.Source,report.Target,review.Candidate.Constraint,review.Candidate.Kind);
-        if(c is null||c.Descending!=review.Candidate.Descending||c.SecondColumn!=review.Candidate.SecondColumn||c.Sql!=review.Candidate.Sql||c.ExpectedTarget.Fingerprint!=review.Candidate.ExpectedTarget.Fingerprint||!ValidShape(c,review.Source,true)||!ValidShape(c,review.Target,false)||!SqlServerDropExport.Distinct(review.Source.Physical.Identity,review.Target.Physical.Identity))return null;
+        if(c is null||c.Descending!=review.Candidate.Descending||c.SecondColumn!=review.Candidate.SecondColumn||c.FirstOrdinal!=review.Candidate.FirstOrdinal||c.SecondOrdinal!=review.Candidate.SecondOrdinal||c.SecondDescending!=review.Candidate.SecondDescending||c.Sql!=review.Candidate.Sql||c.ExpectedTarget.Fingerprint!=review.Candidate.ExpectedTarget.Fingerprint||!ValidShape(c,review.Source,true)||!ValidShape(c,review.Target,false)||!SqlServerDropExport.Distinct(review.Source.Physical.Identity,review.Target.Physical.Identity))return null;
         var exports=SqlServerConstraintExport.Build(report.Source,report.Target);var diff=report.Differences.SingleOrDefault(x=>x.Id==c.Constraint.Id);
         if(diff is not {ExportSupported:true}||diff.SourceDefinition!=c.Sql||!diff.Dependencies.IsEmpty||!diff.Risks.SequenceEqual(plan.Changes[0].Risks)||diff.SelectionGranularity!=plan.Changes[0].SelectionGranularity||
             plan.Script!=SqlServerModuleExport.Script(plan.TargetEndpoint.Database,plan.Included,exports))return null;

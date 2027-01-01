@@ -1470,7 +1470,7 @@ if(cdCandidate is { } cd)
     Check(!ModelJson.Serialize(layout).Contains("descending",StringComparison.OrdinalIgnoreCase),"Legacy layout digest bytes unchanged; new DESC review binds direction separately");
 }
 // Separately qualified two-column PK, physical ordinal ASC then DESC.
-static CatalogObject[] ClusterPair(bool keyed,bool secondDesc=true,bool nullable=false,bool pk=true)
+static CatalogObject[] ClusterPair(bool keyed,bool secondDesc=true,bool nullable=false,bool pk=true,bool reverse=false,bool firstDesc=false)
 {
     var set=RelaxSet("cluster_pair",false);
     var root=JsonNode.Parse(set[0].Definition)!.AsObject();var second=root["columns"]![0]!.DeepClone();
@@ -1479,17 +1479,33 @@ static CatalogObject[] ClusterPair(bool keyed,bool secondDesc=true,bool nullable
     var other=new CatalogObject(new(ObjectKind.Column,"dbo","m","cluster_pair"),second.ToJsonString(),true,null,[set[0].Id]);
     if(!keyed){set[0]=set[0] with{Definition=root.ToJsonString()};return [..set,other];}
     var name=pk?"PK_pair":"UQ_pair";var key=KeyP1(name,pk);var ix=KeyIndexP1(name,"n",pk:pk,uniqueConstraint:!pk,type:"CLUSTERED");
-    var k2=ix["columns"]![0]!.DeepClone();k2["name"]="m";k2["key_ordinal"]=2;k2["is_descending_key"]=secondDesc;ix["columns"]!.AsArray().Add(k2);
+    ix["columns"]![0]!["name"]=reverse?"m":"n";ix["columns"]![0]!["is_descending_key"]=firstDesc;
+    var k2=ix["columns"]![0]!.DeepClone();k2["name"]=reverse?"n":"m";k2["key_ordinal"]=2;k2["is_descending_key"]=secondDesc;ix["columns"]!.AsArray().Add(k2);
+    if(reverse){var raw=ix["columns"]!.AsArray();var a=raw[0]!.DeepClone();var b=raw[1]!.DeepClone();raw.Clear();raw.Add(b);raw.Add(a);}
     root["children"]=new JsonArray(key.DeepClone());root["indexes"]=new JsonArray(ix.DeepClone());set[0]=set[0] with{Definition=root.ToJsonString()};
     return [..set,other,new(new(ObjectKind.Constraint,"dbo",name,"cluster_pair"),key.ToJsonString(),true,null,[set[0].Id]),new(new(ObjectKind.Index,"dbo",name,"cluster_pair"),ix.ToJsonString(),true,null,[set[0].Id])];
 }
 var pairObjects=ClusterPair(true);var pairHeap=AutoRelaxSnap(ClusterPair(false));var pairCatalog=AutoRelaxSnap(pairObjects);
 var pairCandidate=SqlServerClusteredPrimaryKeyApply.Analyze(pairCatalog,pairHeap,pairObjects[3].Key);
 Check(pairCandidate is {SecondColumn.Name:"m",Descending:false}&&pairCandidate.Sql.Contains("PRIMARY KEY CLUSTERED ([n] ASC, [m] DESC)",StringComparison.Ordinal)&&SqlServerClusteredPrimaryKeyApply.Gate(pairCandidate),"Clustered composite PK independent mixed-direction typed candidate");
-var pairAsc=ClusterPair(true,false);
-Check(SqlServerClusteredPrimaryKeyApply.Analyze(AutoRelaxSnap(pairAsc),pairHeap,pairAsc[3].Key) is null,"Clustered composite all-ASC remains unqualified");
-var pairUnique=ClusterPair(true,pk:false);
-Check(SqlServerClusteredPrimaryKeyApply.AnalyzeUnique(AutoRelaxSnap(pairUnique),pairHeap,pairUnique[3].Key) is null,"Clustered composite UNIQUE remains unqualified");
+foreach(var pk in new[]{true,false})foreach(var reverse in new[]{false,true})foreach(var firstDesc in new[]{false,true})foreach(var secondDesc in new[]{false,true})
+{
+    var objects=ClusterPair(true,secondDesc,pk:pk,reverse:reverse,firstDesc:firstDesc);var snap=AutoRelaxSnap(objects);
+    var proposed=pk?SqlServerClusteredPrimaryKeyApply.Analyze(snap,pairHeap,objects[3].Key):SqlServerClusteredPrimaryKeyApply.AnalyzeUnique(snap,pairHeap,objects[3].Key);
+    var first=reverse?"m":"n";var second=reverse?"n":"m";var firstOrd=reverse?2:1;var secondOrd=3-firstOrd;
+    var sql=$"{(pk?"PRIMARY KEY":"UNIQUE")} CLUSTERED ([{first}] {(firstDesc?"DESC":"ASC")}, [{second}] {(secondDesc?"DESC":"ASC")})";
+    Check(proposed is not null&&proposed.Column.Name==first&&proposed.SecondColumn?.Name==second&&proposed.FirstOrdinal==firstOrd&&proposed.SecondOrdinal==secondOrd&&proposed.Descending==firstDesc&&proposed.SecondDescending==secondDesc&&proposed.Sql.Contains(sql,StringComparison.Ordinal),"Clustered pair exact catalog permutation and direction: "+sql);
+    if(proposed is not { } cp2)continue;
+    var qualified=pk?(SqlServerClusteredPrimaryKeyApply.NativeCompositePkFamilyGatePassed||(!reverse&&!firstDesc&&secondDesc)):SqlServerClusteredPrimaryKeyApply.NativeCompositeUniqueFamilyGatePassed;
+    Check(SqlServerClusteredPrimaryKeyApply.Gate(cp2)==qualified,"Clustered pair gate independent of structural candidate: "+sql);
+    var phys=DropObs("src","10.0.0.2",snap);var obj=phys.Objects[cp2.Table.Id];
+    var lay=new SqlServerClusteredPrimaryKeyApply.Layout(obj.ObjectId,obj.SchemaId,"2026-01-01",1,1,cp2.Index.Name,cp2.Filegroup,200,"2026-01-01",firstOrd,pk?"PK":"UQ",pk,!pk,firstDesc);
+    var st=new SqlServerWideningStatistics.Observation(obj.ObjectId,cp2.Table.Schema,cp2.Table.Name,[new(1,cp2.Index.Name,false,false,1,1,"n"),new(1,cp2.Index.Name,false,false,2,2,"m")]);
+    var bnd=new SqlServerClusteredPrimaryKeyApply.Bound(snap.Fingerprint,phys,st,lay,lay with{ColumnId=secondOrd,Descending=secondDesc});
+    Check(SqlServerClusteredPrimaryKeyApply.ValidShape(cp2,bnd,true),"Clustered pair physical stats and native key order separately proven: "+sql);
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(cp2,bnd with{SecondLayout=lay with{ColumnId=secondOrd,Descending=!secondDesc}},true),"Clustered pair requires exact second direction: "+sql);
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(cp2,bnd with{Layout=lay with{ColumnId=secondOrd}},true),"Clustered pair requires exact first physical column: "+sql);
+}
 var pairNullable=ClusterPair(true,nullable:true);
 Check(SqlServerClusteredPrimaryKeyApply.Analyze(AutoRelaxSnap(pairNullable),AutoRelaxSnap(ClusterPair(false,nullable:true)),pairNullable[3].Key) is null,"Clustered composite PK needs both NOT NULL keys");
 if(pairCandidate is { } pc)
