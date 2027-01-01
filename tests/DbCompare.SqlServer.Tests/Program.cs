@@ -10,6 +10,8 @@ if(args is ["--additional-nullable-append-native-lab"])return await AdditionalNu
 if(args is ["--additional-scalar-native-lab"])return await AdditionalScalarNativeLab.Run();
 if(args is ["--integer-default-native-lab"])return await IntegerDefaultNativeLab.Run();
 if(args is ["--additional-default-native-lab"])return await AdditionalDefaultNativeLab.Run();
+if(args is ["--additional-existing-fill-lab"])return await AdditionalExistingDefaultFillLab.Run();
+if(args is ["--additional-existing-fill-offline"])return AdditionalFillNativeOffline.Run();
 if(args is ["--additional-default-native-offline"])return AdditionalDefaultNativeOffline.Run();
 if(args is ["--typed-default-native-offline"])return TypedDefaultNativeOffline.Run();
 if(args is ["--typed-default-native-lab"])return await TypedDefaultNativeLab.Run();

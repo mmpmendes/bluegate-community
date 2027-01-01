@@ -13,6 +13,7 @@ SELECTORS = {
         'integer-default-contract-offline', 'typed-literal-default-offline',
         'typed-default-native-offline', 'additional-default-native-offline',
         'direct-nullability-contract-offline', 'typed-null-fill-offline',
+        'additional-existing-fill-offline',
     ),
     'PostgreSql': (
         'native-scalar-link-offline', 'additional-scalar-offline',
@@ -20,7 +21,7 @@ SELECTORS = {
         'additional-append-web-offline', 'broad-append-offline',
         'broad-append-web-offline', 'native-widening-offline',
         'scalar-widen-offline', 'required-default-effect-offline',
-        'broad-default-offline', 'broad-default-web-offline',
+        'broad-default-offline', 'broad-default-web-offline', 'additional-default-offline',
         'native-nullability-offline', 'broad-direct-null-offline',
         'direct-null-product-web-offline', 'native-null-fill-effect-offline',
         'broad-null-fill-effect-offline', 'fill-product-web-offline',

@@ -24,14 +24,19 @@ public sealed partial class PostgreSqlAdapter
     private static readonly string AdditionalAppendScopeSql=BroadAppendScopeSql.Replace(
         "a.atttypid IN(16,17,20,21,23,25,1042,1043,1082,1083,1114,1184,1700,2950)",
         "a.atttypid IN(16,17,20,21,23,25,700,701,1042,1043,1082,1083,1114,1184,1186,1266,1700,2950)",StringComparison.Ordinal);
-    internal static async Task<AdditionalAppendScope?> ObserveAdditionalAppendScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey table,CancellationToken ct)
+    private static readonly string AdditionalDefaultScopeSql=BroadDefaultTableScopeSql.Replace(
+        "a.atttypid IN(16,17,20,21,23,25,1042,1043,1082,1083,1114,1184,1700,2950)",
+        "a.atttypid IN(16,17,20,21,23,25,700,701,1042,1043,1082,1083,1114,1184,1186,1266,1700,2950)",StringComparison.Ordinal);
+    internal static Task<AdditionalAppendScope?> ObserveAdditionalAppendScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey table,CancellationToken ct)=>
+        ObserveAdditionalScope(db,tx,table,false,ct);
+    private static async Task<AdditionalAppendScope?> ObserveAdditionalScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey table,bool defaults,CancellationToken ct)
     {
         if(table.Kind!=ObjectKind.Table||table.Parent is not null||!ValidIdentityName(table.Name)||!ValidIdentityName("_"+table.Name))return null;
         var env=await ReadIdentityEnvironment(db,tx,table.Schema,ct);if(env is null)return null;
         await using(var gate=new NpgsqlCommand("SELECT has_table_privilege('pg_catalog.pg_proc','SELECT') AND has_table_privilege('pg_catalog.pg_collation','SELECT')",db,tx){CommandTimeout=10})
             if(await gate.ExecuteScalarAsync(ct) is not true)return null;
         long oid,file,row,array,toastOid;int count;
-        await using(var q=new NpgsqlCommand(AdditionalAppendScopeSql,db,tx){CommandTimeout=45})
+        await using(var q=new NpgsqlCommand(defaults?AdditionalDefaultScopeSql:AdditionalAppendScopeSql,db,tx){CommandTimeout=45})
         {
             q.Parameters.AddWithValue("schema",table.Schema);q.Parameters.AddWithValue("table",table.Name);
             await using var r=await q.ExecuteReaderAsync(ct);if(!await r.ReadAsync(ct))return null;

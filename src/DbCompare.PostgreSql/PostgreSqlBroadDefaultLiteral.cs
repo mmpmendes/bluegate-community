@@ -40,7 +40,7 @@ internal static class PostgreSqlBroadDefaultLiteral
         }
         return b.Append('\'').ToString();
     }
-    private static byte[]? Datum(T.Observation type,string raw)
+    internal static byte[]? Datum(T.Observation type,string raw)
     {
         if(raw is null||raw.Length is <1 or >65536)return null;
         var m=ConstTree.Match(raw);if(!m.Success)return null;

@@ -24,6 +24,11 @@ internal static class SqlServerAdditionalDefaultNative
         SqlServerAdditionalLiteralDefault.Literal Literal,bool Required,SqlServerAppendColumnType.Shape SeedShape,
         string Sql,CatalogSnapshot ExpectedTarget,ImmutableArray<CatalogObject> ExpectedSelected)
     {internal bool CanApply=>false;}
+    // Pure observed shape for reading an existing exact named DEFAULT.
+    // It carries neither an append operation nor any writer authority.
+    internal sealed record ReadScope(ObjectKey Table,ObjectKey Seed,ObjectKey Column,ObjectKey Constraint,
+        SqlServerAdditionalLiteralDefault.Literal Literal,CatalogObject ColumnDefinition);
+    static ReadScope Scope(Proposal p)=>new(p.Table,p.Seed,p.Column,p.Constraint,p.Literal,p.ExpectedSelected.Single(x=>x.Key==p.Column));
     internal sealed record NativeColumn(int Ordinal,string Name,int SystemType,int UserType,int Bytes,int Precision,int Scale,bool Nullable,
         string? Collation,int? CodePage,int DefaultId);
     internal sealed record Row(long Seed,A.Cell? Added=null);
@@ -145,7 +150,7 @@ internal static class SqlServerAdditionalDefaultNative
         entries.Sort(Ordinal);
         return new(ModelJson.Hash(ModelJson.Serialize(new{Projection,added,entries})),entries.Count,bytes);
     }
-    static async Task<ImmutableArray<Row>> ReadRows(SqlConnection db,SqlTransaction tx,Proposal p,bool present,bool locked,CancellationToken token)
+    static async Task<ImmutableArray<Row>> ReadRows(SqlConnection db,SqlTransaction tx,ReadScope p,bool present,bool locked,CancellationToken token)
     {
         Need(tx.Connection==db&&(!locked||tx.IsolationLevel==IsolationLevel.Serializable),"additional_default_native_transaction");
         string col=Q(p.Column.Name);
@@ -172,9 +177,9 @@ internal static class SqlServerAdditionalDefaultNative
         }
         return rows.ToImmutable();
     }
-    static bool SeedMatches(NativeColumn c,Proposal p)=>c.Ordinal==1&&c.Name==p.Seed.Name&&c.SystemType==127&&c.UserType==127&&
+    static bool SeedMatches(NativeColumn c,ReadScope p)=>c.Ordinal==1&&c.Name==p.Seed.Name&&c.SystemType==127&&c.UserType==127&&
         c.Bytes==8&&c.Precision==19&&c.Scale==0&&!c.Nullable&&c.Collation is null&&c.CodePage is null&&c.DefaultId==0;
-    static A.Bound? BindAdded(NativeColumn c,Proposal p,int? defaultId)
+    static A.Bound? BindAdded(NativeColumn c,ReadScope p,int? defaultId)
     {
         if(c.Name!=p.Column.Name||defaultId is not >0||c.DefaultId!=defaultId)return null;
         if(p.Literal.Shape.Kind==A.Kind.VarCharMax&&c.CodePage is not (1252 or 65001))return null;
@@ -183,10 +188,10 @@ internal static class SqlServerAdditionalDefaultNative
     // The server evaluates only our re-parsed bounded single literal. The
     // actual typed result must independently agree with the exact rational,
     // money, chronon or complete bytes model; no implicit rounded result.
-    static async Task<bool> ProbeLiteral(SqlConnection db,SqlTransaction tx,Proposal p,A.Bound added,CancellationToken token)
+    internal static async Task<bool> ProbeLiteral(SqlConnection db,SqlTransaction tx,ReadScope p,A.Bound added,CancellationToken token)
     {
-        if(SqlServerAdditionalLiteralDefault.Parse(p.ExpectedSelected.Single(c=>c.Key==p.Column),
-            JsonNode.Parse(p.ExpectedSelected.Single(c=>c.Key==p.Column).Definition)?["defaultDefinition"]?.GetValue<string>()) is not {} literal||
+        if(SqlServerAdditionalLiteralDefault.Parse(p.ColumnDefinition,
+            JsonNode.Parse(p.ColumnDefinition.Definition)?["defaultDefinition"]?.GetValue<string>()) is not {} literal||
             literal.ValueSha256!=p.Literal.ValueSha256||literal.Sql!=p.Literal.Sql||literal.Shape!=p.Literal.Shape||
             A.Declaration(literal.Shape)is not {} decl)return false;
         string type=decl.Split(" COLLATE ",StringSplitOptions.None)[0];
@@ -204,7 +209,9 @@ internal static class SqlServerAdditionalDefaultNative
         }
         return !await reader.ReadAsync(token)&&SqlServerAdditionalLiteralDefault.MatchNative(literal,added.Native,value);
     }
-    internal static async Task<Observation?> Read(SqlConnection db,SqlTransaction tx,Proposal p,bool present,bool locked,CancellationToken token)
+    internal static Task<Observation?> Read(SqlConnection db,SqlTransaction tx,Proposal p,bool present,bool locked,CancellationToken token)
+        =>ReadObserved(db,tx,Scope(p),present,locked,token);
+    internal static async Task<Observation?> ReadObserved(SqlConnection db,SqlTransaction tx,ReadScope p,bool present,bool locked,CancellationToken token)
     {
         if(tx.Connection!=db||locked&&tx.IsolationLevel!=IsolationLevel.Serializable)return null;
         var e=p;var t=e.Table;
@@ -212,7 +219,7 @@ internal static class SqlServerAdditionalDefaultNative
         // association reader; it does not authorize the new typed family.
         var bound=await SqlServerAddNullableDefaultEvidence.Read(db,tx,t,e.Seed,e.Column,e.Constraint,present,token);
         if(bound is null||present&&(bound.Shape.Definition is not {} definition||ModelJson.Hash(definition)!=e.Literal.ObservedDefinitionSha256||
-            SqlServerAdditionalLiteralDefault.Parse(p.ExpectedSelected.Single(x=>x.Key==p.Column),definition)?.ValueSha256!=e.Literal.ValueSha256))return null;
+            SqlServerAdditionalLiteralDefault.Parse(p.ColumnDefinition,definition)?.ValueSha256!=e.Literal.ValueSha256))return null;
         int high;
         var columns=ImmutableArray.CreateBuilder<NativeColumn>();
         await using(var q=Query(db,tx,"""
@@ -265,9 +272,10 @@ FROM sys.sequences ORDER BY object_id FOR JSON PATH,INCLUDE_NULL_VALUES;
         SqlServerAddNullableDefaultEvidence.MatchesBefore(a.Bound,b.Bound,table)&&a.HighWater==b.HighWater&&a.Columns.SequenceEqual(b.Columns)&&
         a.SecuritySha256==b.SecuritySha256&&a.CountersSha256==b.CountersSha256&&a.Added==b.Added&&
         a.RowsWitness==b.RowsWitness&&CaptureRows(a.Rows,a.Added)==a.RowsWitness&&CaptureRows(b.Rows,b.Added)==b.RowsWitness;
-    static string Digest(Observation o)=>ModelJson.Hash(ModelJson.Serialize(new{o.Bound.Catalog.Fingerprint,o.Bound.Physical.Identity,o.Bound.Physical.DdlSafe,
+    internal static string Digest(Observation o)=>ModelJson.Hash(ModelJson.Serialize(new{o.Bound.Catalog.Fingerprint,o.Bound.Physical.Identity,o.Bound.Physical.DdlSafe,
         Objects=o.Bound.Physical.Objects.OrderBy(x=>x.Key,Ordinal).Select(x=>x.Value),o.Bound.Statistics,o.Bound.Shape,o.HighWater,o.Columns,o.SecuritySha256,o.CountersSha256,o.Added,o.RowsWitness}));
-    static bool ValidSide(Observation o,Proposal p,bool present)
+    static bool ValidSide(Observation o,Proposal p,bool present)=>ValidObservedSide(o,Scope(p),present);
+    internal static bool ValidObservedSide(Observation o,ReadScope p,bool present)
     {
         var bound=o.Bound;var sh=bound.Shape;
         return bound.Physical.DdlSafe&&bound.Physical.Identity is not null&&bound.Physical.Objects.TryGetValue(p.Table.Id,out var physical)&&
@@ -341,7 +349,7 @@ FROM sys.sequences ORDER BY object_id FOR JSON PATH,INCLUDE_NULL_VALUES;
         var a=await Read(source,st,r.Proposal,true,false,token);var b=await Read(writer,wt,r.Proposal,false,true,token);
         Need(Same(r.Source,a,r.Proposal.Table)&&Same(r.Target,b,r.Proposal.Table),"additional_default_native_stale");
         await CheckWriter(r,writer,wt,token);
-        Need(r.Source.Added is {} add&&await ProbeLiteral(writer,wt,r.Proposal,add,token),"additional_default_native_literal_mismatch");
+        Need(r.Source.Added is {} add&&await ProbeLiteral(writer,wt,Scope(r.Proposal),add,token),"additional_default_native_literal_mismatch");
         var fresh=await Read(writer,wt,r.Proposal,false,true,token);
         Need(Same(r.Target,fresh,r.Proposal.Table),"additional_default_native_locked_witness_changed");
         return new(r,writer,wt,fresh!);
