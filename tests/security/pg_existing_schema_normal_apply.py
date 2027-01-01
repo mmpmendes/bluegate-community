@@ -63,7 +63,7 @@ class PgExistingLab(ProductLab):
 
 def codes(case):
     prefix='pg_populated_related' if case[2] else 'pg_existing_composed_schema'
-    return (prefix+'_commit_verified',),(prefix+'_preflight',),(prefix+'_stale_review',prefix+'_preflight:setup')
+    return (prefix+'_commit_verified',),(prefix+'_preflight',),(prefix+'_stale_review',prefix+'_preflight:setup',prefix+'_preflight')
 
 
 def run_case(api,lab,case,backup,backup_db,backup_before,backup_conn,tp,negative,first):
@@ -113,7 +113,14 @@ def one(h,engine,case,root,app,out,negative,first):
             actual,_=h.launch(engine,('src','dst')[i]);assert actual==node;lab.initialize(node,i==0)
         lab.seed_source(src,[case]);partial=[(case[0],1,True)] if case[2] else []
         lab.seed_destination(dst,case)
-        backup,backup_db,_=lab.backup(dst);backup_before=lab.snapshot(backup,partial,db=backup_db)
+        # Existing schema scope requires only legitimate ownership of this
+        # synthetic namespace. Remove the bootstrap CREATE privilege only
+        # from our own fresh role, before review or any test mutation.
+        lab.admin(dst,f'REVOKE CREATE ON DATABASE dbcmp FROM {OWNER};',False)
+        backup,backup_db,_=lab.backup(dst)
+        lab.admin(backup,f'REVOKE CREATE ON DATABASE dbcmp FROM {OWNER};',False)
+        h.check(lab.login(dst,f"SELECT NOT has_database_privilege(current_database(),'CREATE') AND has_schema_privilege('{case[0]}','CREATE');")=='t','ordinary owner with schema CREATE, without database CREATE')
+        backup_before=lab.snapshot(backup,partial,db=backup_db)
         if partial:h.check(lab.logical(dst,case[0])==lab.logical(backup,case[0],backup_db) and lab.rows(dst,partial[0])==lab.rows(backup,partial[0],backup_db),'restored existing schema and distinct target rows match before approval')
         with ExitStack() as stack:
             sp=stack.enter_context(h.relay_endpoint(engine,src,h.NETS[0]));tp=stack.enter_context(h.relay_endpoint(engine,dst,h.NETS[0]))
