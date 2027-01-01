@@ -20,6 +20,7 @@ import tempfile
 import urllib.request
 
 from column_widen_native_reference import WidenLab, SQL_CASES, PG_CASES, canonical_rows, digest
+from pg_scalar_widen_extra_typed_native import EXTRA_CASES, ELIGIBLE as PG_EXTRA, EXPECTED_REWRITE as PG_EXTRA_REWRITE
 from column_append_normal_web import body, preview, refused, normalize
 from table_compound_variable_normal_web import exact_build
 from table_compound_variable_writer_native import sha
@@ -60,9 +61,10 @@ class Bridge:
         return v
 
 class WebWidenLab(WidenLab):
-    def __init__(self,h,engine,include_bigint=False):
+    def __init__(self,h,engine,include_bigint=False,include_extra=False):
         super().__init__(h,engine)
         selected=tuple(c for c in PG_CASES if include_bigint or c.name!=PG_BIGINT) if self.pg else SQL_CASES
+        if self.pg and include_extra:selected+=EXTRA_CASES
         base=selected[0]
         if self.pg:
             self.legacy=replace(base,name=LEGACY,old_type='character varying(12)',new_type='character varying(48)',nullable=False,with_id=False)
@@ -98,6 +100,7 @@ def rewrite(case):
     # All proved SQL native integer/numeric/temporal recuts require explicit
     # may-rewrite consent. PG same-zone time/timestamp precision preserves
     # representation; PG scale and integer changes require native rewrite.
+    if case.name in PG_EXTRA_REWRITE:return PG_EXTRA_REWRITE[case.name]
     return case.family in ('integer','numeric') or case.family=='temporal' and not case.with_id
 
 def row(api,lab,c):
@@ -319,6 +322,13 @@ def matrix_cases(lab,mode,scope,requested):
     # multi-difference matrix available to prove the eventual product fix;
     # separate qualification runs must explicitly select that older scope.
     eligible=tuple(c for c in lab.cases if c.name!=REVERSE and (mode=='admitted' or c.name!=STALE))
+    if scope=='pg-extra':
+        if not lab.pg or requested and (len(requested)!=len(set(requested)) or any(n not in PG_EXTRA for n in requested)):
+            raise ValueError('Choose PostgreSQL additional native widening cases only')
+        selected=tuple(c for c in eligible if c.name in PG_EXTRA and (not requested or c.name in requested))
+        if len(selected)!=(len(requested) if requested else len(PG_EXTRA)):
+            raise ValueError('Isolated additional widening fixture not selected')
+        return selected
     if scope=='bigint-single':
         if not lab.pg or requested!=[PG_BIGINT]:raise ValueError('exact PostgreSQL integer→bigint --case required')
         only=tuple(c for c in eligible if c.name==PG_BIGINT)
@@ -340,7 +350,7 @@ def matrix_cases(lab,mode,scope,requested):
     return selected+(lab.reverse,)
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--scope',choices=('multi','native','legacy-single','stale-single','bigint-single'),default='multi')
+    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--scope',choices=('multi','native','legacy-single','stale-single','bigint-single','pg-extra'),default='multi')
     p.add_argument('--evidence-key');p.add_argument('--label');p.add_argument('--terminal-code');p.add_argument('--rewrite-confirm-key');p.add_argument('--rewrite-effect-path');p.add_argument('--rewrite-required-value',default='true');p.add_argument('--rewrite-not-required-value',default='false');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated synthetic normal widening Web selector required')
@@ -358,7 +368,7 @@ def main():
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip()
     import run as h
     h.cmd(['docker','image','inspect',h.PG_IMAGE if a.engine=='PostgreSql' else h.SQL_IMAGE]);before=inventory(h)
-    lab=WebWidenLab(h,a.engine,include_bigint=a.scope=='bigint-single');src,dst=lab.names
+    lab=WebWidenLab(h,a.engine,include_bigint=a.scope=='bigint-single',include_extra=a.scope=='pg-extra');src,dst=lab.names
     cases=matrix_cases(lab,a.mode,a.scope,a.case);names=tuple(c.name for c in cases)
     out=Path(tempfile.mkdtemp(prefix='f1-column-widen-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);made=False;results=[];failure=None;log=out/'web.log'
     legacy_pg_reader=lab.pg and set(names)=={LEGACY,REVERSE}
