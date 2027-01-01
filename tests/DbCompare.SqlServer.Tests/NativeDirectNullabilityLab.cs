@@ -1,0 +1,134 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Collections.Immutable;
+using DbCompare.Core;
+using DbCompare.Data;
+using DbCompare.SqlServer;
+using Microsoft.Data.SqlClient;
+
+// Explicitly disposable closed native qualification; never a public Apply
+// bypass. Names, selections, principals, endpoints and fresh markers pinned.
+internal static class NativeDirectNullabilityLab
+{
+    sealed record Input(string Source,string Target,string Writer,string Table,string SourceMarker,string TargetMarker,string? Owner=null,bool ExpectRejected=false);
+    static readonly HashSet<string> Tables=["bg_sql_null_tighten","bg_sql_null_relax","bg_sql_null_acl","bg_sql_null_incompatible"];
+    static void Need(bool ok,string code){if(!ok)throw new InvalidOperationException(code);}
+    static void Pass(string label)=>Console.WriteLine("PASS "+label);
+    static bool MarkerText(string x)=>Regex.IsMatch(x,"^[0-9a-f]{32,64}$",RegexOptions.CultureInvariant);
+    static Endpoint Local(string raw,string user)
+    {
+        var b=new SqlConnectionStringBuilder(raw);var p=b.DataSource.Split(',');
+        Need(p.Length==2&&p[0]=="127.0.0.1"&&int.TryParse(p[1],out int port)&&port is >=1024 and <=65535&&
+            b.InitialCatalog=="dbcmp"&&b.UserID==user&&!b.IntegratedSecurity&&string.IsNullOrEmpty(b.AttachDBFilename)&&!string.IsNullOrEmpty(b.Password),"disposable_endpoint_required");
+        return new(Engine.SqlServer,b.ConnectionString,true);
+    }
+    static async Task Marker(DataSession s,string expected,CancellationToken token)
+    {
+        await using var q=s.Connection.CreateCommand();q.Transaction=s.Transaction;q.CommandText="SELECT marker FROM dbo.bg_identity_lab_marker;";
+        await using var r=await q.ExecuteReaderAsync(token);
+        Need(await r.ReadAsync(token)&&!r.IsDBNull(0)&&r.GetString(0)==expected&&!await r.ReadAsync(token),"fixture_marker_mismatch");
+    }
+    static async Task<SqlServerAdapter.ObservedCatalog> Observe(Endpoint e,string marker,CancellationToken token)
+    {
+        await using var s=await DataSession.Open(e,true,token);await Marker(s,marker,token);await s.CheckDdlTriggerSafety(token);
+        return await SqlServerAdapter.ObserveCatalogInTransaction((SqlConnection)s.Connection,(SqlTransaction)s.Transaction,token);
+    }
+    static async Task<SqlServerNativeDirectNullability.Review?> Capture(Endpoint src,Endpoint dst,Endpoint owner,Input i,CancellationToken token)
+    {
+        var report=await new SqlServerAdapter().CompareAsync(src,dst,token);
+        var column=new ObjectKey(ObjectKind.Column,"dbo","payload",i.Table);
+        var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[column.Id],SourceEndpoint:report.SourceEndpoint,TargetEndpoint:report.TargetEndpoint);
+        await using var a=await DataSession.Open(src,true,token);await Marker(a,i.SourceMarker,token);await a.CheckDdlTriggerSafety(token);
+        await using var b=await DataSession.Open(owner,true,token);await Marker(b,i.TargetMarker,token);await b.CheckDdlTriggerSafety(token);
+        var review=await SqlServerNativeDirectNullability.Capture(report,request,column,(SqlConnection)a.Connection,(SqlTransaction)a.Transaction,
+            (SqlConnection)b.Connection,(SqlTransaction)b.Transaction,token);
+        Need(!SqlServerNativeDirectNullability.NativeGatePassed&&review is not null&&review.Contract.CanApply==false,"closed_native_nullability_review_required");
+        return review;
+    }
+    static async Task Attempt(SqlServerNativeDirectNullability.Review r,Endpoint src,Endpoint dst,Endpoint owner,Endpoint writer,Input i,bool rollback,CancellationToken token)
+    {
+        var sa=await DatabaseGuard.Read(src,token);var tb=await DatabaseGuard.Read(dst,token);
+        var principal=await DatabaseGuard.CheckWriterPrincipal(src,dst,writer,token);
+        await using var w=await DataSession.Open(writer,true,token,write:true);
+        SqlServerNativeDirectNullability.Witness? witness=null;bool completed=false;
+        try
+        {
+            await w.PrepareWrite(token);DatabaseGuard.Check(sa,tb,await w.ActualIdentity(token));
+            Need(await w.ActualPrincipal(token)==principal&&await w.ActualDatabasePrincipal(token)=="dbcmp_writer","ordinary_writer_required");
+            await Marker(w,i.TargetMarker,token);await w.CheckDdlTriggerSafety(token);
+            await using(var read=await DataSession.Open(src,true,token))
+            {
+                Need(await read.ActualIdentity(token)==sa,"source_identity_changed");await Marker(read,i.SourceMarker,token);await read.CheckDdlTriggerSafety(token);
+                witness=await SqlServerNativeDirectNullability.VerifyBefore(r,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)w.Connection,(SqlTransaction)w.Transaction,token);
+            }
+            await w.CheckDdlTriggerSafety(token);
+            await w.ExecuteApproved(r.Contract.Proposal.Sql,[],token);
+            await using(var read=await DataSession.Open(src,true,token))
+            {
+                Need(await read.ActualIdentity(token)==sa,"source_identity_changed");await Marker(read,i.SourceMarker,token);await read.CheckDdlTriggerSafety(token);
+                await SqlServerNativeDirectNullability.VerifyAfter(r,witness!, (SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)w.Connection,(SqlTransaction)w.Transaction,token);
+            }
+            await w.CheckDdlTriggerSafety(token);
+            if(rollback)await w.Rollback(CancellationToken.None);else await w.Commit(token);
+            completed=true;
+        }
+        finally{if(!completed&&w.Transaction.Connection is not null)await w.Rollback(CancellationToken.None);}
+        await using var targetRead=await DataSession.Open(owner,true,token);
+        Need(await targetRead.ActualIdentity(token)==tb,"target_identity_changed");await Marker(targetRead,i.TargetMarker,token);await targetRead.CheckDdlTriggerSafety(token);
+        if(rollback)await SqlServerNativeDirectNullability.VerifyRolledBack(r,witness!,(SqlConnection)targetRead.Connection,(SqlTransaction)targetRead.Transaction,token);
+        else await SqlServerNativeDirectNullability.VerifyCommitted(r,witness!,(SqlConnection)targetRead.Connection,(SqlTransaction)targetRead.Transaction,token);
+    }
+    internal static async Task<int> Run()
+    {
+        if(Environment.GetEnvironmentVariable("BLUEGATE_LAB_TERMS_ACCEPTED")!="1"||
+            Environment.GetEnvironmentVariable("BLUEGATE_SQL_NATIVE_NULLABILITY_ONLY")!="1")return 2;
+        try
+        {
+            var i=JsonSerializer.Deserialize<Input>(Console.ReadLine()??"",new JsonSerializerOptions{PropertyNameCaseInsensitive=true});
+            if(i is null||!MarkerText(i.SourceMarker)||!MarkerText(i.TargetMarker)||i.SourceMarker==i.TargetMarker||!Tables.Contains(i.Table)||
+                i.ExpectRejected!=(i.Table=="bg_sql_null_incompatible")||i.Table=="bg_sql_null_acl"&&i.Owner is null)return 2;
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(240));var token=timeout.Token;
+            var src=Local(i.Source,"dbcmp_reader");var dst=Local(i.Target,"dbcmp_reader");var writer=Local(i.Writer,"dbcmp_writer");
+            var owner=i.Owner is null?dst:Local(i.Owner,"dbcmp_owner");
+            var a=new SqlConnectionStringBuilder(i.Source);var b=new SqlConnectionStringBuilder(i.Target);var c=new SqlConnectionStringBuilder(i.Writer);
+            var o=new SqlConnectionStringBuilder(owner.GetConnectionString());
+            Need(o.DataSource==b.DataSource,"fixture_owner_endpoint");
+            Need(a.DataSource!=b.DataSource&&b.DataSource==c.DataSource,"fixture_endpoints_distinct");
+            var beforeSource=await Observe(src,i.SourceMarker,token);var beforeTarget=await Observe(dst,i.TargetMarker,token);
+            Pass("distinct actual native fixture identities and marker");
+            var r=await Capture(src,dst,owner,i,token);
+            Need(r is not null&&SqlServerNativeDirectNullability.Digest(r).Length==64,"native_exact_nullability_review_required");
+            Pass("exact source/target physical, declared shape, native ACL and deterministic typed nullability review, public gate closed");
+            if(i.ExpectRejected)
+            {
+                var p=r!.Contract.Proposal;
+                ImmutableArray<ImmutableArray<NativeScalarValue>> old;
+                await using(var read=await DataSession.Open(owner,true,token))
+                    old=await SqlServerNativeDirectNullability.Rows((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,p,false,false,token);
+                bool blocked=false;
+                try{await Attempt(r,src,dst,owner,writer,i,true,token);}
+                catch(PlanBlockedException e) when(e.Code=="native_nullability_historical_null"){blocked=true;}
+                Need(blocked,"incompatible_null_unexpectedly_dispatched");
+                await using var after=await DataSession.Open(owner,true,token);
+                var current=await SqlServerNativeDirectNullability.Read((SqlConnection)after.Connection,(SqlTransaction)after.Transaction,p,r.TargetCatalog,p.Before,token);
+                var rows=await SqlServerNativeDirectNullability.Rows((SqlConnection)after.Connection,(SqlTransaction)after.Transaction,p,false,false,token);
+                Need(SqlServerNativeDirectNullability.Same(r.Target,current)&&SqlServerNativeDirectNullability.SameRows(p.Before,old,rows),"rejected_native_state_changed");
+                Pass("historical NULL rejected before dispatch; native catalog and full rows preserved");return 0;
+            }
+            await Attempt(r!,src,dst,owner,writer,i,true,token);
+            Pass("actual typed direct nullability then complete independently verified rollback including old row multiset");
+            var fresh=await Capture(src,dst,owner,i,token);
+            Need(fresh is not null&&SqlServerNativeDirectNullability.Digest(fresh)==SqlServerNativeDirectNullability.Digest(r!),"fresh_review_changed_after_rollback");
+            Pass("fresh independent native review after rollback");
+            await Attempt(fresh!,src,dst,owner,writer,i,false,token);
+            Pass("actual typed direct nullability committed; independent native projection and old row multiset preserved");
+            var final=await new SqlServerAdapter().CompareAsync(src,dst,token);
+            Need(final.TargetFingerprint==fresh!.Contract.Proposal.ExpectedTarget.Fingerprint&&
+                !final.Differences.Any(d=>d.Key==fresh.Contract.Proposal.Column),"committed_recompare_differences");
+            Pass("fresh actual comparison reproduces exact target projection");return 0;
+        }
+        catch(SqlException e){Console.WriteLine("native_nullability_sql:"+e.Number);return 2;}
+        catch(PlanBlockedException e){Console.WriteLine("native_nullability_blocked:"+e.Code);return 2;}
+        catch(Exception e){Console.WriteLine("native_nullability_failed:"+(e is InvalidOperationException&&Regex.IsMatch(e.Message,"^[a-z_]+$")?e.Message:e.GetType().Name));return 2;}
+    }
+}

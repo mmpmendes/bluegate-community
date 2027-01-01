@@ -190,6 +190,20 @@ internal static class SqlServerDirectNullabilityContractTests
         var relaxation=Bind(rr,qr,selected,ar,br);
         Check(relaxation is not null&&WriterMatches(relaxation,br with{Access=access with{Update=false},PrincipalIdentitySha256=ModelJson.Hash("writer")}),
             "relaxation requires effective ALTER and SELECT, not inferred additional UPDATE privilege");
+        string Inventory(bool nullable,string other="[]",bool drift=false)=>ModelJson.Serialize(new[]{
+            "[{\"object_id\":102}]",
+            new JsonArray(new JsonObject{["is_nullable"]=false},new JsonObject{["is_nullable"]=nullable},
+                new JsonObject{["is_nullable"]=true,["drift"]=drift}).ToJsonString(),other,"[]","[]","[]","[]","[]"});
+        Check(!SqlServerNativeDirectNullability.NativeGatePassed&&SqlServerNativeDirectNullability.PhysicalAfter(p,Inventory(true),Inventory(false)),
+            "closed exact native selected nullable flag projection");
+        Check(!SqlServerNativeDirectNullability.PhysicalAfter(p,Inventory(true),Inventory(false,other:"[{}]"))&&
+            !SqlServerNativeDirectNullability.PhysicalAfter(p,Inventory(true),Inventory(false,drift:true))&&
+            !SqlServerNativeDirectNullability.PhysicalAfter(p,Inventory(true),Inventory(true)),
+            "native component physical or unrelated column drift refused");
+        var nr=R(I(1),I(-7),I(9));var n2=R(I(2),NativeScalarValue.Null,I(8));
+        Check(SqlServerNativeDirectNullability.SameRows(p.Before,[nr,n2,nr],[nr,nr,n2])&&
+            !SqlServerNativeDirectNullability.SameRows(p.Before,[nr,n2],[nr,R(I(2),I(-7),I(8))]),
+            "native rollback retains full tuple, duplicates and incompatible NULL exactly");
         Console.WriteLine("Total: "+n);return 0;
     }
 }
