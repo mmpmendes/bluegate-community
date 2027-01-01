@@ -18,17 +18,29 @@ public sealed partial class PostgreSqlAdapter
 
     internal static RelatedSchemaClosedDraft? BindRelatedSchemaClosedDraft(ComparisonReport report,ObjectKey schema,
         RelatedSchemaScope? scope,SingleTableSchemaAbsence? absent,EndpointIdentity observedSource)
+        =>BindRelatedSchemaProjection(report,schema,scope,absent,null,observedSource,null);
+
+    internal static RelatedSchemaClosedDraft? BindExistingRelatedSchemaClosedDraft(ComparisonReport report,ObjectKey schema,
+        RelatedSchemaScope? scope,RelatedSchemaScope? existing,EndpointIdentity observedSource,EndpointIdentity observedTarget)
+        =>BindRelatedSchemaProjection(report,schema,scope,null,existing,observedSource,observedTarget);
+
+    private static RelatedSchemaClosedDraft? BindRelatedSchemaProjection(ComparisonReport report,ObjectKey schema,
+        RelatedSchemaScope? scope,SingleTableSchemaAbsence? absent,RelatedSchemaScope? existing,EndpointIdentity observedSource,EndpointIdentity? observedTarget)
     {
-        if(scope is null||absent is null||report.Engine!=Engine.PostgreSql||report.Source.Engine!=Engine.PostgreSql||report.Target.Engine!=Engine.PostgreSql)return null;
+        if(scope is null||(absent is null)==(existing is null)||report.Engine!=Engine.PostgreSql||report.Source.Engine!=Engine.PostgreSql||report.Target.Engine!=Engine.PostgreSql)return null;
         try
         {
             var env=scope.Environment;var owner=env.Owner;var name=schema.Name;
             if(schema.Kind!=ObjectKind.Schema||schema.Parent is not null||schema.Schema!=name||!PlainViewName(name)||!ValidIdentityName(name)||
                 name.StartsWith("pg_",StringComparison.Ordinal)||name is "public" or "information_schema"||env.NamespaceOid<=0||!ValidIdentityName(owner)||
                 !ValidIdentityDatabase(env.Database)||env.Database.Name!=observedSource.Database||report.SourceEndpoint!=observedSource||
-                name!=absent.Schema||report.TargetEndpoint!=new EndpointIdentity(absent.Host+":"+absent.Port,absent.Database)||
-                report.SourceEndpoint==report.TargetEndpoint||!ValidSchemaDatabase(absent.Host,absent.Port,absent.Database,absent.SystemId,absent.DatabaseOid,absent.ServerVersion)||
-                env.Database.Cluster==absent.SystemId&&env.Database.Oid==absent.DatabaseOid||scope.Tables.Length is <2 or >32||
+                report.SourceEndpoint==report.TargetEndpoint||scope.Tables.Length is <2 or >32||
+                (absent is not null&&(name!=absent.Schema||report.TargetEndpoint!=new EndpointIdentity(absent.Host+":"+absent.Port,absent.Database)||
+                    !ValidSchemaDatabase(absent.Host,absent.Port,absent.Database,absent.SystemId,absent.DatabaseOid,absent.ServerVersion)||
+                    env.Database.Cluster==absent.SystemId&&env.Database.Oid==absent.DatabaseOid))||
+                (existing is not null&&(observedTarget is null||observedTarget!=report.TargetEndpoint||
+                    existing.Environment.Database.Name!=observedTarget.Database||existing.Environment.NamespaceOid<=0||existing.Environment.Owner!=owner||
+                    !DistinctIdentityDatabases(env.Database,existing.Environment.Database)))||
                 scope.Columns.IsDefaultOrEmpty||scope.Columns.Length is <2 or >1024||scope.Indexes.IsDefaultOrEmpty||scope.Indexes.Length>128||scope.Constraints.IsDefaultOrEmpty||scope.Constraints.Length>128||scope.TriggerOids.IsDefault||
                 scope.Tables.Any(t=>t.Oid<=0||t.File<=0||t.RowType<=0||t.ArrayType<=0||!PlainViewName(t.Name)||!ValidIdentityName(t.Name)||!ValidIdentityName("_"+t.Name))||
                 scope.Tables.Select(t=>t.Name).Distinct(StringComparer.Ordinal).Count()!=scope.Tables.Length||scope.Tables.Select(t=>t.Oid).Distinct().Count()!=scope.Tables.Length||
@@ -48,7 +60,7 @@ public sealed partial class PostgreSqlAdapter
                 UniqueEnvironmentEvidence,PrimaryCreationEnvironmentEvidence,ForeignKeyEnvironmentEvidence,SingleTableSchemaEnvironmentEvidence};
             if(new[]{report.Source,report.Target}.Any(x=>environments.Any(e=>x.CoverageLimits.Count(z=>z==e)!=1)))return null;
             var left=report.Source.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);var right=report.Target.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
-            if(right.Values.Any(o=>o.Key.Schema==name)||!left.TryGetValue(schema.Id,out var schemaObj)||!schemaObj.Supported||Parse<SchemaDef>(schemaObj.Definition).Kind!="schema"||!schemaObj.Dependencies.IsEmpty||
+            if(absent is not null&&right.Values.Any(o=>o.Key.Schema==name)||!left.TryGetValue(schema.Id,out var schemaObj)||!schemaObj.Supported||Parse<SchemaDef>(schemaObj.Definition).Kind!="schema"||!schemaObj.Dependencies.IsEmpty||
                 !NoReservedRoleName(report.Source,name)||!NoReservedRoleName(report.Target,name))return null;
             var sourceRole=OwnerRole(report.Source,owner);var targetRole=OwnerRole(report.Target,owner);
             if(sourceRole is null||targetRole is null||sourceRole!=targetRole)return null;
@@ -167,27 +179,97 @@ public sealed partial class PostgreSqlAdapter
             if(sn is null||tn is null||sr is null||tr is null||si is null||ti is null||
                 typeNames.Count!=typeNames.Distinct().Count()||relationNames.Count!=relationNames.Distinct().Count()||
                 !sn.Names.Where(n=>n.Schema==name).ToHashSet().SetEquals(typeNames)||!sr.Names.Where(n=>n.Schema==name).ToHashSet().SetEquals(relationNames)||
-                si.Indexes.Count(i=>i.Schema==name)!=indexProofs.Count||indexProofs.Any(p=>si.Indexes.Count(i=>EqualIndexProof(i,p))!=1)||
-                tn.Names.Any(n=>n.Schema==name)||tr.Names.Any(n=>n.Schema==name)||ti.Indexes.Any(i=>i.Schema==name))return null;
-            // Verify expected scoped marker set from the source observation
-            // against the exact shape. Never transfer arbitrary CoverageLimits
-            // (such as a marker with a foreign physical identity or staged proof).
+                si.Indexes.Count(i=>i.Schema==name)!=indexProofs.Count||indexProofs.Any(p=>si.Indexes.Count(i=>EqualIndexProof(i,p))!=1))return null;
+            // Verify expected scoped marker set from independently observed shapes.
+            // Existing namespace and parent are never represented as an absence.
             bool Scoped(string marker)=>created.Keys.Any(id=>marker.Contains(id,StringComparison.Ordinal))||
                 marker.StartsWith(SingleTableSchemaPrefix,StringComparison.Ordinal)&&Parse<SingleTableSchemaProof>(marker[SingleTableSchemaPrefix.Length..]).Schema==name;
             if(explicitCoverage.Count!=explicitCoverage.Distinct(StringComparer.Ordinal).Count()||
-                !report.Source.CoverageLimits.Where(Scoped).Order(StringComparer.Ordinal).SequenceEqual(explicitCoverage.Order(StringComparer.Ordinal))||report.Target.CoverageLimits.Any(Scoped))return null;
-            var actualTypes=right[TypeNamespaceKey.Id] with{Definition=ModelJson.Serialize(tn with{Names=OrderNamespace(tn.Names.AddRange(typeNames))})};
-            var actualRelations=right[RelationNamespaceKey.Id] with{Definition=ModelJson.Serialize(tr with{Names=OrderRelationNamespace(tr.Names.AddRange(relationNames))})};
-            var actualIndexes=right[IndexProofKey.Id] with{Definition=ModelJson.Serialize(ti with{Indexes=OrderIndexProof(ti.Indexes.AddRange(indexProofs))})};
-            var expected=CatalogSnapshot.Create(Engine.PostgreSql,right.Values.Where(o=>o.Id!=actualTypes.Id&&o.Id!=actualRelations.Id&&o.Id!=actualIndexes.Id).Concat(created.Values).Append(actualTypes).Append(actualRelations).Append(actualIndexes),report.Target.CoverageLimits.Concat(explicitCoverage));
+                !report.Source.CoverageLimits.Where(Scoped).Order(StringComparer.Ordinal).SequenceEqual(explicitCoverage.Order(StringComparer.Ordinal)))return null;
+            var preserved=new HashSet<string>(StringComparer.Ordinal);
+            if(existing is null)
+            {
+                if(tn.Names.Any(n=>n.Schema==name)||tr.Names.Any(n=>n.Schema==name)||ti.Indexes.Any(i=>i.Schema==name)||report.Target.CoverageLimits.Any(Scoped))return null;
+            }
+            else
+            {
+                // Bounded existing case: one already-equivalent parent heap,
+                // one or two simple non-null PK/UQ keys, no other relation,
+                // constraint or trigger. Its physical identity belongs to target.
+                if(existing.Tables.Length!=1||existing.Columns.IsDefaultOrEmpty||existing.Columns.Length>32||
+                    existing.Constraints.Length is <1 or >2||existing.Indexes.Length!=existing.Constraints.Length||
+                    existing.TriggerOids.IsDefault||!existing.TriggerOids.IsEmpty)return null;
+                var ep=existing.Tables[0];
+                var sp=scope.Tables.SingleOrDefault(t=>t.Name==ep.Name);
+                if(sp is null||ep.Oid<=0||ep.File<=0||ep.RowType<=0||ep.ArrayType<=0||ep.RowType==ep.ArrayType||
+                    existing.Constraints.Select(c=>c.Oid).Distinct().Count()!=existing.Constraints.Length||
+                    existing.Constraints.Select(c=>c.Name).Distinct(StringComparer.Ordinal).Count()!=existing.Constraints.Length||
+                    existing.Constraints.Count(c=>c.Kind=="p")>1||
+                    existing.Indexes.Select(i=>i.Oid).Append(ep.Oid).Distinct().Count()!=existing.Indexes.Length+1||
+                    existing.Indexes.Select(i=>i.Name).Append(ep.Name).Distinct(StringComparer.Ordinal).Count()!=existing.Indexes.Length+1)return null;
+                var spColumns=scope.Columns.Where(c=>c.TableOid==sp.Oid).OrderBy(c=>c.Position).ToArray();
+                var epColumns=existing.Columns.OrderBy(c=>c.Position).ToArray();
+                if(epColumns.Any(c=>c.TableOid!=ep.Oid||c.Version==0)||
+                    !epColumns.Select(c=>(c.Position,c.Name,c.NotNull)).SequenceEqual(spColumns.Select(c=>(c.Position,c.Name,c.NotNull))))return null;
+                var sc=scope.Constraints.Where(c=>c.TableOid==sp.Oid).ToArray();
+                var sx=scope.Indexes.Where(i=>i.TableOid==sp.Oid).ToArray();
+                if(sc.Length!=existing.Constraints.Length||sx.Length!=existing.Indexes.Length||
+                    !scope.Constraints.Any(c=>c.Kind=="f"&&c.ReferenceTableOid==sp.Oid))return null;
+                var pk=Table(sp.Oid);
+                preserved.UnionWith([schema.Id,new ObjectKey(ObjectKind.Permission,name,"Schema:"+name).Id,
+                    pk.Id,new ObjectKey(ObjectKind.Permission,name,"Table:"+pk.Name).Id]);
+                preserved.UnionWith(spColumns.Select(c=>Column(sp.Oid,c.Name).Id));
+                var parentProofs=new List<OrdinaryIndexProof>();
+                var priorMarkers=new List<string>{ViewBaseEvidence(pk),UniqueTableEvidence(pk)};
+                foreach(var ec in existing.Constraints)
+                {
+                    var ei=existing.Indexes.SingleOrDefault(i=>i.Oid==ec.BackingIndexOid);
+                    var sourceKey=sc.SingleOrDefault(c=>c.Name==ec.Name);
+                    if(ei is null||sourceKey is null||ec.Oid<=0||ei.Oid<=0||ei.File<=0||ec.Kind is not("p" or "u")||ec.TableOid!=ep.Oid||
+                        ec.ReferenceTableOid!=0||ec.ReferenceColumn is not null||
+                        ei.TableOid!=ep.Oid||ei.OwnerConstraintOid!=ec.Oid||ei.Name!=ec.Name||ei.Column!=ec.Column||
+                        !ei.Unique||ei.Primary!=(ec.Kind=="p")||sourceKey.Kind!=ec.Kind||sourceKey.Column!=ec.Column||
+                        sourceKey.NativeSql!=ec.NativeSql)return null;
+                    var sourceIndex=sx.SingleOrDefault(i=>i.Oid==sourceKey.BackingIndexOid);
+                    if(sourceIndex is null||sourceIndex.NativeSql!=ei.NativeSql||
+                        sourceIndex.Name!=ei.Name||sourceIndex.Column!=ei.Column||sourceIndex.Unique!=ei.Unique||sourceIndex.Primary!=ei.Primary)return null;
+                    var key=Key(sourceKey);preserved.Add(key.Id);
+                    parentProofs.Add(new(name,pk.Name,ei.Name,owner,[ei.Column],false));
+                    if(existing.Constraints.Length==1)
+                    {
+                        var referenceMarker=ReferenceKeyEvidence(key,ec.Column,ei.Name,ec.NativeSql,ei.NativeSql,ec.Kind);
+                        if(referenceMarker is null)return null;
+                        priorMarkers.Add(referenceMarker);
+                    }
+                }
+                if(!preserved.SetEquals(right.Values.Where(o=>o.Key.Schema==name).Select(o=>o.Id))||
+                    preserved.Any(id=>!created.TryGetValue(id,out var l)||!right.TryGetValue(id,out var r)||r.Key!=l.Key||
+                        r.Definition!=l.Definition||r.Supported!=l.Supported||!SameDeps(r,l.Dependencies))||
+                    right.Values.Any(o=>!preserved.Contains(o.Id)&&o.Dependencies.Any(preserved.Contains)))return null;
+                if(!tn.Names.Where(n=>n.Schema==name).ToHashSet().SetEquals(new[]{new TypeNamespaceName(name,pk.Name),new TypeNamespaceName(name,"_"+pk.Name)})||
+                    !tr.Names.Where(n=>n.Schema==name).ToHashSet().SetEquals(existing.Indexes.Select(i=>new RelationNamespaceName(name,i.Name,"i")).Append(new(name,pk.Name,"r")))||
+                    ti.Indexes.Count(i=>i.Schema==name)!=parentProofs.Count||parentProofs.Any(p=>ti.Indexes.Count(i=>EqualIndexProof(i,p))!=1)||
+                    !report.Target.CoverageLimits.Where(Scoped).Order(StringComparer.Ordinal).SequenceEqual(priorMarkers.Order(StringComparer.Ordinal)))return null;
+                // Only the newly missing nodes may dispatch SQL; preserve every
+                // pre-existing object instance in the predicted target catalog.
+                foreach(var id in preserved)commands.Remove(id);
+            }
+            var actualTypes=right[TypeNamespaceKey.Id] with{Definition=ModelJson.Serialize(tn with{Names=OrderNamespace(tn.Names.Where(n=>n.Schema!=name).Concat(typeNames).ToImmutableArray())})};
+            var actualRelations=right[RelationNamespaceKey.Id] with{Definition=ModelJson.Serialize(tr with{Names=OrderRelationNamespace(tr.Names.Where(n=>n.Schema!=name).Concat(relationNames).ToImmutableArray())})};
+            var actualIndexes=right[IndexProofKey.Id] with{Definition=ModelJson.Serialize(ti with{Indexes=OrderIndexProof(ti.Indexes.Where(i=>i.Schema!=name).Concat(indexProofs).ToImmutableArray())})};
+            var expected=CatalogSnapshot.Create(Engine.PostgreSql,right.Values.Where(o=>o.Id!=actualTypes.Id&&o.Id!=actualRelations.Id&&o.Id!=actualIndexes.Id)
+                .Concat(created.Values.Where(o=>!preserved.Contains(o.Id))).Append(actualTypes).Append(actualRelations).Append(actualIndexes),
+                report.Target.CoverageLimits.Where(m=>!Scoped(m)).Concat(explicitCoverage));
             var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[schema.Id],true,false,report.SourceEndpoint,report.TargetEndpoint);
             var graph=OrdinarySchemaGraph.Build(report,request,schema,members,wholeSchema:true);
-            if(graph.Ordered.Any(n=>n.State!=OrdinarySchemaState.Absent)||graph.Ordered.Length!=members.Count)return null;
+            if(graph.Ordered.Any(n=>n.State!=(preserved.Contains(n.Id)?OrdinarySchemaState.Equivalent:OrdinarySchemaState.Absent))||
+                graph.Ordered.Length!=members.Count)return null;
             var batches=graph.Ordered.Where(n=>commands.ContainsKey(n.Id)).Select(n=>commands[n.Id]).ToImmutableArray();
             if(batches.Length!=commands.Count)return null;
             var observed=scope with{Tables=scope.Tables.OrderBy(t=>t.Name,StringComparer.Ordinal).ToImmutableArray(),Columns=scope.Columns.OrderBy(c=>c.TableOid).ThenBy(c=>c.Position).ToImmutableArray(),
                 Indexes=scope.Indexes.OrderBy(i=>i.TableOid).ThenBy(i=>i.Name,StringComparer.Ordinal).ToImmutableArray(),Constraints=scope.Constraints.OrderBy(c=>c.TableOid).ThenBy(c=>c.Name,StringComparer.Ordinal).ToImmutableArray(),TriggerOids=scope.TriggerOids.Order().ToImmutableArray()};
-            var digest=ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_related_schema_projection_v1",schema,owner,Observed=observed,absent,observedSource,report.SourceEndpoint,report.TargetEndpoint,
+            var observedExisting=existing is null?null:existing with{Columns=existing.Columns.OrderBy(c=>c.Position).ToImmutableArray(),Indexes=existing.Indexes.OrderBy(i=>i.Name,StringComparer.Ordinal).ToImmutableArray(),Constraints=existing.Constraints.OrderBy(c=>c.Name,StringComparer.Ordinal).ToImmutableArray()};
+            var digest=ModelJson.Hash(ModelJson.Serialize(new{Scope=existing is null?"pg_related_schema_projection_v1":"pg_existing_related_schema_projection_v1",schema,owner,Observed=observed,absent,observedExisting,observedSource,observedTarget,report.SourceEndpoint,report.TargetEndpoint,
                 report.SourceFingerprint,report.TargetFingerprint,Expected=expected.Fingerprint,Graph=graph.ReviewSha256,Commands=batches}));
             return new(batches,owner,schema,scope.Tables.Select(t=>Table(t.Oid)).OrderBy(k=>k.Name,StringComparer.Ordinal).ToImmutableArray(),report.SourceFingerprint,report.TargetFingerprint,expected,graph,digest);
         }
