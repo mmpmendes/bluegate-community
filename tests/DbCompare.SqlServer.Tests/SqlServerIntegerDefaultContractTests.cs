@@ -191,6 +191,33 @@ internal static class SqlServerIntegerDefaultContractTests
             "native postcondition rejects ACL/counter/deparser drift");
         Check(SqlServerIntegerDefaultNative.SameBefore(rb,rb,table)&&!SqlServerIntegerDefaultNative.SameBefore(rb,rb with{Rows=[new Row(99)]},table),
             "native rollback/locked witness requires exact prior rows");
+        var routeTarget=Snap(requiredTarget.Objects.Where(x=>x.Key!=other).ToArray());
+        var state=SqlServerAdapter.CatalogOnly(requiredSource,routeTarget,"Server=fixture-src;Database=db","Server=fixture-dst;Database=db",ra.Physical,rb.Physical);
+        var nativeDiff=state.Report.Differences.Single(d=>d.Id==column.Id);
+        var routeRequest=new SelectionRequest(state.Report.SourceFingerprint,state.Report.TargetFingerprint,[column.Id],SourceEndpoint:state.Report.SourceEndpoint,TargetEndpoint:state.Report.TargetEndpoint);
+        Check(nativeDiff.SelectionGranularity==SqlServerIntegerDefaultReview.DraftLabel&&nativeDiff.ExportSupported&&
+            !state.Report.Differences.Any(d=>d.Id==constraint.Id||d.Id==table.Id),"signed required DEFAULT owns only selected column, hides independent child until atomic review");
+        var webPlan=SqlServerAdapter.PlanCatalog(state,routeRequest);
+        Check(SqlServerIntegerDefaultReview.IsScope(webPlan)&&webPlan.Script.Contains(required.Sql)&&webPlan.Script.Contains("Application-only review")&&
+            SqlServerIntegerDefaultReview.Prepare(webPlan,state.Report) is null,"closed actual adapter plan shows exact SQL but cannot prepare writer");
+        var fake=webPlan with{Changes=webPlan.Changes.Select(d=>d with{SelectionGranularity=SqlServerIntegerDefaultReview.ApplyLabel}).ToImmutableArray()};
+        var forgedLegacy=webPlan with{Changes=webPlan.Changes.Select(d=>d with{SelectionGranularity=SqlServerAddRequiredDefaultApply.Granularity}).ToImmutableArray()};
+        Check(SqlServerIntegerDefaultReview.Prepare(fake,state.Report) is null&&SqlServerIntegerDefaultReview.OwnsSelection(forgedLegacy,state.Report)&&
+            SqlServerIntegerDefaultReview.Prepare(forgedLegacy,state.Report) is null,"forged admitted or previous required DEFAULT label cannot enter another writer");
+        var oldRequired=Fixture(Operation.AppendRequired,"((7))");
+        var oldNullable=Fixture(Operation.AppendNullable,"((7))","bigint");
+        var positiveReplace=Fixture(Operation.ExistingColumn,"((9))","bigint");
+        Check(SqlServerIntegerDefaultReview.Candidates(oldRequired.Item1,oldRequired.Item2).Count==0&&
+            SqlServerIntegerDefaultReview.Candidates(oldNullable.Item1,oldNullable.Item2).Count==0&&
+            SqlServerIntegerDefaultReview.Candidates(positiveReplace.Item1,oldBig).Count==0,
+            "previous qualified positive required/nullable and named bigint replacement routes remain unchanged");
+        Check(SqlServerIntegerDefaultReview.Candidates(existingSource,existingTarget).Count==0&&
+            SqlServerIntegerDefaultReview.Candidates(existingSource,replacementTarget).TryGetValue(constraint.Id,out var replacementScope)&&replacementScope.Replacement,
+            "existing generic future SET remains available, new signed replacement is separate future-only route");
+        var exec=new SqlServerIntegerDefaultExecution(new SqlServerIntegerDefaultReview.Bound(webPlan,native!));
+        Check(exec.HistoricalRows==3&&exec.EffectSha256==native!.EffectSha256&&exec.Literal=="0"&&exec.Operation=="AppendRequired"&&
+            exec.Effect!.Contains("3 linhas históricas")&&exec.Accepts(exec.Effect,true)&&!exec.Accepts(exec.Effect,false)&&!exec.Accepts("wrong",true),
+            "exact native historical count, literal as text, effect digest and specific confirmation");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

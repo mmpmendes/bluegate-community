@@ -540,6 +540,12 @@ ORDER BY s.name,t.name;
         // the entire export engine. Never infer native DDL for an inventory delta.
         bool ProvenVersion(CatalogSnapshot c)=>c.CoverageLimits.Any(x=>x is "SQL Server catalog major version: 16" or "SQL Server catalog major version: 17");
         var proven=ProvenVersion(ac)&&ProvenVersion(bc);
+        var nativeIntegerDefaults=proven?SqlServerIntegerDefaultReview.Candidates(ac,bc):new Dictionary<string,SqlServerIntegerDefaultNative.Candidate>(StringComparer.Ordinal);
+        foreach(var c in nativeIntegerDefaults.Values)
+        {
+            explained.Add(c.Proposal.Table.Id);
+            explained.Add(c.Append?c.Proposal.Constraint.Id:c.Proposal.Column.Id);
+        }
         foreach(var table in am.Values.Where(o=>proven&&o.Key.Kind==ObjectKind.Table&&bm.ContainsKey(o.Id)))
         {
             var cols=am.Values.Where(o=>o.Key.Kind==ObjectKind.Column&&o.Key.Schema==table.Key.Schema&&o.Key.Parent==table.Key.Name&&!bm.ContainsKey(o.Id)).ToArray();
@@ -620,6 +626,11 @@ ORDER BY s.name,t.name;
             if(action==ChangeAction.Change&&SqlServerNativeWideningReview.Candidate(ac,bc,key) is {} nativeWidening)
             {
                 diffs.Add(new(id,key,action,nativeWidening.Sql,b?.Definition,true,null,[],[Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerNativeWideningReview.DraftLabel));
+                continue;
+            }
+            if(nativeIntegerDefaults.TryGetValue(id,out var nativeDefault))
+            {
+                diffs.Add(new(id,key,action,nativeDefault.Sql,b?.Definition,true,null,[],[Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerIntegerDefaultReview.DraftLabel));
                 continue;
             }
             if(modules.TryGetValue(id,out var module))
@@ -1186,6 +1197,8 @@ ORDER BY s.name,t.name;
             var fresh=await SqlServerNamedCheckTableApply.Capture(a,b,state.Report,state.SourceDrop,state.TargetDrop,cancellationToken);
             if(SqlServerNamedCheckTableApply.SameReview(checkedTable,fresh))SqlServerNamedCheckTableApply.RememberPlan(plan,checkedTable);
         }
+        if(stable&&SqlServerIntegerDefaultReview.IsScope(plan))
+            return await SqlServerIntegerDefaultReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerAppendNullableReview.IsScope(plan))
             return await SqlServerAppendNullableReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerNativeWideningReview.IsScope(plan))
@@ -1199,6 +1212,8 @@ ORDER BY s.name,t.name;
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)
     {
         var selected=Planning.CloseSelection(state.Report,selection);
+        if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerIntegerDefaultReview.DraftLabel))
+            return SqlServerIntegerDefaultReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerAppendNullableColumns.DraftLabel))
             return SqlServerAppendNullableReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerNativeWideningReview.DraftLabel))

@@ -22,6 +22,10 @@ SQL_LABEL='Independently reviewed SQL Server signed integer DEFAULT'
 SQL_EVIDENCE='sqlIntegerDefaultEvidenceSha256'
 SQL_EFFECT='sqlIntegerDefaultEffectSha256'
 SQL_ROWS='sqlIntegerDefaultHistoricalRows'
+PG_LABEL='Independent ordered PostgreSQL signed required DEFAULT (typed review)'
+PG_EVIDENCE='pgRequiredDefaultProductEvidenceSha256'
+PG_TERMINAL='pg_required_default_commit_verified'
+SQL_LEGACY_EXISTING_LABEL='Independent reviewed named constraint creation'
 
 @dataclass(frozen=True)
 class Bridge:
@@ -61,7 +65,7 @@ def rows(api,lab,table):
 
 def oid(row):return row['differenceId'] or row['id']
 
-def review(api,lab,bridge,requested,included,expected,required,admitted):
+def review(api,lab,bridge,requested,included,expected,required,admitted,legacy=False):
     h=lab.h
     code,_=api.req('preview',{'mode':'ddl','selected':requested,'includeDependencies':len(included)>len(requested),'allowDestructive':False})
     assert code==202 and api.wait()['state']=='complete'
@@ -73,8 +77,13 @@ def review(api,lab,bridge,requested,included,expected,required,admitted):
     else:
         ddl=r.get('ddl') or {}
         h.check(r['eligible'] and not r['destructive'] and exact_commands(ddl.get('sql',''),expected),'exact reviewed executable command(s), no generic fallback')
-        h.check(all(c['selectionGranularity']==bridge.label for c in p['changes']) and re.fullmatch('[0-9a-f]{64}',ddl.get(bridge.evidence,'')) and r['source'] and r['target'] and r['source']!=r['target'],'exact native typed evidence and approved distinct endpoints')
-        if required:h.check(isinstance(r.get(bridge.effect),str) and bool(r[bridge.effect].strip()),'separately displayed historical row effect')
+        if legacy:
+            h.check(all(c['selectionGranularity']==SQL_LEGACY_EXISTING_LABEL for c in p['changes']) and SQL_EVIDENCE not in ddl,'old independently reviewed existing literal DEFAULT path retains its original contract')
+        else:
+            h.check(all(c['selectionGranularity']==bridge.label for c in p['changes']) and re.fullmatch('[0-9a-f]{64}',ddl.get(bridge.evidence,'')) and r['source'] and r['target'] and r['source']!=r['target'],'exact native typed evidence and approved distinct endpoints')
+        if required:
+            h.check(isinstance(r.get(bridge.effect),str) and bool(r[bridge.effect].strip()),'separately displayed historical row effect')
+            if bridge.evidence==PG_EVIDENCE:h.check('tail_zero = 0; tail_neg = -7; tail_min = -2147483648' in r[bridge.effect],'exact ordered per-column signed/zero historical effect text')
     return r,len(p['included'])
 
 def check_sql_effect(r,c,row_count):
@@ -123,6 +132,15 @@ def commit(api,h,r,writer,b,required,count):
     h.check(result['state']=='committed' and result['code']==b.terminal and result['changes']==count,'exact committed terminal and change count')
     consume(api,h,r,writer,b,required)
 
+def legacy_existing_command(lab,c):
+    assert c.kind=='existing'
+    definition=lab.admin(lab.names[0],f"SELECT definition FROM sys.default_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.{c.name}') AND name=N'DF_{c.name}';")
+    normalized=definition.strip()
+    while normalized.startswith('(') and normalized.endswith(')'):
+        normalized=normalized[1:-1].strip()
+    assert re.fullmatch(r'[+-]?\d+\.?',normalized) and int(normalized.rstrip('.'))==c.literal
+    return (f'ALTER TABLE dbo.{c.name} ADD CONSTRAINT DF_{c.name} DEFAULT {definition} FOR n;',)
+
 def sql_exercise(api,lab,cases,names,mode,b,writer,reader,source,restored,backup):
     h=lab.h;src,dst=lab.names;results=[];auth_done=False
     for c in cases:
@@ -131,17 +149,19 @@ def sql_exercise(api,lab,cases,names,mode,b,writer,reader,source,restored,backup
         item=page[key];assert item['state'] in ('SourceOnly','Different')
         requested=[oid(item)];included=requested+([oid(page['Constraint','DF_'+c.name])] if b and b.include_constraint and c.append and not c.reject else [])
         initial=lab.state_columns(dst,names);start=h.N
-        if c.reject or mode=='closed' and not item['selectable']:
+        legacy=c.kind=='existing'
+        admitted=mode=='admitted' or legacy
+        if c.reject or not admitted and not item['selectable']:
             refused(api,h,requested,writer,c.name)
             h.check(lab.state_columns(dst,names)==initial,'blocked invalid/default collision or closed selection preserves native state')
             results.append({'case':c.name,'state':'blocked','checks':h.N-start});continue
-        required=c.kind=='required';expected=sql_commands(c)
-        r,count=review(api,lab,b,requested,included,expected,required,mode=='admitted')
-        if mode=='closed':
+        required=c.kind=='required';expected=legacy_existing_command(lab,c) if legacy else sql_commands(c)
+        r,count=review(api,lab,b,requested,included,expected,required,admitted,legacy)
+        if not admitted:
             api.apply(r,writer,'export-only')
             h.check(lab.state_columns(dst,names)==initial,'closed native target exact')
             results.append({'case':c.name,'state':'closed','checks':h.N-start});continue
-        if b.evidence==SQL_EVIDENCE:
+        if b.evidence==SQL_EVIDENCE and not legacy:
             n=int(lab.admin(dst,f'SELECT COUNT(*) FROM {lab.qname(c.name)};'))
             h.check(check_sql_effect(r,c,n),'exact signed DEFAULT operation/literal and required-only historical count/digest')
         if required and not auth_done:
@@ -191,9 +211,10 @@ def main():
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated synthetic signed DEFAULT Web selector required')
     b=None
-    if a.mode=='admitted':
-        if a.engine=='SqlServer' and not any((a.label,a.evidence_key,a.terminal_code)):
-            a.label=SQL_LABEL;a.evidence_key=SQL_EVIDENCE;a.terminal_code='ok'
+    if not any((a.label,a.evidence_key,a.terminal_code)):
+        if a.engine=='SqlServer':a.label=SQL_LABEL;a.evidence_key=SQL_EVIDENCE;a.terminal_code='ok'
+        else:a.label=PG_LABEL;a.evidence_key=PG_EVIDENCE;a.terminal_code=PG_TERMINAL
+    if a.mode=='admitted' or all((a.label,a.evidence_key,a.terminal_code)):
         if not all((a.label,a.evidence_key,a.terminal_code)):p.error('admitted requires the separately confirmed exact bridge API contract')
         b=Bridge(a.label,a.evidence_key,a.terminal_code,a.confirmation_key,a.effect_key,a.sql_include_constraint)
     root=a.candidate.resolve();frozen=exact_build(root,a.src)

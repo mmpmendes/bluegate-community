@@ -247,7 +247,7 @@ FROM sys.sequences ORDER BY object_id FOR JSON PATH,INCLUDE_NULL_VALUES;
     internal static bool Consent(Review r,string? effect,bool confirmed)=>r.Candidate.ExistingRowsEffect?
         confirmed&&effect is not null&&effect==r.EffectSha256:effect is null&&!confirmed;
 
-    private static async Task CheckWriter(Review r,SqlConnection db,SqlTransaction tx,CancellationToken token)
+    internal static async Task CheckWriter(Review r,SqlConnection db,SqlTransaction tx,CancellationToken token)
     {
         Need(tx.Connection==db&&tx.IsolationLevel==IsolationLevel.Serializable,"integer_default_writer_transaction");
         await using var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=10;

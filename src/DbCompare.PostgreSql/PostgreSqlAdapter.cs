@@ -1209,7 +1209,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             differences[removed.Id]=removed with {Dependencies=deps.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray(),ExportSupported=removed.ExportSupported&&!blocked,
                 UnsupportedReason=blocked?"An unchanged/unsupported dependent object prevents removal":removed.UnsupportedReason};
         }
-        return PromoteScalarWidenCandidates(new(Engine.PostgreSql,a,b,differences.Values.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),Limits.ToImmutableArray()));
+        return PromoteRequiredDefaultProductCandidates(PromoteScalarWidenCandidates(new(Engine.PostgreSql,a,b,differences.Values.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),Limits.ToImmutableArray())));
     }
     public async Task<ComparisonReport> CompareAsync(Endpoint source,Endpoint target,CancellationToken cancellationToken)
     {
@@ -1254,6 +1254,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         var report=await CompareAsync(source,target,cancellationToken);
         if(report.Differences.Any(d=>selection.ObjectIds.Contains(d.Id)&&d.SelectionGranularity==OrdinalReviewLabel))
             return await ReviewOrdinalPlan(report,source,target,selection,cancellationToken);
+        if(await TryRequiredDefaultProductPlan(report,selection,source,target,cancellationToken) is {} requiredDefaultPlan)return requiredDefaultPlan;
         if(await TryNullableAppendWebPlan(report,selection,source,target,cancellationToken) is {} appendPlan)return appendPlan;
         if(await TryScalarWidenWebPlan(report,selection,source,target,cancellationToken) is {} widenPlan)return widenPlan;
         var plan=VarcharWideningValidated&&RequestsVarchar(report,selection)
@@ -1281,6 +1282,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         if(PlanIdentityCreate(report,selection,included) is { } identityPlan)return identityPlan;
         if(PlanSingleTableSchemaReview(report,selection,included) is { } schemaTablePlan)return schemaTablePlan;
         if(RequiresNullableAppendTypedReview(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_nullable_append_review","Native ordered append review required; no generic fallback.");
+        if(RequestsRequiredDefaultProduct(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_required_default_product_review","Exact signed required ADD DEFAULT product review required; no generic fallback.");
         var set=included.ToHashSet(StringComparer.Ordinal);
         var changes=report.Differences.Where(x=>set.Contains(x.Id)).ToArray();
         if(changes.Any(IsNewIntegerDefaultPreview))return PlanNewIntegerDefaultPreview(report,selection);

@@ -1,0 +1,113 @@
+using System.Collections.Immutable;
+using System.Text.Json.Nodes;
+using DbCompare.Core;
+using DbCompare.SqlServer;
+
+internal static class SqlServerAdditionalNullableAppendTests
+{
+    static readonly ObjectKey Table=new(ObjectKind.Table,"dbo","bg_append_test");
+    static readonly ObjectKey Schema=new(ObjectKind.Schema,"dbo","dbo");
+    static CatalogObject Col(string name,int ordinal,string type="int",bool nullable=true,int bytes=4,int precision=10,int scale=0,string? collation=null,
+        bool identity=false,string? seed=null,string? increment=null,string? def=null)
+    {
+        var j=new JsonObject{["name"]=name,["ordinal"]=ordinal,["typeName"]=type,["typeSchema"]="sys",["max_length"]=bytes,["precision"]=precision,["scale"]=scale,
+            ["is_nullable"]=nullable,["collation_name"]=collation,["is_identity"]=identity,["identitySeed"]=seed,["identityIncrement"]=increment,
+            ["identityNotForReplication"]=identity?false:null,["defaultDefinition"]=def,["computedDefinition"]=null,["is_persisted"]=null,["encryption_type"]=null,
+            ["generated_always_type"]=0,["xml_collection_id"]=0,["is_ansi_padded"]=type is "varchar" or "nvarchar" or "char" or "nchar" or "binary" or "varbinary"};
+        foreach(var f in new[]{"has_bound_rule","has_legacy_default","is_computed","is_sparse","is_hidden","is_rowguidcol","is_filestream","is_column_set","is_masked","is_sensitive","has_user_statistics"})j[f]=false;
+        return new(new(ObjectKind.Column,"dbo",name,Table.Name),j.ToJsonString(),true,null,[Table.Id]);
+    }
+    static CatalogObject C(string name,string type)=>new(new(ObjectKind.Constraint,"dbo",name,Table.Name),new JsonObject
+        {["name"]=name,["type_desc"]=type,["definition"]=null}.ToJsonString(),true,null,[Table.Id]);
+    static CatalogObject Ix(string name,string col,bool pk=false)
+    {
+        var j=new JsonObject{["name"]=name,["type_desc"]="NONCLUSTERED",["is_unique"]=pk,["is_primary_key"]=pk,["is_unique_constraint"]=false,
+            ["is_disabled"]=false,["has_filter"]=false,["filter_definition"]=null,["is_hypothetical"]=false,["is_padded"]=false,["fill_factor"]=0,
+            ["serverDefaultFillFactor"]=0,["ignore_dup_key"]=false,["allow_row_locks"]=true,["allow_page_locks"]=true,["optimize_for_sequential_key"]=false,
+            ["stats_no_recompute"]=false,["stats_incremental"]=false,["defaultFilegroup"]="PRIMARY",["partitionCount"]=1,["compressed"]=false,
+            ["columns"]=new JsonArray(new JsonObject{["name"]=col,["key_ordinal"]=1,["partition_ordinal"]=0,["is_included_column"]=false,["is_descending_key"]=false})};
+        return new(new(ObjectKind.Index,"dbo",name,Table.Name),j.ToJsonString(),true,null,[Table.Id]);
+    }
+    static CatalogSnapshot Snap(CatalogObject[] cols,CatalogObject[]? components=null,string permissions="[]",bool marker=true)
+    {
+        components??=[];
+        var parent=new JsonObject{["objectType"]="USER_TABLE",["databaseCollation"]="SQL_Latin1_General_CP1_CI_AS",["defaultTableFilegroup"]="PRIMARY",
+            ["serverDefaultFillFactor"]=0,["temporal_type"]=0,["ledger_type"]=0,["text_in_row_limit"]=0,["uses_ansi_nulls"]=true,
+            ["lock_escalation_desc"]="TABLE",["durability"]=0,["columns"]=new JsonArray(cols.Select(c=>JsonNode.Parse(c.Definition)).ToArray()),
+            ["children"]=components.Any(c=>c.Key.Kind==ObjectKind.Constraint)?new JsonArray(components.Where(c=>c.Key.Kind==ObjectKind.Constraint).Select(c=>JsonNode.Parse(c.Definition)).ToArray()):null,
+            ["indexes"]=components.Any(c=>c.Key.Kind==ObjectKind.Index)?new JsonArray(components.Where(c=>c.Key.Kind==ObjectKind.Index).Select(c=>JsonNode.Parse(c.Definition)).ToArray()):null};
+        foreach(var f in new[]{"is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","has_change_tracking","has_fulltext_index","has_extended_properties","large_value_types_out_of_row","is_remote_data_archive_enabled","has_explicit_owner","has_security_policy","is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table"})parent[f]=false;
+        var coverage=new List<string>{"SQL Server catalog major version: 16",SqlServerEmptySchemaApply.DboPrincipalEvidence,SqlServerExtendedTableExport.ContextPrefix+
+            new JsonObject{["databaseCollation"]="SQL_Latin1_General_CP1_CI_AS",["defaultTableFilegroup"]="PRIMARY",["serverDefaultFillFactor"]=0,["compatibilityLevel"]=160}.ToJsonString()};
+        if(marker)coverage.Add(SqlServerSimpleIndexApply.UniqueTableEvidence(Table));
+        return CatalogSnapshot.Create(Engine.SqlServer,[new(Table,parent.ToJsonString(),true,null,[]),new(Schema,"{\"owner\":\"dbo\"}",true,null,[]),
+            new(new(ObjectKind.Permission,"dbo","database_permissions"),permissions,false,"inventory",[]),..cols,..components],coverage);
+    }
+    static DropObservation Physical(string server,string addr,int objectId=100,string modified="2026-01-01T00:00:00.000")=>
+        new(new(server,"dbcmp",5,addr,1433),true,ImmutableDictionary<string,DropPhysicalObject>.Empty
+            .Add(Schema.Id,new(Schema,1,0,"SCHEMA",null)).Add(Table.Id,new(Table,1,objectId,"U",modified)));
+    static CatalogObject Change(CatalogObject c,Action<JsonObject> edit)
+    {var j=JsonNode.Parse(c.Definition)!.AsObject();edit(j);return c with{Definition=j.ToJsonString()};}
+    internal static int Run()
+    {
+        int n=0;
+        void Check(bool b,string label){if(!b)throw new Exception(label);n++;Console.WriteLine("PASS "+label);}
+        const string coll="Latin1_General_100_CI_AS_SC";
+        var id=Col("id",1,"bigint",false,8,19,identity:true,seed:"10",increment:"1");
+        var old=Col("old_n",2);
+        var r=Col("r",3,"real",true,4,24);
+        var f=Col("f",4,"float",true,8,53);
+        var m=Col("m",5,"money",true,8,19,4);
+        var sm=Col("sm",6,"smallmoney",true,4,10,4);
+        var dt=Col("dt",7,"datetime",true,8,23,3);
+        var sdt=Col("sdt",8,"smalldatetime",true,4,16,0);
+        var v=Col("v",9,"varchar",true,-1,0,0,coll);
+        var nv=Col("nv",10,"nvarchar",true,-1,0,0,coll);
+        var bin=Col("b",11,"varbinary",true,-1,0);
+        var suffix=new[]{r,f,m,sm,dt,sdt,v,nv,bin};
+        var components=new[]{C("pk_old","PRIMARY_KEY_CONSTRAINT"),Ix("pk_old","id",true),Ix("ix_old","old_n")};
+        var before=Snap([id,old],components);var source=Snap([id,old,..suffix],components);
+        SqlServerAdditionalNullableAppend.Proposal? Project(CatalogSnapshot a,CatalogSnapshot b,params CatalogObject[] selected)=>
+           SqlServerAdditionalNullableAppend.Project(a,b,Table,selected.Select(c=>c.Id).ToImmutableArray());
+        var all=Project(source,before,suffix);
+        Check(all is {CanApply:false}&&all.Added.Length==9&&all.Old.Length==2&&all.ExpectedTarget.Fingerprint==source.Fingerprint&&
+            all.OldComponents.Length==3&&!SqlServerAdditionalNullableAppend.NativeGatePassed,"closed multi-family suffix proposal retains prior identity and component graph");
+        Check(all!.Sql.Contains("[r] real NULL")&&all.Sql.Contains("[f] float(53) NULL")&&all.Sql.Contains("[m] money NULL")&&
+            all.Sql.Contains("[sm] smallmoney NULL")&&all.Sql.Contains("[dt] datetime NULL")&&all.Sql.Contains("[sdt] smalldatetime NULL")&&
+            all.Sql.Contains("[v] varchar(max) COLLATE "+coll+" NULL")&&all.Sql.Contains("[nv] nvarchar(max) COLLATE "+coll+" NULL")&&all.Sql.Contains("[b] varbinary(max) NULL")&&
+            !all.Sql.Contains("IDENTITY")&&!all.Sql.Contains("DEFAULT"),"exact additional native declarations no default, conversion or allocator SQL");
+        var first=Project(source,before,r);
+        Check(first is {Added.Length:1}&&first.ExpectedTarget.Fingerprint==Snap([id,old,r],components).Fingerprint,"first contiguous added suffix only");
+        Check(Project(source,before,f) is null&&Project(source,before,r,m) is null&&Project(source,before,r,r) is null,"gap, skipped and duplicate selections reject");
+        Check(Project(Snap([id,old,Change(r,j=>j["is_nullable"]=false)],components),before,r) is null&&
+            Project(Snap([id,old,Change(r,j=>j["defaultDefinition"]="((0))")],components),before,r) is null&&
+            Project(Snap([id,old,Change(r,j=>j["ordinal"]=4)],components),before,r) is null,"nonnull, default and invalid ordinal blocked");
+        Check(Project(Snap([Change(id,j=>j["identitySeed"]="11"),old,r],components),before,r) is null&&
+            Project(Snap([id,old,r],[components[0],components[1],Change(components[2],j=>j["fill_factor"]=20)]),before,r) is null,
+            "existing identity and index drift blocked");
+        Check(Project(source,Snap([id,old],components,marker:false),r) is null&&
+            Project(source,Snap([id,old],components,"""[{"class_desc":"SCHEMA","objectName":"dbo"}]"""),r) is null,
+            "missing context or explicit schema ACL unresolved");
+        Check(Project(Snap([id,old,Change(v,j=>{j["ordinal"]=3;j["collation_name"]="Latin1; DROP TABLE";})],components),before,v) is null&&
+            Project(Snap([id,old,Change(f,j=>{j["ordinal"]=3;j["precision"]=24;})],components),before,f) is null,"unsafe collation and invalid native metadata rejected");
+        var native=all.Added.Select(c=>new SqlServerAdditionalScalar.NativeMetadata(16,c.Ordinal,c.SystemTypeId,c.SystemTypeId,c.CatalogBytes,c.Precision,c.Scale,c.Nullable,c.Collation,c.Collation is null?null:1252)).ToImmutableArray();
+        var bound=SqlServerAdditionalNullableAppend.Bind(all,native);
+        Check(bound is {CanApply:false}&&bound.NativeAdded.Length==9,"exact per-suffix native metadata and codepage bind");
+        Check(SqlServerAdditionalNullableAppend.Bind(all,native.SetItem(6,native[6] with{CodePage=null})) is null&&
+            SqlServerAdditionalNullableAppend.Bind(all,native.SetItem(0,native[0] with{UserTypeId=62})) is null&&
+            SqlServerAdditionalNullableAppend.Bind(all,native.Reverse().ToImmutableArray()) is null,"stale, unavailable and reordered metadata rejected");
+        byte[]?[][] oldRows=[[new byte[]{1},null],[new byte[]{1},null],[new byte[]{2},new byte[]{0}]];
+        byte[]?[] Extended(byte[]?[] a)=>a.Concat(Enumerable.Repeat<byte[]?>(null,9)).ToArray();
+        var after=oldRows.Reverse().Select(Extended).ToArray();
+        bool Preserves(IEnumerable<IReadOnlyList<byte[]?>> a)=>SqlServerAdditionalNullableAppend.PreservesHistoricalRows(bound!,oldRows,a);
+        Check(Preserves(after),"all historical suffix NULL, duplicate prior tuples preserved independent of order");
+        Check(!Preserves(after.Take(2))&&!Preserves(after.Append(after[0])),"missing and additional historical rows reject");
+        var mutated=after.Select(a=>a.ToArray()).ToArray();mutated[0][0]=[3];
+        Check(!Preserves(mutated),"existing data mutation rejected");
+        mutated=after.Select(a=>a.ToArray()).ToArray();mutated[0][10]=[];
+        Check(!Preserves(mutated),"empty MAX is not historical NULL");
+        Check(!SqlServerAdditionalNullableAppend.PreservesHistoricalRows(bound! with{BoundSha256=ModelJson.Hash("other")},oldRows,after),"bound digest substitution refused");
+        Check(SqlServerAdditionalNullableAppend.Bind(all with{Sql="DROP TABLE dbo.bg_append_test;"},native) is null,"unreviewed command substitution rejected");
+        Console.WriteLine("Total: "+n);return 0;
+    }
+}
