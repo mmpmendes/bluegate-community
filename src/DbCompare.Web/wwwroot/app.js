@@ -159,24 +159,24 @@ function blockedReason(reason){
  if(reason.includes('Only valid ordinary btree'))return 'Apenas índices btree ordinários válidos são exportáveis.';
  return 'Motivo técnico: '+reason;
 }
-function clearClusterReview(){clearTimeout(clusterReviewTimer);clusterReviewTimer=null;clusterReadReview=clusterExecutionReview=null;$('clusterReview').hidden=$('clusterExecutionReviewFields').hidden=$('clusterApplyFields').hidden=true;$('clusterReviewSummary').textContent=$('clusterCommand').textContent=$('clusterExpiry').textContent=$('clusterConfirmationText').textContent='';$('clusterWarnings').replaceChildren();for(const id of ['clusterRestore','clusterWriter','clusterConfirmation'])$(id).value='';for(const id of ['clusterReviewed','clusterBackup','clusterMaintenance','clusterSpace','clusterRewrite'])$(id).checked=false;updateClusterApply();}
+function clearClusterReview(){clearTimeout(clusterReviewTimer);clusterReviewTimer=null;clusterReadReview=clusterExecutionReview=null;$('clusterReview').hidden=$('clusterExecutionReviewFields').hidden=$('clusterApplyFields').hidden=true;$('clusterReviewSummary').textContent=$('clusterCommand').textContent=$('clusterExpiry').textContent=$('clusterConfirmationText').textContent='';$('clusterWarnings').replaceChildren();for(const id of ['clusterRestore','clusterWriter','clusterConfirmation'])$(id).value='';for(const id of ['clusterReviewed','clusterBackup','clusterMaintenance','clusterSpace','clusterRewrite','clusterReplica'])$(id).checked=false;updateClusterApply();}
 function updateClusterApply(){
  const locked=busy||invalidating||applyPending;
- $('clusterReviewExecution').disabled=locked||!clusterCapability?.canPreviewExecution||!clusterReadReview||!$('clusterRestore').value.trim();
+ $('clusterReviewExecution').disabled=locked||!(clusterReadReview?.action==='CreateLogicalKey'?clusterCapability?.canPreviewLogicalExecution:clusterCapability?.canPreviewExecution)||!clusterReadReview||!$('clusterRestore').value.trim();
  const r=clusterExecutionReview,p=r?.preview;
- $('clusterApply').disabled=locked||!r||!p?.canApply||!clusterCapability?.canApply||Date.parse(r.expiresUtc)<=Date.now()||!$('clusterReviewed').checked||!$('clusterBackup').checked||!$('clusterMaintenance').checked||
- (p.spaceRequired&&!$('clusterSpace').checked)||(p.physicalRewriteRequired&&!$('clusterRewrite').checked)||$('clusterConfirmation').value!==r.confirmation||!$('clusterWriter').value.trim();
+ $('clusterApply').disabled=locked||!r||!p?.canApply||!(p.action==='CreateLogicalKey'?clusterCapability?.canApplyLogicalKey:clusterCapability?.canApply)||Date.parse(r.expiresUtc)<=Date.now()||!$('clusterReviewed').checked||!$('clusterBackup').checked||!$('clusterMaintenance').checked||
+ (p.spaceRequired&&!$('clusterSpace').checked)||(p.physicalRewriteRequired&&!$('clusterRewrite').checked)||(p.replicaIdentityRequired&&!$('clusterReplica').checked)||$('clusterConfirmation').value!==r.confirmation||!$('clusterWriter').value.trim();
 }
-for(const id of ['clusterRestore','clusterWriter','clusterConfirmation','clusterReviewed','clusterBackup','clusterMaintenance','clusterSpace','clusterRewrite'])$(id).oninput=updateClusterApply;
+for(const id of ['clusterRestore','clusterWriter','clusterConfirmation','clusterReviewed','clusterBackup','clusterMaintenance','clusterSpace','clusterRewrite','clusterReplica'])$(id).oninput=updateClusterApply;
 $('clusterReviewExecution').onclick=()=>guard(async()=>{
  const p=clusterReadReview;updateClusterApply();if(!p||$('clusterReviewExecution').disabled)return;
- const body={catalogId:p.catalogId,action:p.action,restoredBackup:$('clusterRestore').value};clearClusterReview();busy=true;updateButtons();try{await api('ddl/postgresql-cluster/review-execution',body);}finally{delete body.restoredBackup;}await poll();
+ const logical=p.action==='CreateLogicalKey',body=logical?{catalogId:p.catalogId,restoredBackup:$('clusterRestore').value}:{catalogId:p.catalogId,action:p.action,restoredBackup:$('clusterRestore').value};clearClusterReview();busy=true;updateButtons();try{await api('ddl/postgresql-cluster/'+(logical?'review-key-execution':'review-execution'),body);}finally{delete body.restoredBackup;}await poll();
 });
 $('clusterApply').onclick=()=>guard(async()=>{
  const r=clusterExecutionReview;updateClusterApply();if(!r||$('clusterApply').disabled)return;
- const body={revisionId:r.revisionId,reviewSha256:r.preview.reviewSha256,action:r.preview.action,confirmation:$('clusterConfirmation').value,reviewed:true,backupConfirmed:true,maintenanceConfirmed:true,spaceConfirmed:$('clusterSpace').checked,physicalRewriteConfirmed:$('clusterRewrite').checked,writer:$('clusterWriter').value};
+ const logical=r.preview.action==='CreateLogicalKey',base={revisionId:r.revisionId,reviewSha256:r.preview.reviewSha256,confirmation:$('clusterConfirmation').value,reviewed:true,backupConfirmed:true,maintenanceConfirmed:true,writer:$('clusterWriter').value};const body=logical?{...base,replicaIdentityAcknowledged:$('clusterReplica').checked}:{...base,action:r.preview.action,spaceConfirmed:$('clusterSpace').checked,physicalRewriteConfirmed:$('clusterRewrite').checked};
  busy=true;applyPending=true;applyUncertain=false;invalidateLocal();$('results').hidden=$('review').hidden=true;selectionSummary();updateButtons();showApplyResult('pending','Pedido de operação nativa CLUSTER em curso.');
- try{await api('ddl/postgresql-cluster/apply',body);}catch(e){clearComparison();if(!token){applyPending=false;showApplyResult('unknown','Sessão perdida durante CLUSTER. Verifica manualmente o destino antes de repetir.');}else{busy=false;applyUncertain=true;showApplyResult('unknown','Não foi possível confirmar o pedido CLUSTER. Consulta o estado sem reenviar.');}return;}finally{delete body.writer;}await poll();
+ try{await api('ddl/postgresql-cluster/'+(logical?'apply-key':'apply'),body);}catch(e){clearComparison();if(!token){applyPending=false;showApplyResult('unknown','Sessão perdida durante CLUSTER. Verifica manualmente o destino antes de repetir.');}else{busy=false;applyUncertain=true;showApplyResult('unknown','Não foi possível confirmar o pedido CLUSTER. Consulta o estado sem reenviar.');}return;}finally{delete body.writer;}await poll();
 });
 async function refreshClusterCapability(){
  clusterCapability=null;$('clusterAvailability').hidden=true;
@@ -200,11 +200,11 @@ async function startClusterReview(id,action){
 }
 async function showClusterReview(){
  const review=await json('ddl/postgresql-cluster/preview'),{preview:p,expiresUtc,revisionId,confirmation}=review;clearClusterReview();
- if(!p||!expiresUtc||Date.parse(expiresUtc)<=Date.now()||p.canExport||(p.canApply&&(!clusterCapability?.canApply||!revisionId||!confirmation)))throw Error('Revisão CLUSTER não disponível neste candidato.');
+ if(!p||!expiresUtc||Date.parse(expiresUtc)<=Date.now()||p.canExport||(p.canApply&&(!(p.action==='CreateLogicalKey'?clusterCapability?.canApplyLogicalKey:clusterCapability?.canApply)||!revisionId||!confirmation)))throw Error('Revisão CLUSTER não disponível neste candidato.');
  $('clusterReviewSummary').textContent=(p.action==='CreateLogicalKey'?'Criar apenas chave lógica, sem CLUSTER':p.action==='MarkPreference'?'Guardar preferência (não reorganiza a tabela)':'Reorganizar fisicamente uma vez')+' · '+(p.keyKind==='PrimaryKey'?'PRIMARY KEY':'UNIQUE')+' · '+objectLabel(p.constraint)+' · Origem: '+p.sourceRows+' linhas · Destino: '+p.targetRows+' linhas';
  $('clusterCommand').textContent=p.command;$('clusterWarnings').replaceChildren(...(p.warnings||[]).map(w=>el('li',w)));$('clusterExpiry').textContent='Expira às '+new Date(expiresUtc).toLocaleTimeString();$('clusterReview').hidden=false;
- if(p.canApply){clusterExecutionReview=review;$('clusterApplyFields').hidden=false;$('clusterSpaceLabel').hidden=!p.spaceRequired;$('clusterRewriteLabel').hidden=!p.physicalRewriteRequired;$('clusterConfirmationText').textContent=confirmation;}
- else if(p.action!=='CreateLogicalKey'&&clusterCapability?.canPreviewExecution&&p.catalogId){clusterReadReview=p;$('clusterExecutionReviewFields').hidden=false;}
+ if(p.canApply){clusterExecutionReview=review;$('clusterApplyFields').hidden=false;$('clusterSpaceLabel').hidden=!p.spaceRequired;$('clusterRewriteLabel').hidden=!p.physicalRewriteRequired;$('clusterReplicaLabel').hidden=!p.replicaIdentityRequired;$('clusterConfirmationText').textContent=confirmation;$('clusterReviewSummary').textContent+=' · Destino: '+p.targetDatabase+' · Cópia restaurada: '+p.restoredDatabase;}
+ else if((p.action==='CreateLogicalKey'?clusterCapability?.canPreviewLogicalExecution:clusterCapability?.canPreviewExecution)&&p.catalogId){clusterReadReview=p;$('clusterExecutionReviewFields').hidden=false;}
  updateClusterApply();$('clusterReviewTitle').focus({preventScroll:true});$('clusterReview').scrollIntoView({block:'start'});
  clusterReviewTimer=setTimeout(()=>{clearClusterReview();info('Revisão CLUSTER expirada. Volta a comparar.',true);},Math.max(0,Date.parse(expiresUtc)-Date.now()));
 }

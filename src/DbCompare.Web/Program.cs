@@ -84,6 +84,8 @@ app.MapGet("/api/ddl/postgresql-cluster/preview", (HttpContext c) => W(c).Cluste
 app.MapPost("/api/ddl/postgresql-cluster/preview-key", (HttpContext c, ClusterLogicalProductRequest r) => W(c).StartClusterLogicalProductPreview(r));
 app.MapPost("/api/ddl/postgresql-cluster/review-execution", (HttpContext c, ClusterNativeExecutionRequest r) => W(c).StartClusterNativeExecutionReview(r));
 app.MapPost("/api/ddl/postgresql-cluster/apply", (HttpContext c, ClusterNativeApplyRequest r) => W(c).StartClusterNativeApply(r));
+app.MapPost("/api/ddl/postgresql-cluster/review-key-execution", (HttpContext c, ClusterLogicalNativeExecutionRequest r) => W(c).StartClusterLogicalNativeExecutionReview(r));
+app.MapPost("/api/ddl/postgresql-cluster/apply-key", (HttpContext c, ClusterLogicalNativeApplyRequest r) => W(c).StartClusterLogicalNativeApply(r));
 app.MapPost("/api/invalidate", (HttpContext c) => W(c).Invalidate());
 app.MapGet("/api/preview", (HttpContext c) => W(c).Preview());
 app.MapGet("/api/review", (HttpContext c) => W(c).Review());
@@ -140,6 +142,11 @@ record ClusterNativeExecutionRequest(string CatalogId,PostgreSqlAdapter.ClusterP
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 record ClusterNativeApplyRequest(string RevisionId,string ReviewSha256,PostgreSqlAdapter.ClusterPreferenceAction? Action,string Confirmation,
     bool Reviewed,bool BackupConfirmed,bool MaintenanceConfirmed,bool SpaceConfirmed,bool PhysicalRewriteConfirmed,string Writer);
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+record ClusterLogicalNativeExecutionRequest(string CatalogId,string RestoredBackup);
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+record ClusterLogicalNativeApplyRequest(string RevisionId,string ReviewSha256,string Confirmation,bool Reviewed,bool BackupConfirmed,bool MaintenanceConfirmed,
+    bool ReplicaIdentityAcknowledged,string Writer);
 
 sealed class Workspace
 {
@@ -147,7 +154,7 @@ sealed class Workspace
     Endpoint? source, target; IDdlAdapter? adapter; ComparisonReport? ddl; ImmutableArray<AlignedRow> ddlRows = [];
     DataManifest? manifest; string? job; bool lockingRead; Task? active; CancellationTokenSource? cts; string state = "idle", message = "", kind = "";
     PostgreSqlAdapter.ClusterProductPreview? clusterPreview; PostgreSqlAdapter.ClusterLogicalKeyProductPreview? clusterLogicalPreview;
-    PostgreSqlAdapter.ClusterNativeProductExecutionHandle? clusterExecution; Endpoint? clusterRestored; string? clusterRevisionId,clusterConfirmation; DateTimeOffset clusterPreviewExpires;
+    PostgreSqlAdapter.ClusterNativeProductExecutionHandle? clusterExecution; PostgreSqlAdapter.ClusterLogicalKeyNativeProductExecutionHandle? clusterLogicalExecution; Endpoint? clusterRestored; string? clusterRevisionId,clusterConfirmation; DateTimeOffset clusterPreviewExpires;
     object? preview; string? script, plan, previewHash; ExecutionReview? review; ApplyOutcome? outcome; bool closed, connecting; long rowsProcessed; int requests; long touched = Environment.TickCount64; CancellationTokenSource? connectCts; TaskCompletionSource? connectFinished;
     public string Token { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     public Workspace(string path, TimeSpan reviewTtl, bool lab, bool containerMode) { this.path = path; this.reviewTtl=reviewTtl; this.lab = lab; this.containerMode = containerMode; Directory.CreateDirectory(path); if(!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute); }
@@ -170,7 +177,7 @@ sealed class Workspace
     public bool CanErase { get { lock(gate) return closed&&!Running&&requests==0; } }
     void Idle() { if (closed) throw new PlanBlockedException("closed", "Session closed"); if (connecting || active is { IsCompleted: false }) throw new PlanBlockedException("busy", "Wait or cancel current operation"); }
     void Connected() { if(source is null || target is null || adapter is null) throw new PlanBlockedException("connect", "Configure connections first"); }
-    void ClearPreview() { preview = null; script = null; plan = null; previewHash=null; review=null; clusterPreview=null; clusterLogicalPreview=null; clusterExecution=null; clusterRestored=null; clusterRevisionId=clusterConfirmation=null; clusterPreviewExpires=default; }
+    void ClearPreview() { preview = null; script = null; plan = null; previewHash=null; review=null; clusterPreview=null; clusterLogicalPreview=null; clusterExecution=null; clusterLogicalExecution=null; clusterRestored=null; clusterRevisionId=clusterConfirmation=null; clusterPreviewExpires=default; }
     void ClearData() { var oldJob=job;job=null;manifest=null; if(oldJob is not null && Directory.Exists(oldJob)) Directory.Delete(oldJob,true); }
     Endpoint SafeEndpoint(Engine engine,string raw,bool insecureLab)
     {
@@ -408,13 +415,61 @@ sealed class Workspace
             });
         }
     }
+    public IResult StartClusterLogicalNativeExecutionReview(ClusterLogicalNativeExecutionRequest r)
+    {
+        lock(gate)
+        {
+            Idle();if(!PostgreSqlAdapter.ClusterLogicalKeyNativeWriterQualified)throw new PlanBlockedException("cluster_logical_key_writer_pending","Native logical key writer qualification is pending.");
+            Connected();
+            if(ddl is not {Engine:Engine.PostgreSql} report||string.IsNullOrWhiteSpace(r.CatalogId)||r.CatalogId.Length>128||
+                string.IsNullOrWhiteSpace(r.RestoredBackup)||r.RestoredBackup.Length>8192)throw new PlanBlockedException("cluster_logical_key_review","One missing native logical key and restored backup required.");
+            var backup=SafeEndpoint(Engine.PostgreSql,r.RestoredBackup,target!.AllowInsecureLocalLab);
+            return Start("postgresql-cluster-preview",async token=>
+            {
+                var candidate=await PostgreSqlAdapter.PrepareClusterLogicalKeyNativeProductExecutionAsync(source!,target!,backup,report,r.CatalogId,token);
+                token.ThrowIfCancellationRequested();
+                lock(gate)
+                {
+                    clusterLogicalExecution=candidate;clusterRestored=backup;clusterRevisionId=Guid.NewGuid().ToString("N");
+                    clusterConfirmation="CreateLogicalKey "+candidate.Preview.TargetDatabase;clusterPreviewExpires=DateTimeOffset.UtcNow.Add(reviewTtl);
+                }
+            });
+        }
+    }
+    public IResult StartClusterLogicalNativeApply(ClusterLogicalNativeApplyRequest r)
+    {
+        lock(gate)
+        {
+            Idle();if(!PostgreSqlAdapter.ClusterLogicalKeyNativeWriterQualified)throw new PlanBlockedException("cluster_logical_key_writer_pending","Native logical key writer qualification is pending.");
+            Connected();
+            if(clusterLogicalExecution is not {} current||clusterRestored is not {} backup||clusterRevisionId is null||clusterConfirmation is null||
+                clusterPreviewExpires<=DateTimeOffset.UtcNow||r.RevisionId!=clusterRevisionId||r.ReviewSha256!=current.Preview.ReviewSha256||r.Confirmation!=clusterConfirmation||
+                !r.Reviewed||!r.BackupConfirmed||!r.MaintenanceConfirmed||(current.Preview.ReplicaIdentityRequired&&!r.ReplicaIdentityAcknowledged)||
+                string.IsNullOrWhiteSpace(r.Writer)||r.Writer.Length>8192)throw new PlanBlockedException("cluster_logical_key_confirmation","A fresh exact logical-only review and all confirmations are required.");
+            var writer=SafeEndpoint(Engine.PostgreSql,r.Writer,target!.AllowInsecureLocalLab);var originalSource=source!;var originalTarget=target!;
+            return Start("apply",async token=>
+            {
+                using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromMinutes(3));
+                ApplyOutcome result;
+                try
+                {
+                    var actual=await PostgreSqlAdapter.ExecuteClusterLogicalKeyNativeProductAsync(current,r.ReviewSha256,r.Reviewed,r.BackupConfirmed,r.MaintenanceConfirmed,
+                        r.ReplicaIdentityAcknowledged,originalSource,originalTarget,backup,writer,deadline.Token);
+                    result=new(actual.State,actual.State=="committed"?1:0,actual.Code,actual.State=="committed"?"Logical key creation confirmed. Recompare for any separate CLUSTER operation.":"Native logical key creation not confirmed; recompare before another action.");
+                }
+                catch(Exception){result=new("unknown",0,"cluster_logical_execution_unknown","Logical key creation result could not be confirmed; verify destination before retrying.");}
+                lock(gate){outcome=result;ddl=null;ddlRows=[];ClearData();AddHistory("Native logical key "+result.State,null,null,result.Changes,current.Preview.ReviewSha256);}
+            });
+        }
+    }
     public IResult ClusterProductPreview()
     {
         lock(gate)
         {
-            if(clusterPreview is null&&clusterLogicalPreview is null&&clusterExecution is null)return Results.NotFound();
+            if(clusterPreview is null&&clusterLogicalPreview is null&&clusterExecution is null&&clusterLogicalExecution is null)return Results.NotFound();
             if(clusterPreviewExpires<=DateTimeOffset.UtcNow)throw new PlanBlockedException("cluster_preview_expired","Recompare before a new native CLUSTER preview.");
             if(clusterExecution is not null)return Results.Json(new{preview=clusterExecution.Preview,expiresUtc=clusterPreviewExpires,revisionId=clusterRevisionId,confirmation=clusterConfirmation},ModelJson.Options);
+            if(clusterLogicalExecution is not null)return Results.Json(new{preview=clusterLogicalExecution.Preview,expiresUtc=clusterPreviewExpires,revisionId=clusterRevisionId,confirmation=clusterConfirmation},ModelJson.Options);
             return Results.Json(new{preview=(object?)clusterPreview??clusterLogicalPreview,expiresUtc=clusterPreviewExpires},ModelJson.Options);
         }
     }

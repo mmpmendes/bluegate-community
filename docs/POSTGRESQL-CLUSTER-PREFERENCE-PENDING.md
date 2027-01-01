@@ -26,3 +26,7 @@ O endpoint separado `POST /api/ddl/postgresql-cluster/preview-key` recebe apenas
 ### Contrato fechado de aprovação física
 
 O endpoint separado `review-execution` requer ligação de leitura de backup restaurado independente e a ação física escolhida. A revisão opaca real fica temporariamente no servidor; a resposta apresenta revisão e hash exatos, ID de uso único, confirmação textual e requisitos de manutenção/backup/espaço/reescrita. O `apply` específico consulta a revisão efémera, exige a credencial de escrita distinta e consome a revisão antes de despacho. A admissão `ClusterNativeProductWriterQualified` permanece separada da revisão de leitura e não pode depender de preferências de cliente; é alterada apenas após qualificação real do writer. Não há exportação executável por esta interface.
+
+### Contrato fechado de aprovação lógica
+
+`review-key-execution` requer o ID exato da chave ausente, o relatório e uma conexão independente de leitura do backup restaurado. A revisão opaca específica inclui hash, validade, confirmação textual e contagens; `apply-key` exige a aprovação e credencial legítima do writer distinto. Para PRIMARY KEY exige adicionalmente confirmação da identidade de replicação DEFAULT efetiva passar a referenciar a PK. UNIQUE não modifica essa identidade. A operação nunca marca ou reorganiza a heap: as ações físicas exigem comparação e revisão distintas. O gate `ClusterLogicalKeyNativeWriterQualified` permanece independente do writer físico e dos gates históricos; não ativar sem a prova nativa real e ensaio Web normal.

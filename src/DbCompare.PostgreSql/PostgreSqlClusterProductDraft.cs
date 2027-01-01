@@ -14,6 +14,8 @@ public sealed partial class PostgreSqlAdapter
     {
         public bool CanPreviewLogicalKey=>ClusterLogicalKeyReaderQualified;
         public bool CanPreviewExecution=>ClusterNativeProductWriterQualified;
+        public bool CanPreviewLogicalExecution=>ClusterLogicalKeyNativeWriterQualified;
+        public bool CanApplyLogicalKey=>ClusterLogicalKeyNativeWriterQualified;
         public string LogicalKeyAction=>"CreateLogicalKey";
     }
     public sealed record ClusterProductPreview(string Mode,ClusterPreferenceAction Action,ClusterKeyKind KeyKind,ObjectKey Constraint,

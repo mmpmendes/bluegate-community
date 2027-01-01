@@ -1379,3 +1379,15 @@ Check(PostgreSqlAdapter.ClassifyClusterWriterResult(writerRewrite,writerApproval
     "PG CLUSTER writer cannot classify changed post-commit physical identity as exact observed commit");
 Check(!PostgreSqlAdapter.ClusterPreferenceNativeGatePassed&&!PostgreSqlAdapter.ClusterPreferenceWriterNativeGatePassed,"PG CLUSTER native and independent writer gates stay closed");
 Block(PostgreSqlAdapter.RequireClusterWriterNativeQualification,"cluster_writer_validation_pending","PG CLUSTER writer permit hard block before any transaction");
+
+// Logical creation and physical CLUSTER admission are separate contracts.
+var logicalProductCapability=PostgreSqlAdapter.ClusterCapability();
+Check(logicalProductCapability.CanPreviewLogicalKey&&logicalProductCapability.CanApplyLogicalKey==PostgreSqlAdapter.ClusterLogicalKeyNativeWriterQualified&&
+    logicalProductCapability.CanPreviewLogicalExecution==PostgreSqlAdapter.ClusterLogicalKeyNativeWriterQualified&&!logicalProductCapability.CanExport,
+    "PG native logical key reviewed creation has independent writer admission and no export");
+try{await PostgreSqlAdapter.PrepareClusterLogicalKeyNativeProductExecutionAsync(null!,null!,null!,cuReport,"arbitrary SQL",CancellationToken.None);
+Check(false,"PG logical key writer/invalid selection before connection");}
+catch(PlanBlockedException e){Check(e.Code==(PostgreSqlAdapter.ClusterLogicalKeyNativeWriterQualified?"cluster_logical_key_selection":"cluster_logical_key_writer_pending"),"PG logical key writer/invalid selection before connection");}
+if(!PostgreSqlAdapter.ClusterLogicalKeyNativeWriterQualified)
+{var closed=await PostgreSqlAdapter.ExecuteClusterLogicalKeyNativeProductAsync(null!,"",false,false,false,false,null!,null!,null!,null!,CancellationToken.None);
+Check(closed.State=="rejected"&&closed.Code=="cluster_logical_key_writer_pending","PG logical key writer closed before handle or credentials");}
