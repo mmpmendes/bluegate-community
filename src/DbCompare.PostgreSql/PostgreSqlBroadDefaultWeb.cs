@@ -13,8 +13,8 @@ public sealed partial class PostgreSqlAdapter
 {
     private const string BroadDefaultWebGranularity="Independent PostgreSQL broad literal DEFAULT (typed review)";
     private static readonly ConditionalWeakTable<ExportPlan,BroadDefaultWebExecution> BroadDefaultWebPlans=new();
-    public static bool BroadRequiredDefaultWebQualified=>false;
-    public static bool BroadNullableDefaultWebQualified=>false;
+    public static bool BroadRequiredDefaultWebQualified=>true;
+    public static bool BroadNullableDefaultWebQualified=>true;
     public static bool BroadFutureDefaultWebQualified=>false;
     private static bool BroadDefaultQualified(E.Operation op)=>op switch
     {

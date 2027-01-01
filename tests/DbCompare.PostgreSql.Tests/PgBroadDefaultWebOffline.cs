@@ -43,6 +43,6 @@ internal static class PgBroadDefaultWebOffline
             Check(A.RecognizedBroadDefaultWebSelection(p,r)&&A.IsBroadDefaultWebReview(detached)&&A.PrepareBroadDefaultWebExecution(detached,r) is null,"detached typed broad DEFAULT refused "+type+" "+op);
             try{A.Plan(r,req);throw new Exception("generic broad DEFAULT accepted");}catch(PlanBlockedException e){Check(e.Code=="pg_broad_default_web_review","no generic broad DEFAULT fallback "+type+" "+op);}
         }
-        Check(!A.BroadRequiredDefaultWebQualified&&!A.BroadNullableDefaultWebQualified&&!A.BroadFutureDefaultWebQualified,"all broad DEFAULT Web gates closed independently");
+        Check(A.BroadRequiredDefaultWebQualified&&A.BroadNullableDefaultWebQualified&&!A.BroadFutureDefaultWebQualified,"required/nullable ADD native qualified; future SET gate independently closed");
     }
 }
