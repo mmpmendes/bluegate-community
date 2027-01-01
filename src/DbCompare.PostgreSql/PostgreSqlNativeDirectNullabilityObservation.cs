@@ -121,7 +121,7 @@ WHERE NOT EXISTS((SELECT * FROM observed EXCEPT ALL SELECT * FROM expected) UNIO
 SELECT d.oid::bigint,n.oid::bigint,c.relowner::bigint,n.nspowner::bigint,d.datdba::bigint,
  current_user::regrole::oid::bigint,session_user::regrole::oid::bigint,
  pg_has_role(current_user,c.relowner,'USAGE'),has_schema_privilege(n.oid,'USAGE'),
- has_table_privilege(c.oid,'SELECT'),has_column_privilege(c.oid,@ordinal,'UPDATE')
+ has_table_privilege(c.oid,'SELECT'),has_column_privilege(c.oid,@ordinal::pg_catalog.int2,'UPDATE')
 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_database d ON d.datname=current_database()
 WHERE c.oid=@oid::oid
 """,db,tx){CommandTimeout=20})
