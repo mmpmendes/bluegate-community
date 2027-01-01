@@ -46,12 +46,15 @@ internal static class NativeDirectNullabilityLab
     static async Task<SqlServerNativeDirectNullability.Review?> Capture(Endpoint src,Endpoint dst,Endpoint owner,Input i,CancellationToken token)
     {
         var report=await new SqlServerAdapter().CompareAsync(src,dst,token);
+        Console.WriteLine("DIAG capture_comparison_complete");
         var column=new ObjectKey(ObjectKind.Column,"dbo","payload",i.Table);
         var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[column.Id],SourceEndpoint:report.SourceEndpoint,TargetEndpoint:report.TargetEndpoint);
         await using var a=await DataSession.Open(src,true,token);await Marker(a,i.SourceMarker,token);await a.CheckDdlTriggerSafety(token);
         await using var b=await DataSession.Open(owner,true,token);await Marker(b,i.TargetMarker,token);await b.CheckDdlTriggerSafety(token);
+        Console.WriteLine("DIAG capture_native_begin");
         var review=await SqlServerNativeDirectNullability.Capture(report,request,column,(SqlConnection)a.Connection,(SqlTransaction)a.Transaction,
             (SqlConnection)b.Connection,(SqlTransaction)b.Transaction,token);
+        Console.WriteLine("DIAG capture_native_complete="+(review is not null));
         if(review is null)
         {
             // Test-only, read-only feedback for a rejected disposable lab.

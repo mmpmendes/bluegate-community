@@ -84,11 +84,23 @@ public sealed partial class PostgreSqlAdapter
         plan.Included.Contains(d.Id,StringComparer.Ordinal)&&(d.SelectionGranularity==BroadDefaultWebGranularity||BroadDefaultWebCandidate(report,d) is not null));
     private static string BroadDefaultWebScript(BroadDefaultDraft d)=>"-- PostgreSQL typed broad literal DEFAULT review; use only eligible Apply.\n"+
         string.Join("\n",d.Commands.Select(sql=>"-- "+sql))+"\n";
+    // Selection is a set of exact IDs in the public plan contract.
+    // Planning.CreatePlan sorts IDs; preview may arrive in physical or
+    // reverse order. Bind that same canonical order before hashing metadata.
+    // SQL order remains native ordinal order, never hashed-ID order.
+    internal static SelectionRequest CanonicalBroadDefaultWebSelection(SelectionRequest selection)
+    {
+        if(selection.ObjectIds.IsDefaultOrEmpty||selection.ObjectIds.Length>64||
+            selection.ObjectIds.Distinct(StringComparer.Ordinal).Count()!=selection.ObjectIds.Length)
+            throw new PlanBlockedException("pg_broad_default_web_selection","Select the exact independent DEFAULT operation.");
+        return selection with{ObjectIds=selection.ObjectIds.Order(StringComparer.Ordinal).ToImmutableArray()};
+    }
     private static async Task<ExportPlan?> TryBroadDefaultWebPlan(ComparisonReport report,SelectionRequest selection,Endpoint source,Endpoint target,CancellationToken ct)
     {
         if(!RequestsBroadDefaultWeb(report,selection))return null;
         if(selection.AllowDestructive||selection.IncludeDependencies||selection.ObjectIds.Length is <1 or >64)
             throw new PlanBlockedException("pg_broad_default_web_selection","Select the exact independent DEFAULT operation.");
+        selection=CanonicalBroadDefaultWebSelection(selection);
         var selected=report.Differences.Where(d=>selection.ObjectIds.Contains(d.Id,StringComparer.Ordinal)).ToArray();
         var kinds=selected.Select(d=>BroadDefaultWebCandidate(report,d)).Distinct().ToArray();
         if(kinds is not [var kind]||kind is not {} op||!BroadDefaultQualified(op)||selected.Length!=selection.ObjectIds.Length||
@@ -147,7 +159,7 @@ public sealed partial class PostgreSqlAdapter
         public ImmutableArray<string> AddedCoverage=>draft.ExpectedTarget.CoverageLimits.Except(report.Target.CoverageLimits,StringComparer.Ordinal).ToImmutableArray();
         public ImmutableArray<string> RemovedCoverage=>report.Target.CoverageLimits.Except(draft.ExpectedTarget.CoverageLimits,StringComparer.Ordinal).ToImmutableArray();
         internal static string MetadataDigest(BroadDefaultDraft d,BroadDefaultRead a,BroadDefaultRead b,E.Operation op)=>ModelJson.Hash(ModelJson.Serialize(new{
-            Scope="pg_broad_default_web_metadata_v1",Operation=op,d.Table,d.Commands,d.Selection,Added=d.Append?.AddedColumns,Future=d.Future?.FutureDefault,
+            Scope="pg_broad_default_web_metadata_v1",Operation=op,d.Table,d.Commands,Selection=CanonicalBroadDefaultWebSelection(d.Selection),Added=d.Append?.AddedColumns,Future=d.Future?.FutureDefault,
             History=d.Future?.TargetHistory,InitialSource=d.Report.SourceFingerprint,InitialTarget=d.Report.TargetFingerprint,Expected=d.ExpectedTarget.Fingerprint,
             d.Source,d.Target,d.CreatesToast,SourceReader=a.Principal,TargetReader=b.Principal,TargetJournal=b.Locked?.Digest,
             Policy="operator_restorable_backup_confirmation_not_content_attestation"}));
@@ -176,8 +188,9 @@ public sealed partial class PostgreSqlAdapter
             {
                 var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
                 var actual=await PrepareBroadDefaultExecutionReviewAsync(sourceReader,targetReader,writer,report,request,operation,ct);
-                if(MetadataDigest(actual.Draft,actual.Source,actual.Target,operation)!=EvidenceSha256||
-                    !SameBroadDefaultRead(source,actual.Source)||!SameBroadDefaultRead(target,actual.Target))return("rejected","pg_broad_default_web_stale_review");
+                if(MetadataDigest(actual.Draft,actual.Source,actual.Target,operation)!=EvidenceSha256)return("rejected","pg_broad_default_web_stale_metadata");
+                if(!SameBroadDefaultRead(source,actual.Source))return("rejected","pg_broad_default_web_stale_source");
+                if(!SameBroadDefaultRead(target,actual.Target))return("rejected","pg_broad_default_web_stale_target");
                 var result=await ExecuteBroadDefaultNativeAsync(actual,new(actual.Hash,reviewed,backup,maintenance,historicalConfirmed),sourceReader,targetReader,writer,false,ct);
                 return(result.State,result.Code);
             }

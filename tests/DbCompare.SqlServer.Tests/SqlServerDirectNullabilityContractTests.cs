@@ -265,6 +265,10 @@ internal static class SqlServerDirectNullabilityContractTests
             "full signed bigint literal accepted only in separate closed fill recognition");
         var indexHeap=new JsonArray(new JsonObject{["index_id"]=0,["type"]=0});
         var partHeap=new JsonArray(new JsonObject{["index_id"]=0,["partition_number"]=1,["partition_id"]=111L,["hobt_id"]=222L,["data_compression"]=0});
+        Check(SqlServerNativeDirectNullability.ExactJsonArray("[]")&&SqlServerNativeDirectNullability.ExactJsonArray("[{}]")&&
+            !SqlServerNativeDirectNullability.ExactJsonArray("")&&!SqlServerNativeDirectNullability.ExactJsonArray(" ")&&
+            !SqlServerNativeDirectNullability.ExactJsonArray("[")&&!SqlServerNativeDirectNullability.ExactJsonArray("null")&&
+            !SqlServerNativeDirectNullability.ExactJsonArray("{}"),"only explicit valid JSON arrays prove inventory; empty stream or malformed JSON never means empty inventory");
         Check(SqlServerNativeDirectNullability.EmptyHeapShape(indexHeap,partHeap)&&
             !SqlServerNativeDirectNullability.EmptyHeapShape(new JsonArray(new JsonObject{["index_id"]=1,["type"]=1}),partHeap)&&
             !SqlServerNativeDirectNullability.EmptyHeapShape(indexHeap,new JsonArray()),"unallocated candidate requires exact observed single ordinary heap and partition; actual no rows separately proven");

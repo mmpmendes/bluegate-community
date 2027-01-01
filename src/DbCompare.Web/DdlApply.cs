@@ -1194,7 +1194,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 throw new PlanBlockedException("pg_broad_default_web_review","Exact approved broad DEFAULT specification or physical evidence unavailable.");
             var broadRequest=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
             var broadFresh=await ApplyPreflight.Read(()=>adapter.ExportAsync(source,target,broadRequest,token));
-            if(!pgBroadDefault.MatchesFreshPlan(broadFresh))throw new PlanBlockedException("pg_broad_default_web_stale_review","Fresh native broad DEFAULT plan differs. Recompare.");
+            if(!pgBroadDefault.MatchesFreshPlan(broadFresh))throw new PlanBlockedException("pg_broad_default_web_stale_plan","Fresh native broad DEFAULT plan differs. Recompare.");
             var actualSource=await ApplyPreflight.Read(()=>DatabaseGuard.Read(source,token));
             var actualTarget=await ApplyPreflight.Read(()=>DatabaseGuard.Read(target,token));
             if(actualSource!=reviewedSource||actualTarget!=reviewedTarget)throw new PlanBlockedException("endpoint_changed","Actual source/destination changed since review.");

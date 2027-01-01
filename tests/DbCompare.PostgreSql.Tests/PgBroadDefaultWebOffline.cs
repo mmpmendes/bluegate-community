@@ -13,6 +13,18 @@ internal static class PgBroadDefaultWebOffline
                 Collation=(string?)null,OwnedSequence=false,Storage=storage,TypeStorage=storage,Compression="",StatisticsTarget=-1,Options=(string?)null,IsLocal=true,InheritanceCount=0}),true,null,[table.Id]);
         var t=new CatalogObject(table,"{}",true,null,[]);var id=Col("id",1,"integer","p",true);var old=Col("old_value",2,"integer","p",false);
         var se=new EndpointIdentity("source","dbcmp");var te=new EndpointIdentity("target","dbcmp");
+        var orderedIds=new[]{"d","a","c","b"}.ToImmutableArray();
+        var request=new SelectionRequest(ModelJson.Hash("source"),ModelJson.Hash("target"),orderedIds,false,false,se,te);
+        var canonical=A.CanonicalBroadDefaultWebSelection(request);
+        var reversed=A.CanonicalBroadDefaultWebSelection(request with{ObjectIds=orderedIds.Reverse().ToImmutableArray()});
+        Check(canonical.ObjectIds.SequenceEqual(orderedIds.Order(StringComparer.Ordinal))&&
+            ModelJson.Serialize(canonical)==ModelJson.Serialize(reversed),"reversed client order and Apply plan ID order bind same complete review");
+        Check(ModelJson.Serialize(canonical)!=ModelJson.Serialize(A.CanonicalBroadDefaultWebSelection(request with{ObjectIds=orderedIds.RemoveAt(0)}))&&
+            ModelJson.Serialize(canonical)!=ModelJson.Serialize(A.CanonicalBroadDefaultWebSelection(request with{TargetEndpoint=se}))&&
+            ModelJson.Serialize(canonical)!=ModelJson.Serialize(A.CanonicalBroadDefaultWebSelection(request with{AllowDestructive=true})),
+            "canonical review still binds exact selection, endpoint and policy");
+        try{A.CanonicalBroadDefaultWebSelection(request with{ObjectIds=orderedIds.Add(orderedIds[0])});throw new Exception("duplicate accepted");}
+        catch(PlanBlockedException e){Check(e.Code=="pg_broad_default_web_selection","duplicate canonical selection refused");}
         foreach(var(type,storage,literal) in new[]{("boolean","p","true"),("uuid","p","'00112233-4455-6677-8899-aabbccddeeff'::uuid"),("text","x","'value'::text"),
             ("bytea","x","'\\x00ff'::bytea"),("numeric","m","12.3400"),("date","p","'2000-02-29'::date"),("time without time zone","p","'00:00:01.234567'::time without time zone"),
             ("timestamp without time zone","p","'1999-12-31 23:59:59.999999'::timestamp without time zone"),("timestamp with time zone","p","'2000-01-01 00:00:00.001+00'::timestamp with time zone")})

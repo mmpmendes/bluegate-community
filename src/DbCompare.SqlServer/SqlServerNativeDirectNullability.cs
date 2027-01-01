@@ -29,15 +29,25 @@ internal static class SqlServerNativeDirectNullability
     {var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=45;q.CommandText=sql;return q;}
     static bool? Flag(object a)=>a switch{1=>true,0=>false,_=>null};
     static void Need(bool ok,string code){if(!ok)throw new PlanBlockedException(code,"Exact native direct nullability evidence unavailable.");}
+    internal static bool ExactJsonArray(string text)
+    {
+        if(string.IsNullOrWhiteSpace(text)||text.Length>8*1024*1024)return false;
+        try{return JsonNode.Parse(text) is JsonArray;}
+        catch(System.Text.Json.JsonException){return false;}
+    }
     static async Task<string[]?> JsonParts(SqlCommand command,int count,CancellationToken token)
     {
         var parts=new List<string>();
         await using var reader=await command.ExecuteReaderAsync(token);
         do
         {
-            var s=new StringBuilder();
-            while(await reader.ReadAsync(token)){if(reader.IsDBNull(0))return null;s.Append(reader.GetString(0));if(s.Length>8*1024*1024)return null;}
-            var value=s.ToString();if(JsonNode.Parse(value) is not JsonArray)return null;parts.Add(value);
+            // SQL returns one explicit scalar array per result set, even for
+            // a legitimate empty catalogue section. Never infer [] from an
+            // absent result, SQL NULL, truncated/malformed JSON, or extra row.
+            if(reader.FieldCount!=1||!await reader.ReadAsync(token)||reader.IsDBNull(0))return null;
+            var value=reader.GetString(0);
+            if(!ExactJsonArray(value)||await reader.ReadAsync(token))return null;
+            parts.Add(value);
         }while(await reader.NextResultAsync(token));
         return parts.Count==count?parts.ToArray():null;
     }
@@ -68,31 +78,31 @@ internal static class SqlServerNativeDirectNullability
             if(await r.ReadAsync(token))return null;
         }
         await using var sec=Query(db,tx,"""
-SELECT class,major_id,minor_id,grantee_principal_id,grantor_principal_id,type,permission_name,state
-FROM sys.database_permissions ORDER BY class,major_id,minor_id,grantee_principal_id,grantor_principal_id,type,state FOR JSON PATH, INCLUDE_NULL_VALUES;
-SELECT principal_id,name,type,default_schema_name,CONVERT(varchar(256),sid,2) AS sid,owning_principal_id,authentication_type,is_fixed_role
-FROM sys.database_principals ORDER BY principal_id FOR JSON PATH, INCLUDE_NULL_VALUES;
-SELECT role_principal_id,member_principal_id FROM sys.database_role_members ORDER BY role_principal_id,member_principal_id FOR JSON PATH, INCLUDE_NULL_VALUES;
+SELECT ISNULL((SELECT class,major_id,minor_id,grantee_principal_id,grantor_principal_id,type,permission_name,state
+FROM sys.database_permissions ORDER BY class,major_id,minor_id,grantee_principal_id,grantor_principal_id,type,state FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');
+SELECT ISNULL((SELECT principal_id,name,type,default_schema_name,CONVERT(varchar(256),sid,2) AS sid,owning_principal_id,authentication_type,is_fixed_role
+FROM sys.database_principals ORDER BY principal_id FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');
+SELECT ISNULL((SELECT role_principal_id,member_principal_id FROM sys.database_role_members ORDER BY role_principal_id,member_principal_id FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');
 """);
         var security=await JsonParts(sec,3,token);if(security is null)return null;
         var securityHash=ModelJson.Hash(ModelJson.Serialize(security));
         await using var raw=Query(db,tx,"""
-SELECT t.object_id,t.schema_id,CONVERT(varchar(30),t.create_date,126) created,t.max_column_id_used,t.principal_id
+SELECT ISNULL((SELECT t.object_id,t.schema_id,CONVERT(varchar(30),t.create_date,126) created,t.max_column_id_used,t.principal_id
 FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id WHERE t.object_id=@obj AND t.schema_id=@schema
- AND t.principal_id IS NULL AND s.name=N'dbo' AND s.principal_id=1 FOR JSON PATH, INCLUDE_NULL_VALUES;
-SELECT column_id,name,system_type_id,user_type_id,max_length,precision,scale,collation_name,is_nullable,default_object_id,rule_object_id,
+ AND t.principal_id IS NULL AND s.name=N'dbo' AND s.principal_id=1 FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');
+SELECT ISNULL((SELECT column_id,name,system_type_id,user_type_id,max_length,precision,scale,collation_name,is_nullable,default_object_id,rule_object_id,
  is_identity,is_computed,is_sparse,is_hidden,is_ansi_padded
-FROM sys.columns WHERE object_id=@obj ORDER BY column_id FOR JSON PATH, INCLUDE_NULL_VALUES;
-SELECT object_id,name,type,parent_object_id,CONVERT(varchar(30),create_date,126) created,CONVERT(varchar(30),modify_date,126) modified
-FROM sys.objects WHERE parent_object_id=@obj ORDER BY object_id FOR JSON PATH, INCLUDE_NULL_VALUES;
-SELECT index_id,name,type,data_space_id,is_unique,is_primary_key,is_unique_constraint,is_disabled,has_filter
-FROM sys.indexes WHERE object_id=@obj ORDER BY index_id FOR JSON PATH, INCLUDE_NULL_VALUES;
-SELECT index_id,partition_number,partition_id,hobt_id,data_compression FROM sys.partitions WHERE object_id=@obj ORDER BY index_id,partition_number FOR JSON PATH, INCLUDE_NULL_VALUES;
-SELECT p.index_id,p.partition_number,a.allocation_unit_id,a.type FROM sys.partitions p JOIN sys.allocation_units a ON (a.type IN(1,3) AND a.container_id=p.hobt_id) OR (a.type=2 AND a.container_id=p.partition_id)
-WHERE p.object_id=@obj ORDER BY p.index_id,p.partition_number,a.allocation_unit_id FOR JSON PATH, INCLUDE_NULL_VALUES;
-SELECT index_id,index_column_id,column_id,key_ordinal,is_included_column,is_descending_key
-FROM sys.index_columns WHERE object_id=@obj ORDER BY index_id,index_column_id FOR JSON PATH, INCLUDE_NULL_VALUES;
-SELECT stats_id,name,auto_created,user_created,no_recompute,has_filter FROM sys.stats WHERE object_id=@obj ORDER BY stats_id FOR JSON PATH, INCLUDE_NULL_VALUES;
+FROM sys.columns WHERE object_id=@obj ORDER BY column_id FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');
+SELECT ISNULL((SELECT object_id,name,type,parent_object_id,CONVERT(varchar(30),create_date,126) created,CONVERT(varchar(30),modify_date,126) modified
+FROM sys.objects WHERE parent_object_id=@obj ORDER BY object_id FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');
+SELECT ISNULL((SELECT index_id,name,type,data_space_id,is_unique,is_primary_key,is_unique_constraint,is_disabled,has_filter
+FROM sys.indexes WHERE object_id=@obj ORDER BY index_id FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');
+SELECT ISNULL((SELECT index_id,partition_number,partition_id,hobt_id,data_compression FROM sys.partitions WHERE object_id=@obj ORDER BY index_id,partition_number FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');
+SELECT ISNULL((SELECT p.index_id,p.partition_number,a.allocation_unit_id,a.type FROM sys.partitions p JOIN sys.allocation_units a ON (a.type IN(1,3) AND a.container_id=p.hobt_id) OR (a.type=2 AND a.container_id=p.partition_id)
+WHERE p.object_id=@obj ORDER BY p.index_id,p.partition_number,a.allocation_unit_id FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');
+SELECT ISNULL((SELECT index_id,index_column_id,column_id,key_ordinal,is_included_column,is_descending_key
+FROM sys.index_columns WHERE object_id=@obj ORDER BY index_id,index_column_id FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');
+SELECT ISNULL((SELECT stats_id,name,auto_created,user_created,no_recompute,has_filter FROM sys.stats WHERE object_id=@obj ORDER BY stats_id FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');
 """);
         raw.Parameters.Add("@obj",SqlDbType.Int).Value=physical.ObjectId;raw.Parameters.Add("@schema",SqlDbType.Int).Value=physical.SchemaId;
         var inventory=await JsonParts(raw,8,token);if(inventory is null)return null;
