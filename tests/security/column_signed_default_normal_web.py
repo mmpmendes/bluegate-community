@@ -58,6 +58,21 @@ def exact_commands(sql,expected,display=False):
     for x in actual:s=s.replace(x,'',1)
     return not re.search(r'(?im)^\s*(?:INSERT|UPDATE|DELETE|MERGE|DROP|CREATE|TRUNCATE|ALTER)\s+',s)
 
+def exact_legacy_existing(sql,expected,display=False):
+    # The old named DEFAULT route has an exact typed ALTER wrapped by
+    # SqlServerModuleExport.Script / SqlServerSimpleConstraintApply.Prepare.
+    # Compare the entire known wrapper, never extract arbitrary dynamic SQL.
+    if len(expected)!=1:return False
+    statement=expected[0]
+    if not re.fullmatch(r"ALTER TABLE \[dbo\]\.\[bg_df_existing_[a-z_]+\] ADD CONSTRAINT \[DF_bg_df_existing_[a-z_]+\] DEFAULT [() +.0-9-]+ FOR \[n\];",statement):return False
+    settings=("SET ANSI_NULLS ON;\nSET ANSI_PADDING ON;\nSET ANSI_WARNINGS ON;\nSET ARITHABORT ON;\n"
+              "SET CONCAT_NULL_YIELDS_NULL ON;\nSET QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\n")
+    command="EXEC sys.sp_executesql N'"+statement.replace("'","''")+"';"
+    if not display:return sql==settings+command
+    return sql==("-- SQL Server reviewed independent constraint creation\nSET XACT_ABORT ON;\n"+settings+
+        "IF DB_NAME() <> N'dbcmp' THROW 50000, 'Review target database', 1;\nBEGIN TRY\nBEGIN TRANSACTION;\n"+
+        command+"\nCOMMIT;\nEND TRY\nBEGIN CATCH\nIF @@TRANCOUNT > 0 ROLLBACK;\nTHROW;\nEND CATCH;\n")
+
 def rows(api,lab,table):
     code,page=api.req(f'ddl/page?filter=All&offset=0&limit=100&search={table}')
     assert code==200 and page['total']==len(page['rows'])
@@ -72,12 +87,13 @@ def review(api,lab,bridge,requested,included,expected,required,admitted,legacy=F
     assert code==202 and api.wait()['state']=='complete'
     ps,p=api.req('preview');rs,r=api.req('review');assert ps==rs==200
     h.check(set(p['requested'])==set(requested) and len(p['requested'])==len(requested) and set(p['included'])==set(included) and len(p['included'])==len(included) and set(p['addedDependencies'])==set(included)-set(requested) and not p['destructiveAllowed'] and r['planHash']==p['planSha256'] and hashlib.sha256(p['script'].encode()).hexdigest()==p['scriptSha256'],'exact selected/default dependency IDs and reviewed hash')
-    h.check(exact_commands(p['script'],expected,True),'displayed exact signed/zero DEFAULT command(s)')
+    command_check=exact_legacy_existing if legacy else exact_commands
+    h.check(command_check(p['script'],expected,True),'displayed exact signed/zero DEFAULT command(s)')
     if not admitted:
         h.check(r['eligible'] is False and r.get('ddl') is None,'closed typed DEFAULT cannot dispatch')
     else:
         ddl=r.get('ddl') or {}
-        h.check(r['eligible'] and not r['destructive'] and exact_commands(ddl.get('sql',''),expected),'exact reviewed executable command(s), no generic fallback')
+        h.check(r['eligible'] and not r['destructive'] and command_check(ddl.get('sql',''),expected),'exact reviewed executable command(s), no generic fallback')
         if legacy:
             h.check(all(c['selectionGranularity']==SQL_LEGACY_EXISTING_LABEL for c in p['changes']) and SQL_EVIDENCE not in ddl,'old independently reviewed existing literal DEFAULT path retains its original contract')
         else:
@@ -140,10 +156,11 @@ def legacy_existing_command(lab,c):
     while normalized.startswith('(') and normalized.endswith(')'):
         normalized=normalized[1:-1].strip()
     assert re.fullmatch(r'[+-]?\d+\.?',normalized) and int(normalized.rstrip('.'))==c.literal
-    return (f'ALTER TABLE dbo.{c.name} ADD CONSTRAINT DF_{c.name} DEFAULT {definition} FOR n;',)
+    return (f'ALTER TABLE [dbo].[{c.name}] ADD CONSTRAINT [DF_{c.name}] DEFAULT {definition} FOR [n];',)
 
-def sql_exercise(api,lab,cases,names,mode,b,writer,reader,source,restored,backup):
-    h=lab.h;src,dst=lab.names;results=[];auth_done=False
+def sql_exercise(api,lab,cases,names,mode,b,writer,reader,source,restored,backup,results=None):
+    h=lab.h;src,dst=lab.names;auth_done=False
+    if results is None:results=[]
     for c in cases:
         api.compare('ddl');page=rows(api,lab,c.name)
         key=('Column','n') if c.append else ('Constraint','DF_'+c.name)
@@ -278,7 +295,7 @@ def main():
                     try:
                         reader=h.connection(a.engine,tp,'dbcmp_reader',h.READ);writer=h.connection(a.engine,tp,OWNER,h.WRITE)
                         api.connect(a.engine,h.connection(a.engine,sp,'dbcmp_reader',h.READ),reader)
-                        results=pg_exercise(api,lab,a.mode,b,writer,reader,source,restored,backup) if pg else sql_exercise(api,lab,cases,names,a.mode,b,writer,reader,source,restored,backup)
+                        results=pg_exercise(api,lab,a.mode,b,writer,reader,source,restored,backup) if pg else sql_exercise(api,lab,cases,names,a.mode,b,writer,reader,source,restored,backup,results)
                     finally:api.close()
                 finally:
                     if server.poll() is None:server.terminate()

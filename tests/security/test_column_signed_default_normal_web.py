@@ -1,5 +1,5 @@
 import unittest
-from column_signed_default_normal_web import Bridge,sql_commands,pg_commands,exact_commands,approved,check_sql_effect,SQL_EVIDENCE,SQL_EFFECT,SQL_ROWS,no_fixture_credentials
+from column_signed_default_normal_web import Bridge,sql_commands,pg_commands,exact_commands,exact_legacy_existing,approved,check_sql_effect,SQL_EVIDENCE,SQL_EFFECT,SQL_ROWS,no_fixture_credentials
 from sql_integer_default_typed_native import CASES
 
 class SignedDefaultWebTests(unittest.TestCase):
@@ -46,6 +46,23 @@ class SignedDefaultWebTests(unittest.TestCase):
         self.assertFalse(no_fixture_credentials({'message':'Host=local;Password=unexpected'},secrets))
         self.assertFalse(no_fixture_credentials({'targetJournal':{'digest':'a'*64}},secrets))
         self.assertFalse(no_fixture_credentials({'connectionString':'Host=local;Database=dbcmp'},secrets))
+    def test_legacy_exact_native_wrapper(self):
+        alter="ALTER TABLE [dbo].[bg_df_existing_int_neg] ADD CONSTRAINT [DF_bg_df_existing_int_neg] DEFAULT ((-7)) FOR [n];"
+        settings=("SET ANSI_NULLS ON;\nSET ANSI_PADDING ON;\nSET ANSI_WARNINGS ON;\nSET ARITHABORT ON;\n"
+            "SET CONCAT_NULL_YIELDS_NULL ON;\nSET QUOTED_IDENTIFIER ON;\nSET NUMERIC_ROUNDABORT OFF;\n")
+        execution=settings+"EXEC sys.sp_executesql N'"+alter+"';"
+        preview=("-- SQL Server reviewed independent constraint creation\nSET XACT_ABORT ON;\n"+settings+
+            "IF DB_NAME() <> N'dbcmp' THROW 50000, 'Review target database', 1;\nBEGIN TRY\nBEGIN TRANSACTION;\n"+
+            "EXEC sys.sp_executesql N'"+alter+"';\nCOMMIT;\nEND TRY\nBEGIN CATCH\nIF @@TRANCOUNT > 0 ROLLBACK;\nTHROW;\nEND CATCH;\n")
+        self.assertTrue(exact_legacy_existing(execution,(alter,)))
+        self.assertTrue(exact_legacy_existing(preview,(alter,),True))
+        self.assertFalse(exact_commands(preview,(alter,),True))
+        for bad in (preview.replace("N'dbcmp'","N'other'"),preview.replace("((-7))","((-8))"),
+                    preview.replace("[n];","[n]; UPDATE dbo.x SET n=0;"),preview+"EXEC sys.sp_executesql N'SELECT 1';"):
+            self.assertFalse(exact_legacy_existing(bad,(alter,),True))
+        for bad in (execution+"\nDROP TABLE dbo.x;",execution.replace("SET ANSI_NULLS ON","SET ANSI_NULLS OFF"),
+                    execution.replace("EXEC sys.sp_executesql","EXECUTE"),alter):
+            self.assertFalse(exact_legacy_existing(bad,(alter,)))
     def test_separate_required_effect_consent(self):
         b=Bridge('label','evidenceSha','ok')
         r={'revisionId':'r','reviewHash':'h','planHash':'p','confirmation':'c'}
