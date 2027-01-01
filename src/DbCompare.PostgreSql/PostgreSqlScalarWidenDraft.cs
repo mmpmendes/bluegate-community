@@ -12,7 +12,10 @@ public sealed partial class PostgreSqlAdapter
         NativeScalarRowWitness OriginalRows,string Digest)
     {
         internal bool CanApply=>false;
-        internal bool ExpectedRewrite=>Rule.Physical==W.PhysicalExpectation.IntegerRewriteRequired;
+        // For the closed numeric scope, a scale change is deliberately
+        // qualified only with explicit rewrite consent and observed new file.
+        // The descriptor's broader "may" is never treated as no-rewrite proof.
+        internal bool ExpectedRewrite=>ScalarWidenRequiresRewrite(Rule);
         internal bool MatchesBefore(CatalogSnapshot source,CatalogSnapshot target,ScalarWidenScope a,ScalarWidenScope b,NativeScalarRowWitness rows)=>
             source.Fingerprint==InitialSource.Fingerprint&&target.Fingerprint==InitialTarget.Fingerprint&&SameScalarWidenScope(Source,a)&&SameScalarWidenScope(Target,b)&&OriginalRows==rows;
         internal bool MatchesAfter(CatalogSnapshot source,CatalogSnapshot target,ScalarWidenScope a,ScalarWidenScope b,NativeScalarRowWitness rows)
@@ -42,6 +45,8 @@ public sealed partial class PostgreSqlAdapter
             return rows.ShapeSha256==expectedShape;
         }
     }
+    private static bool ScalarWidenRequiresRewrite(W.Rule rule)=>rule.Physical is
+        W.PhysicalExpectation.IntegerRewriteRequired or W.PhysicalExpectation.RewriteMayBeRequired;
     private static bool SameScalarWidenScope(ScalarWidenScope a,ScalarWidenScope b)=>
         a.Environment==b.Environment&&a.Endpoint==b.Endpoint&&a.Table==b.Table&&a.RelationOid==b.RelationOid&&a.FileNode==b.FileNode&&
         a.RowTypeOid==b.RowTypeOid&&a.ArrayTypeOid==b.ArrayTypeOid&&a.Columns.SequenceEqual(b.Columns);
@@ -100,13 +105,18 @@ public sealed partial class PostgreSqlAdapter
             }
             var s=source.Columns[position-1];var t=target.Columns[position-1];
             var rule=W.Describe(s,t);if(rule is null||ScalarWidenSpec(s.Native) is not {} newType||ScalarWidenSpec(t.Native) is not {} oldType||
-              !NativeScalarContract.IsWidening(oldType,newType)||rule.Physical is not(W.PhysicalExpectation.IntegerRewriteRequired or W.PhysicalExpectation.SameRepresentationTrialRequired))return null;
+              !NativeScalarContract.IsWidening(oldType,newType)||rule.Physical is not(W.PhysicalExpectation.IntegerRewriteRequired or W.PhysicalExpectation.SameRepresentationTrialRequired or W.PhysicalExpectation.RewriteMayBeRequired))return null;
             var sourceCol=Parse<ColumnDef>(left[id].Definition);var targetCol=Parse<ColumnDef>(right[id].Definition);
             if(sourceCol with{Type=targetCol.Type}!=targetCol||rows.RowCount is <0 or >10000||rows.ByteCount is <0 or >16777216||
                 !NativeScalarContract.IsDigest(rows.ValueSha256)||rows.ShapeSha256!=NativeScalarWitness.Capture(ScalarWidenColumns(target),Array.Empty<ImmutableArray<NativeScalarValue>>()).ShapeSha256)return null;
+            static string N(int value)=>value.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var sqlType=rule.NewType.Kind switch{
                 W.Kind.VarChar=>"pg_catalog.varchar("+rule.NewType.Length!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)+")",
-                W.Kind.Int=>"pg_catalog.int4",W.Kind.BigInt=>"pg_catalog.int8",_=>null};
+                W.Kind.Int=>"pg_catalog.int4",W.Kind.BigInt=>"pg_catalog.int8",
+                W.Kind.Numeric=>"pg_catalog.numeric("+N(rule.NewType.Precision!.Value)+","+N(rule.NewType.Scale!.Value)+")",
+                W.Kind.Time=>"pg_catalog.time("+N(rule.NewType.Scale!.Value)+")",
+                W.Kind.Timestamp=>"pg_catalog.timestamp("+N(rule.NewType.Scale!.Value)+")",
+                W.Kind.TimestampTz=>"pg_catalog.timestamptz("+N(rule.NewType.Scale!.Value)+")",_=>null};
             if(sqlType is null)return null;
             var sql="ALTER TABLE "+Name(table)+" ALTER COLUMN "+Q(column.Name)+" TYPE "+sqlType+";";
             var expected=CatalogSnapshot.Create(Engine.PostgreSql,report.Target.Objects.Select(o=>o.Id==id?left[id]:o),report.Target.CoverageLimits);

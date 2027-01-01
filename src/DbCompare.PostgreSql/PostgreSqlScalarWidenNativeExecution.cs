@@ -103,7 +103,7 @@ public sealed partial class PostgreSqlAdapter
         var firstTarget=await ReadScalarWidenEndpoint(t,table,column,false,false,ct);
         var rule=PostgreSqlNativeWidening.Describe(firstSource.Native.Columns.Single(c=>c.Column==column),firstTarget.Native.Columns.Single(c=>c.Column==column));
         RequireScalarWiden(rule is not null,"pg_scalar_widen_rule");
-        var rewrite=rule!.Physical==PostgreSqlNativeWidening.PhysicalExpectation.IntegerRewriteRequired;
+        var rewrite=ScalarWidenRequiresRewrite(rule!);
         var a=await ReadScalarWidenEndpoint(s,table,column,false,false,ct);var b=await ReadScalarWidenEndpoint(t,table,column,rewrite,false,ct);
         RequireScalarWiden(SameScalarWidenScope(firstSource.Native,a.Native)&&SameScalarWidenScope(firstTarget.Native,b.Native)&&
             firstSource.Catalog.Fingerprint==a.Catalog.Fingerprint&&firstTarget.Catalog.Fingerprint==b.Catalog.Fingerprint,"pg_scalar_widen_stale_review");

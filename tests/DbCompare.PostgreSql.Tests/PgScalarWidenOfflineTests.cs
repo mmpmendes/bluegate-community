@@ -17,7 +17,19 @@ internal static class PgScalarWidenOfflineTests
         var int4=new W.NativeType(23,"pg_catalog","int4",-1,"integer",4,true,"p",0,0,null);
         var varchar8=new W.NativeType(1043,"pg_catalog","varchar",12,"character varying(8)",-1,false,"x",100,100,coll);
         var varchar32=varchar8 with{Typmod=36,FormatType="character varying(32)"};
-        foreach(var (oldType,newType,rewrite) in new[]{(int2,int4,true),(varchar8,varchar32,false)})
+        W.NativeType Numeric(int p,int scale)=>new(1700,"pg_catalog","numeric",4+((p<<16)|(scale&2047)), $"numeric({p},{scale})",-1,false,"m",0,0,null);
+        W.NativeType Temporal(uint oid,string label,int scale)=>new(oid,"pg_catalog",label,scale,
+            label=="time"?$"time({scale}) without time zone":$"timestamp({scale}) "+(label=="timestamptz"?"with time zone":"without time zone"),8,true,"p",0,0,null);
+        var wideningCases=new[]{
+            (int2,int4,true,"pg_catalog.int4",NativeScalarValue.Integer(short.MinValue)),
+            (varchar8,varchar32,false,"pg_catalog.varchar(32)",NativeScalarValue.NativeBytes(System.Text.Encoding.UTF8.GetBytes("Å漢𝄞 ").ToImmutableArray())),
+            (Numeric(10,2),Numeric(14,4),true,"pg_catalog.numeric(14,4)",NativeScalarValue.ExactNumeric("-9999999999",2)),
+            (Numeric(4,-2),Numeric(8,1),true,"pg_catalog.numeric(8,1)",NativeScalarValue.ExactNumeric("-9999",-2)),
+            (Numeric(3,5),Numeric(5,6),true,"pg_catalog.numeric(5,6)",NativeScalarValue.ExactNumeric("-999",5)),
+            (Temporal(1083,"time",3),Temporal(1083,"time",6),false,"pg_catalog.time(6)",new NativeScalarValue(NativeScalarValueKind.Temporal,"23:59:59.9990000")),
+            (Temporal(1114,"timestamp",3),Temporal(1114,"timestamp",6),false,"pg_catalog.timestamp(6)",new NativeScalarValue(NativeScalarValueKind.Temporal,"2024-02-29T12:34:56.1230000")),
+            (Temporal(1184,"timestamptz",3),Temporal(1184,"timestamptz",6),false,"pg_catalog.timestamptz(6)",new NativeScalarValue(NativeScalarValueKind.Temporal,"2024-02-29T09:34:56.1230000Z"))};
+        foreach(var (oldType,newType,rewrite,sqlType,value) in wideningCases)
         {
             var table=new ObjectKey(ObjectKind.Table,schema,rewrite?"bg_col_widen_int":"bg_col_widen_varchar");
             var id=new ObjectKey(ObjectKind.Column,schema,"id",table.Name);var payload=new ObjectKey(ObjectKind.Column,schema,"payload",table.Name);
@@ -29,17 +41,17 @@ internal static class PgScalarWidenOfflineTests
             var source=Scope(true,newType);var target=Scope(false,oldType);
             var common=new[]{Defaults(version:170012),Roles(),Obj(sk,new{Kind="schema"}),SchemaPermission(schema,owner),PgIndexTable(table),PgIndexPermission(table)};
             CatalogSnapshot Catalog(ScalarWidenScope scope)=>CatalogSnapshot.Create(Engine.PostgreSql,common.Concat(scope.Columns.Select(Col)),
-                new[]{CheckEnvironmentEvidence,"PostgreSQL independent CHECK table: "+table.Id,DefaultEnvironmentEvidence,ViewEnvironmentEvidence,"PostgreSQL direct view base type context: "+table.Id,UniqueEnvironmentEvidence,"PostgreSQL UNIQUE table outbound context: "+table.Id}.Concat(scope.Columns.Where(c=>c.Native.Oid!=1043).Select(c=>"PostgreSQL independent DEFAULT column: "+c.Column.Id)));
+                new[]{CheckEnvironmentEvidence,"PostgreSQL independent CHECK table: "+table.Id,DefaultEnvironmentEvidence,ViewEnvironmentEvidence,"PostgreSQL direct view base type context: "+table.Id,UniqueEnvironmentEvidence,"PostgreSQL UNIQUE table outbound context: "+table.Id}.Concat(scope.Columns.Where(c=>c.Native.Oid is 20 or 21 or 23).Select(c=>"PostgreSQL independent DEFAULT column: "+c.Column.Id)));
             var left=Catalog(source);var right=Catalog(target);
             var report=Compare(left,right) with{SourceEndpoint=leftEndpoint,TargetEndpoint=rightEndpoint};
             var request=new SelectionRequest(left.Fingerprint,right.Fingerprint,[payload.Id],false,false,leftEndpoint,rightEndpoint);
-            var value=rewrite?NativeScalarValue.Integer(short.MinValue):NativeScalarValue.NativeBytes(System.Text.Encoding.UTF8.GetBytes("Å漢𝄞 ").ToImmutableArray());
+
             ImmutableArray<ImmutableArray<NativeScalarValue>> values=[[NativeScalarValue.Integer(9),value],[NativeScalarValue.Integer(9),value],[NativeScalarValue.Integer(10),NativeScalarValue.Null]];
             NativeScalarRowWitness Witness(ScalarWidenScope scope,ImmutableArray<ImmutableArray<NativeScalarValue>> r)=>NativeScalarWitness.Capture(ScalarWidenColumns(scope),r);
             var witness=Witness(target,values);
             var draft=BindScalarWidenDraft(report,request,source,target,witness);
             Check(draft is not null&&!draft.CanApply&&!ScalarWidenNativeGatePassed&&draft.ExpectedRewrite==rewrite&&draft.ExpectedTarget.Fingerprint==left.Fingerprint,"scalar widen exact typed native closed review "+newType.Name);
-            Check(draft!.Sql.Contains(rewrite?"TYPE pg_catalog.int4":"TYPE pg_catalog.varchar(32)",StringComparison.Ordinal)&&draft.MatchesBefore(left,right,source,target,witness),"scalar widen SQL and exact precondition "+newType.Name);
+            Check(draft!.Sql.Contains("TYPE "+sqlType,StringComparison.Ordinal)&&draft.MatchesBefore(left,right,source,target,witness),"scalar widen SQL and exact precondition "+newType.Name);
             var file=rewrite?999U:target.FileNode;
             var after=target with{FileNode=file,Columns=target.Columns.Select(c=>c.Column==payload?c with{Native=newType,AttributeVersion=11,NativeEvidenceSha256=ModelJson.Hash("after"),RelationFileNode=file}:c with{RelationFileNode=file}).ToImmutableArray()};
             var afterWitness=Witness(after,values);
@@ -52,6 +64,37 @@ internal static class PgScalarWidenOfflineTests
                 BindScalarWidenDraft(report,request,source with{Columns=source.Columns.SetItem(1,source.Columns[1] with{HasMissingValue=true})},target,witness) is null&&
                 BindScalarWidenDraft(report,request,source,target with{Columns=target.Columns.Reverse().ToImmutableArray()},witness) is null,"scalar widen extra selection historical value and ordinal rejected "+newType.Name);
         }
+        WireTests();
+    }
+    private static void WireTests()
+    {
+        byte[] Hex(string text)=>Convert.FromHexString(text);
+        var numeric=new NativeScalarSpec(Engine.PostgreSql,NativeScalarKind.Numeric,Precision:14,Scale:4);
+        var neg=new NativeScalarSpec(Engine.PostgreSql,NativeScalarKind.Numeric,Precision:4,Scale:-2);
+        var tiny=new NativeScalarSpec(Engine.PostgreSql,NativeScalarKind.Numeric,Precision:3,Scale:5);
+        NativeScalarValue? Decode(NativeScalarSpec type,string hex)=>PostgreSqlWidenWireValue.Decode(type,Hex(hex));
+        Check(Decode(numeric,"0002000000000004000104D2")==NativeScalarValue.ExactNumeric("11234",4),"numeric wire base10000 exact");
+        Check(Decode(numeric,"0002000000000002000108FC")==Decode(numeric,"0002000000000004000108FC"),
+            "numeric wire same value across declared display-scale widening");
+        var wide=numeric with{Precision=40,Scale=0};
+        Check(Decode(wide,"000A000900000000"+string.Concat(Enumerable.Repeat("270F",10)))==
+            NativeScalarValue.ExactNumeric(new string('9',40),0),"numeric wire precision beyond CLR decimal");
+        Check(Decode(neg,"0002000140000000006326AC")==NativeScalarValue.ExactNumeric("-9999",-2),"numeric wire signed negative declared scale");
+        Check(Decode(tiny,"0002FFFF0000000500632328")==NativeScalarValue.ExactNumeric("999",5),"numeric wire scale exceeds precision");
+        Check(Decode(numeric,"00000000C0000000") is null&&Decode(numeric,"00000000D0000000") is null&&
+            Decode(numeric,"00010000000000002710") is null&&Decode(numeric,"00010000000000000000") is null,
+            "numeric wire special or malformed values rejected");
+        var time=new NativeScalarSpec(Engine.PostgreSql,NativeScalarKind.Time,Scale:6);
+        var stamp=new NativeScalarSpec(Engine.PostgreSql,NativeScalarKind.Timestamp,Scale:6);
+        var tz=stamp with{Kind=NativeScalarKind.TimestampTz};
+        Check(Decode(time,"0000000000000001")==new NativeScalarValue(NativeScalarValueKind.Temporal,"00:00:00.0000010"),
+            "time wire exact microseconds");
+        Check(Decode(stamp,"FFFFFFFFFFFFFFFF")==new NativeScalarValue(NativeScalarValueKind.Temporal,"1999-12-31T23:59:59.9999990")&&
+            Decode(tz,"0000000000000000")==new NativeScalarValue(NativeScalarValueKind.Temporal,"2000-01-01T00:00:00.0000000Z"),
+            "timestamp wire native epoch and UTC instant");
+        Check(Decode(stamp,"7FFFFFFFFFFFFFFF") is null&&Decode(stamp,"8000000000000000") is null&&
+            Decode(time,"000000141DD76000") is null&&Decode(time,"0000") is null,
+            "temporal infinity, 24h and malformed cells rejected");
     }
 static void Check(bool success,string label)
 { if(!success)throw new Exception(label);Console.WriteLine("PASS "+label); }

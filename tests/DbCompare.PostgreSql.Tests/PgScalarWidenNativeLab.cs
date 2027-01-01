@@ -10,6 +10,18 @@ using static DbCompare.PostgreSql.PostgreSqlAdapter;
 internal static class PgScalarWidenNativeLab
 {
     private sealed record Request(string Source,string Target,string Restore,string Owner,string Nonce,string Table);
+    private static readonly IReadOnlyDictionary<string,(string Before,string After,bool Rewrite)> Cases=
+        new Dictionary<string,(string,string,bool)>(StringComparer.Ordinal)
+        {
+            ["bg_col_widen_int"]=("smallint","integer",true),
+            ["bg_col_widen_varchar"]=("character varying(8)","character varying(32)",false),
+            ["bg_col_widen_numeric"]=("numeric(10,2)","numeric(14,4)",true),
+            ["bg_col_widen_numeric_neg"]=("numeric(4,-2)","numeric(8,1)",true),
+            ["bg_col_widen_numeric_pos"]=("numeric(3,5)","numeric(5,6)",true),
+            ["bg_col_widen_time"]=("time(3) without time zone","time(6) without time zone",false),
+            ["bg_col_widen_timestamp"]=("timestamp(3) without time zone","timestamp(6) without time zone",false),
+            ["bg_col_widen_timestamptz"]=("timestamp(3) with time zone","timestamp(6) with time zone",false)
+        };
     private sealed class Failure(string reason):Exception(reason);
     private static void Require(bool condition,string reason){if(!condition)throw new Failure(reason);}
     private static int Port(string connection)=>new NpgsqlConnectionStringBuilder(connection).Port;
@@ -42,7 +54,7 @@ internal static class PgScalarWidenNativeLab
             Require(Environment.GetEnvironmentVariable("BLUEGATE_LAB_TERMS_ACCEPTED")=="1"&&Environment.GetEnvironmentVariable("BLUEGATE_PG_SCALAR_WIDEN_NATIVE_ONLY")=="1"&&
                 !ScalarWidenNativeGatePassed,"closed separate disposable qualification path required");
             var r=JsonSerializer.Deserialize<Request>(await Console.In.ReadLineAsync()??"",new JsonSerializerOptions{PropertyNameCaseInsensitive=true});
-            Require(r is not null&&Regex.IsMatch(r.Nonce,"^[a-f0-9]{48}$")&&r.Table is "bg_col_widen_int" or "bg_col_widen_varchar","fixed explicit disposable variant required");
+            Require(r is not null&&Regex.IsMatch(r.Nonce,"^[a-f0-9]{48}$")&&Cases.ContainsKey(r.Table),"fixed explicit disposable variant required");
             Require(new[]{Port(r!.Source),Port(r.Target),Port(r.Restore)}.Distinct().Count()==3&&Port(r.Owner)==Port(r.Target),"three distinct disposable endpoints and direct owner");
             using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(5));var ct=timeout.Token;
             await Verify(r.Source,"dbcmp_reader",r.Nonce+":source",ct);await Verify(r.Target,"dbcmp_reader",r.Nonce+":target",ct);
@@ -53,9 +65,9 @@ internal static class PgScalarWidenNativeLab
             Task<ScalarWidenExecutionReview> Review()=>PrepareScalarWidenExecutionReviewAsync(source,target,owner,report,selection,ct);
             ScalarWidenApproval Approval(ScalarWidenExecutionReview review)=>new(review.Hash,true,true,true,review.Draft.ExpectedRewrite);
             Task<ScalarWidenResult> Execute(ScalarWidenExecutionReview rev,ScalarWidenApproval approved,Endpoint writer,bool rollback)=>ExecuteScalarWidenNativeAsync(rev,approved,source,target,writer,rollback,ct);
-            var rejected=await Review();var draft=rejected.Draft;bool rewrite=r.Table=="bg_col_widen_int";
+            var rejected=await Review();var draft=rejected.Draft;var expected=Cases[r.Table];bool rewrite=expected.Rewrite;
             Require(draft.Column==column&&draft.Target.Columns[1].Column==column&&draft.OriginalRows.RowCount>=2&&draft.ExpectedRewrite==rewrite&&
-                draft.Rule.OldType.CanonicalType==(rewrite?"smallint":"character varying(8)")&&draft.Rule.NewType.CanonicalType==(rewrite?"integer":"character varying(32)")&&!draft.CanApply,
+                draft.Rule.OldType.CanonicalType==expected.Before&&draft.Rule.NewType.CanonicalType==expected.After&&!draft.CanApply,
                 "exact native type range and explicit rewrite determination");
             Console.WriteLine("PASS native widening review binds type, ordinal, values and expected rewrite");
             var restore=await RestoreWitness(r.Owner,r.Restore,table,ct);

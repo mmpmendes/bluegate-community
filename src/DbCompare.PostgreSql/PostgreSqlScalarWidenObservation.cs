@@ -7,8 +7,8 @@ namespace DbCompare.PostgreSql;
 
 public sealed partial class PostgreSqlAdapter
 {
-    // Closed independent ordinary heap widening, initially native varchar
-    // and integer. No default, missing value, dependency, identity, custom
+    // Closed independent ordinary heap widening, including bounded native
+    // numeric and temporal precision. No default, missing value, dependency, identity, custom
     // collation or special table is assumed safe by type compatibility.
     internal static bool ScalarWidenNativeGatePassed=>false;
     internal sealed record ScalarWidenScope(IdentityEnvironment Environment,EndpointIdentity Endpoint,ObjectKey Table,uint RelationOid,uint FileNode,uint RowTypeOid,uint ArrayTypeOid,ImmutableArray<W.Observation> Columns);
@@ -32,14 +32,20 @@ WITH t AS (
  AND (SELECT count(*) FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0)=c.relnatts
  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_type p ON p.oid=a.atttypid
    WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT COALESCE((
-    a.attnum<=c.relnatts AND a.atttypid IN(20,21,23,1043) AND p.typnamespace='pg_catalog'::regnamespace
-    AND ((p.oid=20 AND p.typname='int8') OR (p.oid=21 AND p.typname='int2') OR (p.oid=23 AND p.typname='int4') OR (p.oid=1043 AND p.typname='varchar'))
-    AND p.typtype='b' AND p.typisdefined AND p.typbasetype=0 AND p.typelem=0 AND ((p.oid=1043 AND p.typcategory='S') OR (p.oid<>1043 AND p.typcategory='N'))
-    AND ((p.oid=1043 AND a.atttypmod BETWEEN 5 AND 10485764 AND a.attcollation=100) OR (p.oid<>1043 AND a.atttypmod=-1 AND a.attcollation=0)) AND a.attndims=0 AND NOT a.attisdropped AND a.attacl IS NULL
+    a.attnum<=c.relnatts AND a.atttypid IN(20,21,23,1043,1700,1083,1114,1184) AND p.typnamespace='pg_catalog'::regnamespace
+    AND ((p.oid=20 AND p.typname='int8') OR (p.oid=21 AND p.typname='int2') OR (p.oid=23 AND p.typname='int4') OR (p.oid=1043 AND p.typname='varchar') OR (p.oid=1700 AND p.typname='numeric') OR (p.oid=1083 AND p.typname='time') OR (p.oid=1114 AND p.typname='timestamp') OR (p.oid=1184 AND p.typname='timestamptz'))
+    AND p.typtype='b' AND p.typisdefined AND p.typbasetype=0 AND p.typelem=0 AND ((p.oid=1043 AND p.typcategory='S') OR (p.oid IN(20,21,23,1700) AND p.typcategory='N') OR (p.oid IN(1083,1114,1184) AND p.typcategory='D'))
+    AND ((p.oid=1043 AND a.atttypmod BETWEEN 5 AND 10485764 AND a.attcollation=100) OR (p.oid IN(20,21,23) AND a.atttypmod=-1 AND a.attcollation=0) OR (p.oid=1700 AND a.atttypmod>=4 AND a.attcollation=0) OR (p.oid IN(1083,1114,1184) AND a.atttypmod BETWEEN 0 AND 6 AND a.attcollation=0)) AND a.attndims=0 AND NOT a.attisdropped AND a.attacl IS NULL
     AND NOT a.atthasdef AND NOT a.atthasmissing AND a.attmissingval IS NULL AND a.attidentity='' AND a.attgenerated=''
     AND a.attislocal AND a.attinhcount=0 AND (a.attstattarget IS NULL OR a.attstattarget=-1)
     AND array_ndims(a.attoptions)=1 AND array_lower(a.attoptions,1)=1 AND cardinality(a.attoptions)=1
-    AND a.attfdwoptions IS NULL AND a.attstorage=p.typstorage AND ((p.oid=1043 AND p.typstorage='x') OR (p.oid<>1043 AND p.typstorage='p')) AND a.attcompression=''),false))
+    AND a.attfdwoptions IS NULL AND a.attstorage=p.typstorage AND ((p.oid=1043 AND p.typstorage='x') OR (p.oid=1700 AND p.typstorage='m') OR (p.oid IN(20,21,23,1083,1114,1184) AND p.typstorage='p')) AND a.attcompression=''
+    AND (p.oid NOT IN(1700,1083,1114,1184) OR EXISTS(SELECT 1 FROM pg_catalog.pg_proc f
+      WHERE f.oid=p.typsend AND f.oid<16384 AND f.pronamespace='pg_catalog'::regnamespace
+      AND f.pronargs=1 AND f.proargtypes[0]=p.oid AND f.prorettype=17 AND NOT f.proretset
+      AND f.proisstrict AND f.provolatile IN('i','s')
+      AND f.proname=CASE p.oid WHEN 1700 THEN 'numeric_send' WHEN 1083 THEN 'time_send'
+          WHEN 1114 THEN 'timestamp_send' WHEN 1184 THEN 'timestamptz_send' END))),false))
  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_attrdef d WHERE d.adrelid=c.oid)
  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conrelid=c.oid OR k.confrelid=c.oid)
  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid=c.oid)
@@ -131,6 +137,10 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
             W.Kind.SmallInt=>new(Engine.PostgreSql,NativeScalarKind.SmallInt),
             W.Kind.Int=>new(Engine.PostgreSql,NativeScalarKind.Int),
             W.Kind.BigInt=>new(Engine.PostgreSql,NativeScalarKind.BigInt),
+            W.Kind.Numeric=>new(Engine.PostgreSql,NativeScalarKind.Numeric,Precision:shape.Precision,Scale:shape.Scale),
+            W.Kind.Time=>new(Engine.PostgreSql,NativeScalarKind.Time,Scale:shape.Scale),
+            W.Kind.Timestamp=>new(Engine.PostgreSql,NativeScalarKind.Timestamp,Scale:shape.Scale),
+            W.Kind.TimestampTz=>new(Engine.PostgreSql,NativeScalarKind.TimestampTz,Scale:shape.Scale),
             W.Kind.VarChar when native.Collation is {} c=>new(Engine.PostgreSql,NativeScalarKind.VarChar,Length:shape.Length,
                 Collation:new(c.Schema,c.Name,c.DatabaseProvider,c.DatabaseCollate+"|"+c.DatabaseCType,c.DatabaseCatalogVersion,c.Deterministic)),
             _=>null
@@ -141,12 +151,21 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
         =>scope.Columns.Select(c=>NativeScalarContract.ValidateColumn(new NativeScalarColumn(c.Column,c.Position,ScalarWidenSpec(c.Native)!,c.Nullable,c.NativeEvidenceSha256))).ToImmutableArray();
 
     // Capture every selected-table cell, including unselected siblings,
-    // duplicate rows, NULL, raw UTF-8 and integers. No CLR decimal/float cast.
+    // duplicate rows, NULL, raw UTF-8, integers and exact native numeric/temporal wire cells. No CLR decimal/float cast.
     internal static async Task<NativeScalarRowWitness?> ReadScalarWidenRows(NpgsqlConnection db,NpgsqlTransaction tx,ScalarWidenScope scope,CancellationToken ct)
     {
         if(!ReferenceEquals(tx.Connection,db)||scope.Columns.IsDefaultOrEmpty)return null;
         var columns=ScalarWidenColumns(scope);
-        var fields=string.Join(", ",columns.Select(c=>NativeScalarContract.IsInteger(c.Type.Kind)?Q(c.Key.Name)+"::pg_catalog.int8":"pg_catalog.convert_to("+Q(c.Key.Name)+", 'UTF8')"));
+        var fields=string.Join(", ",columns.Select(c=>c.Type.Kind switch
+        {
+            NativeScalarKind.SmallInt or NativeScalarKind.Int or NativeScalarKind.BigInt=>Q(c.Key.Name)+"::pg_catalog.int8",
+            NativeScalarKind.VarChar=>"pg_catalog.convert_to("+Q(c.Key.Name)+", 'UTF8')",
+            NativeScalarKind.Numeric=>"pg_catalog.numeric_send("+Q(c.Key.Name)+")",
+            NativeScalarKind.Time=>"pg_catalog.time_send("+Q(c.Key.Name)+")",
+            NativeScalarKind.Timestamp=>"pg_catalog.timestamp_send("+Q(c.Key.Name)+")",
+            NativeScalarKind.TimestampTz=>"pg_catalog.timestamptz_send("+Q(c.Key.Name)+")",
+            _=>throw new PlanBlockedException("pg_scalar_widen_row_type","No native value witness for this type.")
+        }));
         var rows=new List<ImmutableArray<NativeScalarValue>>();long bytes=0;
         await using var q=new NpgsqlCommand("SELECT "+fields+" FROM ONLY "+Name(scope.Table)+" LIMIT 10001",db,tx){CommandTimeout=45};
         await using var r=await q.ExecuteReaderAsync(ct);
@@ -157,7 +176,13 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
             {
                 if(r.IsDBNull(i)){cells.Add(NativeScalarValue.Null);bytes+=5;}
                 else if(NativeScalarContract.IsInteger(columns[i].Type.Kind)){cells.Add(NativeScalarValue.Integer(r.GetInt64(i)));bytes+=25;}
-                else{var value=r.GetFieldValue<byte[]>(i);bytes+=value.Length+5L;cells.Add(NativeScalarValue.NativeBytes(value.ToImmutableArray()));}
+                else
+                {
+                    var value=r.GetFieldValue<byte[]>(i);bytes+=value.Length+5L;
+                    var cell=columns[i].Type.Kind==NativeScalarKind.VarChar?NativeScalarValue.NativeBytes(value.ToImmutableArray()):
+                        PostgreSqlWidenWireValue.Decode(columns[i].Type,value);
+                    if(cell is null)return null;cells.Add(cell);
+                }
                 if(bytes>16*1024*1024)return null;
             }
             rows.Add(cells.ToImmutable());
