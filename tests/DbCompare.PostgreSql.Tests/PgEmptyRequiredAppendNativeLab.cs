@@ -46,7 +46,7 @@ internal static class PgEmptyRequiredAppendNativeLab
         {
             await using(var setup=new NpgsqlCommand("SET LOCAL search_path TO pg_catalog; SET LOCAL standard_conforming_strings=on;",db,tx))await setup.ExecuteNonQueryAsync(ct);
             bool blocked=false;
-            try{await using var omit=new NpgsqlCommand("INSERT INTO ONLY "+name+" (id) VALUES (919);",db,tx);await omit.ExecuteNonQueryAsync(ct);}
+            try{await using var omit=new NpgsqlCommand("INSERT INTO "+name+" (id) VALUES (919);",db,tx);await omit.ExecuteNonQueryAsync(ct);}
             catch(PostgresException e) when(e.SqlState=="23502"){blocked=true;}
             finally{await tx.RollbackAsync(CancellationToken.None);}
             Require(blocked,"future omitted required value native NOT NULL rejection");
@@ -58,7 +58,7 @@ internal static class PgEmptyRequiredAppendNativeLab
                 await using(var setup=new NpgsqlCommand("SET LOCAL search_path TO pg_catalog; SET LOCAL standard_conforming_strings=on;",db,tx))await setup.ExecuteNonQueryAsync(ct);
                 string cols=broad?"id,tail_numeric,tail_char,tail_varchar,tail_bytes,tail_date,tail_time,tail_stamp,tail_tz,tail_uuid,tail_bool":"id,tail_small,tail_big";
                 string values=broad?"919,1.2500,'a  ','abc',pg_catalog.decode('00ff','hex'),DATE '2024-02-29',TIME '12:34:56.123456',TIMESTAMP '2024-02-29 12:34:56.123456',TIMESTAMPTZ '2024-02-29 12:34:56.123456+00','ffffffff-ffff-ffff-ffff-ffffffffffff',true":"919,-32768,9223372036854775807";
-                await using var add=new NpgsqlCommand("INSERT INTO ONLY "+name+" ("+cols+") VALUES ("+values+");",db,tx);
+                await using var add=new NpgsqlCommand("INSERT INTO "+name+" ("+cols+") VALUES ("+values+");",db,tx);
                 Require(await add.ExecuteNonQueryAsync(ct)==1,"future explicit complete native row accepted");
                 var shape=await ObserveBroadAppendScope(db,tx,table,ct);
                 var rows=shape is null?null:await ReadBroadAppendRows(db,tx,shape,shape.Columns.Length,ct);
@@ -76,7 +76,7 @@ internal static class PgEmptyRequiredAppendNativeLab
         var b=new NpgsqlConnectionStringBuilder(request.Owner){Pooling=false,Timeout=5};
         await using var db=new NpgsqlConnection(b.ConnectionString);await db.OpenAsync(ct);
         await using var hold=await db.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
-        await using(var insert=new NpgsqlCommand("INSERT INTO ONLY "+TableSql(table)+" (id) VALUES (777);",db,hold))
+        await using(var insert=new NpgsqlCommand("INSERT INTO "+TableSql(table)+" (id) VALUES (777);",db,hold))
             Require(await insert.ExecuteNonQueryAsync(ct)==1,"late row held uncommitted");
         using var cancel=CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task<EmptyRequiredAppendResult>? pending=null;bool committed=false;
