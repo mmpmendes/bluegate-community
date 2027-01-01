@@ -1,0 +1,135 @@
+using System.Collections.Immutable;
+using System.Text.Json.Nodes;
+using DbCompare.Core;
+using DbCompare.SqlServer;
+using Microsoft.SqlServer.TransactSql.ScriptDom;
+using static DbCompare.SqlServer.SqlServerIntegerDefaultContract;
+
+internal static class SqlServerIntegerDefaultContractTests
+{
+    internal static int Run()
+    {
+        int n=0;
+        void Check(bool ok,string name){if(!ok)throw new Exception(name);Console.WriteLine("PASS "+name);n++;}
+        foreach(var (expr,type,value) in new (string,OrdinaryIntegerType,long)[]
+        {
+            ("((0))",OrdinaryIntegerType.Int,0),("((-7))",OrdinaryIntegerType.Int,-7),("((+42))",OrdinaryIntegerType.Int,42),
+            ("(-2147483648.)",OrdinaryIntegerType.Int,int.MinValue),("((2147483647))",OrdinaryIntegerType.Int,int.MaxValue),
+            ("((-9223372036854775808.))",OrdinaryIntegerType.BigInt,long.MinValue),("((9223372036854775807.))",OrdinaryIntegerType.BigInt,long.MaxValue),
+            ("((-2147483649.))",OrdinaryIntegerType.BigInt,-2147483649),("((2147483648.))",OrdinaryIntegerType.BigInt,2147483648),
+            ("((-9223372036854775808))",OrdinaryIntegerType.BigInt,long.MinValue),("(+0)",OrdinaryIntegerType.BigInt,0)
+        })
+        {
+            var literal=Parse(expr,type);
+            Check(literal?.Value==value&&literal.Type==type&&literal.ObservedDefinitionSha256==ModelJson.Hash(expr)&&
+                literal.Sql=="("+value.ToString(System.Globalization.CultureInfo.InvariantCulture)+")","exact typed signed/zero/boundary "+expr);
+        }
+        foreach(var expr in new[]{"(-2147483649.)","(2147483648.)","(1.0)","(1.)","(1e1)","(0x01)","(NULL)","('1')","(1+2)",
+            "(-(-1))","(ABS(-1))","(CAST(1 AS int))","(7/* hidden */)","(7)--","(7); DROP TABLE dbo.other;","(7) FOR [probe] WITH VALUES",
+            "(((7))) FOR [probe]","(7)\n","(01)"})
+            Check(Parse(expr,OrdinaryIntegerType.Int) is null,"reject non-signed-int or out-of-range "+expr.Replace("\n","\\n"));
+        foreach(var expr in new[]{"((-9223372036854775809.))","((9223372036854775808.))","(9999999999999999999999999)"})
+            Check(Parse(expr,OrdinaryIntegerType.BigInt) is null,"reject bigint overflow "+expr);
+        Check(Parse("(0)",OrdinaryIntegerType.SmallInt) is null,"other families remain outside eligible int/bigint draft");
+        var table=new ObjectKey(ObjectKind.Table,"dbo","it]ems");
+        var schema=new ObjectKey(ObjectKind.Schema,"dbo","dbo");
+        var column=new ObjectKey(ObjectKind.Column,"dbo","new]n",table.Name);
+        var seed=new ObjectKey(ObjectKind.Column,"dbo","seed",table.Name);
+        var constraint=new ObjectKey(ObjectKind.Constraint,"dbo","df]new",table.Name);
+        var other=new ObjectKey(ObjectKind.Table,"dbo","other");
+        CatalogObject Obj(ObjectKey k,string def,params string[] deps)=>new(k,def,true,null,deps.ToImmutableArray());
+        JsonObject Column(ObjectKey k,string type,int ordinal,bool nullable,string? expression)
+        {
+            var j=new JsonObject{["name"]=k.Name,["typeSchema"]="sys",["typeName"]=type,["ordinal"]=ordinal,
+                ["max_length"]=type=="int"?4:8,["precision"]=type=="int"?10:19,["scale"]=0,["is_nullable"]=nullable,
+                ["defaultDefinition"]=expression,["generated_always_type"]=0,["xml_collection_id"]=0,["is_ansi_padded"]=false};
+            foreach(var flag in new[]{"is_identity","is_computed","is_sparse","is_hidden","is_rowguidcol","is_filestream","is_column_set","is_masked","is_sensitive","has_user_statistics","has_legacy_default","has_bound_rule"})j[flag]=false;
+            foreach(var field in new[]{"encryption_type","collation_name","computedDefinition","identitySeed","identityIncrement","identityNotForReplication"})j[field]=null;
+            return j;
+        }
+        JsonObject Parent(JsonObject[] columns,JsonObject? def)
+        {
+            var j=new JsonObject{["objectType"]="USER_TABLE",["temporal_type"]=0,["ledger_type"]=0,["text_in_row_limit"]=0,["durability"]=0,
+                ["uses_ansi_nulls"]=true,["lock_escalation_desc"]="TABLE",["databaseCollation"]="Latin1_General_100_CI_AS",["defaultTableFilegroup"]="PRIMARY",
+                ["columns"]=new JsonArray(columns.Select(c=>c.DeepClone()).ToArray()),["children"]=def is null?null:new JsonArray(def.DeepClone()),["indexes"]=null};
+            foreach(var flag in new[]{"has_explicit_owner","has_security_policy","is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table","has_change_tracking","has_fulltext_index","has_extended_properties","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled"})j[flag]=false;
+            return j;
+        }
+        var ns=Obj(schema,"{\"owner\":\"dbo\"}");
+        var unrelated=Obj(other,"target unrelated",schema.Id);
+        CatalogSnapshot Snap(params CatalogObject[] objects)=>CatalogSnapshot.Create(Engine.SqlServer,objects,["SQL Server catalog major version: 16","coverage incomplete"]);
+        (CatalogSnapshot, CatalogSnapshot) Fixture(Operation op,string expr="((-7))",string type="int",bool existingNullable=true)
+        {
+            bool existing=op==Operation.ExistingColumn,nullable=existing?existingNullable:op==Operation.AppendNullable;
+            var sc=Column(column,type,existing?1:2,nullable,expr);
+            var old=existing?Column(column,type,1,nullable,null):Column(seed,"bigint",1,false,null);
+            var d=new JsonObject{["name"]=constraint.Name,["type_desc"]="DEFAULT_CONSTRAINT",["constraintColumn"]=column.Name,["definition"]=expr};
+            var srcCols=existing?new[]{sc}:new[]{old,sc};
+            var source=new List<CatalogObject>{ns,Obj(table,Parent(srcCols,d).ToJsonString(),schema.Id),Obj(column,sc.ToJsonString(),table.Id),Obj(constraint,d.ToJsonString(),table.Id)};
+            var oldKey=existing?column:seed;
+            var oldObj=Obj(oldKey,old.ToJsonString(),table.Id);
+            if(!existing)source.Add(oldObj);
+            return(Snap(source.ToArray()),Snap(ns,Obj(table,Parent([old],null).ToJsonString(),schema.Id),oldObj,unrelated));
+        }
+        ComparisonReport Report(Operation op,CatalogSnapshot a,CatalogSnapshot b)
+        {
+            var selected=op==Operation.ExistingColumn?constraint:column;
+            var o=a.Objects.Single(o=>o.Key==selected);
+            return new(Engine.SqlServer,a,b,[new(o.Id,o.Key,ChangeAction.Add,o.Definition,null,false,null,[],[])],[],
+                SourceEndpoint:new("source","db"),TargetEndpoint:new("target","db"));
+        }
+        SelectionRequest Request(ComparisonReport r)=>new(r.SourceFingerprint,r.TargetFingerprint,[r.Differences[0].Id],SourceEndpoint:r.SourceEndpoint,TargetEndpoint:r.TargetEndpoint);
+        foreach(var op in Enum.GetValues<Operation>())
+        {
+            var (a,b)=Fixture(op);
+            var p=Analyze(a,b,column,constraint,op);
+            var effect=op switch{Operation.ExistingColumn=>HistoricalEffect.PreserveExistingValues,
+                Operation.AppendNullable=>HistoricalEffect.NewColumnNull,_=>HistoricalEffect.NewColumnLiteral};
+            Check(p is {CanApply:false}&&p.Historical==effect&&p.RequiresExistingRowsConfirmation==(op==Operation.AppendRequired)&&
+                p.HistoricalNewValue==(op==Operation.AppendRequired?-7L:null),"distinct historical effect "+op);
+            var expected=p!;
+            Check(!expected.Sql.Contains("WITH VALUES",StringComparison.Ordinal)&&expected.Sql.Contains("DEFAULT (-7)",StringComparison.Ordinal)&&
+                expected.ExpectedTarget.Objects.Single(o=>o.Key==other).Definition==unrelated.Definition&&
+                expected.ExpectedTarget.CoverageLimits.SequenceEqual(b.CoverageLimits)&&
+                expected.ExpectedTarget.Objects.Single(o=>o.Key==table).Definition==a.Objects.Single(o=>o.Key==table).Definition,
+                "safe typed SQL and exact unrelated/logical target preservation "+op);
+            var parsed=new TSql160Parser(true).Parse(new StringReader(expected.Sql),out var errors);
+            Check(errors.Count==0&&parsed is TSqlScript{Batches:[var batch]}&&batch.Statements.Count==1,"escaped names remain a single typed statement "+op);
+            Check(Analyze(a,b,column,constraint,op,withValues:true) is null,"WITH VALUES cannot be inferred from catalog "+op);
+            var r=Report(op,a,b);var req=Request(r);var review=Bind(r,req,column,constraint,op);
+            Check(review is {CanApply:false}&&Bind(r,req,column,constraint,op)?.ReviewSha256==review.ReviewSha256,
+                "closed deterministic report binding "+op);
+            Check(Bind(r,req with{TargetFingerprint="stale"},column,constraint,op) is null&&
+                Bind(r,req with{AllowDestructive=true},column,constraint,op) is null&&
+                Bind(r,req with{ObjectIds=[column.Id,constraint.Id]},column,constraint,op) is null,"stale/destructive/partial multi-selection refused "+op);
+            var rows=ImmutableArray.Create(new Row(9),new Row(1),new Row(9));
+            var after=rows.Reverse().Select(x=>x with{New=expected.HistoricalNewValue}).ToImmutableArray();
+            Check(HistoricalRowsMatch(expected,rows,after),"historical bounded multiset preserved "+op);
+            Check(!HistoricalRowsMatch(expected,rows,after.SetItem(0,after[0] with{Old=1}))&&
+                !HistoricalRowsMatch(expected,rows,after.SetItem(0,after[0] with{New=100}))&&
+                !HistoricalRowsMatch(expected,rows,after.RemoveAt(0)),"same count but changed row multiplicity/value, or missing row refused "+op);
+            var alias=Obj(new(ObjectKind.Constraint,"dbo",constraint.Name.ToUpperInvariant(),"other"),"collision",other.Id);
+            Check(Analyze(a,Snap(b.Objects.Append(alias).ToArray()),column,constraint,op) is null,"schema-wide name alias collision blocked "+op);
+            var dependency=Obj(new(ObjectKind.View,"dbo","outside"),"external",table.Id);
+            Check(Analyze(Snap(a.Objects.Append(dependency).ToArray()),b,column,constraint,op) is null,"incident observed external dependency refused "+op);
+            // Atomically change raw child definition without changing nested
+            // parent, proving independently observed metadata cannot diverge.
+            Check(Analyze(Snap(a.Objects.Select(o=>o.Key==constraint?o with{Definition="{}"}:o).ToArray()),b,column,constraint,op) is null,"nested/standalone constraint mismatch refused "+op);
+        }
+        var (bigSource,bigTarget)=Fixture(Operation.AppendRequired,"((-9223372036854775808.))","bigint");
+        var big=Analyze(bigSource,bigTarget,column,constraint,Operation.AppendRequired);
+        Check(big is {HistoricalNewValue:long.MinValue}&&big.Sql.Contains("bigint NOT NULL",StringComparison.Ordinal)&&
+            HistoricalRowsMatch(big,[new Row(9)],[new Row(9,long.MinValue)]),"bigint minimum effect exact, no int narrowing");
+        var (zeroSource,zeroTarget)=Fixture(Operation.AppendNullable,"((0))","bigint");
+        var zero=Analyze(zeroSource,zeroTarget,column,constraint,Operation.AppendNullable);
+        Check(zero is {HistoricalNewValue:null,Literal.Value:0}&&HistoricalRowsMatch(zero,[new Row(9)],[new Row(9)])&&
+            !HistoricalRowsMatch(zero,[new Row(9)],[new Row(9,0)]),"zero default never implies historical backfill for nullable append");
+        var (existingSource,existingTarget)=Fixture(Operation.ExistingColumn,"((0))");
+        var existing=Analyze(existingSource,existingTarget,column,constraint,Operation.ExistingColumn)!;
+        Check(HistoricalRowsMatch(existing,[new Row(null),new Row(5)],[new Row(5),new Row(null)]),"existing nullable history remains exact including NULL");
+        Check(!HistoricalRowsMatch(existing,[new Row(null),new Row(5)],[new Row(0),new Row(5)]),"existing historical NULL must not be filled");
+        Check(!HistoricalRowsMatch(existing,[new Row((long)int.MaxValue+1)],[new Row((long)int.MaxValue+1)]),"out-of-type historical value refused");
+        Check(!HistoricalRowsMatch(existing with{Historical=HistoricalEffect.NewColumnLiteral},[new Row(5)],[new Row(5)]),"forged effect inconsistent with operation refused");
+        Console.WriteLine("Total: "+n);return 0;
+    }
+}
