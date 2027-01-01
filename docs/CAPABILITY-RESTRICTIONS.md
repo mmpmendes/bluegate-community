@@ -24,6 +24,10 @@ Os ambientes comprovados são SQL Server 2022 e PostgreSQL 17, com bases descart
 
 [Prova técnica SQL Server](DOCKER-CATALOG-SUPPORT.md#sql-server--apenas-catálogo--scriptdom) · [PostgreSQL](DOCKER-CATALOG-SUPPORT.md#postgresql--motor-de-catálogo-anterior-mantido).
 
+## Criar schema composto SQL Server
+
+**Recorte validado de ponta a ponta no candidato local.** SQL Server 2022, schema novo `dbo`-owned, duas heaps independentes de duas colunas `int` cada, PK e UNIQUE não clustered sobre colunas distintas NOT NULL da tabela pai, índice não clustered ASC sobre coluna nullable da tabela filha, FK NO ACTION para a PK. Uma revisão independente, sete comandos tipados ordenados na mesma transação serializável, seleção única sem dependências nem destruição. Exige owner autenticado não administrador, leitor distinto, backup verificado e manutenção exclusiva. Não copia dados, contas ou grants, nem altera objetos existentes. Foram aprovadas 73/73 verificações reais (commit, recomparação de 13 componentes, rejeição de escritor não qualificado e de colisão tardia de namespace). Outros owners, grafos, tipos, estruturas e configurações especiais permanecem fora deste recorte; não implica prova universal de concorrência. [Evidência](TESTING.md#schema-composto-sql-server-qualificado).
+
 ## Criar schema PostgreSQL com uma tabela
 
 **Percurso revalidado na PR #48.** PostgreSQL 17.12, schema novo com uma única heap vazia ordinária e coluna inteira nullable, owner pretendido corresponde ao writer ordinário legitimamente autorizado. Seleção da operação composta com dependências exatas schema/tabela/coluna, revisão e transação atómica. Prova normal 27/27 no candidato atual, incluindo as três definições iguais após commit, grafo nativo, owner/ACL, origem e sentinela intactos e backup restaurado. Não inclui dois ou mais objetos de tabela, owner diferente, grants/ACL especiais, dados ou dependências adicionais. O percurso de duas tabelas permanece fechado.
@@ -38,6 +42,10 @@ A criação é um grupo atómico dos componentes elegíveis da tabela. Tabelas c
 ## Criar tabela composta SQL Server
 
 **Recorte integrado na PR #48.** Uma única heap nova independente em dbo/PRIMARY SQL Server 2022, exatamente duas colunas int NOT NULL: IDENTITY com seed/increment positivos 1..1 000 000, e coluna com DEFAULT literal nomeado e CHECK nomeado >= literal (inteiros -1 000 000..1 000 000, DEFAULT >= limiar). Variantes representativas foram validadas; limites cobertos offline, não exaustivamente em motor real. O Apply tipado exige revisão vinculada ao catálogo, writer ordinário distinto com direitos nativos já existentes, backup e manutenção exclusiva, revalidação e pós-condições; nasce vazia, não copia o alocador vivo nem altera objetos existentes ou direitos. Sem outras constraints, índices, dependências, ACL explícita ou configurações especiais. Outros tipos, expressões e estruturas permanecem fora. [Escopo e provas](F1-SQL-COMPOUND-CREATE-WEB-CANDIDATE.md) · [Parâmetros](F1-SQL-COMPOUND-PARAMETERS-WEB-CANDIDATE.md).
+
+## Criar tabela composta PostgreSQL
+
+**Recorte validado de ponta a ponta no candidato local.** PostgreSQL 17, uma heap nova independente, schema já existente equivalente, duas colunas `int4 NOT NULL`, IDENTITY com sequência nomeada e CHECK nomeado `>=` literal. Duas variantes reais: ALWAYS, START 10 INCREMENT 2 MIN 1 MAX 100, DEFAULT 7 CHECK >= 0; BY DEFAULT, START 9 INCREMENT -2 MIN 1 MAX 99, DEFAULT 5 CHECK >= 2. Ambas CACHE 1 NO CYCLE. O Apply tipado exige revisão vinculada aos leitores, identidades físicas, grafo e owner ordinário distinto, backup e manutenção exclusiva, revalidação e pós-condições. A tabela nasce vazia e a sequência no início não chamada, sem copiar linhas ou alocador vivo da origem. 32/32 verificações do laboratório e 18/18 do percurso Web, ambas committed e recomparadas. Outros parâmetros, expressões, estruturas, dependências e permissões não implicam aplicação automática. Se a mesma comparação contém outra operação com evidência específica já vinculada, resolve-se essa operação e compara-se de novo antes de rever a tabela composta; as provas anteriores não são substituídas. [Escopo e provas](F1-PG-COMPOUND-CLOSED-REVIEW.md).
 
 ## Criar tabela simples com PK ou UNIQUE
 
@@ -69,6 +77,10 @@ Exige selecionar a diferença, rever o SQL e cumprir as guardas do plano. Não e
 ## Adicionar coluna obrigatória com DEFAULT SQL Server
 
 **Recorte integrado na PR #48.** SQL Server 2022, heap dbo independente com uma coluna bigint NOT NULL, até 10 000 linhas. Adição de uma única coluna int NOT NULL com DEFAULT literal positivo nomeado (percurso anterior) ou bigint NOT NULL com literal integral positivo canónico acima de int.MaxValue e até 9 999 999 999 (novo percurso, exemplo real 2 147 483 648). A avaliação do efeito é vinculada à revisão e exige consentimento explícito, backup, manutenção exclusiva e writer ordinário legitimamente autorizado. O multiconjunto de valores antigos permanece intacto; só a coluna adicionada passa a expor o DEFAULT e a regra de inserções futuras. Sem dependências, ACL explícita ou configurações especiais. Outros tipos, expressões, estruturas e migrações ficam fora. [Escopo e provas](F1-SQL-REQUIRED-BIGINT-WEB-CANDIDATE.md).
+
+## Adicionar coluna obrigatória com DEFAULT PostgreSQL
+
+**Recorte validado de ponta a ponta no candidato local.** PostgreSQL 17, uma heap ordinária independente com uma coluna `int4 NOT NULL`, nova coluna `int4 NOT NULL DEFAULT 7`, seleção única sem dependências nem alteração destrutiva. A revisão vincula o SQL, os catálogos independentes, a identidade física, o histórico da coluna e o efeito nos dados existentes. Exige confirmação explícita, backup verificado, manutenção exclusiva e writer proprietário ordinário autenticado distinto dos leitores. O writer confirma catálogo e linhas antes e depois do lock exclusivo em transação serializável. A operação preserva o multiconjunto anterior; todas as linhas existentes no destino passam a apresentar 7 e inserções futuras omitidas usam 7. Os valores históricos da origem não são copiados. As variantes de outros tipos, literais, ausência de DEFAULT, colunas anteriores nullable e dependências continuam por implementar/validar. A prova real passou 24/24 verificações, com commit e recomparação igual, backup restaurado, ausência de escrita sem confirmação, ACL e estado físico anteriores preservados. [Evidência](TESTING.md#postgresql-add-default-qualificado).
 
 ## Alargamento VARCHAR nullable SQL Server
 

@@ -114,6 +114,10 @@ record ExecutionReview(string RevisionId,string ReviewHash,string PlanHash,strin
     public ReorderTrialReview? Preparation {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ReorderFinalReview? Reconstruction {get;init;}
+    // Closed evidence, never an execution specification or eligibility bit.
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ClosedCompoundEvidenceSha256 {get;init;}
+
     // Presentation only, derived from the server-held reviewed execution.
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? SqlServerNullability => Eligible && Target?.Engine == Engine.SqlServer &&
@@ -298,22 +302,58 @@ sealed class Workspace
         string? reason;DdlExecutionSpec? ddlSpec=null;ImmutableArray<DataOperation> operations=[];string hash,mode,db;bool destructive;
         if(planValue is ExportPlan dd){hash=dd.PlanSha256;mode="ddl";db=dd.TargetEndpoint!.Database;destructive=dd.Changes.Any(c=>c.Risks.Contains(Risk.PossibleDataLoss));try{ddlSpec=DdlApply.Prepare(dd,(ComparisonReport)report,fill:fill,sqlFill:sqlFill,explicitAcl:explicitAcl);}catch{ddlSpec=null;}reason=ddlSpec is null?(PostgreSqlAdapter.IsOrdinalReorderPreview(dd)?"A revisão não permite Apply genérico. A reconstrução exige revisão própria com backup verificado e confirmação específica.":SqlServerAdapter.IsReorderPreview(dd)?"Revisão de reconstrução não executável. A operação completa ainda não está qualificada.":dd.Engine==Engine.PostgreSql&&dd.Changes.Any(c=>c.Key.Kind==ObjectKind.Type)?PostgreSqlAdapter.ExplainEnumApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.Any(c=>c.Key.Kind==ObjectKind.Index)?PostgreSqlAdapter.ExplainIndexApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.Any(c=>c.Key.Kind==ObjectKind.View)?PostgreSqlAdapter.ExplainViewApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.All(c=>c.Key.Kind==ObjectKind.Column&&c.Action==ChangeAction.Change)?PostgreSqlAdapter.ExplainColumnApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?PostgreSqlAdapter.ExplainConstraintApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.Any(c=>c.Key.Kind==ObjectKind.Schema)?PostgreSqlAdapter.ExplainSchemaApply(dd,(ComparisonReport)report):null)??"This DDL is export-only. Review the generated SQL and its dependencies before manual execution.":null;}
         else{var d=(DataExportPlan)planValue;hash=d.PlanSha256;mode="data";db=d.TargetEndpoint.Database;destructive=d.Operations.Any(o=>o.Action==ChangeAction.Remove);operations=d.Operations;reason=DataApply.BlockReason(d,(DataManifest)report);}
+        if(ddlSpec is null&&planValue is ExportPlan compositionPlan&&SqlServerAdapter.IsSchemaCompositionManualReview(compositionPlan))
+        {
+            // Diagnostic only, not an executable review. Never admit Apply on
+            // the strength of a captured proof or a successful native trial.
+            var compositionDigest=SqlServerSchemaCompositionClosedReview.Digest(compositionPlan);
+            reason=compositionDigest is null?"Revisão comentada de schema composto: leitores independentes não comprovados. Aplicação indisponível.":
+                "Revisão comentada de schema composto vinculada à observação dos leitores. Âmbito e escritor ainda não qualificados para Apply. SHA-256: "+compositionDigest;
+        }
         var existingRowsEffect=sqlFill is not null?sqlFill.Effect:fill is not null?fill.Effect:planValue is ExportPlan requiredPlan&&report is ComparisonReport requiredReport
             ?SqlServerAddRequiredDefaultApply.ExistingRowsEffect(requiredPlan,requiredReport):null;
         if(planValue is ExportPlan requiredScope&&requiredScope.Changes.Any(c=>SqlServerAddRequiredDefaultApply.IsGranularity(c.SelectionGranularity))&&
             (existingRowsEffect is null||ddlSpec is not null&&!DdlApply.MatchesRequiredDefaultExecution(requiredScope,ddlSpec,existingRowsEffect)))
             reason="Required DEFAULT effect is not bound to the exact reviewed operation.";
+        if(reason is not null&&planValue is ExportPlan addManual&&PostgreSqlAdapter.CapturedAddDefaultReviewDigest(addManual) is { } addDigest)
+            reason+=" Read-only ADD DEFAULT catalog protection SHA-256: "+addDigest+". Execution remains unavailable.";
         // Future removal approval must explicitly confirm changed future
         // INSERT semantics, even though manual review has no existing-row loss.
         if(ddlSpec?.PgRemoveDefault?.RequiresExplicitDestructiveConfirmation==true)destructive=true;
         PhysicalDatabase? a=null,b=null;
+        string? closedCompoundEvidence=null;
+        if(reason is not null&&planValue is ExportPlan compoundPlan&&report is ComparisonReport compoundReport&&PostgreSqlAdapter.IsCompoundManualReview(compoundPlan))
+        {
+            // Closed review evidence only. Never create a DDL spec or clear
+            // the existing ineligibility, even when physical observations match.
+            reason="Revisão comentada da tabela composta PostgreSQL; a aplicação automática permanece indisponível.";
+            try
+            {
+                var ca=await DatabaseGuard.Read(source!,token);var cb=await DatabaseGuard.Read(target!,token);DatabaseGuard.Check(ca,cb,cb);
+                var proof=await PostgreSqlAdapter.CaptureClosedCompoundWebBinding(compoundPlan,compoundReport,source!,target!,
+                    DdlApply.DatePhysical(ca),DdlApply.DatePhysical(cb),token);
+                if(proof is not null){a=ca;b=cb;closedCompoundEvidence=proof;}
+            }
+            catch(OperationCanceledException){throw;}
+            catch(Exception){ /* Still export-only if the exact evidence is unavailable. */ }
+        }
         if(reason is null)try{
             a=await DatabaseGuard.Read(source!,token);b=await DatabaseGuard.Read(target!,token);DatabaseGuard.Check(a,b,b);
             await using var read=await DataSession.Open(target!,true,token);
             if(await read.ActualIdentity(token)!=b)throw new PlanBlockedException("endpoint_changed","Actual destination changed during review");
             if(mode=="ddl"){
                 await read.CheckDdlTriggerSafety(token);
+                if(ddlSpec?.SchemaComposition is { } composed&&!DdlApply.MatchesCompositionPhysical((ExportPlan)planValue,composed,a,b,ddlSpec.SchemaCompositionEvidenceSha256))
+                    throw new PlanBlockedException("composition_physical","Exact original composed schema review is not bound to physical endpoints.");
                 if(ddlSpec?.ExistingRowsDefaultEffect is not null)ddlSpec=await DdlApply.BindAddDefaultHistory(ddlSpec,(ExportPlan)planValue,source!,read,a,b,token);
+                if(ddlSpec?.PgCompoundCreate is { } pgCompound)
+                {
+                    var captured=await PostgreSqlAdapter.CaptureClosedCompoundWebBinding((ExportPlan)planValue,(ComparisonReport)report,source!,target!,
+                        DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),token);
+                    if(captured is null||!pgCompound.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),captured))
+                        throw new PlanBlockedException("pg_compound_writer_protection","Exact compound reviewed Web binding unavailable.");
+                    ddlSpec=ddlSpec with{PgCompoundEvidenceSha256=captured};
+                }
                 if(ddlSpec?.PgDefaultWriterProtection is { } defaultProtection&&
                     !defaultProtection.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgDefaultWriterProtectionSha256!))
                     throw new PlanBlockedException("pg_default_writer_protection","Exact captured DEFAULT review not bound to physical endpoints.");
@@ -326,7 +366,9 @@ sealed class Workspace
         // Keep existing review hashes byte-for-byte for all unrelated engines and scopes.
         var reviewHash=existingRowsEffect is null?ModelJson.Hash(ModelJson.Serialize(new{id,hash,mode,a,b,expires,destructive,ddlSpec,operations,confirm,extra})):
             ModelJson.Hash(ModelJson.Serialize(new{id,hash,mode,a,b,expires,destructive,ddlSpec,operations,confirm,extra,existingRowsEffect}));
-        return new(id,reviewHash,hash,mode,a,b,expires,reason is null,reason,destructive,confirm,extra,ddlSpec,operations,existingRowsEffect);
+        if(closedCompoundEvidence is not null)reviewHash=ModelJson.Hash(ModelJson.Serialize(new{reviewHash,ClosedCompoundEvidenceSha256=closedCompoundEvidence}));
+        return new(id,reviewHash,hash,mode,a,b,expires,reason is null,reason,destructive,confirm,extra,ddlSpec,operations,existingRowsEffect)
+            {ClosedCompoundEvidenceSha256=closedCompoundEvidence};
     }
     public IResult Review(){lock(gate){if(review is null)return Results.NotFound();FreshExportReview();return Results.Json(review,ModelJson.Options);}}
     public IResult StartReorderTrial(ReorderTrialRequest r)

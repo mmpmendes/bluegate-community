@@ -9,7 +9,7 @@ internal static partial class SqlServerConstraintExport
 {
     private static bool True(JsonNode? n,string p)=>n?[p] is JsonValue v&&v.TryGetValue<bool>(out var b)&&b;
     private static bool IntIs(JsonNode? n,string p,int expected)=>n?[p] is JsonValue v&&v.TryGetValue<int>(out var i)&&i==expected;
-    private static JsonObject[]? OrderedKeys(JsonObject i)
+    internal static JsonObject[]? OrderedKeys(JsonObject i)
     {
         if(i["columns"] is not JsonArray columns)return null;
         var keys=columns.OfType<JsonObject>().OrderBy(c=>c["key_ordinal"]?.GetValue<int>()??-1).ToArray();

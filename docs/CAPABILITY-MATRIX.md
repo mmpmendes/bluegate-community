@@ -48,7 +48,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Comparar objetos de origem e destino pelo catálogo | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#comparar-estrutura-e-dados) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#comparar-estrutura-e-dados) | F1 |
 | Criar schema vazio independente, owner = writer elegível | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-vazio-independente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-vazio-independente) | F1 |
 | Criar schema dbo-owned elegível (SQL Server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-vazio-independente) | — Não aplicável | F1 |
-| Criar outros schemas (com conteúdo, dependências ou owner diferente) | ❌ Não — só deteta | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-postgresql-com-uma-tabela) | F1 |
+| Criar outros schemas (com conteúdo, dependências ou owner diferente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-composto-sql-server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-postgresql-com-uma-tabela) | F1 |
 | Alterar owner, permissões ou configuração de schema existente | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Criar sequência inteira independente | ❌ Não — só gera SQL | ❌ Não — só gera SQL | F2 |
 | Criar sequência de outros tipos numéricos admitidos pelo motor | ❌ Não — só deteta | — Não aplicável | F2 |
@@ -63,12 +63,12 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Criar tabela ordinária simples em schema existente | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-ordinária-simples) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-ordinária-simples) | F1 |
 | Criar tabela simples com PK elegível | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-simples-com-pk-ou-unique) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-simples-com-pk-ou-unique) | F1 |
 | Criar tabela simples com constraint UNIQUE elegível | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-simples-com-pk-ou-unique) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-simples-com-pk-ou-unique) | F1 |
-| Criar tabela nova com IDENTITY inteiro/DEFAULT/CHECK nomeados | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-composta-sql-server) | ❌ Não — só deteta | F1 |
+| Criar tabela nova com IDENTITY inteiro/DEFAULT/CHECK nomeados | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-composta-sql-server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-composta-postgresql) | F1 |
 | Criar tabela com dependências adicionais e estrutura complexa | ❌ Não — só deteta | ❌ Não — só gera SQL | F2 |
 | Adicionar coluna simples nullable, sem default ou geração | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#adicionar-coluna-nullable-simples) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#adicionar-coluna-nullable-simples) | F1 |
 | Reconstrução para inverter a ordem ordinal de duas colunas | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#reconstrucao-ordinal-sql-server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#reconstrucao-ordinal-postgresql) | F1 |
 | Criar coluna computed/generated, com dependências da expressão | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
-| Adicionar coluna NOT NULL ou com default, incluindo migração de dados | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#adicionar-coluna-obrigatória-com-default-sql-server) | ❌ Não — só deteta | F1 |
+| Adicionar coluna NOT NULL ou com default, incluindo migração de dados | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#adicionar-coluna-obrigatória-com-default-sql-server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#adicionar-coluna-obrigatória-com-default-postgresql) | F1 |
 | Aumentar tamanho/capacidade de coluna (widening) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#alargamento-varchar-nullable-sql-server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#alargamento-varchar-postgresql) | F1 |
 | Reduzir tamanho de coluna com prova de valores e dependências | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Converter tipo de coluna com estratégia de conversão revista | ❌ Não — só deteta | ❌ Não — só deteta | F2 |

@@ -9,7 +9,7 @@ using Microsoft.Data.SqlClient;
 
 namespace DbCompare.SqlServer;
 
-public sealed class SqlServerAdapter : IDdlAdapter
+public sealed partial class SqlServerAdapter : IDdlAdapter
 {
     public Engine Engine => Engine.SqlServer;
     private static readonly string[] Limits =
@@ -734,7 +734,7 @@ ORDER BY s.name,t.name;
         if(SqlServerNamedCheckTableApply.NativeGatePassed&&
             await SqlServerNamedCheckTableApply.Capture(a,b,state.Report,state.SourceDrop,state.TargetDrop,token) is { } checkedTable)
             SqlServerNamedCheckTableApply.Remember(state.Report,checkedTable);
-        return state;
+        return await PromoteCompositionManualReview(state,a,b,token);
     }
     // Promote only a fully proven server-side review. CatalogOnly remains a
     // pure, nonselectable inventory result; no runtime/test activation flag.
@@ -1088,6 +1088,7 @@ ORDER BY s.name,t.name;
             return (await ObserveReorderReview(state,selection,ConnectionString(source),ConnectionString(target),cancellationToken)).Plan;
         var plan=PlanCatalog(state,selection);
         var a=ConnectionString(source);var b=ConnectionString(target);
+        await RevalidateCompositionManualReview(state,plan,a,b,cancellationToken);
         var stable=await Revalidate(state,a,b,cancellationToken,plan.Included.Any(id=>state.DropSql.ContainsKey(id)||state.ModuleSql.TryGetValue(id,out var m)&&m.RequiresPhysicalObservation||state.Report.Differences.Any(d=>d.Id==id&&d.SelectionGranularity==SqlServerSchemaTableApply.PreviewLabel)));
         if(state.DefaultReplacement is { } candidate&&plan.Included.Contains(candidate.Constraint.Id))
             await RevalidateExistingDefault(state,a,b,cancellationToken);
@@ -1156,6 +1157,7 @@ ORDER BY s.name,t.name;
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)
     {
         var selected=Planning.CloseSelection(state.Report,selection);
+        if(PlanCompositionManualReview(state,selection,selected) is { } composition)return composition;
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerReorderDraft.PreviewLabel))
             throw new PlanBlockedException("reorder_read_scope","Reorder requires explicit bounded destination read for non-executable preview.");
         var groupDrafts=state.Report.Differences.Where(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerSchemaTableApply.PreviewLabel).ToArray();

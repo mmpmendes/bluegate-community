@@ -3,6 +3,8 @@ using DbCompare.Core;
 using DbCompare.PostgreSql;
 
 if (args is ["--manual-default-positive-review-lab"]){Environment.ExitCode=await PgManualDefaultPositiveReviewLab.Run();return;}
+if (args is ["--add-default-writer-protection-offline"]){Environment.ExitCode=PgAddDefaultWriterProtectionOffline.Run();return;}
+if (args is ["--add-default-writer-rollback-lab"]){Environment.ExitCode=await PgAddDefaultWriterRollbackLab.Run();return;}
 if (args is ["--existing-default-protection-offline"]){Environment.ExitCode=await PgExistingDefaultProtectionOffline.Run();return;}
 if (args is ["--drop-protection-offline"]){Environment.ExitCode=PgDropProtectionOffline.Run();return;}
 if (args is ["--date-protection-identity-offline"]){Environment.ExitCode=PgDateProtectionIdentityOffline.Run();return;}
@@ -10,6 +12,11 @@ if (args is ["--global-default-projection-native-lab"]){Environment.ExitCode=awa
 if (args is ["--global-default-projection-offline"]){Environment.ExitCode=PgGlobalDefaultProjectionOffline.Run();return;}
 
 
+if (args is ["--compound-identity-offline"]){Environment.ExitCode=PgCompoundIdentityNativeLab.Offline();return;}
+if (args is ["--compound-identity-variant-writer-rollback-lab"]){Environment.ExitCode=await PgCompoundIdentityNativeLab.WriterRollbackVariants();return;}
+if (args is ["--compound-identity-variant-review-lab"]){Environment.ExitCode=await PgCompoundIdentityNativeLab.ReviewVariantsOnly();return;}
+if (args is ["--compound-identity-review-lab"]){Environment.ExitCode=await PgCompoundIdentityNativeLab.ReviewOnly();return;}
+if (args is ["--compound-identity-native-lab"]){Environment.ExitCode=await PgCompoundIdentityNativeLab.Run();return;}
 if (args is ["--null-fill-pipeline"] or ["--null-fill-observe"] or ["--null-fill-draft"] or ["--null-fill-read"] or ["--null-fill-review"] or ["--null-fill-boundary"])
 {
     var heap = new ObjectKey(ObjectKind.Table, "lab", "scores");

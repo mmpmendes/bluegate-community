@@ -25,7 +25,7 @@ public static class SqlServerSchemaTableApply
     // absence, permissions, dependency closure, endpoint or transaction safety.
     internal static Draft? BuildSyntheticDraft(ObjectKey schema,ObjectKey table,ObjectKey column,bool nullable)
         =>BuildSyntheticDraft(schema,table,[(column,"int",nullable)]);
-    private static Draft? BuildSyntheticDraft(ObjectKey schema,ObjectKey table,ImmutableArray<(ObjectKey Column,string Type,bool Nullable)> columns)
+    internal static Draft? BuildSyntheticDraft(ObjectKey schema,ObjectKey table,ImmutableArray<(ObjectKey Column,string Type,bool Nullable)> columns)
     {
         static bool Valid(string s)=>!string.IsNullOrWhiteSpace(s)&&!s.Any(char.IsControl)&&Encoding.Unicode.GetByteCount(s)<=256;
         static string Q(string s)=>"["+s.Replace("]","]]",StringComparison.Ordinal)+"]";

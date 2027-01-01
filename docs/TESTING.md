@@ -284,3 +284,22 @@ Run `BLUEGATE_CHROME_EXECUTABLE=chromium node tests/browser-harness/apply-requir
 ## PostgreSQL — alterar e remover DEFAULT existente
 
 Ensaio opt-in local e descartável: `BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_DEFAULT_NORMAL_APPLY_ONLY=1 DB_SECURITY_DOTNET=/path/to/dotnet python3 -B -u tests/security/pg_default_normal_apply_ordinary.py`. Requer build Release, imagem PostgreSQL 17 fixada localmente, Docker local sem outros contentores ativos e espaço/memória adequados. Nunca usar bases reais. O ensaio cria os próprios pares e perfis ordinários de teste, valida backup restaurado, seleção independente, revisão SQL e digest da proteção, confirma aplicação via API normal, recompara, verifica uso único da revisão, futuras omissões e preservação de dados, histórico, catálogo, identidade e ACL. O ensaio focado anterior à regressão do candidato final passou 23/23 por operação; a seleção com dependências não qualificadas foi recusada. SQL nativo rollback-only e verificação do escritor foram ensaiados separadamente. [Recorte e limites](CAPABILITY-RESTRICTIONS.md#alterar-e-remover-default-postgresql).
+
+
+## PostgreSQL ADD DEFAULT qualificado
+
+Ensaio sintético PostgreSQL 17.12: 24/24 verificações da API normal no recorte `int4 NOT NULL DEFAULT 7` após coluna `int4 NOT NULL` isolada. Antes do Apply: cópia restaurada, revisão exata, rejeição de outra seleção ou de falta de confirmação do efeito. Após: commit, revisão consumida, nova comparação igual, dados antigos/identidade/ACL/roles/objetos não selecionados preservados, inserção omitida verificada por rollback, backup intacto, inventário Docker inalterado. A nova coluna recebe a versão interna de atributo do motor (numérica `pg_attver`); não se exige o mesmo valor físico entre bases independentes e não se ignora nenhuma alteração aos atributos anteriores. Qualificação deste caso, não da família inteira. A regressão integral e CI do candidato final continuam necessárias.
+
+
+## Schema composto SQL Server qualificado
+
+SQL Server 2022, 73/73 provas reais em dois pares descartáveis: backup com checksum restaurado, owner dbo não administrador, sete comandos em transação, revisão e identidade válidas, rejeição de writer não-owner antes do despacho, commit/revisão consumida/recomparação dos 13 componentes, novas tabelas vazias, origem e dados/ACL/principais e objetos anteriores preservados. Uma colisão tardia de namespace foi rejeitada sem alteração da colisão ou de dados. Inventário Docker igual, backup restaurado intocado. Não certifica todas as combinações/concorrência. O candidato combinado requer regressão integral e CI.
+
+## Tabela composta PostgreSQL qualificada
+
+PostgreSQL 17.12 duas variantes (ALWAYS e BY DEFAULT) do [recorte](CAPABILITY-RESTRICTIONS.md#criar-tabela-composta-postgresql), 32/32 verificações independentes e 18/18 do percurso Web. Ambos os commits concluídos, revisão consumida/recomparação igual, novas tabelas vazias e sequência ainda não chamada. Origem com alocador já avançado, grafo/ACL/roles e dados não selecionados preservados, backup restaurado verificado, inventário igual. Não certifica outros recortes.
+
+
+## Comparação mista PostgreSQL: preservação da revisão independente
+
+O cenário sintético contém um schema ordinário novo de uma heap e uma tabela composta independente num schema já existente. 37/37 verificações reais: mantém a revisão exata da primeira operação, a seleção prematura da composta não produz plano de execução, Apply legítimo da primeira operação e revisão consumida, nova comparação com primeira operação igual e tabela composta elegível para revisão tipada. Origem, alocador avançado e metadados não selecionados, proprietários, ACL, sentinela e backup restaurado permanecem intactos. Os dois vínculos proprietários esperados no `pg_shdepend` são validados explicitamente; todos os restantes vínculos são comparados sem alteração. Reproduzir com o build Release exato, `BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_MIXED_SCHEMA_COMPOUND_ONLY=1 DB_SECURITY_MIXED_SRC_TREE=$(git rev-parse HEAD:src) python3 -B -u tests/security/pg_mixed_schema_compound_ordinary.py` e os pré-requisitos do laboratório.

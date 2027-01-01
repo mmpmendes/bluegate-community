@@ -44,7 +44,7 @@ public static class SqlServerSimpleIndexApply
         }
         return true;
     }
-    private static bool SimpleIndex(JsonNode? node,IReadOnlySet<string> columns,string filegroup,bool unique=false)
+    internal static bool SimpleIndex(JsonNode? node,IReadOnlySet<string> columns,string filegroup,bool unique=false)
     {
         if(node is not JsonObject i||Text(i,"type_desc")!="NONCLUSTERED"||Text(i,"name") is not {Length:>0}||
             !Flag(i,"is_unique",unique)||!new[]{"is_primary_key","is_unique_constraint","is_disabled","has_filter"}.All(n=>Flag(i,n,false))||
