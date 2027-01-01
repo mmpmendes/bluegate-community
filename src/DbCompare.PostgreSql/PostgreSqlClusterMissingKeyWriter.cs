@@ -35,7 +35,8 @@ public sealed partial class PostgreSqlAdapter
         if(tx.Connection!=db||tx.IsolationLevel!=IsolationLevel.ReadCommitted)return false;
         await using var q=new NpgsqlCommand("""
 SELECT current_user=session_user AND current_user=@owner AND current_user=pg_get_userbyid(t.relowner)
- AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolbypassrls AND NOT r.rolreplication
+ AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolbypassrls AND NOT r.rolreplication
+ AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid)
  AND current_setting('transaction_read_only')='off' AND current_setting('search_path')='pg_catalog'
  AND current_setting('standard_conforming_strings')='on'
  AND s.system_identifier::text=@system AND d.oid::bigint=@database AND t.oid::bigint=@tableoid
@@ -84,32 +85,57 @@ WHERE n.nspname=@schema AND t.relname=@table AND c.conname=@constraint AND x.rel
         var b=new NpgsqlConnectionStringBuilder(SecretConnection(endpoint));
         return new(b.Host+":"+b.Port,b.Database!);
     }
-    private static async Task<string?> ClusterMissingSessionReader(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken token)
+    private static async Task<string?> ClusterMissingSessionReader(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey table,
+        string owner,long tableOid,CancellationToken token)
     {
-        await using var c=new NpgsqlCommand("SELECT session_user::text WHERE session_user=current_user",db,tx){CommandTimeout=8};
-        return await c.ExecuteScalarAsync(token) as string;
+        await using var c=new NpgsqlCommand("""
+SELECT r.rolname::text FROM pg_roles r JOIN pg_class t ON t.oid::bigint=@tableoid
+ JOIN pg_namespace n ON n.oid=t.relnamespace
+ WHERE r.rolname=session_user AND session_user=current_user AND r.rolcanlogin
+ AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolbypassrls AND NOT r.rolreplication
+ AND NOT EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid)
+ AND pg_get_userbyid(t.relowner)=@owner AND n.nspname::text=@schema AND t.relname::text=@table
+ AND r.oid<>t.relowner AND n.nspowner<>r.oid AND current_setting('transaction_read_only')='on'
+ AND has_schema_privilege(n.oid,'USAGE') AND NOT has_schema_privilege(n.oid,'CREATE')
+ AND has_table_privilege(t.oid,'SELECT') AND NOT has_table_privilege(t.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+""",db,tx){CommandTimeout=8};
+        c.Parameters.AddWithValue("tableoid",tableOid);c.Parameters.AddWithValue("owner",owner);
+        c.Parameters.AddWithValue("schema",table.Schema);c.Parameters.AddWithValue("table",table.Name);
+        await using var r=await c.ExecuteReaderAsync(token);
+        if(!await r.ReadAsync(token))return null;
+        var name=r.GetString(0);return await r.ReadAsync(token)?null:name;
+    }
+    private static NpgsqlConnectionStringBuilder ClusterMissingLabConnection(Endpoint endpoint)
+    {
+        var builder=new NpgsqlConnectionStringBuilder(SecretConnection(endpoint));
+        if(!endpoint.AllowInsecureLocalLab||builder.Host!="127.0.0.1"||builder.Database!="dbcmp"||builder.Multiplexing||
+            string.IsNullOrEmpty(builder.Username)||!string.IsNullOrEmpty(builder.Options))
+            throw new PlanBlockedException("cluster_missing_key_lab_endpoint","Only explicit local disposable connection profiles are accepted by this lab.");
+        builder.Pooling=false;builder.Timeout=8;builder.CommandTimeout=45;return builder;
     }
     private static async Task<(ClusterPreferenceObservation Observation,string Reader)?> ReadClusterMissingSource(Endpoint endpoint,ObjectKey key,CancellationToken token)
     {
-        await using var db=new NpgsqlConnection(SecretConnection(endpoint));await db.OpenAsync(token);
+        var builder=ClusterMissingLabConnection(endpoint);await using var db=new NpgsqlConnection(builder.ConnectionString);await db.OpenAsync(token);
         await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
         await using(var c=new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL search_path TO pg_catalog;",db,tx){CommandTimeout=8})
             await c.ExecuteNonQueryAsync(token);
-        var reader=await ClusterMissingSessionReader(db,tx,token);
         var observed=await ObserveClusterPreference(db,tx,key,token);
-        if(observed is null||string.IsNullOrEmpty(reader)||reader==observed.Owner)return null;
+        if(observed is null)return null;
+        var reader=await ClusterMissingSessionReader(db,tx,observed.Table,observed.Owner,observed.Physical.TableOid,token);
+        if(string.IsNullOrEmpty(reader)||reader!=builder.Username)return null;
         await tx.CommitAsync(token);return(observed,reader);
     }
     private static async Task<(ClusterMissingHeapObservation Observation,string Reader)?> ReadClusterMissingDestination(
         Endpoint endpoint,ObjectKey key,string column,CancellationToken token)
     {
-        await using var db=new NpgsqlConnection(SecretConnection(endpoint));await db.OpenAsync(token);
+        var builder=ClusterMissingLabConnection(endpoint);await using var db=new NpgsqlConnection(builder.ConnectionString);await db.OpenAsync(token);
         await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
         await using(var c=new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL search_path TO pg_catalog;",db,tx){CommandTimeout=8})
             await c.ExecuteNonQueryAsync(token);
-        var reader=await ClusterMissingSessionReader(db,tx,token);
         var observed=await ObserveClusterMissingHeap(db,tx,key,column,token);
-        if(observed is null||string.IsNullOrEmpty(reader)||reader==observed.Owner)return null;
+        if(observed is null)return null;
+        var reader=await ClusterMissingSessionReader(db,tx,observed.Table,observed.Owner,observed.TableOid,token);
+        if(string.IsNullOrEmpty(reader)||reader!=builder.Username)return null;
         await tx.CommitAsync(token);return(observed,reader);
     }
 
@@ -133,7 +159,8 @@ WHERE n.nspname=@schema AND t.relname=@table AND c.conname=@constraint AND x.rel
             if(source is null||target is null||
                 PrepareClusterKeyCreationDraft(report,source.Value.Observation,target.Value.Observation,kind) is not { } draft||
                 !ClusterMissingKeyApprovalMatches(draft,approval))return new(ClusterMissingKeyOutcome.Rejected,"cluster_missing_key_review_changed");
-            await using var writer=new NpgsqlConnection(SecretConnection(targetWriter));await writer.OpenAsync(token);
+            var writerBuilder=ClusterMissingLabConnection(targetWriter);if(writerBuilder.Username!=draft.RequiredOwner)return new(ClusterMissingKeyOutcome.Rejected,"cluster_missing_key_writer");
+            await using var writer=new NpgsqlConnection(writerBuilder.ConnectionString);await writer.OpenAsync(token);
             await using var tx=await writer.BeginTransactionAsync(IsolationLevel.ReadCommitted,token);
             await using(var settings=new NpgsqlCommand("SET LOCAL search_path TO pg_catalog; SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='45s';",writer,tx){CommandTimeout=8})
                 await settings.ExecuteNonQueryAsync(token);
