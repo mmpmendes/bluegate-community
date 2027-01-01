@@ -46,3 +46,4 @@ jobs:
       - run: python3 -B -m unittest discover -s tests/security -p 'test_pg_existing_schema_normal_apply.py'
       - run: dotnet run --project tests/DbCompare.PostgreSql.Tests --configuration Release --no-build --no-restore -- --schema-scope-capability-offline
       - run: node tests/browser-harness/ordinary-schema-scope-node.cjs
+      - run: dotnet run --project tests/DbCompare.PostgreSql.Tests --configuration Release --no-build --no-restore -- --populated-parent-witness-offline
