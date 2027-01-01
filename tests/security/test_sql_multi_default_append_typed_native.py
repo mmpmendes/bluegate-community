@@ -1,0 +1,37 @@
+import unittest
+from sql_multi_default_append_typed_native import CASES,MultiLab,tokens
+
+class H:LAB='offline'
+
+class MultiDefaultTests(unittest.TestCase):
+    def test_fixed_matrix(self):
+        self.assertEqual([c.required_cells for c in CASES[:3]],[6,0,9])
+        self.assertTrue(CASES[3].negative and CASES[4].negative)
+        self.assertEqual(CASES[0].selected,('tail_default','tail_required_unicode','tail_required_big','tail_plain'))
+        self.assertNotIn('tail_later',CASES[0].selected)
+        self.assertEqual(CASES[0].source_cols[-1].name,'tail_later')
+    def test_old_prefix_and_source_suffix(self):
+        l=MultiLab(H())
+        for c in CASES:
+            src,dst=l.create(c,True),l.create(c,False)
+            for col in c.source_cols:
+                self.assertIn(col.name,src)
+                self.assertNotIn(col.name,dst)
+            for name in c.prefix:self.assertIn(name,dst)
+        mixed=l.create(CASES[0],True)
+        self.assertIn('IDENTITY(10,1)',mixed)
+        self.assertIn('PRIMARY KEY NONCLUSTERED',mixed)
+        self.assertIn('Latin1_General_100_CI_AS_SC',mixed)
+        self.assertIn("N'Å漢 '",mixed)
+    def test_future_omission_all_selected_no_unselected(self):
+        l=MultiLab(H())
+        for c in CASES[:3]:
+            probe=l.omit_statement(c)
+            for n in c.selected:self.assertIn('inserted.'+n,probe)
+            self.assertNotIn('tail_later',probe)
+    def test_complete_tuple_tokens_preserve_duplicates_and_null(self):
+        self.assertEqual(tokens('V00|N\nV00|N\nVff|V\n',2),('V00|N','V00|N','VFF|V'))
+        with self.assertRaises(AssertionError):tokens('V00|bad',2)
+        with self.assertRaises(AssertionError):tokens('V0',1)
+        with self.assertRaises(AssertionError):tokens('V00|N',1)
+if __name__=='__main__':unittest.main()
