@@ -60,20 +60,33 @@ class WebColumnLab(ColumnLab):
 
 def normalize(sql):return re.sub(r'[\s\[\]"]+','',sql.lower())
 
+def legacy_pg_nullable(sql):
+    # The historical ColumnSql renderer omits NULL for nullable columns.
+    # Accept only that exact semantic synonym for one ordinary int4 ADD.
+    # Never remove NOT NULL, DEFAULT, arbitrary suffixes or other commands.
+    sql=sql.replace('pg_catalog.int4','integer')
+    return re.sub(r'(altertable[a-z0-9_]+\.[a-z0-9_]+addcolumn[a-z0-9_]+integer)null;',r'\1;',sql)
+
 def command_exact(sql,expected,engine,legacy=False):
     a,b=normalize(sql),normalize(expected)
-    # Generic historical PG simple renderer may use pg_catalog.int4 alias.
-    if engine=='PostgreSql' and legacy:
-        a=a.replace('pg_catalog.int4','integer')
-        b=b.replace('pg_catalog.int4','integer')
+    if engine=='PostgreSql' and legacy:a,b=legacy_pg_nullable(a),legacy_pg_nullable(b)
     return a==b
 
 def script_contains(sql,expected,engine,legacy=False):
     commands='\n'.join(line.removeprefix('-- ') for line in sql.splitlines())
-    if engine=='PostgreSql' and legacy:
-        commands=commands.replace('pg_catalog.int4','integer')
-        expected=expected.replace('pg_catalog.int4','integer')
-    return normalize(expected) in normalize(commands)
+    a,b=normalize(commands),normalize(expected)
+    if engine=='PostgreSql' and legacy:a,b=legacy_pg_nullable(a),legacy_pg_nullable(b)
+    return b in a
+
+def command_diagnostic(case,expected,actual,stage):
+    # Only fixture-owned ALTER TABLE lines. Never emit an entire plan, data,
+    # connection details or arbitrary exception content. Redact SQL literals.
+    lines=[]
+    for line in actual.splitlines():
+        line=line.removeprefix('-- ').strip()
+        if line.upper().startswith('ALTER TABLE ') and case.name in line.lower():
+            lines.append(re.sub(r"'(?:''|[^'])*'", "'[redacted]'",line)[:600])
+    print('DIAGNOSTIC append SQL '+json.dumps({'case':case.name,'stage':stage,'expected':expected[:1600],'observedAlterLines':lines[:12]}),flush=True)
 
 def selected_rows(api,lab,table,names):
     code,page=api.req(f'ddl/page?filter=All&offset=0&limit=100&search={table}')
@@ -112,7 +125,9 @@ def exact_review(api,h,lab,case,selected,eligible,legacy=False):
     expected=lab.exact_expected_sql(case,legacy)
     ids=set(selected)
     h.check(len(ids)==len(selected)==len(p['requested'])==len(p['included'])==len(p['changes']) and set(p['requested'])==ids==set(p['included']) and not p['addedDependencies'] and p['dependenciesAllowed'] is False and p['destructiveAllowed'] is False and p['planSha256']==r['planHash'] and hashlib.sha256(p['script'].encode()).hexdigest()==p['scriptSha256'],'exact selected IDs/dependencies/destruction flags and selected review hash')
-    h.check(script_contains(p['script'],expected,lab.engine,legacy),'displayed complete nullable suffix command in native ordinal order')
+    matches=script_contains(p['script'],expected,lab.engine,legacy)
+    if not matches:command_diagnostic(case,expected,p['script'],'display')
+    h.check(matches,'displayed complete nullable suffix command in native ordinal order')
     if not legacy:
         if lab.pg:h.check(all(line.startswith('--') or not line.strip() for line in p['script'].splitlines()),'PG new typed artifact is commented, no standalone SQL fallback')
         else:h.check("THROW 50000, 'Application-only review" in p['script'],'SQL new typed artifact explicitly blocks standalone execution')
@@ -120,7 +135,9 @@ def exact_review(api,h,lab,case,selected,eligible,legacy=False):
         h.check(r['eligible'] is False and r.get('ddl') is None,'gate-closed new ordered suffix cannot dispatch')
     else:
         ddl=r.get('ddl') or {}
-        h.check(r['eligible'] is True and not r['destructive'] and command_exact(ddl.get('sql',''),expected,lab.engine,legacy),'normal reviewed executable typed SQL matches exact suffix only')
+        matches=command_exact(ddl.get('sql',''),expected,lab.engine,legacy)
+        if not matches:command_diagnostic(case,expected,ddl.get('sql',''),'execution')
+        h.check(r['eligible'] is True and not r['destructive'] and matches,'normal reviewed executable typed SQL matches exact suffix only')
         if not legacy:
             if not lab.pg:h.check(all(c['selectionGranularity']==SQL_LABEL for c in p['changes']),'SQL typed append label, no generic fallback')
             key='pgNullableAppendEvidenceSha256' if lab.pg else 'sqlAppendNullableEvidenceSha256'

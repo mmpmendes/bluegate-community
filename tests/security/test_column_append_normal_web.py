@@ -34,6 +34,16 @@ class FixtureTests(unittest.TestCase):
         self.assertFalse(command_exact(expected.replace('pg_catalog.int2','pg_catalog.int4'),expected,'PostgreSql'))
         self.assertTrue(script_contains('-- '+expected.replace('\n','\n-- '),expected,'PostgreSql'))
         self.assertTrue(command_exact('ALTER TABLE s.t ADD COLUMN a pg_catalog.int4 NULL;','ALTER TABLE s.t ADD COLUMN a integer NULL;','PostgreSql',True))
+    def test_legacy_pg_only_accepts_nullable_keyword_omission(self):
+        expected='ALTER TABLE s.t ADD COLUMN a integer NULL;'
+        omitted='ALTER TABLE "s"."t" ADD COLUMN "a" integer;'
+        self.assertTrue(command_exact(omitted,expected,'PostgreSql',True))
+        self.assertTrue(script_contains('BEGIN;\n'+omitted+'\nCOMMIT;',expected,'PostgreSql',True))
+        self.assertFalse(command_exact(omitted,expected,'PostgreSql',False))
+        self.assertFalse(command_exact(omitted.replace('integer;','integer NOT NULL;'),expected,'PostgreSql',True))
+        self.assertFalse(command_exact(omitted.replace('integer;','integer DEFAULT 1;'),expected,'PostgreSql',True))
+        self.assertFalse(command_exact(omitted+' ALTER TABLE s.t ADD COLUMN b integer;',expected,'PostgreSql',True))
+        self.assertFalse(command_exact(omitted.replace('integer;','bigint;'),expected,'PostgreSql',True))
     def test_negative_blocked_and_http_rejection(self):
         for fake in (FakeApi(),FakeApi(409)):
             refused(fake,H(),['bad'],'writer','ordinal')
