@@ -209,6 +209,7 @@ if (args is ["--ordinary-table-components-offline"]){Environment.ExitCode=PgOrdi
 if (args is ["--ordinary-table-commands-offline"]){Environment.ExitCode=PgOrdinaryTableCommandsOffline.Run();return;}
 if (args is ["--native-widening-offline"]){Environment.ExitCode=PgNativeWideningOffline.Run();return;}
 if (args is ["--native-nullability-offline"]){Environment.ExitCode=PgNativeNullabilityOffline.Run();return;}
+if (args is ["--required-default-effect-offline"]){Environment.ExitCode=PgRequiredDefaultEffectOffline.Run();return;}
 if (args is ["--existing-default-protection-offline"]){Environment.ExitCode=await PgExistingDefaultProtectionOffline.Run();return;}
 if (args is ["--drop-protection-offline"]){Environment.ExitCode=PgDropProtectionOffline.Run();return;}
 if (args is ["--date-protection-identity-offline"]){Environment.ExitCode=PgDateProtectionIdentityOffline.Run();return;}
