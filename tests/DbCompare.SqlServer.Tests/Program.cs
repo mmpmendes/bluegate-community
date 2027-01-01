@@ -2,6 +2,10 @@ using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using DbCompare.Core;
 using DbCompare.SqlServer;
+if(args is ["--schema-composition-observation-readonly"])return await SchemaCompositionReadOnlyLab.Run();
+if(args is ["--schema-composition-writer-rollback-lab"])return await SchemaCompositionWriterRollbackLab.Run();
+if(args is ["--schema-composition-observation-offline"])return SchemaCompositionObservationOffline.Run();
+if(args is ["--schema-composition-graph-offline"])return SchemaCompositionGraphOffline.Run();
 if(args is ["--abs-default-closed-offline"])return AbsDefaultClosedLab.Offline();
 if (args is ["--reorder-draft"])
 {
@@ -464,6 +468,47 @@ static CatalogSnapshot VersionSnap(int version,params CatalogObject[] objs)=>Cat
     objs.Prepend(new(new(ObjectKind.Schema,"dbo","dbo"),"same owner",true,null,[])),["SQL Server catalog major version: "+version]);
 static SqlServerAdapter.State State(CatalogSnapshot a,CatalogSnapshot b)=>SqlServerAdapter.CatalogOnly(a,b,"Server=fixture-src;Database=fixture","Server=fixture-dst;Database=fixture");
 static SelectionRequest Selection(ComparisonReport report,params string[] ids)=>new(report.SourceFingerprint,report.TargetFingerprint,ids.ToImmutableArray(),SourceEndpoint:report.SourceEndpoint,TargetEndpoint:report.TargetEndpoint);
+// Offline multi-object schema composition is a stopped proposal only.
+static CatalogObject[] CompositionHeap(string schema,string name,string type)
+{
+    var c=TypedColumn("n]x",1,nullable:true,type:type);c["max_length"]=type=="bigint"?8:4;c["precision"]=type=="bigint"?19:10;
+    c["has_legacy_default"]=false;c["has_bound_rule"]=false;
+    foreach(var p in new[]{"identitySeed","identityIncrement","identityNotForReplication","computedDefinition"})c[p]=null;
+    var o=TypedTable(name,c);var oldTable=o[0];var tk=new ObjectKey(ObjectKind.Table,schema,name);
+    var t=JsonNode.Parse(oldTable.Definition)!.AsObject();
+    foreach(var p in new[]{"is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled","has_change_tracking","has_fulltext_index","has_extended_properties","is_dropped_ledger_table"})t[p]=false;
+    foreach(var p in new[]{"temporal_type","ledger_type","text_in_row_limit","durability"})t[p]=0;
+    t["uses_ansi_nulls"]=true;t["lock_escalation_desc"]="TABLE";
+    return [oldTable with{Key=tk,Definition=t.ToJsonString()},o[1] with{Key=new(ObjectKind.Column,schema,"n]x",name),Dependencies=[tk.Id]}];
+}
+var composeSchema=new ObjectKey(ObjectKind.Schema,"s]draft","s]draft");
+var composeSchemaObject=new CatalogObject(composeSchema,new JsonObject{["owner"]="dbo"}.ToJsonString(),true,null,[]);
+var composeA=CompositionHeap(composeSchema.Name,"a]table","int");var composeB=CompositionHeap(composeSchema.Name,"b'table","bigint");
+var composeSource=VersionSnap(16,[composeSchemaObject,..composeB,..composeA]);var composeTarget=VersionSnap(16);
+var compose=SqlServerSchemaCompositionDraft.Build(composeSource,composeTarget,composeSchema);
+Check(compose is not null&&!compose.NativeQualified&&compose.Tables.Length==2&&compose.Tables[0].Table==composeA[0].Key&&
+    compose.Tables[1].Table==composeB[0].Key&&compose.Closure.Length==5&&compose.Tables.All(t=>t.Dependencies.SequenceEqual([composeSchema.Id]))&&
+    compose.Script.StartsWith("-- Offline proposal:",StringComparison.Ordinal)&&compose.Script.Contains("THROW 50000")&&
+    compose.Script.Contains("-- CREATE TABLE [s]]draft].[a]]table] ([n]]x] int NULL);")&&
+    compose.Script.Contains("-- CREATE TABLE [s]]draft].[b'table] ([n]]x] bigint NULL);")&&!compose.Script.Contains("INSERT",StringComparison.Ordinal),
+    "Offline schema composition orders typed independent tables and remains stopped");
+Check(compose!.ReviewSha256==SqlServerSchemaCompositionDraft.Build(composeSource,composeTarget,composeSchema)!.ReviewSha256&&
+    SqlServerSchemaTableApply.NativeGatePassed==false,"Offline schema composition review deterministic and native gate closed");
+var composeCollision=new CatalogObject(new(ObjectKind.Schema,"S]DRAFT","S]DRAFT"),"{}",true,null,[]);
+Check(SqlServerSchemaCompositionDraft.Build(composeSource,VersionSnap(16,composeCollision),composeSchema) is null,"Offline schema composition rejects observed namespace collision");
+var composeOther=new CatalogObject(new(ObjectKind.Constraint,composeSchema.Name,"unknown","a]table"),"{}",true,null,[]);
+Check(SqlServerSchemaCompositionDraft.Build(VersionSnap(16,[composeSchemaObject,..composeA,..composeB,composeOther]),composeTarget,composeSchema) is null,"Offline schema composition rejects unproved child and dependency closure");
+var composeUnknown=composeA.ToArray();var composeMeta=JsonNode.Parse(composeUnknown[0].Definition)!.AsObject();composeMeta.Remove("has_extended_properties");
+composeUnknown[0]=composeUnknown[0] with{Definition=composeMeta.ToJsonString()};
+Check(SqlServerSchemaCompositionDraft.Build(VersionSnap(16,[composeSchemaObject,..composeUnknown,..composeB]),composeTarget,composeSchema) is null,"Offline schema composition rejects incomplete table metadata");
+Check(SqlServerSchemaCompositionDraft.Build(VersionSnap(17,[composeSchemaObject,..composeA,..composeB]),composeTarget,composeSchema) is null,"Offline schema composition rejects unqualified engine version");
+
+var composeLine=CompositionHeap(composeSchema.Name,"unsafe\u2028table","int");
+Check(SqlServerSchemaCompositionDraft.Build(VersionSnap(16,[composeSchemaObject,..composeLine]),composeTarget,composeSchema) is null,
+    "Offline schema composition rejects Unicode line separator in commented proposal");
+var composeExternal=new CatalogObject(new(ObjectKind.View,"dbo","external"),"{}",true,null,[composeA[0].Id]);
+Check(SqlServerSchemaCompositionDraft.Build(VersionSnap(16,[composeSchemaObject,..composeA,..composeB,composeExternal]),composeTarget,composeSchema) is null,
+    "Offline schema composition refuses observed external dependency");
 var ts=TypedTable("odd]table",TypedColumn("id",1,false),TypedColumn("new]a",2),TypedColumn("new_b",3));
 var td=TypedTable("odd]table",TypedColumn("id",1,false));
 var cs=State(VersionSnap(16,ts),VersionSnap(16,td));

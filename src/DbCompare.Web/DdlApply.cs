@@ -19,9 +19,24 @@ sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,Immuta
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? CompoundTableEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgDateProtectionSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.DefaultWriterProtection? PgDefaultWriterProtection=null,
-    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgDefaultWriterProtectionSha256=null);
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgDefaultWriterProtectionSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.AddDefaultWriterProtection? PgAddDefaultJournalWriter=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgAddDefaultJournalWriterSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.CompoundWriterExecution? PgCompoundCreate=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgCompoundEvidenceSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] SqlServerSchemaCompositionClosedReview.Execution? SchemaComposition=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SchemaCompositionEvidenceSha256=null);
 static class DdlApply
 {
+    static DdlExecutionSpec AddDefaultJournalSpec(PostgreSqlAdapter.AddDefaultWriterProtection protection)
+    {
+        var a=protection.Execution;
+        return new(a.Sql,[new TableRef(a.Table.Schema,a.Table.Name)],[new ExpectedDefinition(a.Expected.Id,a.Expected.Definition)],
+            RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:a.ExpectedCoverage,RequiredDatabasePrincipal:a.RequiredOwner,
+            ExistingRowsDefaultEffect:new(new TableRef(a.Table.Schema,a.Table.Name),a.Expected.Key.Name,a.Literal),
+            PgAddDefaultJournalWriter:protection,PgAddDefaultJournalWriterSha256:protection.Digest);
+    }
+
     static DdlExecutionSpec VarcharSpec(PostgreSqlAdapter.VarcharExecution value)=>
         new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],
             [new ExpectedDefinition(value.Expected.Id,value.Expected.Definition)],
@@ -32,6 +47,12 @@ static class DdlApply
             [new ExpectedDefinition(value.Expected.Id,value.Expected.Definition)],RequireUnselectedCatalogUnchanged:true,
             ExpectedAddedCoverage:value.ExpectedCoverage,RequiredDatabasePrincipal:value.Owner,PgDateCreate:value,PgDateProtectionSha256:value.ProtectionSha256);
 
+    static DdlExecutionSpec CompoundCreateSpec(PostgreSqlAdapter.CompoundWriterExecution value)=>
+        new(value.Sql,[],value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
+            RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:value.ExpectedAddedCoverage,
+            RequiredDatabasePrincipal:value.RequiredOwner,ExpectedRemovedCoverage:value.ExpectedRemovedCoverage,
+            PgCompoundCreate:value,PgCompoundEvidenceSha256:value.EvidenceSha256);
+
     internal static PostgreSqlAdapter.DateProtectionIdentity DatePhysical(PhysicalDatabase id)
     {
         if(id.Engine!=Engine.PostgreSql||id.Server!=id.Database)
@@ -39,9 +60,31 @@ static class DdlApply
         return new(id.Database,id.DatabaseId,id.ClusterId,id.Address,id.Port);
     }
 
+    private static DdlExecutionSpec CompositionSpec(SqlServerSchemaCompositionClosedReview.Execution value)=>
+        new(value.Sql,[],value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+            RequireUnselectedCatalogUnchanged:true,RequiredDatabasePrincipal:"dbo",RequireCoverageUnchanged:true,
+            SchemaComposition:value,SchemaCompositionEvidenceSha256:value.EvidenceSha256);
+
+    private static ObservedSqlDatabase CompositionPhysical(PhysicalDatabase value)
+    {
+        if(value.Engine!=Engine.SqlServer||!int.TryParse(value.DatabaseId,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var databaseId)||
+            !int.TryParse(value.Port,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var port)||databaseId<=0||port<=0)
+            throw new PlanBlockedException("composition_physical","Observed SQL Server database identity unavailable.");
+        return new(value.Server,value.Database,databaseId,value.Address,port);
+    }
+    internal static bool MatchesCompositionPhysical(ExportPlan plan,SqlServerSchemaCompositionClosedReview.Execution value,PhysicalDatabase source,PhysicalDatabase target,string? digest)=>
+        value.MatchesOriginalPlan(plan)&&digest==value.EvidenceSha256&&value.MatchesPhysical(CompositionPhysical(source),CompositionPhysical(target));
+
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report,bool allowNullableGuidApply=true,
         PostgreSqlAdapter.NullFillReview? fill=null,SqlServerNullFillExecution? sqlFill=null,SqlServerExplicitAclNullability? explicitAcl=null)
     {
+        // Dedicated typed path only. Historical gate stays closed; no generic fallback.
+        if(PostgreSqlAdapter.IsCompoundManualReview(plan))
+            return PostgreSqlAdapter.PrepareCompoundWriterApply(plan,report) is { } compoundPg?CompoundCreateSpec(compoundPg):null;
+        if(SqlServerAdapter.IsSchemaCompositionManualReview(plan))
+            // Dedicated independently qualified branch; never fall through to generic schema creation.
+            return SqlServerSchemaCompositionClosedReview.NativeGatePassed&&fill is null&&sqlFill is null&&explicitAcl is null&&
+                SqlServerSchemaCompositionClosedReview.PrepareClosedExecution(plan,report) is { } composition?CompositionSpec(composition):null;
         if(SqlServerAdapter.IsReorderPreview(plan)||PostgreSqlAdapter.IsOrdinalReorderPreview(plan))return null; // Non-executable review, never generic DDL.
         if(explicitAcl is not null||plan.Changes.Any(c=>SqlServerExplicitAclNullability.Marked(c.SelectionGranularity)))
             return fill is null&&sqlFill is null&&explicitAcl is not null&&explicitAcl.Plan().PlanSha256==plan.PlanSha256&&report.SourceFingerprint==plan.SourceFingerprint&&report.TargetFingerprint==plan.TargetFingerprint&&report.SourceEndpoint==plan.SourceEndpoint&&report.TargetEndpoint==plan.TargetEndpoint?DdlExplicitAcl.Spec(explicitAcl):null;
@@ -170,13 +213,15 @@ static class DdlApply
             return literal is null?null:new(literal.Sql,[],literal.ExpectedChanges.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
                 RequireUnselectedCatalogUnchanged:true,RequiredDatabasePrincipal:literal.RequiredOwner,PgLiteralTable:literal);
         }
-        if(plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Column&&plan.Changes[0].Action==ChangeAction.Add)
+        if(plan.Changes.Any(c=>PostgreSqlAdapter.IsNewIntegerDefaultPreviewMarker(c.SelectionGranularity)))
         {
+            if(PostgreSqlAdapter.PrepareAddDefaultJournalWriterApply(plan,report) is { } journal)return AddDefaultJournalSpec(journal);
+            // Legacy admission is independent, unchanged, and currently closed.
             var added=PostgreSqlAdapter.PrepareNewIntegerDefaultApply(plan,report);
             if(added is not null)return new(added.Sql,[new TableRef(added.Table.Schema,added.Table.Name)],[new ExpectedDefinition(added.Expected.Id,added.Expected.Definition)],
                 RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:added.ExpectedCoverage,RequiredDatabasePrincipal:added.RequiredOwner,
                 ExistingRowsDefaultEffect:new(new TableRef(added.Table.Schema,added.Table.Name),added.Expected.Key.Name,added.Literal));
-            if(PostgreSqlAdapter.IsNewIntegerDefaultPreviewMarker(plan.Changes[0].SelectionGranularity))return null;
+            return null;
         }
         if(plan.Changes.Length==0||plan.Changes.Any(c=>c.Action!=ChangeAction.Add||c.Risks.Contains(Risk.PossibleDataLoss)))return null;
         if(plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.Key.Kind==ObjectKind.View))
@@ -359,7 +404,9 @@ static class DdlApply
     }
     public static async Task<DdlExecutionSpec> BindAddDefaultHistory(DdlExecutionSpec spec,ExportPlan plan,Endpoint source,DataSession target,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token)
     {
-        if(!PostgreSqlAdapter.NewIntegerDefaultApplyValidated||!PostgreSqlAdapter.AddDefaultCatalogWitnessNativeGatePassed||spec.ExistingRowsDefaultEffect is not { } effect||spec.RequiredDatabasePrincipal is not { } owner||await target.ActualIdentity(token)!=reviewedTarget)
+        var journal=spec.PgAddDefaultJournalWriter;
+        if(!(journal is null?PostgreSqlAdapter.NewIntegerDefaultApplyValidated&&PostgreSqlAdapter.AddDefaultCatalogWitnessNativeGatePassed:
+                journal.MatchesAdmittedPlan(plan)&&journal.Bind(plan,DatePhysical(reviewedSource),DatePhysical(reviewedTarget),spec.PgAddDefaultJournalWriterSha256!))||spec.ExistingRowsDefaultEffect is not { } effect||spec.RequiredDatabasePrincipal is not { } owner||await target.ActualIdentity(token)!=reviewedTarget)
             throw new PlanBlockedException("default_history_unavailable","Cannot establish the reviewed ADD DEFAULT history");
         await using var read=await DataSession.Open(source,true,token);
         if(await read.ActualIdentity(token)!=reviewedSource||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint||(await Catalog(target,token)).Fingerprint!=plan.TargetFingerprint)
@@ -376,8 +423,14 @@ static class DdlApply
         // presenting an eligible review. The distinct writer independently
         // captures its own complete baseline at dispatch; reader hashes are
         // not reused across different authenticated principals.
-        var admissible=await PostgreSqlAdapter.CaptureAddDefaultCatalogWitness((NpgsqlConnection)target.Connection,(NpgsqlTransaction)target.Transaction,token);
-        if(admissible.Catalog.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","ADD DEFAULT catalog admissibility changed during review");
+        if(journal is null)
+        {
+            var admissible=await PostgreSqlAdapter.CaptureAddDefaultCatalogWitness((NpgsqlConnection)target.Connection,(NpgsqlTransaction)target.Transaction,token);
+            if(admissible.Catalog.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","ADD DEFAULT catalog admissibility changed during review");
+        }
+        else if(!await PostgreSqlAdapter.MatchesCommittedAddDefaultReview(plan,journal.Digest,DatePhysical(reviewedSource),DatePhysical(reviewedTarget),
+            (NpgsqlConnection)read.Connection,(NpgsqlTransaction)read.Transaction,(NpgsqlConnection)target.Connection,(NpgsqlTransaction)target.Transaction,token))
+            throw new PlanBlockedException("stale_catalog","ADD DEFAULT independent committed review differs.");
         return spec with{AddDefaultHistory=proof,AddDefaultRelations=relations};
     }
     private sealed record AddDefaultRows(long Count,string Digest);
@@ -422,6 +475,19 @@ static class DdlApply
                 throw new PlanBlockedException("stale_default_history","Current global catalog or scoped ADD DEFAULT history changed behind writer lock");
         }
         catch(OperationCanceledException) when(!token.IsCancellationRequested){throw new PlanBlockedException("default_history_timeout","Current global ADD DEFAULT catalog witness timed out");}
+    }
+    private static async Task RequireFreshAddDefaultJournalOwner(Endpoint writer,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,string principal,string owner,PostgreSqlAdapter.AddDefaultWriterProtection proof,CancellationToken token)
+    {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        try
+        {
+            await using var read=await DataSession.Open(writer,true,deadline.Token);
+            DatabaseGuard.Check(reviewedSource,reviewedTarget,await read.ActualIdentity(deadline.Token));
+            if(await read.ActualPrincipal(deadline.Token)!=principal||await read.ActualDatabasePrincipal(deadline.Token)!=owner)
+                throw new PlanBlockedException("stale_default_history","Actual writer reader identity changed.");
+            await proof.VerifyOwnerBaseline((NpgsqlConnection)read.Connection,(NpgsqlTransaction)read.Transaction,deadline.Token);
+        }
+        catch(OperationCanceledException) when(!token.IsCancellationRequested){throw new PlanBlockedException("default_history_timeout","Current ADD DEFAULT owner catalog journal timed out");}
     }
     // Boundary checks supplement the earlier checks, not the exclusive-maintenance
     // requirement. PostgreSQL's writer keeps a SERIALIZABLE snapshot, so catalog
@@ -704,6 +770,32 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         // Independent fail-closed admission at the executor boundary, not just UI or preparation.
         if(SqlServerAdapter.IsReorderPreview(plan))
             throw new PlanBlockedException("reorder_not_validated","Rebuild review is non-executable.");
+        if(PostgreSqlAdapter.IsCompoundManualReview(plan)!=(spec.PgCompoundCreate is not null)||
+            (spec.PgCompoundCreate is null)!=(spec.PgCompoundEvidenceSha256 is null))
+            throw new PlanBlockedException("pg_compound_create_gate","Compound CREATE requires a separate exact typed execution review.");
+        if(spec.PgCompoundCreate is { } compoundPg)
+        {
+            var expected=CompoundCreateSpec(compoundPg);
+            if(!PostgreSqlAdapter.CompoundWriterWebGatePassed||!compoundPg.MatchesPlan(plan)||
+                !compoundPg.Bind(plan,DatePhysical(reviewedSource),DatePhysical(reviewedTarget),spec.PgCompoundEvidenceSha256)||
+                spec.Sql!=compoundPg.Sql||compoundPg.SqlSha256!=ModelJson.Hash(spec.Sql)||
+                spec with{Tables=expected.Tables,ExpectedDefinitions=expected.ExpectedDefinitions,ExpectedAddedCoverage=expected.ExpectedAddedCoverage,ExpectedRemovedCoverage=expected.ExpectedRemovedCoverage}!=expected||
+                !spec.Tables.SequenceEqual(expected.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions)||
+                !spec.ExpectedAddedCoverage.SequenceEqual(expected.ExpectedAddedCoverage)||!spec.ExpectedRemovedCoverage.SequenceEqual(expected.ExpectedRemovedCoverage))
+                throw new PlanBlockedException("pg_compound_create_gate","Compound CREATE exact approved specification or physical evidence unavailable.");
+        }
+        if(SqlServerAdapter.IsSchemaCompositionManualReview(plan)!=(spec.SchemaComposition is not null)||
+            (spec.SchemaComposition is null)!=(spec.SchemaCompositionEvidenceSha256 is null))
+            throw new PlanBlockedException("composition_scope","Composed schema requires its own exact typed review.");
+        if(spec.SchemaComposition is { } composition)
+        {
+            var expected=CompositionSpec(composition);
+            if(!SqlServerSchemaCompositionClosedReview.NativeGatePassed||
+                !MatchesCompositionPhysical(plan,composition,reviewedSource,reviewedTarget,spec.SchemaCompositionEvidenceSha256)||
+                spec with{ExpectedDefinitions=expected.ExpectedDefinitions,Tables=expected.Tables}!=expected||
+                !spec.Tables.SequenceEqual(expected.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions))
+                throw new PlanBlockedException("composition_not_validated","Composed schema application requires native admission and the exact original reviewed execution.");
+        }
         var fill = spec.Fill;
         var sqlFill=spec.SqlFill;
         var explicitAcl=spec.ExplicitAcl;
@@ -787,10 +879,20 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
              plan.Included.Length!=1||plan.Included[0]!=absDefault.Constraint.Id||spec.Sql!=absDefault.Sql||spec.Tables.Length!=1||
              spec.Tables[0]!=new TableRef(absDefault.Table.Schema,absDefault.Table.Name)||!spec.RequireUnselectedCatalogUnchanged||!spec.RequireCoverageUnchanged))
             throw new PlanBlockedException("abs_default_not_validated","ABS(-7) DEFAULT requires the exact typed execution policy and native validation.");
+        var addJournal=spec.PgAddDefaultJournalWriter;
         if(plan.Changes.Any(c=>PostgreSqlAdapter.IsNewIntegerDefaultPreviewMarker(c.SelectionGranularity))!= (spec.ExistingRowsDefaultEffect is not null)||
-           spec.ExistingRowsDefaultEffect is not null&&(!PostgreSqlAdapter.NewIntegerDefaultApplyValidated||!PostgreSqlAdapter.AddDefaultCatalogWitnessNativeGatePassed||
+           (addJournal is null)!=(spec.PgAddDefaultJournalWriterSha256 is null)||addJournal is not null&&spec.ExistingRowsDefaultEffect is null||
+           spec.ExistingRowsDefaultEffect is not null&&(!(addJournal is null?PostgreSqlAdapter.NewIntegerDefaultApplyValidated&&PostgreSqlAdapter.AddDefaultCatalogWitnessNativeGatePassed:
+                addJournal.MatchesAdmittedPlan(plan)&&addJournal.Bind(plan,DatePhysical(reviewedSource),DatePhysical(reviewedTarget),spec.PgAddDefaultJournalWriterSha256!))||
                 plan.Engine!=Engine.PostgreSql||spec.AddDefaultHistory is null||spec.AddDefaultRelations is null||spec.Tables.Length!=1||spec.Tables[0]!=spec.ExistingRowsDefaultEffect.Table))
-            throw new PlanBlockedException("pg_add_default_gate","ADD DEFAULT requires the exact reviewed history and validated global catalog witness");
+            throw new PlanBlockedException("pg_add_default_gate","ADD DEFAULT requires its exact reviewed history and independently validated writer protection");
+        if(addJournal is not null)
+        {
+            var expected=AddDefaultJournalSpec(addJournal);
+            if(spec with{Tables=expected.Tables,ExpectedDefinitions=expected.ExpectedDefinitions,ExpectedAddedCoverage=expected.ExpectedAddedCoverage,AddDefaultHistory=null,AddDefaultRelations=null}!=expected||
+                !spec.Tables.SequenceEqual(expected.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions)||!spec.ExpectedAddedCoverage.SequenceEqual(expected.ExpectedAddedCoverage))
+                throw new PlanBlockedException("pg_add_default_spec","ADD DEFAULT writer execution differs from exact reviewed scope.");
+        }
         // Existing PostgreSQL DEFAULT requires both native scope and a complete
         // fresh global catalog witness under the original writer lock. Fail
         // before a database connection even if an execution spec were forged.
@@ -860,6 +962,10 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             throw new PlanBlockedException("compound_create_review_evidence","Compound CREATE requires its exact typed native review and namespace/catalog evidence");
         var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
         var fresh=await ApplyPreflight.Read(()=>explicitAcl is not null?DdlExplicitAcl.Rebuild(adapter,source,target,request,token):sqlFill is not null?DdlSqlFill.Rebuild(adapter,source,target,request,token):fill is not null?DdlFill.Rebuild(adapter,source,target,request,token):spec.ExistingRowsDefaultEffect is not null?DdlAddDefaultPreview.RebuildApproved(plan,adapter,source,target,request,token):adapter.ExportAsync(source,target,request,token));if(fresh.PlanSha256!=plan.PlanSha256)throw new PlanBlockedException("stale_plan","Revalidated DDL plan differs from reviewed plan");
+        if(addJournal is not null&&!addJournal.MatchesFreshPlan(fresh))throw new PlanBlockedException("pg_add_default_review","Fresh ADD DEFAULT plan differs from reviewed writer protection.");
+        if(SqlServerAdapter.IsSchemaCompositionManualReview(fresh)!=(spec.SchemaComposition is not null)||
+            spec.SchemaComposition is { } freshComposition&&!freshComposition.MatchesFreshPlan(fresh))
+            throw new PlanBlockedException("composition_stale_review","Fresh composed schema evidence differs from the original review.");
         if(PostgreSqlAdapter.IsDateCreateScope(plan)!=(spec.PgDateCreate is not null)||PostgreSqlAdapter.IsDateCreateScope(fresh)!=(spec.PgDateCreate is not null)||
             (spec.PgDateCreate is null)!=(spec.PgDateProtectionSha256 is null))
             throw new PlanBlockedException("pg_date_create_scope","Date DEFAULT creation requires its dedicated reviewed execution.");
@@ -881,6 +987,9 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                !spec.Tables.SequenceEqual(expected.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions))
                 throw new PlanBlockedException("pg_varchar_spec","Reviewed VARCHAR execution differs.");
         }
+        if(PostgreSqlAdapter.IsCompoundManualReview(fresh)!=(spec.PgCompoundCreate is not null)||
+            spec.PgCompoundCreate is { } freshPgCompound&&!freshPgCompound.MatchesFreshPlan(fresh))
+            throw new PlanBlockedException("pg_compound_create_review","Fresh compound review differs from approved native evidence.");
         if(spec.PgSingleTableSchema is not null&&!spec.PgSingleTableSchema.MatchesFreshPlan(fresh))throw new PlanBlockedException("pg_schema_table_review","Fresh populated schema review differs from approved native evidence.");
         if(spec.PgLiteralTable is not null&&!spec.PgLiteralTable.MatchesPlan(fresh))throw new PlanBlockedException("pg_literal_table_review","Fresh ordinary table plan differs from review.");
         if(spec.TableCreate is not null&&!spec.TableCreate.MatchesFreshPlan(fresh))throw new PlanBlockedException("table_create_review","Fresh CREATE plan differs from review");
@@ -895,6 +1004,8 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         SqlServerTableCreateExecution.Witness? tableCreateWitness=null;
         SqlServerNamedCheckTableExecution.Witness? namedCheckWitness=null;
         SqlServerCompoundTableCreate.Witness? compoundWitness=null;
+        SqlServerSchemaCompositionClosedReview.Witness? compositionWitness=null;
+        SqlServerSchemaCompositionClosedReview.Ledger? compositionLedger=null;
         SqlServerAddRequiredDefaultExecution.Witness? requiredDefaultWitness=null;
         bool sent=false;var completion=new TransactionCompletion();string stage="locks";long? addDefaultRows=null;string? removalRows=null;string? dateDefaultRows=null;string? absDefaultRows=null;string? moduloCheckRows=null;
         try {
@@ -935,8 +1046,12 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     await DdlAddDefaultPreview.ObserveRelation(baseline,reviewedEffect.Table,token)!=addRelations.Target||
                     !PostgreSqlAdapter.SameAddDefaultHistory(await AddHistory(baseline,reviewedEffect,token),addProof.Target))
                     throw new PlanBlockedException("stale_default_history","Writer baseline differs from reviewed history");
-                addDefaultWitness=await PostgreSqlAdapter.CaptureAddDefaultCatalogWitness((NpgsqlConnection)baseline.Connection,(NpgsqlTransaction)baseline.Transaction,token);
-                if(addDefaultWitness.Catalog.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","Writer baseline full catalog differs from reviewed destination");
+                if(addJournal is null)
+                {
+                    addDefaultWitness=await PostgreSqlAdapter.CaptureAddDefaultCatalogWitness((NpgsqlConnection)baseline.Connection,(NpgsqlTransaction)baseline.Transaction,token);
+                    if(addDefaultWitness.Catalog.Fingerprint!=plan.TargetFingerprint)throw new PlanBlockedException("stale_catalog","Writer baseline full catalog differs from reviewed destination");
+                }
+                else await addJournal.CaptureOwnerBaseline((NpgsqlConnection)baseline.Connection,(NpgsqlTransaction)baseline.Transaction,token);
             }
             stage="locks";
             foreach(var t in spec.Tables)await session.LockTable(t,token);
@@ -1061,13 +1176,22 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             if(spec.ExistingRowsDefaultEffect is { } currentEffect)
             {
                 stage="default_history_current";
-                if(addDefaultWitness is null)throw new PlanBlockedException("default_history_unavailable","Global catalog witness unavailable");
-                await RequireFreshAddDefaultWitness(writer,sa,tb,principal,effectivePrincipal,addDefaultWitness,currentEffect,spec.AddDefaultHistory!,spec.AddDefaultRelations!,token);
+                if(addJournal is null)
+                {
+                    if(addDefaultWitness is null)throw new PlanBlockedException("default_history_unavailable","Global catalog witness unavailable");
+                    await RequireFreshAddDefaultWitness(writer,sa,tb,principal,effectivePrincipal,addDefaultWitness,currentEffect,spec.AddDefaultHistory!,spec.AddDefaultRelations!,token);
+                }
+                else
+                {
+                    await RequireFreshAddDefaultJournalOwner(writer,sa,tb,principal,effectivePrincipal,addJournal,token);
+                    await addJournal.Verify(false,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);
+                }
             }
             if(spec.PgSingleTableSchema is { } currentSchemaTable)
             {
                 stage="pg_schema_table_current_before";await RequireCurrentSingleTableSchemaTarget(currentSchemaTable,writer,sa,tb,principal,effectivePrincipal,token);
             }
+            if(spec.PgCompoundCreate is { } pgCompoundBefore){stage="pg_compound_create_pre";await pgCompoundBefore.Verify(false,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
             if(spec.PgDefaultWriterProtection is { } defaultBefore){stage="pg_default_writer_pre";await defaultBefore.Verify(false,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
             if(spec.PgDateCreate is { } dateBefore){stage="pg_date_create_pre";await dateBefore.Verify(false,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
             if(varchar is not null){stage="pg_varchar_pre";await varchar.Verify(false,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
@@ -1089,8 +1213,34 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 if(filled!=sqlFill.Affected)throw new PlanBlockedException("sql_fill_count","Updated row count differs from review.");
             }
             if(explicitAcl is not null){stage="explicit_acl_pre";await DdlExplicitAcl.Boundary(explicitAcl,source,target,session,sa,tb,false,token);}
-            stage="ddl_body";token.ThrowIfCancellationRequested();sent=true;
-            await session.ExecuteApproved(sqlFill?.Tighten ?? fill?.Tighten ?? spec.Sql,[],token);
+            if(spec.SchemaComposition is { } typedComposition)
+            {
+                stage="composition_pre";
+                compositionWitness=await typedComposition.VerifyBefore(source,target,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                compositionLedger=typedComposition.BeginLedger(compositionWitness);
+                foreach(var _ in typedComposition.Batches)
+                {
+                    stage="composition_boundary";
+                    DatabaseGuard.Check(sa,tb,await session.ActualIdentity(token));
+                    if(await session.ActualPrincipal(token)!=principal||await session.ActualDatabasePrincipal(token)!=effectivePrincipal)
+                        throw new PlanBlockedException("principal_changed","Writer principal changed between composed schema batches.");
+                    await typedComposition.CheckBoundary(compositionWitness,compositionLedger,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                    await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token,false);
+                    var command=compositionLedger.Next();
+                    stage="composition_batch";token.ThrowIfCancellationRequested();sent=true;
+                    // CREATE SCHEMA is necessarily its own batch. Every other
+                    // typed statement is dispatched separately in dependency
+                    // order; never run the preview or a concatenated script.
+                    await session.ExecuteApproved(command.Sql,[],token);
+                    compositionLedger.Confirm(command);
+                }
+                compositionLedger.RequireComplete(typedComposition,compositionWitness);
+            }
+            else
+            {
+                stage="ddl_body";token.ThrowIfCancellationRequested();sent=true;
+                await session.ExecuteApproved(sqlFill?.Tighten ?? fill?.Tighten ?? spec.Sql,[],token);
+            }
             stage="catalog_post";var after=await Catalog(session,token);if(plan.Included.Any(id=>spec.RemoveDefault?.Removed.Id==id?after.Objects.Any(o=>o.Id==id):!after.Objects.Any(o=>o.Id==id))||spec.ExpectedDefinitions.Any(e=>!after.Objects.Any(o=>DefinitionMatches(e,o))))throw new PlanBlockedException("postcondition","Selected object missing or reviewed definition differs after DDL");
             if (permissionTargets is not null)
             {
@@ -1128,7 +1278,12 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 var independentPgExistingDefault=(spec.PgExistingDefaultReplacement is { } reviewedDefault&&reviewedDefault.MatchesPlan(plan)||
                     spec.PgRemoveDefault is { } reviewedRemoval&&reviewedRemoval.MatchesPlan(plan))&&spec.PgDefaultWriterProtection is not null&&
                     plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&plan.Changes[0].Key.Kind==ObjectKind.Column&&plan.Changes[0].Action==ChangeAction.Change;
-                if((removed.Length!=0&&!directView&&!independentUnique&&!independentPrimary&&!independentFk&&!independentUniqueIndex&&!independentPgExistingDefault)||removed.Any(e=>!beforeCoverage.Contains(e))||
+                // A compound table removes only its reviewed empty-schema
+                // marker. Every existing generic coverage guard remains.
+                var independentPgCompound=spec.PgCompoundCreate is { } pgCompound&&pgCompound.MatchesPlan(plan)&&
+                    PostgreSqlAdapter.CompoundWriterWebGatePassed&&removed.SequenceEqual(pgCompound.ExpectedRemovedCoverage)&&
+                    added.SequenceEqual(pgCompound.ExpectedAddedCoverage)&&spec.PgCompoundEvidenceSha256==pgCompound.EvidenceSha256;
+                if((removed.Length!=0&&!directView&&!independentUnique&&!independentPrimary&&!independentFk&&!independentUniqueIndex&&!independentPgExistingDefault&&!independentPgCompound)||removed.Any(e=>!beforeCoverage.Contains(e))||
                     !beforeCoverage.Except(removed,StringComparer.Ordinal).Concat(added).ToHashSet(StringComparer.Ordinal).SetEquals(after.CoverageLimits))
                     throw new PlanBlockedException(directView?"view_postcondition":independentUnique?"unique_postcondition":independentPrimary?"primary_key_postcondition":independentFk?"fk_postcondition":independentUniqueIndex?"unique_index_postcondition":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?"check_postcondition":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Column)?"default_postcondition":"schema_postcondition",
                         directView?"Reviewed view, implicit type/array or dependency evidence changed":independentUnique?"Reviewed UNIQUE, backing index or dependency evidence changed":independentPrimary?"Reviewed PRIMARY KEY, backing index or replication-context evidence changed":independentFk?"Reviewed NO ACTION FK, referenced key or internal RI dependency evidence changed":independentUniqueIndex?"Reviewed standalone UNIQUE index or dependency evidence changed":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?"Reviewed CHECK metadata or unselected catalog evidence changed":plan.Changes.All(c=>c.Key.Kind==ObjectKind.Column)?"Reviewed DEFAULT metadata or unselected catalog evidence changed":"Reviewed namespace is not empty or unselected catalog evidence changed");
@@ -1250,7 +1405,10 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     await DdlAddDefaultPreview.ObserveRelation(read,afterEffect.Table,token)!=spec.AddDefaultRelations.Source||!PostgreSqlAdapter.SameAddDefaultHistory(await AddHistory(read,afterEffect,token),spec.AddDefaultHistory!.Source))
                     throw new PlanBlockedException("stale_default_history","Source changed before ADD DEFAULT commit");
                 stage="default_history_current_post";
-                await RequireFreshAddDefaultWitness(writer,sa,tb,principal,effectivePrincipal,addDefaultWitness!,afterEffect,spec.AddDefaultHistory,spec.AddDefaultRelations,token);
+                if(addJournal is null)
+                    await RequireFreshAddDefaultWitness(writer,sa,tb,principal,effectivePrincipal,addDefaultWitness!,afterEffect,spec.AddDefaultHistory,spec.AddDefaultRelations,token);
+                else
+                    await RequireFreshAddDefaultJournalOwner(writer,sa,tb,principal,effectivePrincipal,addJournal,token);
             }
             if(spec.NamedCheckTable is { } createdCheck)
             {
@@ -1266,6 +1424,8 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             {
                 stage="pg_schema_table_current_after";await RequireCurrentSingleTableSchemaTarget(finalSchemaTable,writer,sa,tb,principal,effectivePrincipal,token);
             }
+            if(addJournal is not null){stage="pg_add_default_journal_post";await addJournal.Verify(true,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
+            if(spec.PgCompoundCreate is { } pgCompoundAfter){stage="pg_compound_create_post";await pgCompoundAfter.Verify(true,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
             if(spec.PgDefaultWriterProtection is { } defaultAfter){stage="pg_default_writer_post";await defaultAfter.Verify(true,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
             if(spec.PgDateCreate is { } dateAfter){stage="pg_date_create_post";await dateAfter.Verify(true,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
             if(varchar is not null){stage="pg_varchar_post";await varchar.Verify(true,source,target,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);}
@@ -1285,8 +1445,25 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     throw new PlanBlockedException("sql_fill_permissions","Observed destination permission assignments differ before commit.");
             }
             if(explicitAcl is not null){stage="explicit_acl_post";await DdlExplicitAcl.Boundary(explicitAcl,source,target,session,sa,tb,true,token);}
+            if(spec.SchemaComposition is { } finalComposition)
+            {
+                stage="composition_post";
+                if(compositionWitness is null||compositionLedger is null||!finalComposition.MatchesFreshPlan(fresh))
+                    throw new PlanBlockedException("composition_witness","Complete composed schema witness required before commit.");
+                DatabaseGuard.Check(sa,tb,await session.ActualIdentity(token));
+                if(await session.ActualPrincipal(token)!=principal||await session.ActualDatabasePrincipal(token)!=effectivePrincipal)
+                    throw new PlanBlockedException("principal_changed","Writer principal changed before composed schema commit.");
+                await finalComposition.VerifyAfter(compositionWitness,compositionLedger,source,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token,false);
+            }
             token.ThrowIfCancellationRequested();await completion.Commit(session.Commit);
             if(explicitAcl is not null){stage="explicit_acl_committed";await DdlExplicitAcl.Committed(explicitAcl,target,tb,CancellationToken.None);}
+            if(spec.PgCompoundCreate is { } committedPgCompound)
+            {
+                stage="pg_compound_create_committed";
+                using var verifyTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                await committedPgCompound.VerifyCommitted(source,target,verifyTimeout.Token);
+            }
             if(spec.CompoundTable is { } committedCompound)
             {
                 stage="compound_create_committed";
@@ -1295,6 +1472,15 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 if(await read.ActualIdentity(verifyToken)!=tb)throw new PlanBlockedException("destination_identity","Destination identity changed during independent compound verification");
                 await read.CheckDdlTriggerSafety(verifyToken);
                 await committedCompound.VerifyCommitted((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
+            }
+            if(spec.SchemaComposition is { } committedComposition)
+            {
+                stage="composition_committed";
+                using var verifyTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));var verifyToken=verifyTimeout.Token;
+                await using var read=await DataSession.Open(target,true,verifyToken);
+                if(await read.ActualIdentity(verifyToken)!=tb)throw new PlanBlockedException("destination_identity","Destination identity changed after composed schema commit.");
+                await read.CheckDdlTriggerSafety(verifyToken);
+                await committedComposition.VerifyCommitted((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
             }
             return new("committed",plan.Included.Length,"ok","Committed. Recompare the destination to verify the result.");
         }catch(Exception ex){var code=ex is SqlException se?"sql_"+se.Number:ex is PostgresException pg?"pg_"+pg.SqlState:ex is PlanBlockedException pbx?pbx.Code:ex is OperationCanceledException?"cancelled":ex.GetType().Name;code=stage+":"+code;var disposition=await completion.OnFailure(session.Rollback);if(disposition==FailedTransactionDisposition.CommitUnconfirmed)return new("unknown",0,"commit_unknown","Commit acknowledgement unavailable. Do not retry; inspect destination and recompare.");if(disposition==FailedTransactionDisposition.RollbackUnconfirmed)return new(sent?"unknown":"rejected",0,"rollback_unconfirmed:"+code,"Rollback acknowledgement unavailable; inspect destination before retrying.");return new(sent?"rolled_back":"rejected",0,code,"Transaction rolled back. Recompare before another attempt.");}

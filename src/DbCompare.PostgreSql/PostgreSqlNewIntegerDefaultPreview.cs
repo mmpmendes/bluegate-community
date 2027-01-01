@@ -56,6 +56,6 @@ public sealed partial class PostgreSqlAdapter
         if(candidate is null)throw new PlanBlockedException("pg_add_default_proof","Selected ADD DEFAULT lacks exact reviewed metadata/history");
         var literal=candidate.Literal.ToString(CultureInfo.InvariantCulture);
         return Planning.CreatePlan(report,selection,included,DdlExportHeader+candidate.Sql+"\nCOMMIT;\n",
-            ["Review the exact SQL; no changes have been applied.","ADD COLUMN NOT NULL DEFAULT "+literal+" supplies the reviewed literal to every existing destination row and future omitted/DEFAULT inserts. Source historical missing values are not copied. Existing destination columns and history must be preserved.","This ADD DEFAULT preview remains export-only until separately validated transactional application. Exclusive maintenance window, verified backup, destination identity and distinct owner are required."]);
+            ["Review the exact SQL; no changes have been applied.","ADD COLUMN NOT NULL DEFAULT "+literal+" supplies the reviewed literal to every existing destination row and future omitted/DEFAULT inserts. Source historical missing values are not copied. Existing destination columns and history must be preserved.","Automatic ADD DEFAULT application requires the separately qualified typed review; other cases remain export-only. Exclusive maintenance window, verified backup, destination identity and distinct owner are required."]);
     }
 }

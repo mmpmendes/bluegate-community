@@ -31,3 +31,6 @@ jobs:
       - run: dotnet run --project tests/DbCompare.Data.Tests --configuration Release --no-build --no-restore
       - run: dotnet run --project tests/DbCompare.SqlServer.Tests --configuration Release --no-build --no-restore
       - run: dotnet run --project tests/DbCompare.PostgreSql.Tests --configuration Release --no-build --no-restore
+      - run: dotnet run --project tests/DbCompare.PostgreSql.Tests --configuration Release --no-build --no-restore -- --add-default-writer-protection-offline
+      - run: dotnet run --project tests/DbCompare.PostgreSql.Tests --configuration Release --no-build --no-restore -- --compound-identity-offline
+      - run: dotnet run --project tests/DbCompare.SqlServer.Tests --configuration Release --no-build --no-restore -- --schema-composition-observation-offline

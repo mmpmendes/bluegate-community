@@ -168,6 +168,22 @@ static class DdlAddDefaultPreview
         var after=await Reobserve(adapter,source,target,request,additions[0].SelectionGranularity!,token);
         if(PostgreSqlAdapter.PlanNewIntegerDefaultPreview(after,request).PlanSha256!=plan.PlanSha256)
             throw new PlanBlockedException("stale_default_history","ADD DEFAULT plan changed before preview");
+        // Additional read-only evidence belongs to this exact normal plan, not
+        // a newly captured writer or an assertion of mutation eligibility.
+        try
+        {
+            await using var a=await DataSession.Open(source,true,token);
+            await using var b=await DataSession.Open(target,true,token);
+            var sa=await a.ActualIdentity(token);var tb=await b.ActualIdentity(token);DatabaseGuard.Check(sa,tb,tb);
+            var key=plan.Changes[0].Key;var table=new TableRef(key.Schema,key.Parent!);
+            var ar=await ObserveRelation(a,table,token);var br=await ObserveRelation(b,table,token);
+            if(ar is not null&&br is not null)
+                await PostgreSqlAdapter.CaptureAddDefaultReviewProtection(plan,fresh,DdlApply.DatePhysical(sa),DdlApply.DatePhysical(tb),
+                    PhysicalIdentityHash(sa,tb,new(ar,br)),(NpgsqlConnection)a.Connection,(NpgsqlTransaction)a.Transaction,
+                    (NpgsqlConnection)b.Connection,(NpgsqlTransaction)b.Transaction,token);
+        }
+        catch(OperationCanceledException){throw;}
+        catch(Exception e) when(e is PlanBlockedException or NpgsqlException or InvalidOperationException or ArgumentException or System.Text.Json.JsonException or System.IO.IOException){/* Remains manual. */}
         return plan;
     }
     // Future writer revalidates the same typed plan BEFORE taking locks. The

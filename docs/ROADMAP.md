@@ -21,10 +21,13 @@ As fases são a ordem de trabalho principal. Melhorias independentes ou validaç
 
 ### F1. DDL essencial — em curso
 
-**Estado após a [PR #48](https://github.com/mmpmendes/bluegate-community/pull/48):** 39 linhas F1, 69 combinações operação/motor com suporte restrito, sete sem aplicação e duas não aplicáveis. Não é uma percentagem de conclusão. Próximas prioridades de implementação:
+**Estado após a [PR #50](https://github.com/mmpmendes/bluegate-community/pull/50):** 39 linhas F1, 71 combinações operação/motor com suporte restrito, cinco sem aplicação e duas não aplicáveis. Esta entrega acrescenta três combinações com aplicação restrita: 74/2/2, após 79/79 cenários e 2.245/2.245 verificações reais, além das provas específicas. Ainda não equivale à conclusão da fase. Não é uma percentagem de conclusão. Próximas prioridades de implementação:
 
-- [ ] SQL Server: criação composta de schema novo e dos objetos suportados que contém, em ordem de dependências; owner existente diferente de dbo apenas quando legitimamente autorizado. Não criar contas, copiar direitos ou conceder privilégios.
-- [ ] PostgreSQL: tabela composta IDENTITY/DEFAULT/CHECK, adição de coluna NOT NULL/DEFAULT e extensão da alteração/remoção de DEFAULT além do recorte ordinário já qualificado por revisão tipada.
+- [ ] SQL Server: ampliar a criação composta de schema novo além do grafo dbo, duas heaps, PK/UNIQUE/IX ASC e FK NO ACTION já qualificado; outros owners apenas legitimamente autorizados. Não criar contas, copiar direitos ou conceder privilégios.
+- [x] **Recorte validado em bancada:** [schema composto SQL Server](CAPABILITY-RESTRICTIONS.md#criar-schema-composto-sql-server), 73/73 reais. Regressão funcional e ensaios específicos aprovados; sujeito ao CI da PR.
+- [ ] PostgreSQL: ampliar a tabela composta IDENTITY/DEFAULT/CHECK além das duas variantes qualificadas, a adição de coluna NOT NULL/DEFAULT além do recorte int4 literal 7, e a alteração/remoção de DEFAULT além dos recortes ordinários da PR #50.
+- [x] **Recorte validado em bancada:** [tabela composta PostgreSQL](CAPABILITY-RESTRICTIONS.md#criar-tabela-composta-postgresql), 32/32 laboratório e 18/18 Web, dois commits reais. Regressão funcional e ensaios específicos aprovados; sujeito ao CI da PR.
+- [x] **Recorte validado em bancada:** [ADD COLUMN NOT NULL DEFAULT PostgreSQL](CAPABILITY-RESTRICTIONS.md#adicionar-coluna-obrigatória-com-default-postgresql), 24/24 verificações reais pela aplicação normal, com dados e backup preservados. Regressão funcional e ensaios específicos aprovados; sujeito ao CI da PR.
 - [ ] Ampliar variantes restritas de tipos, defaults, chaves/índices, dependências e tabelas.
 - [ ] Resolver a equivalência física das PK e UNIQUE clustered PostgreSQL: não declarar a ordenação pontual de CLUSTER equivalente à manutenção automática no SQL Server.
 
