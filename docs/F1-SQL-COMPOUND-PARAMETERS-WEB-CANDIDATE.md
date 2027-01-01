@@ -1,5 +1,7 @@
 # F1 — candidato Web de parâmetros compostos SQL Server 2022
 
+> Registo histórico do primeiro recorte de parâmetros int positivos. A extensão posterior de tipos e incrementos signed foi validada separadamente; consultar [F1-02](F1-ORDINARY-TABLE-COMPOSITION.md).
+
 **Candidato local em revisão, qualificado pela aplicação normal em variantes representativas.** O recorte fixo já foi qualificado pela Web; a referência nativa das duas variantes (`IDENTITY(3,2)`, DEFAULT `11`, CHECK `>=5` e `IDENTITY(7,4)`, DEFAULT `-3`, CHECK `>=-9`) passou 56/56 verificações. Posteriormente, as duas variantes passaram 44/44 verificações pela aplicação normal, com commit e recomparação igual. Os limites do domínio foram verificados offline; não se afirma prova exaustiva de todos os valores.
 
 A política candidata conserva a nova heap independente `dbo`/`PRIMARY`, exatamente duas colunas `int NOT NULL`, SQL Server 2022. Parâmetros positivos de IDENTITY `seed`, `increment` de 1 a 1.000.000; DEFAULT e limiar de CHECK nomeados são inteiros literais entre -1.000.000 e 1.000.000; o único predicado admitido é `coluna >= literal`, sobre a segunda coluna, e DEFAULT tem de ser maior ou igual ao limiar. Sem outros tipos, valores numéricos aproximados, casts, expressões, funções, NULL, outros operadores, outras constraints/índices/dependências, ACL explícita ou alterações de permissões. Outros casos continuam manuais. Não copiar linhas nem estado vivo do allocator; criação vazia com a configuração aprovada e allocator não chamado.

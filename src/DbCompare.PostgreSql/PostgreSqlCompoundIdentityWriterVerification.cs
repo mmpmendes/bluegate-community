@@ -25,6 +25,7 @@ public sealed partial class PostgreSqlAdapter
     public static async Task<string?> CaptureClosedCompoundWebBinding(ExportPlan plan,ComparisonReport report,Endpoint source,Endpoint target,
         DateProtectionIdentity sourcePhysical,DateProtectionIdentity targetPhysical,CancellationToken ct)
     {
+        if(IsVariableCompoundManualReview(plan))return await CaptureVariableWebBinding(plan,report,source,target,sourcePhysical,targetPhysical,ct);
         if(CompoundIdentityCreateNativeGatePassed||GetClosedCompoundWriterVerification(plan) is not { } proof||
             report.Engine!=Engine.PostgreSql||report.SourceFingerprint!=plan.SourceFingerprint||report.TargetFingerprint!=plan.TargetFingerprint||
             report.SourceEndpoint!=plan.SourceEndpoint||report.TargetEndpoint!=plan.TargetEndpoint)return null;
@@ -35,6 +36,7 @@ public sealed partial class PostgreSqlAdapter
     // The historical compound gate is deliberately untouched.
     public static CompoundWriterExecution? PrepareCompoundWriterApply(ExportPlan plan,ComparisonReport report)
     {
+        if(IsVariableCompoundManualReview(plan))return PrepareVariableCompoundWriterApply(plan,report);
         if(!CompoundWriterWebGatePassed||CompoundIdentityCreateNativeGatePassed||
             GetClosedCompoundWriterVerification(plan) is not { } proof||!proof.MatchesReport(report))return null;
         return proof.PrepareExecution(report);
@@ -42,31 +44,39 @@ public sealed partial class PostgreSqlAdapter
 
     public sealed class CompoundWriterExecution
     {
-        private readonly ClosedCompoundWriterVerification proof;
+        private readonly ClosedCompoundWriterVerification? proof;
+        private readonly VariableCompoundWebVerification? variable;
         internal CompoundWriterExecution(ClosedCompoundWriterVerification proof,ImmutableArray<CatalogObject> expected,
             ImmutableArray<string> added,ImmutableArray<string> removed)
         {this.proof=proof;Expected=expected;ExpectedAddedCoverage=added;ExpectedRemovedCoverage=removed;}
-        public string Sql=>proof.TypedSql;
+        internal CompoundWriterExecution(VariableCompoundWebVerification variable,ImmutableArray<CatalogObject> expected,
+            ImmutableArray<string> added,ImmutableArray<string> removed)
+        {this.variable=variable;Expected=expected;ExpectedAddedCoverage=added;ExpectedRemovedCoverage=removed;}
+        public string Sql=>proof?.TypedSql??variable!.TypedSql;
         public string SqlSha256=>ModelJson.Hash(Sql);
-        public string RequiredOwner=>proof.Owner;
-        public ObjectKey Table=>proof.Table;
+        public string RequiredOwner=>proof?.Owner??variable!.Owner;
+        public ObjectKey Table=>proof?.Table??variable!.Table;
         public ImmutableArray<CatalogObject> Expected{get;}
         public ImmutableArray<string> ExpectedAddedCoverage{get;}
         public ImmutableArray<string> ExpectedRemovedCoverage{get;}
-        public string? EvidenceSha256=>proof.WebEvidenceSha256;
-        public bool MatchesPlan(ExportPlan original)=>CompoundWriterWebGatePassed&&!original.DependenciesAllowed&&proof.Matches(original);
+        public string? EvidenceSha256=>proof is not null?proof.WebEvidenceSha256:variable!.WebEvidenceSha256;
+        public bool MatchesPlan(ExportPlan original)=>CompoundWriterWebGatePassed&&!original.DependenciesAllowed&&
+            (proof is not null?proof.Qualified&&proof.Matches(original):variable!.Qualified&&variable.Matches(original));
         public bool MatchesFreshPlan(ExportPlan fresh)=>CompoundWriterWebGatePassed&&
-            GetClosedCompoundWriterVerification(fresh) is { } observed&&proof.Digest==observed.Digest;
+            (proof is not null?proof.Qualified&&GetClosedCompoundWriterVerification(fresh) is { } observed&&observed.Qualified&&proof.Digest==observed.Digest:
+             variable!.MatchesFreshPlan(fresh));
         public bool Bind(ExportPlan original,DateProtectionIdentity source,DateProtectionIdentity target,string? digest)=>
-            MatchesPlan(original)&&proof.MatchesWebBinding(source,target,digest);
+            MatchesPlan(original)&&(proof is not null?proof.MatchesWebBinding(source,target,digest):variable!.MatchesWebBinding(source,target,digest));
         public Task Verify(bool after,Endpoint source,Endpoint target,NpgsqlConnection writer,NpgsqlTransaction tx,CancellationToken ct)=>
-            proof.VerifyWebWriter(after,source,target,writer,tx,ct);
+            proof is not null?proof.VerifyWebWriter(after,source,target,writer,tx,ct):variable!.VerifyWebWriter(after,source,target,writer,tx,ct);
         public Task VerifyCommitted(Endpoint source,Endpoint target,CancellationToken ct)=>
-            proof.VerifyWebCommitted(source,target,ct);
+            proof is not null?proof.VerifyWebCommitted(source,target,null,ct):variable!.VerifyWebCommitted(source,target,null,ct);
+        public Task VerifyCommitted(Endpoint source,Endpoint target,Endpoint writer,CancellationToken ct)=>
+            proof is not null?proof.VerifyWebCommitted(source,target,writer,ct):variable!.VerifyWebCommitted(source,target,writer,ct);
     }
 
     internal static bool IsVerifiedWebCompoundVariant(CompoundIdentityScope s)=>
-        (s.Identity.Mode=="a"&&s.Identity.Start==10&&s.Identity.Increment==2&&s.Identity.Min==1&&s.Identity.Max==100&&s.DefaultLiteral==7&&s.CheckMinimum==0||
+        !s.Parameterized&&s.IdentityType=="integer"&&(s.Identity.Mode=="a"&&s.Identity.Start==10&&s.Identity.Increment==2&&s.Identity.Min==1&&s.Identity.Max==100&&s.DefaultLiteral==7&&s.CheckMinimum==0||
          s.Identity.Mode=="d"&&s.Identity.Start==9&&s.Identity.Increment==-2&&s.Identity.Min==1&&s.Identity.Max==99&&s.DefaultLiteral==5&&s.CheckMinimum==2)&&
         s.Identity.Cache==1&&!s.Identity.Cycle;
 
@@ -87,7 +97,7 @@ public sealed partial class PostgreSqlAdapter
         private readonly ExportPlan plan;
         private readonly CompoundCreateReview review;
         private readonly string planHash;
-        private sealed record WebBinding(DateProtectionIdentity Source,DateProtectionIdentity Target,string SourceReader,string TargetReader,string Owner,string Digest);
+        private sealed record WebBinding(DateProtectionIdentity Source,DateProtectionIdentity Target,string SourceReader,string TargetReader,string Owner,string Digest,string? SourceRaw=null,string? TargetRaw=null);
         private WebBinding? webBinding;
 
         internal ClosedCompoundWriterVerification(ExportPlan plan,CompoundCreateReview review)
@@ -95,15 +105,23 @@ public sealed partial class PostgreSqlAdapter
             this.plan=plan;this.review=review;planHash=plan.PlanSha256;
         }
         internal string Digest=>ModelJson.Hash(ModelJson.Serialize(new{Plan=planHash,Review=review.Digest}));
+        // New recorte requires both distinct gates and exactly validated typed
+        // observed scope; never inherit the old qualified fixed variant.
+        internal bool Qualified=>review.Source.Parameterized?
+            ParameterizedCompoundIdentityReaderQualified&&ParameterizedCompoundIdentityWriterQualified&&ValidParameterizedCompoundIdentityScope(review.Source):
+            IsVerifiedWebCompoundVariant(review.Source);
+        private Task<CompoundIdentityScope?> ReadReviewedScope(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken ct)
+            =>review.Source.Parameterized?ReadParameterizedCompoundIdentityScope(db,tx,review.Draft.Table,ct):ReadCompoundIdentityScope(db,tx,review.Draft.Table,ct);
         internal string TypedSql=>review.Draft.Sql;
         internal string Owner=>review.Draft.Owner;
         internal ObjectKey Table=>review.Draft.Table;
         internal string? WebEvidenceSha256=>webBinding?.Digest;
         private bool writerStarted,writerVerified;
+        private CompoundIdentityScope? createdParameterized;
         private NpgsqlTransaction? pendingWriter;
         internal bool MatchesReport(ComparisonReport report)=>report.Engine==Engine.PostgreSql&&
             report.SourceFingerprint==review.SourceFingerprint&&report.TargetFingerprint==review.TargetFingerprint&&
-            report.SourceEndpoint==review.SourceEndpoint&&report.TargetEndpoint==review.TargetEndpoint&&IsVerifiedWebCompoundVariant(review.Source);
+            report.SourceEndpoint==review.SourceEndpoint&&report.TargetEndpoint==review.TargetEndpoint&&Qualified;
 
         internal sealed record CompoundExecutionDelta(ImmutableArray<CatalogObject> Expected,ImmutableArray<string> Added,ImmutableArray<string> Removed);
         internal CompoundWriterExecution? PrepareExecution(ComparisonReport report)
@@ -147,9 +165,12 @@ SELECT current_user::text WHERE session_user=current_user
 """,db,tx){CommandTimeout=10};
             return await q.ExecuteScalarAsync(ct) as string;
         }
+        private Task<string?> PrincipalForReview(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken ct)
+            =>review.Source.Parameterized?RelatedSchemaPrincipal(db,tx,false,ct):ReaderPrincipal(db,tx,ct);
         private async Task<bool> OrdinaryWriter(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken ct)
         {
             if(!Matches(plan)||!ReferenceEquals(db,tx.Connection)||tx.IsolationLevel!=IsolationLevel.Serializable)return false;
+            if(review.Source.Parameterized)return await ParameterizedCompoundWriterPrincipal(db,tx,review.Target.Environment,review.Draft.Table.Schema,ct)==review.Draft.Owner;
             await using var q=new NpgsqlCommand("""
 SELECT session_user=current_user AND current_user=@owner
  AND current_setting('transaction_read_only')='off'
@@ -167,7 +188,7 @@ SELECT session_user=current_user AND current_user=@owner
         // and both actual physical endpoint identities are bound to the digest.
         internal async Task<string?> CaptureWebBinding(Endpoint source,Endpoint target,DateProtectionIdentity sourcePhysical,DateProtectionIdentity targetPhysical,CancellationToken ct)
         {
-            if(!Matches(plan)||!IsVerifiedWebCompoundVariant(review.Source)||sourcePhysical==targetPhysical||
+            if(!Matches(plan)||!Qualified||sourcePhysical==targetPhysical||
                 !sourcePhysical.Matches(review.Source.Environment.Database)||!targetPhysical.Matches(review.Target.Environment.Database))return null;
             try
             {
@@ -180,11 +201,17 @@ SELECT session_user=current_user AND current_user=@owner
                 foreach(var (db,tx) in new[]{(a,at),(b,bt)})
                     await using(var setup=new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL search_path TO pg_catalog; SET LOCAL standard_conforming_strings=on;",db,tx){CommandTimeout=8})
                         await setup.ExecuteNonQueryAsync(ct);
-                var left=await ReaderPrincipal(a,at,ct);var right=await ReaderPrincipal(b,bt,ct);
+                var left=await PrincipalForReview(a,at,ct);var right=await PrincipalForReview(b,bt,ct);
                 if(left is null||right is null||!await VerifyCommitted(a,at,b,bt,ct))return null;
-                var digest=ModelJson.Hash(ModelJson.Serialize(new{Kind="pg_compound_closed_web_v1",Plan=planHash,Review=review.Digest,
-                    Source=sourcePhysical,Target=targetPhysical,SourceReader=left,TargetReader=right,Owner=review.Draft.Owner}));
-                var binding=new WebBinding(sourcePhysical,targetPhysical,left,right,review.Draft.Owner,digest);
+                var sourceRaw=review.Source.Parameterized?await ParameterizedCompoundRawDigest(a,at,null,ct):null;
+                var targetRaw=review.Source.Parameterized?await ParameterizedCompoundRawDigest(b,bt,null,ct):null;
+                // Exact raw ledger bound only for the newly qualified variant.
+                var digest=review.Source.Parameterized?
+                    ModelJson.Hash(ModelJson.Serialize(new{Kind="pg_parameterized_compound_closed_web_v1",Plan=planHash,Review=review.Digest,
+                        Source=sourcePhysical,Target=targetPhysical,SourceReader=left,TargetReader=right,Owner=review.Draft.Owner,SourceRaw=sourceRaw,TargetRaw=targetRaw})):
+                    ModelJson.Hash(ModelJson.Serialize(new{Kind="pg_compound_closed_web_v1",Plan=planHash,Review=review.Digest,
+                        Source=sourcePhysical,Target=targetPhysical,SourceReader=left,TargetReader=right,Owner=review.Draft.Owner}));
+                var binding=new WebBinding(sourcePhysical,targetPhysical,left,right,review.Draft.Owner,digest,sourceRaw,targetRaw);
                 await at.CommitAsync(ct);await bt.CommitAsync(ct);
                 if(webBinding is not null&&webBinding!=binding)return null;
                 webBinding=binding;return binding.Digest;
@@ -202,7 +229,7 @@ SELECT session_user=current_user AND current_user=@owner
         // remains false pending separate admission of this whole typed path.
         internal async Task VerifyWebWriter(bool after,Endpoint source,Endpoint target,NpgsqlConnection writer,NpgsqlTransaction wt,CancellationToken ct)
         {
-            RequireWeb(CompoundWriterWebGatePassed&&Matches(plan)&&webBinding is not null&&
+            RequireWeb(CompoundWriterWebGatePassed&&Qualified&&Matches(plan)&&webBinding is not null&&
                 (after?ReferenceEquals(pendingWriter,wt)&&!writerVerified:!writerStarted));
             writerStarted=true;pendingWriter=null;var evidence=webBinding!;
             RequireWeb(new EndpointIdentity(writer.Host+":"+writer.Port,writer.Database)==plan.TargetEndpoint);
@@ -210,11 +237,25 @@ SELECT session_user=current_user AND current_user=@owner
             RequireWeb(after?await VerifyWriterAfter(writer,wt,ct):await VerifyWriterBefore(writer,wt,ct));
             if(after)writerVerified=true;else pendingWriter=wt;
         }
-        internal async Task VerifyWebCommitted(Endpoint source,Endpoint target,CancellationToken ct)
+        internal async Task VerifyWebCommitted(Endpoint source,Endpoint target,Endpoint? writer,CancellationToken ct)
         {
-            RequireWeb(CompoundWriterWebGatePassed&&writerVerified&&webBinding is not null&&Matches(plan));
+            RequireWeb(CompoundWriterWebGatePassed&&Qualified&&writerVerified&&webBinding is not null&&Matches(plan));
             writerVerified=false;
             await ReadIndependent(source,target,webBinding!,true,ct);
+            if(review.Source.Parameterized)
+            {
+                RequireWeb(writer is not null);
+                await using var db=new NpgsqlConnection(SecretConnection(writer!));await db.OpenAsync(ct);
+                RequireWeb(new EndpointIdentity(db.Host+":"+db.Port,db.Database)==plan.TargetEndpoint);
+                await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);
+                await using(var setup=new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL search_path TO pg_catalog; SET LOCAL standard_conforming_strings=on;",db,tx){CommandTimeout=8})
+                    await setup.ExecuteNonQueryAsync(ct);
+                var actual=await ReadReviewedScope(db,tx,ct);
+                RequireWeb(await PrincipalForReview(db,tx,ct)==review.Draft.Owner&&actual is not null&&actual.Environment==review.Target.Environment&&
+                    SameCompoundLogicalShape(review.Source,actual)&&actual==createdParameterized&&(await CatalogInTransaction(db,tx,ct)).Fingerprint==review.ExpectedTarget.Fingerprint&&
+                    await ParameterizedCompoundRawDigest(db,tx,actual,ct)==webBinding!.TargetRaw&&await InitialParameterizedAllocator(db,tx,review,ct));
+                await tx.CommitAsync(ct);
+            }
         }
         private async Task ReadIndependent(Endpoint source,Endpoint target,WebBinding evidence,bool committed,CancellationToken ct)
         {
@@ -227,15 +268,17 @@ SELECT session_user=current_user AND current_user=@owner
             foreach(var (db,tx) in new[]{(a,at),(b,bt)})
                 await using(var setup=new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL search_path TO pg_catalog; SET LOCAL standard_conforming_strings=on;",db,tx){CommandTimeout=8})
                     await setup.ExecuteNonQueryAsync(ct);
-            RequireWeb(await ReaderPrincipal(a,at,ct)==evidence.SourceReader&&await ReaderPrincipal(b,bt,ct)==evidence.TargetReader&&
+            RequireWeb(await PrincipalForReview(a,at,ct)==evidence.SourceReader&&await PrincipalForReview(b,bt,ct)==evidence.TargetReader&&
                 evidence.SourceReader!=evidence.Owner&&evidence.TargetReader!=evidence.Owner);
             if(committed)
             {
-                var actual=await ReadCompoundIdentityScope(b,bt,review.Draft.Table,ct);
-                RequireWeb(actual is not null&&actual.Environment==review.Target.Environment&&SameCompoundLogicalShape(review.Source,actual)&&
-                    await ReadCompoundIdentityScope(a,at,review.Draft.Table,ct)==review.Source&&
+                var actual=await ReadReviewedScope(b,bt,ct);
+                RequireWeb(actual is not null&&actual.Environment==review.Target.Environment&&SameCompoundLogicalShape(review.Source,actual)&&(!review.Source.Parameterized||actual==createdParameterized)&&
+                    await ReadReviewedScope(a,at,ct)==review.Source&&
                     (await CatalogInTransaction(a,at,ct)).Fingerprint==review.SourceFingerprint&&
-                    (await CatalogInTransaction(b,bt,ct)).Fingerprint==review.ExpectedTarget.Fingerprint);
+                    (await CatalogInTransaction(b,bt,ct)).Fingerprint==review.ExpectedTarget.Fingerprint&&
+                    (!review.Source.Parameterized||await ParameterizedCompoundRawDigest(a,at,null,ct)==evidence.SourceRaw&&
+                        await ParameterizedCompoundRawDigest(b,bt,actual,ct)==evidence.TargetRaw));
             }
             else RequireWeb(await VerifyCommitted(a,at,b,bt,ct));
             await at.CommitAsync(ct);await bt.CommitAsync(ct);
@@ -247,20 +290,23 @@ SELECT session_user=current_user AND current_user=@owner
         internal async Task<bool> VerifyCommitted(NpgsqlConnection source,NpgsqlTransaction st,NpgsqlConnection target,NpgsqlTransaction tt,CancellationToken ct)
         {
             if(!Matches(plan)||ReferenceEquals(source,target))return false;
-            var a=await ReaderPrincipal(source,st,ct);var b=await ReaderPrincipal(target,tt,ct);
+            var a=await PrincipalForReview(source,st,ct);var b=await PrincipalForReview(target,tt,ct);
             return a is not null&&b is not null&&a!=review.Draft.Owner&&b!=review.Draft.Owner&&
                 (await CatalogInTransaction(source,st,ct)).Fingerprint==review.SourceFingerprint&&
                 (await CatalogInTransaction(target,tt,ct)).Fingerprint==review.TargetFingerprint&&
-                await ReadCompoundIdentityScope(source,st,review.Draft.Table,ct)==review.Source&&
-                await ReadIdentityAbsent(target,tt,review.Draft.Table,review.Draft.Sequence,ct)==review.Target;
+                await ReadReviewedScope(source,st,ct)==review.Source&&
+                await ReadIdentityAbsent(target,tt,review.Draft.Table,review.Draft.Sequence,ct)==review.Target&&
+                (!review.Source.Parameterized||webBinding is null||await ParameterizedCompoundRawDigest(source,st,null,ct)==webBinding.SourceRaw&&
+                    await ParameterizedCompoundRawDigest(target,tt,null,ct)==webBinding.TargetRaw);
         }
         internal async Task<bool> VerifyWriterBefore(NpgsqlConnection writer,NpgsqlTransaction wt,CancellationToken ct)
             =>await OrdinaryWriter(writer,wt,ct)&&
               (await CatalogInTransaction(writer,wt,ct)).Fingerprint==review.TargetFingerprint&&
-              await ReadIdentityAbsent(writer,wt,review.Draft.Table,review.Draft.Sequence,ct)==review.Target;
+              await ReadIdentityAbsent(writer,wt,review.Draft.Table,review.Draft.Sequence,ct)==review.Target&&
+              (!review.Source.Parameterized||webBinding is not null&&await ParameterizedCompoundRawDigest(writer,wt,null,ct)==webBinding.TargetRaw);
 
         internal static bool SameCompoundLogicalShape(CompoundIdentityScope source,CompoundIdentityScope actual)
-            =>actual.Identity.Table==source.Identity.Table&&actual.Identity.Column==source.Identity.Column&&actual.Identity.Sequence==source.Identity.Sequence&&
+            =>actual.Parameterized==source.Parameterized&&actual.IdentityType==source.IdentityType&&actual.Identity.Table==source.Identity.Table&&actual.Identity.Column==source.Identity.Column&&actual.Identity.Sequence==source.Identity.Sequence&&
               actual.Identity.TableOwner==source.Identity.TableOwner&&actual.Identity.SequenceOwner==source.Identity.SequenceOwner&&
               actual.Identity.Mode==source.Identity.Mode&&actual.Identity.Start==source.Identity.Start&&actual.Identity.Increment==source.Identity.Increment&&
               actual.Identity.Min==source.Identity.Min&&actual.Identity.Max==source.Identity.Max&&actual.Identity.Cache==source.Identity.Cache&&actual.Identity.Cycle==source.Identity.Cycle&&
@@ -270,15 +316,20 @@ SELECT session_user=current_user AND current_user=@owner
         internal async Task<bool> VerifyWriterAfter(NpgsqlConnection writer,NpgsqlTransaction wt,CancellationToken ct)
         {
             if(!await OrdinaryWriter(writer,wt,ct)||(await CatalogInTransaction(writer,wt,ct)).Fingerprint!=review.ExpectedTarget.Fingerprint)return false;
-            var actual=await ReadCompoundIdentityScope(writer,wt,review.Draft.Table,ct);
-            if(actual is null||actual.Environment!=review.Target.Environment||!SameCompoundLogicalShape(review.Source,actual))return false;
+            var actual=await ReadReviewedScope(writer,wt,ct);
+            if(actual is null||actual.Environment!=review.Target.Environment||!SameCompoundLogicalShape(review.Source,actual)||
+                review.Source.Parameterized&&(webBinding is null||await ParameterizedCompoundRawDigest(writer,wt,actual,ct)!=webBinding.TargetRaw))return false;
             // Names come only from the typed catalog-bound draft and are quoted.
             // Destination data only; no source row read or allocator read/reseed.
             await using(var q=new NpgsqlCommand("SELECT NOT EXISTS(SELECT 1 FROM ONLY "+Name(review.Draft.Table)+");",writer,wt){CommandTimeout=10})
                 if(await q.ExecuteScalarAsync(ct) is not true)return false;
             await using(var q=new NpgsqlCommand("SELECT last_value,is_called FROM "+Name(review.Draft.Sequence)+";",writer,wt){CommandTimeout=10})
             await using(var r=await q.ExecuteReaderAsync(ct))
-                return await r.ReadAsync(ct)&&r.GetInt64(0)==review.Source.Identity.Start&&!r.GetBoolean(1)&&!await r.ReadAsync(ct);
+                {
+                var initial=await r.ReadAsync(ct)&&r.GetInt64(0)==review.Source.Identity.Start&&!r.GetBoolean(1)&&!await r.ReadAsync(ct);
+                if(initial&&review.Source.Parameterized)createdParameterized=actual;
+                return initial;
+            }
         }
     }
 }

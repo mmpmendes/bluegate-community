@@ -10,7 +10,7 @@ public sealed partial class PostgreSqlAdapter
     // commented SQL artifact, not general CREATE or an automatic writer.
     private const string CompoundManualReviewGranularity="Independent compound PostgreSQL identity table (typed review)";
     private static readonly ConditionalWeakTable<ComparisonReport,CompoundCreateReview> ManualCompoundReviews=new();
-    public static bool IsCompoundManualReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Any(x=>x.SelectionGranularity==CompoundManualReviewGranularity);
+    public static bool IsCompoundManualReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Any(x=>x.SelectionGranularity==CompoundManualReviewGranularity||x.SelectionGranularity==VariableCompoundManualGranularity);
     private static async Task<ComparisonReport> PromoteCompoundManualReview(ComparisonReport report,Endpoint source,Endpoint target,CancellationToken ct)
     {
         if(CompoundIdentityCreateNativeGatePassed)return report;
@@ -49,12 +49,14 @@ public sealed partial class PostgreSqlAdapter
         var plan=Planning.CreatePlan(report,request,included,commented,
             ["Exact observed table, owned identity sequence, literal default and named CHECK. Automatic application requires the separately qualified typed review.",
              "Source rows and live allocator state are not copied. The expected target is an empty new table.",
+             ..(review.Source.Parameterized?new[]{"Typed identity bounds, increment, cache, cycle and owned sequence are independently observed. Confirm a restorable target backup; this normal Web review does not attest backup contents."}:Array.Empty<string>()),
              "Scoped native catalog review SHA-256: "+review.Digest]);
         RememberClosedCompoundPlan(plan,review);
         return plan;
     }
     private static async Task RevalidateCompoundManualReview(ComparisonReport report,ExportPlan plan,Endpoint source,Endpoint target,CancellationToken ct)
     {
+        if(IsVariableCompoundManualReview(plan)){await RevalidateVariableCompoundManualReview(report,plan,source,target,ct);return;}
         if(!IsCompoundManualReview(plan))return;
         if(!ManualCompoundReviews.TryGetValue(report,out var old)||plan.Changes.Length!=1||
             (await CaptureClosedCompoundCreateReview(report,source,target,old.Draft.Table,ct)) is not { } fresh||fresh.Digest!=old.Digest)

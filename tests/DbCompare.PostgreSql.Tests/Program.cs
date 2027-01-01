@@ -2,6 +2,13 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
 
+if(args is ["--parameterized-compound-identity-native-lab"]){Environment.ExitCode=await PgParameterizedCompoundIdentityNativeLab.Run();return;}
+if(args is ["--variable-compound-table-native-lab"]){Environment.ExitCode=await PgVariableCompoundTableNativeLab.Run();return;}
+if(args is ["--variable-compound-table-native-offline"]){Environment.ExitCode=PgVariableCompoundTableNativeLab.Offline();return;}
+if(args is ["--variable-compound-table-admission-offline"]){Environment.ExitCode=await PgVariableCompoundTableNativeLab.AdmissionOffline(true);return;}
+if(args is ["--variable-compound-table-closed-offline"]){Environment.ExitCode=await PgVariableCompoundTableNativeLab.AdmissionOffline(false);return;}
+if(args is ["--parameterized-compound-identity-offline"]){Environment.ExitCode=PgParameterizedCompoundIdentityNativeLab.Offline();return;}
+
 if(args is ["--populated-related-schema-native-lab"]){Environment.ExitCode=await PgPopulatedRelatedSchemaNativeLab.Run();return;}
 if(args is ["--existing-composed-schema-native-lab"]){Environment.ExitCode=await PgExistingComposedSchemaNativeLab.Run();return;}
 if(args is ["--existing-composed-schema-offline"]){
@@ -196,6 +203,8 @@ if (args is ["--manual-default-positive-review-lab"]){Environment.ExitCode=await
 if (args is ["--add-default-writer-protection-offline"]){Environment.ExitCode=PgAddDefaultWriterProtectionOffline.Run();return;}
 if (args is ["--add-default-writer-rollback-lab"]){Environment.ExitCode=await PgAddDefaultWriterRollbackLab.Run();return;}
 if (args is ["--schema-scope-capability-offline"]){Environment.ExitCode=PgSchemaScopeCapabilityOffline.Run();return;}
+if (args is ["--ordinary-table-components-offline"]){Environment.ExitCode=PgOrdinaryTableComponentsOffline.Run();return;}
+if (args is ["--ordinary-table-commands-offline"]){Environment.ExitCode=PgOrdinaryTableCommandsOffline.Run();return;}
 if (args is ["--existing-default-protection-offline"]){Environment.ExitCode=await PgExistingDefaultProtectionOffline.Run();return;}
 if (args is ["--drop-protection-offline"]){Environment.ExitCode=PgDropProtectionOffline.Run();return;}
 if (args is ["--date-protection-identity-offline"]){Environment.ExitCode=PgDateProtectionIdentityOffline.Run();return;}

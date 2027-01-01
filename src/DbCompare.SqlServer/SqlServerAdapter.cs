@@ -560,7 +560,18 @@ ORDER BY s.name,t.name;
             var key=am[pair.Key].Key;
             foreach(var child in am.Values.Where(o=>o.Key.Schema==key.Schema&&o.Key.Parent==key.Name&&o.Key.Kind is ObjectKind.Column or ObjectKind.Constraint or ObjectKind.Index))explained.Add(child.Id);
         }
-        var schemaDrafts=am.Values.Where(o=>o.Key.Kind==ObjectKind.Table&&!bm.ContainsKey(o.Id)&&!typed.ContainsKey(o.Id)&&!modules.ContainsKey(o.Id))
+        // New variable table route is distinct from prior simple/extended
+        // table exports and the composed-schema route. It binds all local
+        // components into the single selected table; no standalone child
+        // can leak into the generic apply path.
+        var variable=proven?am.Values.Where(o=>o.Key.Kind==ObjectKind.Table&&!bm.ContainsKey(o.Id)&&!typed.ContainsKey(o.Id)&&!modules.ContainsKey(o.Id))
+            .Where(o=>SqlServerVariableTableCreate.Describe(ac,bc,o,sourceDrop,targetDrop) is not null).Select(o=>o.Id).ToHashSet(StringComparer.Ordinal):new HashSet<string>(StringComparer.Ordinal);
+        foreach(var id in variable)
+        {
+            var key=am[id].Key;
+            foreach(var child in am.Values.Where(o=>o.Key.Schema==key.Schema&&o.Key.Parent==key.Name&&o.Key.Kind is ObjectKind.Column or ObjectKind.Constraint or ObjectKind.Index))explained.Add(child.Id);
+        }
+        var schemaDrafts=am.Values.Where(o=>o.Key.Kind==ObjectKind.Table&&!bm.ContainsKey(o.Id)&&!typed.ContainsKey(o.Id)&&!modules.ContainsKey(o.Id)&&!variable.Contains(o.Id))
             .Select(o=>SqlServerSchemaTableApply.CatalogDraft(ac,bc,o,sourceDrop,targetDrop))
             .OfType<SqlServerSchemaTableApply.Draft>().Where(d=>modules.ContainsKey(d.Schema.Id)).ToDictionary(d=>d.Table.Id,StringComparer.Ordinal);
         var drops=proven?SqlServerDropExport.Build(ac,bc,sourceDrop,targetDrop):new Dictionary<string,DropCandidate>(StringComparer.Ordinal);
@@ -570,6 +581,12 @@ ORDER BY s.name,t.name;
             am.TryGetValue(id,out var a);bm.TryGetValue(id,out var b);
             if(a?.Definition==b?.Definition)continue;
             var key=(a??b!).Key;var action=a is null?ChangeAction.Remove:b is null?ChangeAction.Add:ChangeAction.Change;
+            if(variable.Contains(id))
+            {
+                diffs.Add(new(id,key,action,"-- Exact ordinary variable table; select the whole table for typed review.",b?.Definition,true,null,[],
+                    [Risk.Locking,Risk.Dependency,Risk.Security],TableComponents(ac,key),SqlServerVariableTableCreate.DraftLabel));
+                continue;
+            }
             if(schemaDrafts.TryGetValue(id,out var draft))
             {
                 diffs.Add(new(id,key,action,string.Join("\n",draft.Sql.Split('\n').Select(line=>"-- "+line)),b?.Definition,true,null,[draft.Schema.Id],[Risk.Locking,Risk.Dependency,Risk.Security,Risk.Unknown],
@@ -1150,6 +1167,8 @@ ORDER BY s.name,t.name;
             var fresh=await SqlServerNamedCheckTableApply.Capture(a,b,state.Report,state.SourceDrop,state.TargetDrop,cancellationToken);
             if(SqlServerNamedCheckTableApply.SameReview(checkedTable,fresh))SqlServerNamedCheckTableApply.RememberPlan(plan,checkedTable);
         }
+        if(stable&&SqlServerVariableTableCreate.For(plan) is not null)
+            return await SqlServerVariableTableCreate.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerCompoundTableCreate.For(plan) is not null)
             return await SqlServerCompoundTableCreate.Qualify(plan,a,b,cancellationToken);
         return plan;
@@ -1157,6 +1176,8 @@ ORDER BY s.name,t.name;
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)
     {
         var selected=Planning.CloseSelection(state.Report,selection);
+        if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerVariableTableCreate.DraftLabel))
+            return SqlServerVariableTableCreate.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(PlanCompositionManualReview(state,selection,selected) is { } composition)return composition;
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerReorderDraft.PreviewLabel))
             throw new PlanBlockedException("reorder_read_scope","Reorder requires explicit bounded destination read for non-executable preview.");

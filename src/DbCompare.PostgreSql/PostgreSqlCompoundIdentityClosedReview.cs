@@ -14,15 +14,19 @@ public sealed partial class PostgreSqlAdapter
         string SourceFingerprint,string TargetFingerprint,EndpointIdentity SourceEndpoint,EndpointIdentity TargetEndpoint,
         CatalogSnapshot ExpectedTarget,string Digest);
     internal static CompoundCreateReview? BindCompoundCreateReview(ComparisonReport report,CompoundIdentityScope? source,IdentityAbsent? target)
+        =>BindCompoundCreateReviewCore(report,source,target,false);
+    internal static CompoundCreateReview? BindParameterizedCompoundCreateReview(ComparisonReport report,CompoundIdentityScope? source,IdentityAbsent? target)
+        =>BindCompoundCreateReviewCore(report,source,target,true);
+    private static CompoundCreateReview? BindCompoundCreateReviewCore(ComparisonReport report,CompoundIdentityScope? source,IdentityAbsent? target,bool parameterized)
     {
-        if(source is null||target is null||report.Engine!=Engine.PostgreSql||report.Source.Engine!=Engine.PostgreSql||report.Target.Engine!=Engine.PostgreSql||
+        if(source is null||target is null||source.Parameterized!=parameterized||report.Engine!=Engine.PostgreSql||report.Source.Engine!=Engine.PostgreSql||report.Target.Engine!=Engine.PostgreSql||
            report.SourceEndpoint is null||report.TargetEndpoint is null||report.SourceEndpoint==report.TargetEndpoint||
            source.Environment.Owner!=target.Environment.Owner||source.Environment.NamespaceOid<=0||target.Environment.NamespaceOid<=0||
            !DistinctIdentityDatabases(source.Environment.Database,target.Environment.Database))return null;
         try
         {
             var o=source.Identity;
-            var draft=PrepareCompoundIdentityDraft(source,target);
+            var draft=parameterized?PrepareParameterizedCompoundIdentityDraft(source,target):PrepareCompoundIdentityDraft(source,target);
             if(draft is null||source.Environment.Owner!=draft.Owner||draft.Table!=target.Table||draft.Sequence!=target.Sequence||source.ArrayName!=target.ArrayName||
                source.ArrayName!="_"+draft.Table.Name||source.ArrayName==draft.Sequence.Name||source.RowTypeOid<=0||source.ArrayTypeOid<=0||
                source.ArrayTypeOid==source.RowTypeOid||!ValidIdentityName(source.ArrayName))return null;
@@ -43,9 +47,9 @@ public sealed partial class PostgreSqlAdapter
                !a.TryGetValue(tablePermission.Id,out var tperm)||!a.TryGetValue(sequencePermission.Id,out var sperm)||
                !a.TryGetValue(draft.Value.Id,out var value)||!a.TryGetValue(draft.Check.Id,out var check)||!value.Supported||!check.Supported||new[]{table,column,value,check,sequence,tperm,sperm}.Any(x=>b.ContainsKey(x.Id)))return null;
             if(Parse<TableDef>(table.Definition)!=new TableDef("r","p",false,false,false,null,null,null,"heap",null,"d",false)||
-               Parse<ColumnDef>(column.Definition)!=new ColumnDef(1,"integer","pg_catalog",true,null,o.Mode,"",null,null,false,"p","p","",-1,null,true,0)||
+               Parse<ColumnDef>(column.Definition)!=new ColumnDef(1,source.IdentityType,"pg_catalog",true,null,o.Mode,"",null,null,false,"p","p","",-1,null,true,0)||
                Parse<ColumnDef>(value.Definition)!=new ColumnDef(2,"integer","pg_catalog",true,source.DefaultLiteral.ToString(System.Globalization.CultureInfo.InvariantCulture),"","",null,null,false,"p","p","",-1,null,true,0)||
-               Parse<SequenceDef>(sequence.Definition)!=new SequenceDef("integer",o.Start,o.Increment,o.Min,o.Max,o.Cache,o.Cycle,true)||
+               Parse<SequenceDef>(sequence.Definition)!=new SequenceDef(source.IdentityType,o.Start,o.Increment,o.Min,o.Max,o.Cache,o.Cycle,true)||
                Parse<PermissionDef>(tperm.Definition)!=new PermissionDef("Table",draft.Owner,null)||Parse<PermissionDef>(sperm.Definition)!=new PermissionDef("Sequence",draft.Owner,null))return null;
             if(!table.Dependencies.SequenceEqual([schema.Id])||!column.Dependencies.SequenceEqual([table.Id])||!sequence.Dependencies.SequenceEqual([schema.Id])||
                !value.Dependencies.SequenceEqual([table.Id])||!check.Dependencies.ToHashSet(StringComparer.Ordinal).SetEquals([table.Id,value.Id])||check.Dependencies.Length!=2||
@@ -78,7 +82,7 @@ public sealed partial class PostgreSqlAdapter
             var expectedRelations=b[RelationNamespaceKey.Id] with{Definition=ModelJson.Serialize(new RelationNamespaceDef(true,OrderRelationNamespace(targetRelations.Names.Add(tableRel).Add(sequenceRel))))};
             var expected=CatalogSnapshot.Create(Engine.PostgreSql,b.Values.Where(x=>x.Id!=expectedTypes.Id&&x.Id!=expectedRelations.Id).Concat(selected).Append(expectedTypes).Append(expectedRelations),
                 report.Target.CoverageLimits.Where(x=>x!=EmptySchemaEvidence(schema.Id)).Concat(expectedAdded));
-            var digest=ModelJson.Hash(ModelJson.Serialize(new{Version=1,Scope="pg_compound_identity_closed_review",report.SourceEndpoint,report.TargetEndpoint,report.SourceFingerprint,report.TargetFingerprint,source,target,draft,Expected=expected.Fingerprint}));
+            var digest=ModelJson.Hash(ModelJson.Serialize(new{Version=1,Scope=parameterized?"pg_parameterized_compound_identity_closed_review":"pg_compound_identity_closed_review",report.SourceEndpoint,report.TargetEndpoint,report.SourceFingerprint,report.TargetFingerprint,source,target,draft,Expected=expected.Fingerprint}));
             return new(source,target,draft,report.SourceFingerprint,report.TargetFingerprint,report.SourceEndpoint,report.TargetEndpoint,expected,digest);
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException or FormatException){return null;}
@@ -93,9 +97,12 @@ public sealed partial class PostgreSqlAdapter
             await using var b=new NpgsqlConnection(SecretConnection(target));await b.OpenAsync(token);await using var bt=await b.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
             foreach(var (db,tx) in new[]{(a,at),(b,bt)})await using(var q=new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL search_path TO pg_catalog; SET LOCAL standard_conforming_strings=on;",db,tx))await q.ExecuteNonQueryAsync(token);
             if((await CatalogInTransaction(a,at,token)).Fingerprint!=report.SourceFingerprint||(await CatalogInTransaction(b,bt,token)).Fingerprint!=report.TargetFingerprint)return null;
-            var scope=await ReadCompoundIdentityScope(a,at,table,token);if(scope is null)return null;
+            var scope=await ReadCompoundIdentityScope(a,at,table,token);
+            if(ParameterizedCompoundIdentityReaderQualified&&(scope is null||!IsVerifiedWebCompoundVariant(scope)))
+                scope=await ReadParameterizedCompoundIdentityScope(a,at,table,token);
+            if(scope is null)return null;
             var absent=await ReadIdentityAbsent(b,bt,table,scope.Identity.Sequence,token);
-            var review=BindCompoundCreateReview(report,scope,absent);
+            var review=scope.Parameterized?BindParameterizedCompoundCreateReview(report,scope,absent):BindCompoundCreateReview(report,scope,absent);
             await at.CommitAsync(token);await bt.CommitAsync(token);return review;
         }
         catch(PostgresException){return null;}

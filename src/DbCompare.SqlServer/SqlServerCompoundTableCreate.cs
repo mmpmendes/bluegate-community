@@ -10,7 +10,7 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 namespace DbCompare.SqlServer;
 
 // Separate reviewed transaction contract for one new existing-dbo heap:
-// two int NOT NULL columns, with bounded positive IDENTITY parameters,
+// one ordinary integral IDENTITY and one int NOT NULL value column,
 // named compatible integer DEFAULT and named simple CHECK >= integer. No prior
 // one-feature writer or eligibility policy is changed.
 internal static class SqlServerCompoundTableCreate
@@ -20,19 +20,24 @@ internal static class SqlServerCompoundTableCreate
     // parameter candidate still needs normal Web qualification; the gate alone
     // supplies no executable plan.
     internal static bool NativeGatePassed=>true;
+    // New integral/signed configuration candidates are independently gated.
+    // Legacy positive bounded int admission remains exactly as qualified.
+    internal static bool ExtendedIdentityGatePassed=>true;
+    internal static bool IsAdmitted(Scope scope)=>scope.Parameters.Valid?NativeGatePassed:
+        ExtendedIdentityGatePassed&&scope.Parameters.ExtendedValid;
     internal const string ApplicationGranularity="Independent reviewed SQL Server compound IDENTITY DEFAULT CHECK table creation";
     private static readonly ConditionalWeakTable<ExportPlan,Review> QualifiedPlans=new();
     internal static bool IsScope(ExportPlan plan)=>For(plan) is not null||plan.Changes.Any(c=>c.SelectionGranularity==ApplicationGranularity);
     internal static async Task<ExportPlan> Qualify(ExportPlan plan,string source,string target,CancellationToken token)
     {
-        if(!NativeGatePassed||For(plan) is not { } scope)return plan;
+        if(For(plan) is not { } scope||!IsAdmitted(scope))return plan;
         try
         {
             var review=await CaptureReview(scope,source,target,token);
             if(review is null||!MatchesFreshPlan(review,plan))return plan;
             var warnings=plan.Warnings.Where(w=>!w.StartsWith("Manual extended table creation is atomic:",StringComparison.Ordinal)&&
                 !w.StartsWith("Recheck SQL, backup and exclusive maintenance window.",StringComparison.Ordinal)).Append(
-                FormattableString.Invariant($"Reviewed exact ordinary SQL Server 2022 two-column int IDENTITY({scope.Parameters.Seed},{scope.Parameters.Increment}), named literal DEFAULT {scope.Parameters.Default}, and named CHECK >= {scope.Parameters.Minimum} creation only. New table is empty and the live source allocator is not copied.")).Append(
+                FormattableString.Invariant($"Reviewed exact ordinary SQL Server 2022 two-column {scope.Parameters.Type} IDENTITY({scope.Parameters.Seed},{scope.Parameters.Increment}), named literal DEFAULT {scope.Parameters.Default}, and named CHECK >= {scope.Parameters.Minimum} creation only. New table is empty and the live source allocator is not copied.")).Append(
                 "Requires a separate already-authorized ordinary writer, exact native identity/catalog, no schema or selected object ACL, DDL trigger checks, verified backup and exclusive maintenance. No grants copied.").Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
             var qualified=plan with{Warnings=warnings,Changes=[plan.Changes.Single() with{SelectionGranularity=ApplicationGranularity}]};
             var bound=review with{Scope=scope with{Plan=qualified}};
@@ -42,7 +47,7 @@ internal static class SqlServerCompoundTableCreate
     }
     internal static SqlServerCompoundTableExecution? Prepare(ExportPlan plan,ComparisonReport report)
     {
-        if(!NativeGatePassed||!QualifiedPlans.TryGetValue(plan,out var review)||!ReferenceEquals(review.Scope.Plan,plan)||
+        if(!QualifiedPlans.TryGetValue(plan,out var review)||!IsAdmitted(review.Scope)||!ReferenceEquals(review.Scope.Plan,plan)||
             plan.Engine!=Engine.SqlServer||report.Engine!=Engine.SqlServer||plan.SourceFingerprint!=report.SourceFingerprint||plan.TargetFingerprint!=report.TargetFingerprint||
             plan.SourceEndpoint!=report.SourceEndpoint||plan.TargetEndpoint!=report.TargetEndpoint||plan.DestructiveAllowed||
             plan.Changes is not [var c]||c.Key!=review.Scope.Table||c.Action!=ChangeAction.Add||c.SelectionGranularity!=ApplicationGranularity||
@@ -50,12 +55,12 @@ internal static class SqlServerCompoundTableCreate
             !MatchesFreshPlan(review,plan)||!SameReview(review,review.Source,review.Before))return null;
         return new(review);
     }
-    internal static bool QualifiedMatches(Review review,ExportPlan plan)=>QualifiedPlans.TryGetValue(plan,out var fresh)&&
+    internal static bool QualifiedMatches(Review review,ExportPlan plan)=>IsAdmitted(review.Scope)&&QualifiedPlans.TryGetValue(plan,out var fresh)&&
         MatchesFreshPlan(review,plan)&&Digest(review)==Digest(fresh);
     internal sealed record Scope(ExportPlan Plan,ObjectKey Table,ObjectKey Identity,ObjectKey Value,ObjectKey Default,ObjectKey Check,
         ParameterValues Parameters,string DefaultDefinition,string Predicate,bool UsesCollation,string Collation,string Body,
         CatalogSnapshot Source,CatalogSnapshot Before,CatalogSnapshot After,ImmutableArray<CatalogObject> Expected,
-        DropObservation SourcePhysical,DropObservation BeforePhysical);
+        DropObservation SourcePhysical,DropObservation BeforePhysical,string? ExtendedSpecSha256=null);
     private static readonly ConditionalWeakTable<ExportPlan,Scope> Drafts=new();
     internal static Scope? For(ExportPlan plan)=>Drafts.TryGetValue(plan,out var scope)?scope:null;
     internal static void Remember(ExportPlan plan,ComparisonReport report,DropObservation? source,DropObservation? target)
@@ -68,15 +73,37 @@ internal static class SqlServerCompoundTableCreate
     private static bool Null(JsonObject n,string k)=>n.ContainsKey(k)&&n[k] is null;
     private static bool OrdinaryInt(JsonObject n,int ordinal)=>S(n,"typeName")=="int"&&S(n,"typeSchema")=="sys"&&
         Int(n,"ordinal",ordinal)&&Int(n,"max_length",4)&&Int(n,"precision",10)&&Int(n,"scale",0)&&Flag(n,"is_nullable",false)&&Null(n,"collation_name");
-    // Conservative ordinary domain: exact int literals, positive seed/increment
-    // and compatible default/minimum. No expression evaluation or SQL input.
-    internal sealed record ParameterValues(int Seed,int Increment,int Default,int Minimum)
+    // Valid is the legacy admitted positive bounded-int contract. ExtendedValid
+    // expands identity configuration only (the value DEFAULT/CHECK stays the
+    // earlier conservative integer domain); it is not public admission.
+    internal sealed record ParameterValues(long Seed,long Increment,int Default,int Minimum,string Type="int")
     {
-        internal bool Valid=>Seed is >=1 and <=1_000_000&&Increment is >=1 and <=1_000_000&&
-            Default is >=-1_000_000 and <=1_000_000&&Minimum is >=-1_000_000 and <=1_000_000&&Default>=Minimum;
+        internal SqlServerCompoundIdentity Identity=>new(Type,Seed,Increment);
+        internal bool ValueValid=>Default is >=-1_000_000 and <=1_000_000&&Minimum is >=-1_000_000 and <=1_000_000&&Default>=Minimum;
+        internal bool Valid=>Identity.Legacy&&ValueValid;
+        internal bool ExtendedValid=>Identity.Valid&&ValueValid;
     }
-    private static int? CanonicalPositive(string? text)=>int.TryParse(text,NumberStyles.None,CultureInfo.InvariantCulture,out var value)&&
-        value is >=1 and <=1_000_000&&value.ToString(CultureInfo.InvariantCulture)==text?value:null;
+    private static OrdinaryTableSpec? TypedSpec(ObjectKey table,ObjectKey id,ObjectKey value,ObjectKey df,ObjectKey ck,ParameterValues p)
+    {
+        var type=p.Type switch {"tinyint"=>OrdinaryIntegerType.TinyInt,"smallint"=>OrdinaryIntegerType.SmallInt,"int"=>OrdinaryIntegerType.Int,"bigint"=>OrdinaryIntegerType.BigInt,_=>(OrdinaryIntegerType?)null};
+        if(type is null||!p.ExtendedValid)return null;
+        return OrdinaryTableContract.Validate(new(Engine.SqlServer,table,
+            [new(id,1,type.Value,false,new(OrdinaryIdentityMode.SqlServer,p.Seed,p.Increment)),
+             new(value,2,OrdinaryIntegerType.Int,false,Default:new(df,p.Default))],
+            [],[],[new(ck,value.Id,OrdinaryIntegerComparison.GreaterOrEqual,p.Minimum)]));
+    }
+    internal static bool MatchesExtendedSpec(Scope scope)
+    {
+        if(scope.Parameters.Valid)return scope.ExtendedSpecSha256 is null;
+        try
+        {
+            return scope.Expected.Length==5&&TypedSpec(scope.Table,scope.Identity,scope.Value,scope.Default,scope.Check,scope.Parameters) is {} spec&&
+                scope.ExtendedSpecSha256==OrdinaryTableContract.Digest(spec)&&
+                OrdinaryTableContract.Members(spec).Where(m=>m.Kind!=OrdinarySchemaKind.Schema).Select(m=>m.Key.Id).ToHashSet(StringComparer.Ordinal)
+                    .SetEquals(scope.Expected.Select(o=>o.Id));
+        }
+        catch(PlanBlockedException){return false;}
+    }
     private static ScalarExpression Strip(ScalarExpression expression)
     {while(expression is ParenthesisExpression p)expression=p.Expression;return expression;}
     private static int? LiteralInteger(ScalarExpression expression)
@@ -104,18 +131,16 @@ internal static class SqlServerCompoundTableCreate
             create.OnFileGroupOrPartitionScheme is not {Name.Value:"PRIMARY",PartitionSchemeColumns.Count:0}||
             create.Options.Count!=0||create.Definition.TableConstraints.Count!=0||
             create.Definition.ColumnDefinitions is not [var first,var next])return null;
-        static bool Plain(ColumnDefinition column,ObjectKey key)=>column.ColumnIdentifier.Value==key.Name&&
-            column.DataType is SqlDataTypeReference{SqlDataTypeOption:SqlDataTypeOption.Int,Parameters.Count:0}&&column.Index is null;
-        if(!Plain(first,id)||!Plain(next,value)||first.IdentityOptions is not
-            {IdentitySeed:IntegerLiteral seed,IdentityIncrement:IntegerLiteral increment,IsIdentityNotForReplication:false}||
-            CanonicalPositive(seed.Value) is not int s||CanonicalPositive(increment.Value) is not int step||
+        static bool Plain(ColumnDefinition column,ObjectKey key)=>column.ColumnIdentifier.Value==key.Name&&column.Index is null;
+        if(!Plain(first,id)||!Plain(next,value)||next.DataType is not SqlDataTypeReference{SqlDataTypeOption:SqlDataTypeOption.Int,Parameters.Count:0}||
+            SqlServerCompoundIdentity.FromAst(first) is not {} identity||
             first.DefaultConstraint is not null||first.Constraints is not [NullableConstraintDefinition{Nullable:false}]||
             next.IdentityOptions is not null||next.DefaultConstraint is not {ConstraintIdentifier.Value:var d,WithValues:false} def||d!=df.Name||
             LiteralInteger(def.Expression) is not int literal||next.Constraints.Count!=2||
             next.Constraints.OfType<NullableConstraintDefinition>().SingleOrDefault() is not {Nullable:false}||
             next.Constraints.OfType<CheckConstraintDefinition>().SingleOrDefault() is not {ConstraintIdentifier.Value:var c,NotForReplication:false} check||
             c!=ck.Name||CheckMinimum(check.CheckCondition,value.Name) is not int minimum)return null;
-        var result=new ParameterValues(s,step,literal,minimum);return result.Valid?result:null;
+        var result=new ParameterValues(identity.Seed,identity.Increment,literal,minimum,identity.Type);return result.ExtendedValid?result:null;
     }
     // Reparse the raw catalog definitions separately, then require numerical
     // equality with the complete generated CREATE AST. The native observer
@@ -158,8 +183,7 @@ internal static class SqlServerCompoundTableCreate
                 !SqlServerNullabilityExport.DboSchema(schemaA)||!SqlServerNullabilityExport.DboSchema(schemaB)||Get(b,table) is not null||
                 b.Objects.Any(o=>o.Key.Schema.Equals("dbo",StringComparison.OrdinalIgnoreCase)&&string.Equals(o.Key.Parent,table.Name,StringComparison.OrdinalIgnoreCase)))return null;
             if(JsonNode.Parse(parent.Definition) is not JsonObject root||root["columns"] is not JsonArray{Count:2} columns||
-                columns[0] is not JsonObject id||columns[1] is not JsonObject v||!OrdinaryInt(id,1)||!OrdinaryInt(v,2)||
-                !Flag(id,"is_identity",true)||!Flag(id,"identityNotForReplication",false)||CanonicalPositive(S(id,"identitySeed")) is not int catalogSeed||CanonicalPositive(S(id,"identityIncrement")) is not int catalogIncrement||
+                columns[0] is not JsonObject id||columns[1] is not JsonObject v||SqlServerCompoundIdentity.FromCatalog(id) is not {} catalogIdentity||!OrdinaryInt(v,2)||
                 !Null(id,"defaultDefinition")||!Flag(v,"is_identity",false)||
                 S(id,"name") is not {Length:>0} idName||S(v,"name") is not {Length:>0} vName||idName.Equals(vName,StringComparison.OrdinalIgnoreCase)||
                 S(v,"defaultDefinition") is not {Length:>0} defaultText||root["children"] is not JsonArray{Count:2} children||
@@ -202,21 +226,29 @@ internal static class SqlServerCompoundTableCreate
                 !diff.Dependencies.SequenceEqual(change.Dependencies)||!diff.Risks.SequenceEqual(change.Risks)||diff.SelectionGranularity!=change.SelectionGranularity||
                 plan.Script!=SqlServerModuleExport.Script(plan.TargetEndpoint.Database,plan.Included,exports)||
                 ParametersFromAst(export.Sql,table,ik,vk,dk,ckKey) is not { } parameters||
-                parameters.Seed!=catalogSeed||parameters.Increment!=catalogIncrement||!CatalogParametersMatch(parameters,defaultText,predicate,vName))return null;
+                parameters.Identity!=catalogIdentity||!CatalogParametersMatch(parameters,defaultText,predicate,vName))return null;
             var ordered=expected.ToImmutable();
             var after=CatalogSnapshot.Create(b.Engine,b.Objects.Concat(ordered),b.CoverageLimits.Append(marker));
-            return new(plan,table,ik,vk,dk,ckKey,parameters,defaultText,predicate,usesCollation,collation,export.Sql,a,b,after,ordered,sourcePhysical,targetPhysical);
+            string? extendedSpec=null;
+            if(!parameters.Valid)
+            {
+                if(TypedSpec(table,ik,vk,dk,ckKey,parameters) is not {} spec||
+                    !OrdinaryTableContract.Members(spec).Where(m=>m.Kind!=OrdinarySchemaKind.Schema).Select(m=>m.Key.Id).ToHashSet(StringComparer.Ordinal)
+                        .SetEquals(ordered.Select(o=>o.Id)))return null;
+                extendedSpec=OrdinaryTableContract.Digest(spec);
+            }
+            return new(plan,table,ik,vk,dk,ckKey,parameters,defaultText,predicate,usesCollation,collation,export.Sql,a,b,after,ordered,sourcePhysical,targetPhysical,extendedSpec);
         }
-        catch(Exception e) when(e is InvalidOperationException or ArgumentException or System.Text.Json.JsonException or KeyNotFoundException or FormatException or OverflowException){return null;}
+        catch(Exception e) when(e is InvalidOperationException or ArgumentException or System.Text.Json.JsonException or KeyNotFoundException or FormatException or OverflowException or PlanBlockedException){return null;}
     }
 
     internal sealed record NativeNamespace(int SchemaId,string OwnerSid,int FilegroupId,string Collation,int Compatibility);
     internal sealed record NativeObject(int TableId,string Created,int IdentityColumnId,int ValueColumnId,string? IdentityLastValue,
-        int DefaultId,string DefaultCreated,string DefaultDefinition,int CheckId,string CheckCreated,string Predicate,bool UsesCollation,int Seed,int Increment);
+        int DefaultId,string DefaultCreated,string DefaultDefinition,int CheckId,string CheckCreated,string Predicate,bool UsesCollation,long Seed,long Increment,string IdentityType);
     internal sealed record Bound(CatalogSnapshot Catalog,DropObservation Physical,NativeNamespace Namespace,NativeObject? Object,bool? Empty);
     internal static bool Valid(Scope scope,Bound? b,bool present,bool after=false)
     {
-        if(!scope.Parameters.Valid||b is null||b.Catalog.Engine!=Engine.SqlServer||b.Physical.Identity is null||!b.Physical.DdlSafe||
+        if(!scope.Parameters.ExtendedValid||!MatchesExtendedSpec(scope)||b is null||b.Catalog.Engine!=Engine.SqlServer||b.Physical.Identity is null||!b.Physical.DdlSafe||
             b.Namespace is not {SchemaId:>0,FilegroupId:>0,Compatibility:160} n||string.IsNullOrWhiteSpace(n.OwnerSid)||n.Collation!=scope.Collation||
             !b.Physical.Objects.TryGetValue(new ObjectKey(ObjectKind.Schema,"dbo","dbo").Id,out var s)||s.Type!="SCHEMA"||s.SchemaId!=n.SchemaId||
             b.Empty!=(after?true:null)||after&&!present)return false;
@@ -224,7 +256,7 @@ internal static class SqlServerCompoundTableCreate
         return b.Object is {TableId:>0,IdentityColumnId:1,ValueColumnId:2,DefaultId:>0,CheckId:>0} o&&
             new[]{o.TableId,o.DefaultId,o.CheckId}.Distinct().Count()==3&&!string.IsNullOrWhiteSpace(o.Created)&&
             !string.IsNullOrWhiteSpace(o.DefaultCreated)&&!string.IsNullOrWhiteSpace(o.CheckCreated)&&
-            o.Seed==scope.Parameters.Seed&&o.Increment==scope.Parameters.Increment&&o.DefaultDefinition==scope.DefaultDefinition&&o.Predicate==scope.Predicate&&o.UsesCollation==scope.UsesCollation&&
+            o.Seed==scope.Parameters.Seed&&o.Increment==scope.Parameters.Increment&&o.IdentityType==scope.Parameters.Type&&o.DefaultDefinition==scope.DefaultDefinition&&o.Predicate==scope.Predicate&&o.UsesCollation==scope.UsesCollation&&
             (!after||o.IdentityLastValue is null)&&b.Physical.Objects.TryGetValue(scope.Table.Id,out var t)&&t.Type=="U"&&
             t.SchemaId==n.SchemaId&&t.ObjectId==o.TableId&&!string.IsNullOrWhiteSpace(t.Modified);
     }
@@ -239,7 +271,7 @@ internal static class SqlServerCompoundTableCreate
     internal static string Digest(Review review)
     {
         object Side(Bound b)=>new{Fingerprint=b.Catalog.Fingerprint,b.Physical.Identity,b.Physical.DdlSafe,b.Namespace,b.Object,Physical=b.Physical.Objects.OrderBy(x=>x.Key,StringComparer.Ordinal).Select(x=>x.Value).ToArray()};
-        return ModelJson.Hash(ModelJson.Serialize(new{review.Scope.Plan.PlanSha256,Sql=ModelJson.Hash(review.Scope.Body),review.Scope.Parameters,Expected=review.Scope.After.Fingerprint,Source=Side(review.Source),Target=Side(review.Before)}));
+        return ModelJson.Hash(ModelJson.Serialize(new{review.Scope.Plan.PlanSha256,Sql=ModelJson.Hash(review.Scope.Body),review.Scope.Parameters,review.Scope.ExtendedSpecSha256,Expected=review.Scope.After.Fingerprint,Source=Side(review.Source),Target=Side(review.Before)}));
     }
     internal static bool MatchesAfter(Review review,Bound? after)
     {
@@ -294,7 +326,7 @@ WHERE s.name=N'dbo' AND p.principal_id=1 AND p.name=N'dbo' AND p.type='S' AND p.
         {
             await using var q=Query(db,tx,"""
 SELECT t.object_id,CONVERT(nvarchar(30),t.create_date,126),i.column_id,v.column_id,CONVERT(varchar(30),i.last_value),
- d.object_id,CONVERT(nvarchar(30),d.create_date,126),d.definition,k.object_id,CONVERT(nvarchar(30),k.create_date,126),k.definition,k.uses_database_collation,CONVERT(int,i.seed_value),CONVERT(int,i.increment_value)
+ d.object_id,CONVERT(nvarchar(30),d.create_date,126),d.definition,k.object_id,CONVERT(nvarchar(30),k.create_date,126),k.definition,k.uses_database_collation,CONVERT(bigint,i.seed_value),CONVERT(bigint,i.increment_value),TYPE_NAME(i.system_type_id)
 FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id
 JOIN sys.identity_columns i ON i.object_id=t.object_id
 JOIN sys.columns v ON v.object_id=t.object_id AND v.column_id=2
@@ -305,8 +337,8 @@ WHERE s.name=N'dbo' AND CONVERT(varbinary(256),t.name)=CONVERT(varbinary(256),@t
  AND CONVERT(varbinary(256),i.name)=CONVERT(varbinary(256),@id) AND CONVERT(varbinary(256),v.name)=CONVERT(varbinary(256),@value)
  AND CONVERT(varbinary(256),d.name)=CONVERT(varbinary(256),@default) AND CONVERT(varbinary(256),k.name)=CONVERT(varbinary(256),@check)
  AND t.principal_id IS NULL AND d.principal_id IS NULL AND k.principal_id IS NULL AND f.name=N'PRIMARY' AND f.is_default=1 AND f.type='FG'
- AND i.column_id=1 AND i.user_type_id=i.system_type_id AND i.system_type_id=56 AND i.max_length=4 AND i.precision=10 AND i.scale=0 AND i.is_nullable=0
- AND i.is_identity=1 AND i.is_computed=0 AND i.is_not_for_replication=0 AND CONVERT(int,i.seed_value)=@seed AND CONVERT(int,i.increment_value)=@increment AND i.default_object_id=0 AND i.rule_object_id=0
+ AND i.column_id=1 AND i.user_type_id=i.system_type_id AND i.system_type_id=@idtype AND i.max_length=@idlength AND i.precision=@idprecision AND i.scale=0 AND i.is_nullable=0
+ AND i.is_identity=1 AND i.is_computed=0 AND i.is_not_for_replication=0 AND CONVERT(bigint,i.seed_value)=@seed AND CONVERT(bigint,i.increment_value)=@increment AND i.default_object_id=0 AND i.rule_object_id=0
  AND v.user_type_id=v.system_type_id AND v.system_type_id=56 AND v.max_length=4 AND v.precision=10 AND v.scale=0 AND v.is_nullable=0
  AND v.is_identity=0 AND v.is_computed=0 AND v.rule_object_id=0 AND d.is_system_named=0
  AND k.is_system_named=0 AND k.is_disabled=0 AND k.is_not_trusted=0 AND k.is_not_for_replication=0
@@ -318,11 +350,15 @@ WHERE s.name=N'dbo' AND CONVERT(varbinary(256),t.name)=CONVERT(varbinary(256),@t
  AND NOT EXISTS(SELECT 1 FROM sys.foreign_keys WHERE parent_object_id=t.object_id OR referenced_object_id=t.object_id)
  AND NOT EXISTS(SELECT 1 FROM sys.database_permissions WHERE class=1 AND major_id IN(t.object_id,d.object_id,k.object_id));
 """,scope);
-            q.Parameters.Add("@seed",SqlDbType.Int).Value=scope.Parameters.Seed;
-            q.Parameters.Add("@increment",SqlDbType.Int).Value=scope.Parameters.Increment;
+            if(SqlServerCompoundIdentity.Shape(scope.Parameters.Type) is not {} shape)return null;
+            q.Parameters.Add("@idtype",SqlDbType.Int).Value=shape.SystemTypeId;
+            q.Parameters.Add("@idlength",SqlDbType.Int).Value=shape.Length;
+            q.Parameters.Add("@idprecision",SqlDbType.Int).Value=shape.Precision;
+            q.Parameters.Add("@seed",SqlDbType.BigInt).Value=scope.Parameters.Seed;
+            q.Parameters.Add("@increment",SqlDbType.BigInt).Value=scope.Parameters.Increment;
             await using var r=await q.ExecuteReaderAsync(token);
-            if(!await r.ReadAsync(token)||Enumerable.Range(0,14).Where(i=>i!=4).Any(r.IsDBNull))return null;
-            obj=new(r.GetInt32(0),r.GetString(1),r.GetInt32(2),r.GetInt32(3),r.IsDBNull(4)?null:r.GetString(4),r.GetInt32(5),r.GetString(6),r.GetString(7),r.GetInt32(8),r.GetString(9),r.GetString(10),r.GetBoolean(11),r.GetInt32(12),r.GetInt32(13));if(await r.ReadAsync(token))return null;
+            if(!await r.ReadAsync(token)||Enumerable.Range(0,15).Where(i=>i!=4).Any(r.IsDBNull))return null;
+            obj=new(r.GetInt32(0),r.GetString(1),r.GetInt32(2),r.GetInt32(3),r.IsDBNull(4)?null:r.GetString(4),r.GetInt32(5),r.GetString(6),r.GetString(7),r.GetInt32(8),r.GetString(9),r.GetString(10),r.GetBoolean(11),r.GetInt64(12),r.GetInt64(13),r.GetString(14));if(await r.ReadAsync(token))return null;
         }
         await using(var q=Query(db,tx,"""
 SELECT CASE WHEN
