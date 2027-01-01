@@ -4,6 +4,7 @@ using DbCompare.Core;
 using DbCompare.SqlServer;
 if(args is ["--integer-default-native-lab"])return await IntegerDefaultNativeLab.Run();
 if(args is ["--integer-default-contract-offline"])return SqlServerIntegerDefaultContractTests.Run();
+if(args is ["--typed-literal-default-offline"])return SqlServerTypedLiteralDefaultTests.Run();
 if(args is ["--append-nullable-native-lab"])return await AppendNullableNativeLab.Run();
 if(args is ["--append-nullable-offline"])return SqlServerAppendNullableColumnsOffline.Run();
 if(args is ["--native-widening-lab"])return await NativeWideningLab.Run();
