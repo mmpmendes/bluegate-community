@@ -15,6 +15,7 @@ internal static class PgScalarWidenOfflineTests
         var coll=new W.EffectiveCollation(100,"pg_catalog","default","d",-1,true,null,null,null,null,null,null,"UTF8","c","C","C",null,null,null,null);
         var int2=new W.NativeType(21,"pg_catalog","int2",-1,"smallint",2,true,"p",0,0,null);
         var int4=new W.NativeType(23,"pg_catalog","int4",-1,"integer",4,true,"p",0,0,null);
+        var int8=new W.NativeType(20,"pg_catalog","int8",-1,"bigint",8,true,"p",0,0,null);
         var varchar8=new W.NativeType(1043,"pg_catalog","varchar",12,"character varying(8)",-1,false,"x",100,100,coll);
         var varchar32=varchar8 with{Typmod=36,FormatType="character varying(32)"};
         W.NativeType Numeric(int p,int scale)=>new(1700,"pg_catalog","numeric",4+((p<<16)|(scale&2047)), $"numeric({p},{scale})",-1,false,"m",0,0,null);
@@ -22,6 +23,7 @@ internal static class PgScalarWidenOfflineTests
             label=="time"?$"time({scale}) without time zone":$"timestamp({scale}) "+(label=="timestamptz"?"with time zone":"without time zone"),8,true,"p",0,0,null);
         var wideningCases=new[]{
             (int2,int4,true,"pg_catalog.int4",NativeScalarValue.Integer(short.MinValue)),
+            (int4,int8,true,"pg_catalog.int8",NativeScalarValue.Integer(int.MinValue)),
             (varchar8,varchar32,false,"pg_catalog.varchar(32)",NativeScalarValue.NativeBytes(System.Text.Encoding.UTF8.GetBytes("Å漢𝄞 ").ToImmutableArray())),
             (Numeric(10,2),Numeric(14,4),true,"pg_catalog.numeric(14,4)",NativeScalarValue.ExactNumeric("-9999999999",2)),
             (Numeric(4,-2),Numeric(8,1),true,"pg_catalog.numeric(8,1)",NativeScalarValue.ExactNumeric("-9999",-2)),
@@ -109,8 +111,9 @@ internal static class PgScalarWidenOfflineTests
             ScalarWidenWebTypes("timestamp(3) without time zone","timestamp(7) without time zone") is null,
             "temporal Web recognition preserves zone semantics and rejects precision narrowing");
         Check(ScalarWidenNumericTemporalWebQualified&&!ScalarWidenNumericSameScaleWebQualified&&
-            ScalarWidenWebTypes("integer","bigint")==ScalarWidenWebFamily.IntegerToBigInt&&!ScalarWidenFamilyQualified(ScalarWidenWebFamily.IntegerToBigInt),
-            "numeric/temporal families admitted, same-scale and BIGINT still separate non-admitted");
+            ScalarWidenWebTypes("integer","bigint")==ScalarWidenWebFamily.IntegerToBigInt&&ScalarWidenFamilyQualified(ScalarWidenWebFamily.IntegerToBigInt)&&
+            ScalarWidenWebTypes("smallint","bigint")==ScalarWidenWebFamily.SmallIntToBigInt&&!ScalarWidenFamilyQualified(ScalarWidenWebFamily.SmallIntToBigInt),
+            "numeric/temporal and adjacent int4 to int8 admitted; same-scale and direct int2 to int8 separately closed");
         WireTests();
     }
     private static void WireTests()

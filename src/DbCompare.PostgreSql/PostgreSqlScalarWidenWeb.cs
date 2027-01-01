@@ -16,12 +16,17 @@ public sealed partial class PostgreSqlAdapter
     // physical recorte (no executed evidence yet), not a rewrite trial.
     public static bool ScalarWidenNumericTemporalWebQualified=>true;
     internal static bool ScalarWidenNumericSameScaleWebQualified=>false;
-    public static bool ScalarWidenWebQualified=>ScalarWidenNativeGatePassed||ScalarWidenNumericTemporalWebQualified||ScalarWidenNumericSameScaleWebQualified;
-    internal enum ScalarWidenWebFamily { IntegerOrVarchar,IntegerToBigInt,NumericScale,NumericSameScale,TemporalPrecision }
+    // Only adjacent int4 -> int8 received the independent native rewrite
+    // witness. Do not infer a direct int2 -> int8 operation from two separate
+    // adjacent trials.
+    public static bool ScalarWidenIntegerToBigIntWebQualified=>true;
+    public static bool ScalarWidenWebQualified=>ScalarWidenNativeGatePassed||ScalarWidenNumericTemporalWebQualified||ScalarWidenNumericSameScaleWebQualified||ScalarWidenIntegerToBigIntWebQualified;
+    internal enum ScalarWidenWebFamily { IntegerOrVarchar,IntegerToBigInt,SmallIntToBigInt,NumericScale,NumericSameScale,TemporalPrecision }
     internal static bool ScalarWidenFamilyQualified(ScalarWidenWebFamily family)=>family switch
     {
         ScalarWidenWebFamily.IntegerOrVarchar=>ScalarWidenNativeGatePassed,
-        ScalarWidenWebFamily.IntegerToBigInt=>false,
+        ScalarWidenWebFamily.IntegerToBigInt=>ScalarWidenIntegerToBigIntWebQualified,
+        ScalarWidenWebFamily.SmallIntToBigInt=>false,
         ScalarWidenWebFamily.NumericScale or ScalarWidenWebFamily.TemporalPrecision=>ScalarWidenNumericTemporalWebQualified,
         ScalarWidenWebFamily.NumericSameScale=>ScalarWidenNumericSameScaleWebQualified,_=>false
     };
@@ -61,7 +66,8 @@ public sealed partial class PostgreSqlAdapter
     }
     internal static ScalarWidenWebFamily? ScalarWidenWebTypes(string oldType,string newType)
     {
-        if(IntegerRank(oldType)>0&&IntegerRank(newType)==3&&IntegerRank(oldType)<3)return ScalarWidenWebFamily.IntegerToBigInt;
+        if(oldType=="integer"&&newType=="bigint")return ScalarWidenWebFamily.IntegerToBigInt;
+        if(oldType=="smallint"&&newType=="bigint")return ScalarWidenWebFamily.SmallIntToBigInt;
         if(IntegerRank(oldType)>0&&IntegerRank(newType)>IntegerRank(oldType)||
             ScalarWidenVarcharLength(oldType,out var oldLength)&&ScalarWidenVarcharLength(newType,out var newLength)&&newLength>oldLength)return ScalarWidenWebFamily.IntegerOrVarchar;
         if(ScalarWidenNumericDeclaration(oldType) is {} a&&ScalarWidenNumericDeclaration(newType) is {} b&&NativeScalarContract.IsWidening(a,b))
@@ -73,7 +79,8 @@ public sealed partial class PostgreSqlAdapter
     private static ScalarWidenWebFamily? ScalarWidenNativeFamily(W.Rule rule)=>rule.NewType.Kind switch
     {
         W.Kind.Int or W.Kind.VarChar=>ScalarWidenWebFamily.IntegerOrVarchar,
-        W.Kind.BigInt=>ScalarWidenWebFamily.IntegerToBigInt,
+        W.Kind.BigInt when rule.OldType.Kind==W.Kind.Int=>ScalarWidenWebFamily.IntegerToBigInt,
+        W.Kind.BigInt when rule.OldType.Kind==W.Kind.SmallInt=>ScalarWidenWebFamily.SmallIntToBigInt,
         W.Kind.Numeric=>rule.OldType.Scale==rule.NewType.Scale?ScalarWidenWebFamily.NumericSameScale:ScalarWidenWebFamily.NumericScale,
         W.Kind.Time or W.Kind.Timestamp or W.Kind.TimestampTz=>ScalarWidenWebFamily.TemporalPrecision,_=>null
     };
