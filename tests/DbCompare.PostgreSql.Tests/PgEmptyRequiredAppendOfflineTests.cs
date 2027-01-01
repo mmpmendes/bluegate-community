@@ -70,6 +70,18 @@ internal static class PgEmptyRequiredAppendOfflineTests
         Check(BindEmptyRequiredAppendDraft(report,request,src,dst,nonempty)is null&&
             BindEmptyRequiredAppendDraft(report,request,src,dst,nonempty with{RowCount=0,ByteCount=0})is null&&
             !draft.Before(left,right,src,dst,nonempty),"PG actual exact zero rows required; nonempty and forged zero witness refused");
+        var metadata=BindEmptyRequiredAppendMetadataDraft(report,request,src,dst);
+        Check(metadata is not null&&!metadata.OwnerRowsObserved&&metadata.OriginalRows is null&&draft.OwnerRowsObserved&&
+            metadata.Digest!=draft.Digest&&!metadata.Before(left,right,src,dst,empty),"metadata-only empty required preview contains no row witness and cannot authorize native boundary");
+        var sr=new BroadAppendRead(left,src,"dbcmp_reader",ModelJson.Hash("source raw"),null);
+        var tr=new BroadAppendRead(right,dst,"dbcmp_reader",ModelJson.Hash("target raw"),null);
+        var ownerRead=new BroadAppendRead(right,dst,owner,tr.RawDigest,empty);
+        Check(EmptyRequiredAppendWebExecution.MetadataDigest(metadata!,sr,tr)==EmptyRequiredAppendWebExecution.MetadataDigest(draft,sr,tr),
+            "same metadata digest binds later actual owner proof without pretending metadata knows row count");
+        var neverOpened=new Endpoint(Engine.PostgreSql,"synthetic-never-open",true);
+        var fake=new EmptyRequiredAppendExecutionReview(report,request,metadata!,sr,tr,ownerRead);
+        var blocked=ExecuteEmptyRequiredAppendNativeAsync(fake,new(fake.Hash,true,true,true),neverOpened,neverOpened,neverOpened,false,CancellationToken.None).GetAwaiter().GetResult();
+        Check(blocked.State=="rejected","metadata draft cannot execute even with a forged owner row witness");
         var after=dst with{Toast=new(204,205,206,207,ModelJson.Hash("target toast")),Columns=[old,..suffix.Select(c=>c with{NativeSha256=ModelJson.Hash(c.Key.Id+"r"),AttributeVersion=11})]};
         Check(draft.After(left,left,src,after,empty)&&!draft.After(left,left,src,after with{Toast=null},empty)&&
             !draft.After(left,left,src,after with{FileNode=999},empty)&&!draft.After(left,left,src,after,nonempty),

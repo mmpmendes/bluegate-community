@@ -59,7 +59,7 @@ public sealed partial class PostgreSqlAdapter
         Endpoint source,Endpoint target,Endpoint writer,bool rollbackForQualification,CancellationToken ct)
     {
         var d=review.Draft;bool sent=false;
-        if(!review.Consume()||approval.Hash!=review.Hash||!approval.Reviewed||!approval.BackupConfirmed||!approval.MaintenanceConfirmed)
+        if(!d.OwnerRowsObserved||!review.Consume()||approval.Hash!=review.Hash||!approval.Reviewed||!approval.BackupConfirmed||!approval.MaintenanceConfirmed)
             return new("rejected","pg_empty_required_append_consumed_or_confirmation");
         try
         {

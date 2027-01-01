@@ -646,6 +646,10 @@ $('existingRowsEffect').textContent=r.existingRowsEffect||'';$('existingRowsEffe
   $('planTechnicalInfo').append(el('p','Revisão nativa DEFAULT: '+d.sqlIntegerDefaultEvidenceSha256));
   if(d.sqlIntegerDefaultEffectSha256)$('planTechnicalInfo').append(el('p','Linhas históricas revistas: '+d.sqlIntegerDefaultHistoricalRows+' · efeito SHA-256: '+d.sqlIntegerDefaultEffectSha256));
  }
+ if(r.ddl?.pgEmptyRequiredAppendOwnerRowsPending){
+  $('executionInfo').append(el('p','Aviso · A operação só pode ser aplicada se a tabela estiver realmente vazia. Esta revisão de metadados ainda não confirmou zero linhas. O proprietário legítimo verificará a ausência de linhas antes e sob o bloqueio exclusivo; qualquer linha existente ou inserida entretanto impede a execução.','warning'),el('p','Não serão copiados dados da origem, preenchidos valores ou criados DEFAULTs. As colunas novas serão obrigatórias em inserções futuras.'));
+  $('planTechnicalInfo').append(el('p','Revisão nativa dos metadados: '+r.ddl.pgEmptyRequiredAppendEvidenceSha256+' · prova de zero linhas pendente do proprietário.'));
+ }
  if(r.eligible&&r.ddl?.requiredDatabasePrincipal)$('executionInfo').append(el('p','Principal efetivo de escrita necessário: '+r.ddl.requiredDatabasePrincipal+'. '+(configuredEngine==='PostgreSql'?'A conta de sessão distinta deve coincidir com este proprietário. ':'')+'Não serão alterados proprietários nem permissões.'));
  $('planTechnicalInfo').append(el('p','Identidade física origem: '+JSON.stringify(r.source)),el('p','Identidade física destino: '+JSON.stringify(r.target)),el('p','Revisão: '+r.revisionId+' · '+r.reviewHash),el('p','Expira: '+r.expiresUtc));if(!r.eligible&&safetyTranslation(r.reason))$('planTechnicalInfo').append(el('p','Motivo técnico: '+r.reason));
  $('executionSql').textContent=!r.eligible?'Não elegível para aplicação automática':r.ddl?r.ddl.sql:r.data?.length?r.data.map(x=>x.sqlTemplate+'\n'+JSON.stringify(x.parameters,null,2)+'\nExpected affected rows: '+x.expectedAffectedRows).join('\n\n'):'Não elegível para aplicação automática';

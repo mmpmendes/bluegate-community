@@ -226,6 +226,7 @@ if (args is ["--ordinary-table-commands-offline"]){Environment.ExitCode=PgOrdina
 if (args is ["--native-widening-offline"]){Environment.ExitCode=PgNativeWideningOffline.Run();return;}
 if (args is ["--native-nullability-offline"]){Environment.ExitCode=PgNativeNullabilityOffline.Run();return;}
 if (args is ["--fill-product-web-offline"]){PgFillProductWebOffline.Run();return;}
+if(args is ["--empty-required-append-web-offline"]){PgEmptyRequiredAppendWebOffline.Run();return;}
 if (args is ["--broad-append-web-offline"]){PgBroadAppendWebOffline.Run();return;}
 if (args is ["--direct-null-product-web-offline"]){PgDirectNullProductWebOffline.Run();return;}
 if (args is ["--broad-direct-null-offline"]){Environment.ExitCode=PgBroadDirectNullOffline.Run();return;}

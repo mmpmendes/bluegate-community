@@ -150,7 +150,7 @@ internal static class PgEmptyRequiredAppendNativeLab
             var reviewed=await Review();var draft=reviewed.Draft;
             Require(draft.Target.Columns.Length==1&&draft.Target.Columns[0].Key.Name=="id"&&!draft.Target.Columns[0].Nullable&&
                 draft.TypedColumns.Select(c=>c.Key.Name).SequenceEqual(names)&&draft.TypedColumns.All(c=>!c.Nullable)&&draft.Commands.Length==names.Length&&
-                draft.OriginalRows.RowCount==0&&draft.OriginalRows.ByteCount==0&&draft.Digest.Length==64&&!draft.CanApply&&draft.CreatesToast==broad,
+                draft.OwnerRowsObserved&&draft.OriginalRows is {RowCount:0,ByteCount:0}&&draft.Digest.Length==64&&!draft.CanApply&&draft.CreatesToast==broad,
                 "exact native empty ordered required suffix and TYPE metadata");
             Console.WriteLine("PASS native typed required suffix exact owner zero rows and TOAST expectation");
             if(r.Table=="bg_empty_req_late")

@@ -12,19 +12,28 @@ public sealed partial class PostgreSqlAdapter
     internal static bool EmptyRequiredAppendNativeGatePassed=>false;
     internal sealed record EmptyRequiredAppendDraft(ObjectKey Table,string Owner,ImmutableArray<string> Selected,ImmutableArray<NativeScalarColumn> TypedColumns,
         ImmutableArray<string> Commands,CatalogSnapshot InitialSource,CatalogSnapshot InitialTarget,CatalogSnapshot ExpectedTarget,
-        BroadAppendScope Source,BroadAppendScope Target,NativeScalarRowWitness OriginalRows,string Digest)
+        BroadAppendScope Source,BroadAppendScope Target,NativeScalarRowWitness? OriginalRows,string Digest)
     {
         internal bool CanApply=>false;
+        internal bool OwnerRowsObserved=>OriginalRows is {RowCount:0,ByteCount:0};
         internal bool CreatesToast=>Target.Toast is null&&Source.Toast is not null;
         internal bool Before(CatalogSnapshot source,CatalogSnapshot target,BroadAppendScope left,BroadAppendScope right,NativeScalarRowWitness witness)=>
-            source.Fingerprint==InitialSource.Fingerprint&&target.Fingerprint==InitialTarget.Fingerprint&&SameBroadAppendScope(Source,left)&&SameBroadAppendScope(Target,right)&&witness==OriginalRows;
+            OwnerRowsObserved&&source.Fingerprint==InitialSource.Fingerprint&&target.Fingerprint==InitialTarget.Fingerprint&&SameBroadAppendScope(Source,left)&&SameBroadAppendScope(Target,right)&&witness==OriginalRows;
         internal bool After(CatalogSnapshot source,CatalogSnapshot target,BroadAppendScope left,BroadAppendScope right,NativeScalarRowWitness witness)=>
-            source.Fingerprint==InitialSource.Fingerprint&&target.Fingerprint==ExpectedTarget.Fingerprint&&SameBroadAppendScope(Source,left)&&ValidBroadAppendScope(right)&&
+            OwnerRowsObserved&&source.Fingerprint==InitialSource.Fingerprint&&target.Fingerprint==ExpectedTarget.Fingerprint&&SameBroadAppendScope(Source,left)&&ValidBroadAppendScope(right)&&
             SameBroadAppendScope(Target,right with{Columns=right.Columns.Take(Target.Columns.Length).ToImmutableArray(),Toast=Target.Toast})&&
             right.Columns.Length==Source.Columns.Length&&right.Columns.Skip(Target.Columns.Length).Select(BroadLogical).SequenceEqual(Source.Columns.Skip(Target.Columns.Length).Select(BroadLogical))&&
             (CreatesToast?right.Toast is not null:Target.Toast==right.Toast)&&witness==OriginalRows;
     }
-    internal static EmptyRequiredAppendDraft? BindEmptyRequiredAppendDraft(ComparisonReport report,SelectionRequest selection,BroadAppendScope source,BroadAppendScope target,NativeScalarRowWitness witness)
+    // Actual owner observation and metadata-only projection are intentionally
+    // different values. The latter never contains an empty RowWitness.
+    internal static EmptyRequiredAppendDraft? BindEmptyRequiredAppendDraft(ComparisonReport report,SelectionRequest selection,
+        BroadAppendScope source,BroadAppendScope target,NativeScalarRowWitness witness)=>
+        BindEmptyRequiredAppendCore(report,selection,source,target,witness,false);
+    internal static EmptyRequiredAppendDraft? BindEmptyRequiredAppendMetadataDraft(ComparisonReport report,SelectionRequest selection,
+        BroadAppendScope source,BroadAppendScope target)=>BindEmptyRequiredAppendCore(report,selection,source,target,null,true);
+    private static EmptyRequiredAppendDraft? BindEmptyRequiredAppendCore(ComparisonReport report,SelectionRequest selection,
+        BroadAppendScope source,BroadAppendScope target,NativeScalarRowWitness? witness,bool metadataOnly)
     {
         try
         {
@@ -39,7 +48,7 @@ public sealed partial class PostgreSqlAdapter
                !source.Columns.Take(target.Columns.Length).Select(BroadLogical).SequenceEqual(target.Columns.Select(BroadLogical)))return null;
             var expectedWitness=NativeScalarWitness.Capture(BroadAppendColumns(target,target.Columns.Length),Array.Empty<ImmutableArray<NativeScalarValue>>(),
                 mode:NativeScalarWitnessMode.NativeStorageExact,projection:"pg_pinned_binary_send_v1");
-            if(witness!=expectedWitness||witness.RowCount!=0||witness.ByteCount!=0)return null;
+            if(metadataOnly?witness is not null:witness is not {RowCount:0,ByteCount:0}||witness!=expectedWitness)return null;
             var table=source.Table;var schema=new ObjectKey(ObjectKind.Schema,table.Schema,table.Schema);var owner=target.Environment.Owner;
             var tp=new ObjectKey(ObjectKind.Permission,table.Schema,"Table:"+table.Name);var sp=new ObjectKey(ObjectKind.Permission,table.Schema,"Schema:"+table.Schema);
             var left=report.Source.Objects.ToDictionary(x=>x.Id,StringComparer.Ordinal);var right=report.Target.Objects.ToDictionary(x=>x.Id,StringComparer.Ordinal);
@@ -72,7 +81,7 @@ public sealed partial class PostgreSqlAdapter
             foreach(var id in ordered)
             {
                 var d=report.Differences.SingleOrDefault(x=>x.Id==id);
-                if(right.ContainsKey(id)||d is null||d.ExportSupported||d.Action!=ChangeAction.Add||d.Key!=left[id].Key||
+                if(right.ContainsKey(id)||d is null||(d.ExportSupported&&(!EmptyRequiredAppendWebQualified||d.SelectionGranularity!=EmptyRequiredAppendGranularity))||d.Action!=ChangeAction.Add||d.Key!=left[id].Key||
                    d.SourceDefinition!=left[id].Definition||d.TargetDefinition is not null||!d.Dependencies.SequenceEqual([table.Id])||d.Risks.Contains(Risk.PossibleDataLoss))return null;
             }
             var typed=suffix.Select(c=>NativeScalarContract.ValidateColumn(new NativeScalarColumn(c.Key,c.Ordinal,c.Declaration.Type,false,c.NativeSha256))).ToImmutableArray();
@@ -106,7 +115,7 @@ public sealed partial class PostgreSqlAdapter
                 if(date is not null)remove.Add(date);
             }
             var expected=CatalogSnapshot.Create(Engine.PostgreSql,report.Target.Objects.Concat(ordered.Select(id=>left[id])),report.Target.CoverageLimits.Where(e=>!remove.Contains(e)).Concat(add));
-            var digest=ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_empty_required_append_v1",report.SourceFingerprint,report.TargetFingerprint,Expected=expected.Fingerprint,source,target,typed,commands,witness}));
+            var digest=ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_empty_required_append_v1",report.SourceFingerprint,report.TargetFingerprint,Expected=expected.Fingerprint,source,target,typed,commands,OwnerRowsObserved=!metadataOnly,witness}));
             return new(table,owner,ordered,typed,commands,report.Source,report.Target,expected,source,target,witness,digest);
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException or PlanBlockedException){return null;}

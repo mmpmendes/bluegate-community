@@ -41,6 +41,7 @@ PgScalarWidenWebPolicyTests.Run();
 PgRequiredDefaultProductPolicyTests.Run();
 PgDirectNullProductWebPolicyTests.Run();
 PgBroadAppendWebPolicyTests.Run();
+PgEmptyRequiredAppendWebPolicyTests.Run();
 PgAdditionalAppendWebPolicyTests.Run();
 PgFillProductWebPolicyTests.Run();
 PgBroadDefaultWebPolicyTests.Run();
