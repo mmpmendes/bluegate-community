@@ -8,7 +8,7 @@ public sealed partial class PostgreSqlAdapter:IOrdinarySchemaExecutionProvider
     // Independent bounded native read-only preview admission. Historical
     // single-table and empty schema paths are not changed. No generic Apply.
     public static bool ComposedSchemaNativeReaderQualified=>true;
-    public bool OrdinarySchemaPreviewQualified=>ComposedSchemaNativeReaderQualified||RelatedSchemaNativeReaderQualified;
+    public bool OrdinarySchemaPreviewQualified=>ComposedSchemaNativeReaderQualified||RelatedSchemaNativeReaderQualified||ExistingComposedSchemaReaderQualified||PopulatedRelatedSchemaReaderQualified;
     private static bool RelatedSelection(ComparisonReport report,string catalogId)
     {
         var schema=report.Source.Objects.SingleOrDefault(o=>o.Id==catalogId)?.Key;
@@ -17,6 +17,16 @@ public sealed partial class PostgreSqlAdapter:IOrdinarySchemaExecutionProvider
     public Task<OrdinarySchemaProviderPreview> PrepareOrdinarySchemaPreviewAsync(Endpoint source,Endpoint target,ComparisonReport report,
         string catalogId,CancellationToken cancellationToken)
     {
+        if(ExistingSchemaSelection(report,catalogId))
+        {
+            if(RelatedSelection(report,catalogId))
+            {
+                if(!PopulatedRelatedSchemaReaderQualified)throw new PlanBlockedException("pg_populated_related_reader_pending","Native populated schema review qualification pending.");
+                return PreparePopulatedRelatedSchemaReadOnlyAsync(source,target,report,catalogId,cancellationToken);
+            }
+            if(!ExistingComposedSchemaReaderQualified)throw new PlanBlockedException("pg_existing_composed_schema_reader_pending","Native existing empty schema review qualification pending.");
+            return PrepareExistingComposedSchemaReadOnlyAsync(source,target,report,catalogId,cancellationToken);
+        }
         if(RelatedSelection(report,catalogId))
         {
             if(!RelatedSchemaNativeReaderQualified)throw new PlanBlockedException("pg_related_schema_reader_pending","Native related schema review qualification is pending.");

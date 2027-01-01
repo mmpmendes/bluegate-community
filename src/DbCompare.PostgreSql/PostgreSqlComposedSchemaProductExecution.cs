@@ -7,7 +7,7 @@ public sealed partial class PostgreSqlAdapter
     // Dedicated bounded writer admission; not the legacy populated-schema path.
     // Must remain closed until independently proved actual writer and normal Web.
     public static bool ComposedSchemaNativeProductWriterQualified=>true;
-    public bool OrdinarySchemaExecutionQualified=>ComposedSchemaNativeProductWriterQualified||RelatedSchemaNativeWriterQualified;
+    public bool OrdinarySchemaExecutionQualified=>ComposedSchemaNativeProductWriterQualified||RelatedSchemaNativeWriterQualified||ExistingComposedSchemaWriterQualified||PopulatedRelatedSchemaWriterQualified;
     private sealed class ComposedSchemaProductHandle(ComposedSchemaExecutionReview actual,OrdinarySchemaProviderPreview preview)
         :OrdinarySchemaExecutionHandle(preview,actual.Hash,actual.Report.TargetEndpoint!.Database,actual.RestoreEndpoint.Database)
     {
@@ -18,9 +18,37 @@ public sealed partial class PostgreSqlAdapter
     {
         internal RelatedSchemaExecutionReview Actual {get;}=actual;
     }
+    private sealed class ExistingComposedSchemaProductHandle(ExistingComposedSchemaExecutionReview actual,OrdinarySchemaProviderPreview preview)
+        :OrdinarySchemaExecutionHandle(preview,actual.Hash,actual.Report.TargetEndpoint!.Database,actual.RestoreEndpoint.Database)
+    {
+        internal ExistingComposedSchemaExecutionReview Actual {get;}=actual;
+    }
+    private sealed class PopulatedRelatedSchemaProductHandle(PopulatedRelatedSchemaExecutionReview actual,OrdinarySchemaProviderPreview preview)
+        :OrdinarySchemaExecutionHandle(preview,actual.Hash,actual.Report.TargetEndpoint!.Database,actual.RestoreEndpoint.Database)
+    {
+        internal PopulatedRelatedSchemaExecutionReview Actual {get;}=actual;
+    }
     public async Task<OrdinarySchemaExecutionHandle> PrepareOrdinarySchemaExecutionReviewAsync(Endpoint source,Endpoint target,Endpoint restored,
         ComparisonReport report,OrdinarySchemaReviewedGroup readReview,CancellationToken ct)
     {
+        if(ExistingSchemaSelection(report,readReview.CatalogId))
+        {
+            if(RelatedSelection(report,readReview.CatalogId))
+            {
+                if(!PopulatedRelatedSchemaWriterQualified)throw new PlanBlockedException("pg_populated_related_writer_pending","Native populated schema writer qualification pending.");
+                var native=await PreparePopulatedRelatedSchemaExecutionReviewAsync(source,target,restored,report,readReview.CatalogId,ct);
+                var preview=BuildPopulatedRelatedSchemaPreview(native.Draft,native.Source,native.Target);
+                if(OrdinarySchemaReview.Bind(report,readReview.CatalogId,preview).ReviewSha256!=readReview.ReviewSha256)
+                    throw new PlanBlockedException("pg_populated_related_stale_review","Recompare and review the exact current schema group.");
+                return new PopulatedRelatedSchemaProductHandle(native,preview);
+            }
+            if(!ExistingComposedSchemaWriterQualified)throw new PlanBlockedException("pg_existing_composed_schema_writer_pending","Native existing empty schema writer qualification pending.");
+            var existing=await PrepareExistingComposedSchemaExecutionReviewAsync(source,target,restored,report,readReview.CatalogId,ct);
+            var current=BuildExistingComposedSchemaPreview(existing.Draft,existing.Source,existing.Target);
+            if(OrdinarySchemaReview.Bind(report,readReview.CatalogId,current).ReviewSha256!=readReview.ReviewSha256)
+                throw new PlanBlockedException("pg_existing_composed_schema_stale_review","Recompare and review the exact current schema group.");
+            return new ExistingComposedSchemaProductHandle(existing,current);
+        }
         if(RelatedSelection(report,readReview.CatalogId))
         {
             if(!RelatedSchemaNativeWriterQualified)throw new PlanBlockedException("pg_related_schema_writer_pending","Native related schema writer qualification pending.");
@@ -40,6 +68,22 @@ public sealed partial class PostgreSqlAdapter
     public async Task<OrdinarySchemaExecutionResult> ExecuteOrdinarySchemaAsync(OrdinarySchemaExecutionHandle handle,OrdinarySchemaExecutionApproval approval,
         Endpoint source,Endpoint target,Endpoint restored,Endpoint writer,CancellationToken ct)
     {
+        if(handle is ExistingComposedSchemaProductHandle existing)
+        {
+            if(!ExistingComposedSchemaWriterQualified)return new("rejected","pg_existing_composed_schema_writer_pending");
+            if(!existing.TryConsume()||approval.ExecutionSha256!=existing.ExecutionSha256||!approval.Reviewed||!approval.BackupConfirmed||!approval.MaintenanceConfirmed||!approval.WholeGroupConfirmed)
+                return new("rejected","pg_existing_composed_schema_consumed_or_confirmation");
+            var outcome=await ExecuteExistingComposedSchemaNativeAsync(existing.Actual,new ExistingComposedSchemaApproval(approval.ExecutionSha256,approval.Reviewed,approval.BackupConfirmed,approval.MaintenanceConfirmed),source,target,restored,writer,false,ct);
+            return new(outcome.State,outcome.Code);
+        }
+        if(handle is PopulatedRelatedSchemaProductHandle populated)
+        {
+            if(!PopulatedRelatedSchemaWriterQualified)return new("rejected","pg_populated_related_writer_pending");
+            if(!populated.TryConsume()||approval.ExecutionSha256!=populated.ExecutionSha256||!approval.Reviewed||!approval.BackupConfirmed||!approval.MaintenanceConfirmed||!approval.WholeGroupConfirmed)
+                return new("rejected","pg_populated_related_consumed_or_confirmation");
+            var outcome=await ExecutePopulatedRelatedSchemaNativeAsync(populated.Actual,new RelatedSchemaApproval(approval.ExecutionSha256,approval.Reviewed,approval.BackupConfirmed,approval.MaintenanceConfirmed),source,target,restored,writer,false,ct);
+            return new(outcome.State,outcome.Code);
+        }
         if(handle is RelatedSchemaProductHandle related)
         {
             if(!RelatedSchemaNativeWriterQualified)return new("rejected","pg_related_schema_writer_pending");
