@@ -33,6 +33,6 @@ internal static class PgDirectNullProductWebOffline
             Check(A.DirectNullProductCandidate(report,diff with{SourceDefinition=Col("payload",2,type,storage,tightening,"7").Definition}) is null,
                 "changed DEFAULT cannot be direct NULL "+type);
         }
-        Check(!A.DirectNullProductWebQualified&&!A.BroadDirectNullProductWebQualified,"both direct NULL product gates initially closed");
+        Check(A.DirectNullProductWebQualified&&!A.BroadDirectNullProductWebQualified,"native basic direct cohort admitted; broad direct gate independently closed");
     }
 }

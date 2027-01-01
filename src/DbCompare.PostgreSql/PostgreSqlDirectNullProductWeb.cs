@@ -11,7 +11,7 @@ public sealed partial class PostgreSqlAdapter
 {
     private const string DirectNullProductGranularity="Independent PostgreSQL direct nullability (typed review)";
     private static readonly ConditionalWeakTable<ExportPlan,DirectNullProductWebExecution> DirectNullProductPlans=new();
-    public static bool DirectNullProductWebQualified=>false;
+    public static bool DirectNullProductWebQualified=>true;
     public static bool BroadDirectNullProductWebQualified=>false;
     // The first typed basic observer proves only these native declaration
     // shapes. Other recognized families must use the broad native observer,
