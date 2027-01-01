@@ -116,8 +116,8 @@ internal static class PgRequiredDefaultEffectOffline
         Check(E.Describe(futureSource,target,[K("b")],before) is null&&E.DescribeExistingFutureDefault(source,target,K("d")) is null,
             "existing SET DEFAULT and appended historical fill cannot substitute each other");
         Check(E.DescribeExistingFutureDefault(futureSource,target,K("a")) is null,"no new default for selected existing column");
-        // The normal product candidate is non-executable until actual
-        // signed native admission, and never accepts detached marker SQL.
+        // This qualification candidate admits only the signed ordered family;
+        // detached marker SQL still cannot obtain a writer.
         var se=new EndpointIdentity("127.0.0.1:5432","dbcmp");var te=new EndpointIdentity("127.0.0.1:5433","dbcmp");
         var tableObject=new CatalogObject(t,ModelJson.Serialize(new{Kind="r"}),true,null,[]);
         CatalogObject Obj(E.Column c)=>new(c.Scalar.Key,ModelJson.Serialize(new{Position=c.Scalar.Ordinal,Type="integer",TypeSchema="pg_catalog",NotNull=!c.Scalar.Nullable,
@@ -128,10 +128,13 @@ internal static class PgRequiredDefaultEffectOffline
         var ids=selection.Select(k=>k.Id).Order(StringComparer.Ordinal).ToImmutableArray();
         var request=new SelectionRequest(left.Fingerprint,right.Fingerprint,ids,false,false,se,te);
         var detached=Planning.CreatePlan(report,request,ids,"-- detached",[]);
-        Check(RecognizedRequiredDefaultProductSelection(detached,report),"normal Web signed suffix recognized independently of old positive path");
+        Check(RequiredDefaultProductWebQualified&&RecognizedRequiredDefaultProductSelection(detached,report)&&
+            report.Differences.Where(d=>ids.Contains(d.Id)).Count()==ids.Length&&
+            report.Differences.Where(d=>ids.Contains(d.Id)).All(d=>d.ExportSupported&&d.SelectionGranularity=="Independent ordered PostgreSQL signed required DEFAULT (typed review)"),
+            "normal Web admits exact signed required suffix independently of old positive path");
         var forged=detached with{Changes=detached.Changes.Select(c=>c with{SelectionGranularity="Independent ordered PostgreSQL signed required DEFAULT (typed review)"}).ToImmutableArray()};
-        Check(IsRequiredDefaultProductReview(forged)&&!RequiredDefaultProductWebQualified&&PrepareRequiredDefaultProductWebExecution(forged,report) is null,
-            "normal Web closed gate rejects detached signed DEFAULT marker");
+        Check(IsRequiredDefaultProductReview(forged)&&RequiredDefaultProductWebQualified&&PrepareRequiredDefaultProductWebExecution(forged,report) is null,
+            "admitted normal Web still rejects detached signed DEFAULT marker");
         bool blocked=false;try{_=PostgreSqlAdapter.Plan(report,request);}catch(PlanBlockedException){blocked=true;}
         Check(blocked,"normal Web cannot fall through to generic required append");
         var simple=Col("single",3,false,7,null,500);var singleSource=source with{ColumnCount=3,Columns=[sourceA,sourceB,simple]};

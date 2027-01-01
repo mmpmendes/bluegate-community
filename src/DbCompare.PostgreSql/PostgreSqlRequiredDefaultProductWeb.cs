@@ -10,7 +10,7 @@ public sealed partial class PostgreSqlAdapter
 {
     private const string RequiredDefaultProductGranularity="Independent ordered PostgreSQL signed required DEFAULT (typed review)";
     private static readonly ConditionalWeakTable<ExportPlan,RequiredDefaultProductWebExecution> RequiredDefaultProductPlans=new();
-    public static bool RequiredDefaultProductWebQualified=>false;
+    public static bool RequiredDefaultProductWebQualified=>true;
     public static bool IsRequiredDefaultProductReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.SelectionGranularity==RequiredDefaultProductGranularity);
     // No placeholder or detached caller-supplied digest constitutes native
     // journal evidence. Capture is internal to the authenticated target

@@ -20,8 +20,8 @@ internal static class PgRequiredDefaultProductPolicyTests
         var report=new ComparisonReport(Engine.PostgreSql,left,right,new[]{neg,zero}.Select(c=>new Difference(c.Id,c.Key,ChangeAction.Add,c.Definition,null,true,null,[table.Id],[Risk.Locking])).ToImmutableArray(),[],SourceEndpoint:se,TargetEndpoint:te);
         var ids=new[]{neg.Id,zero.Id}.Order(StringComparer.Ordinal).ToImmutableArray();
         var plan=Planning.CreatePlan(report,new(left.Fingerprint,right.Fingerprint,ids,false,false,se,te),ids,"-- detached",[]);
-        Check(PostgreSqlAdapter.RecognizedRequiredDefaultProductSelection(plan,report)&&Prepare(plan,report) is null,"Web DdlApply blocks generic signed DEFAULT path");
+        Check(PostgreSqlAdapter.RequiredDefaultProductWebQualified&&PostgreSqlAdapter.RecognizedRequiredDefaultProductSelection(plan,report)&&Prepare(plan,report) is null,"admitted Web family still blocks generic signed DEFAULT path");
         var forged=plan with{Changes=plan.Changes.Select(c=>c with{SelectionGranularity="Independent ordered PostgreSQL signed required DEFAULT (typed review)"}).ToImmutableArray()};
-        Check(PostgreSqlAdapter.IsRequiredDefaultProductReview(forged)&&Prepare(forged,report) is null,"Web DdlApply rejects detached signed DEFAULT gate and proof");
+        Check(PostgreSqlAdapter.IsRequiredDefaultProductReview(forged)&&Prepare(forged,report) is null,"admitted Web DdlApply rejects detached signed DEFAULT proof");
     }
 }
