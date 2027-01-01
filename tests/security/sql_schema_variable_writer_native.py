@@ -3,6 +3,7 @@
 Not a normal Web Apply witness or gate admission. Only disposable labelled labs.
 """
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -67,7 +68,7 @@ def main():
         if existing:
             assert len(cases)==1;s=cases[0][0];partial=[(s,1,True)]
             lab.tx(dst,f'CREATE SCHEMA {s} AUTHORIZATION {OWNER};\nGO\nCREATE TABLE {s}.parent (id int NOT NULL, code int NOT NULL);\nALTER TABLE {s}.parent ADD CONSTRAINT pk_parent PRIMARY KEY NONCLUSTERED (id);\nALTER TABLE {s}.parent ADD CONSTRAINT uq_parent UNIQUE NONCLUSTERED (code);\nGO\nINSERT {s}.parent VALUES(3,30),(4,40);\nGO\n','COMMIT')
-        backup,backup_db,backup_before=lab.backup(dst)
+        backup,backup_db,backup_before=lab.backup_sql_cluster(dst) if existing else lab.backup(dst)
         if existing:
             h.check(lab.logical(dst,s)==lab.logical(backup,s,backup_db) and lab.rows(dst,partial[0])==lab.rows(backup,partial[0],backup_db),'actual restored existing parent schema and rows equal before review')
             backup_before=lab.snapshot(backup,partial,db=backup_db)
@@ -77,14 +78,16 @@ def main():
                 values='(1,10),(2,20)' if chain and i==0 else '(1,10,1),(2,20,NULL)' if chain else '(1),(2)'
                 lab.login(src,f'INSERT INTO {schema}.{t} VALUES {values};\nGO\n')
         source_before=lab.snapshot(src,cases);created=list(partial)
-        with h.relay_endpoint('SqlServer',src,h.NETS[0]) as sp,h.relay_endpoint('SqlServer',dst,h.NETS[0]) as tp:
-            assert sp!=tp
+        with ExitStack() as stack:
+            sp=stack.enter_context(h.relay_endpoint('SqlServer',src,h.NETS[0]));tp=stack.enter_context(h.relay_endpoint('SqlServer',dst,h.NETS[0]))
+            rp=stack.enter_context(h.relay_endpoint('SqlServer',backup,h.NETS[0])) if existing else tp
+            assert sp!=tp and (not existing or rp not in (sp,tp) and backup_db=='dbcmp')
             for case in cases:
                 schema,n,chain=case;target_before=lab.snapshot(dst,created)
                 if existing:parent_before=existing_parent_raw(lab,dst,schema);existing_rows=lab.rows(dst,partial[0]);assert existing_rows[0]
                 else:assert not lab.raw(dst,schema).strip()
                 payload={'source':h.connection('SqlServer',sp,'dbcmp_reader',h.READ),'target':h.connection('SqlServer',tp,'dbcmp_reader',h.READ),'writer':h.connection('SqlServer',tp,OWNER,h.WRITE),'schema':schema,'owner':OWNER,'commit':True}
-                if existing:payload.update(existingNamespace=True,restored=h.connection('SqlServer',tp,'dbcmp_reader',h.READ).replace('Database=dbcmp;','Database='+backup_db+';'))
+                if existing:payload.update(existingNamespace=True,restored=h.connection('SqlServer',rp,'dbcmp_reader',h.READ))
                 result=subprocess.run([str(h.DOTNET),str(dll),'--ordinary-schema-composition-native-lab'],input=json.dumps(payload)+'\n',cwd=root,text=True,capture_output=True,timeout=240)
                 safe=(result.stdout+'\n'+result.stderr).replace(h.READ,'[redacted]').replace(h.WRITE,'[redacted]').replace(h.PASSWORD,'[redacted]');log=out/(schema+'.log');log.write_text(safe);print(safe,flush=True)
                 checks=sum(x.startswith('PASS ') for x in safe.splitlines())
@@ -100,7 +103,7 @@ def main():
     except Exception as e:
         failure=str(e).replace(h.READ,'[redacted]').replace(h.WRITE,'[redacted]').replace(h.PASSWORD,'[redacted]')[:500] or type(e).__name__;print('Native driver qualification failed:',failure,flush=True)
     finally:
-        for node in lab.names:h.cleanup_container(node)
+        for node in (*lab.names,lab.restore_name):h.cleanup_container(node)
         if made:
             assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB
             h.cmd(['docker','network','rm',h.NETS[0]])

@@ -23,3 +23,17 @@ Native results on main product tree `9ebf2fd645f0c86b1ffb0a2bce9dda84038ade0e`: 
 The SQL-only fixture correction treats the concatenation of two empty catalogue query responses as absence. The PostgreSQL result precedes this correction; its product source and semantics were unchanged.
 
 The separate `sql_schema_variable_writer_native.py` fixture can qualify an explicitly supplied, clean, exact built provider and test-driver candidate. It requires a dedicated selector, two authentic independent readers/writer in synthetic databases, independent graph and rollback/commit results, exact restored target, and matching provider/build/source and Docker inventory. Do not infer normal Web Apply or broaden existing product guards from native reference results.
+
+### Independent SQL Server restored endpoint for writer qualification
+
+The historical native reference used a separate database on the target server. The
+writer-existing-schema and normal Web Apply fixtures instead require a third
+owned SQL Server cluster with its database named `dbcmp`: the application's
+existing restricted local lab policy accepts that exact database name. The fixture
+creates only synthetic logins on this fresh cluster, with SIDs copied from the
+synthetic target before restoring its verified CHECKSUM backup. Transfer is via
+an isolated temporary file, removed before review. The restore uses a distinct
+loopback relay; the source, target and backup never share endpoints. Native
+server identity, nonadmin reader authentication, logical sentinel catalogue and
+rows are checked; restored raw snapshots and exact Docker inventories must remain
+unchanged. No product endpoint-policy or permission change is required.

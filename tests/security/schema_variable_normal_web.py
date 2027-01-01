@@ -41,7 +41,7 @@ class ProductLab(Lab):
             self.admin(node,'GRANT SELECT,VIEW DEFINITION TO dbcmp_writer;',False)
 
     def backup(self,dst):
-        node,db,_=super().backup(dst)
+        node,db,_=super().backup(dst) if self.pg else self.backup_sql_cluster(dst)
         if self.pg:
             # The restore is a fresh, synthetic physical lab. pg_dump alone
             # does not reproduce database-level CREATE or pg_catalog function ACLs.

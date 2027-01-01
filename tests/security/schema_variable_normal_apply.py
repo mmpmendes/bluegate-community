@@ -119,9 +119,9 @@ def one(h,engine,case,root,app,out,negative,first):
         if partial:h.check(lab.logical(dst,case[0])==lab.logical(backup,case[0],backup_db) and lab.rows(dst,partial[0])==lab.rows(backup,partial[0],backup_db),'restored existing schema and distinct target rows match before approval')
         with ExitStack() as stack:
             sp=stack.enter_context(h.relay_endpoint(engine,src,h.NETS[0]));tp=stack.enter_context(h.relay_endpoint(engine,dst,h.NETS[0]))
-            bp=stack.enter_context(h.relay_endpoint(engine,backup,h.NETS[0])) if engine=='PostgreSql' else tp
-            backup_conn=h.connection(engine,bp,'dbcmp_reader',h.READ).replace('Database=dbcmp;','Database='+backup_db+';')
-            assert sp!=tp and (engine!='PostgreSql' or bp not in (sp,tp))
+            bp=stack.enter_context(h.relay_endpoint(engine,backup,h.NETS[0]))
+            backup_conn=h.connection(engine,bp,'dbcmp_reader',h.READ)
+            assert len({sp,tp,bp})==3 and backup_db=='dbcmp'
             work=stack.enter_context(tempfile.TemporaryDirectory(prefix='web-',dir=out));port=h.freeport()
             env={**os.environ,'DBCOMPARE_WEB_PORT':str(port),'DBCOMPARE_WEB_CONTAINER':'0','DBCOMPARE_WEB_LOCAL_LAB':'1','DBCOMPARE_REVIEW_SECONDS':'120','DBCOMPARE_WEB_WORK':work}
             with log.open('w') as stream:

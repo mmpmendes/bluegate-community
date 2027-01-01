@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -177,6 +178,41 @@ RESTORE VERIFYONLY FROM DISK=N'/var/opt/mssql/data/bg_var_backup.bak' WITH CHECK
 RESTORE DATABASE bg_composition_verify FROM DISK=N'/var/opt/mssql/data/bg_var_backup.bak' WITH MOVE N'dbcmp' TO N'/var/opt/mssql/data/bg_var_verify.mdf',MOVE N'dbcmp_log' TO N'/var/opt/mssql/data/bg_var_verify_log.ldf',CHECKSUM;""",False,'master')
         h.check(self.logical(dst,self.scopes[0])==self.logical(node,self.scopes[0],db) and self.admin(dst,f'SELECT n FROM {self.scopes[0]}.bg_keep ORDER BY n;')==self.admin(node,f'SELECT n FROM {self.scopes[0]}.bg_keep ORDER BY n;',db=db),'actual restored target backup matches logical sentinel catalog and rows')
         return node,db,self.snapshot(node,db=db)
+
+    def backup_sql_cluster(self,dst):
+        """Real .bak restore into a third owned SQL cluster named dbcmp.
+        Do not change the product's restricted loopback lab database policy."""
+        assert not self.pg and dst==self.names[1]
+        h=self.h;node,_=h.launch(self.engine,'restore');assert node==self.restore_name
+        h.assert_own(dst);h.assert_own(node)
+        # Preserve the synthetic login SIDs at initial provisioning so the
+        # restored database users authenticate without remapping or ownership changes.
+        for user,pw in ((OWNER,h.WRITE),('dbcmp_reader',h.READ)):
+            sid=self.admin(dst,f"SELECT CONVERT(varchar(256),sid,2) FROM sys.server_principals WHERE name=N'{user}';",db='master')
+            assert re.fullmatch(r'[0-9A-Fa-f]{32}',sid)
+            self.admin(node,f"CREATE LOGIN {user} WITH PASSWORD='{pw}',SID=0x{sid},CHECK_POLICY=OFF; GRANT VIEW ANY DEFINITION TO {user};",False,'master')
+            h.check(self.admin(node,f"SELECT CONVERT(varchar(256),sid,2) FROM sys.server_principals WHERE name=N'{user}';",db='master')==sid,'restored SQL synthetic login SID preserved: '+user)
+        source_file='/var/opt/mssql/data/bg_var_backup.bak'
+        restore_file='/var/opt/mssql/data/bg_var_restore.bak'
+        self.admin(dst,f"BACKUP DATABASE dbcmp TO DISK=N'{source_file}' WITH INIT,CHECKSUM; RESTORE VERIFYONLY FROM DISK=N'{source_file}' WITH CHECKSUM;",False,'master')
+        # File exists only in owned lab containers and private temporary
+        # directory on the workspace disk; no host Docker volume mutation.
+        with tempfile.TemporaryDirectory(prefix='schema-restore-',dir=ROOT.parent) as temp:
+            local=Path(temp)/'transfer.bak'
+            h.assert_own(dst);h.cmd(['docker','cp',dst+':'+source_file,str(local)])
+            assert local.is_file() and local.stat().st_size>0
+            local.chmod(0o600)
+            h.assert_own(node);h.cmd(['docker','cp',str(local),node+':'+restore_file])
+            h.assert_own(node);h.cmd(['docker','exec','-u','0',node,'chown','mssql',restore_file])
+            h.assert_own(node);h.cmd(['docker','exec','-u','0',node,'chmod','600',restore_file])
+        self.admin(node,f"""RESTORE VERIFYONLY FROM DISK=N'{restore_file}' WITH CHECKSUM;
+RESTORE DATABASE dbcmp FROM DISK=N'{restore_file}' WITH MOVE N'dbcmp' TO N'/var/opt/mssql/data/dbcmp.mdf',MOVE N'dbcmp_log' TO N'/var/opt/mssql/data/dbcmp_log.ldf',CHECKSUM;""",False,'master')
+        identity="SELECT CONVERT(nvarchar(128),SERVERPROPERTY('MachineName')),CONVERT(nvarchar(128),SERVERPROPERTY('ServerName'));"
+        a=self.admin(dst,identity);b=self.admin(node,identity)
+        h.check(a and b and a!=b,'restored SQL backup on independent physical server')
+        h.check(self.login(node,"SELECT CASE WHEN DB_NAME()='dbcmp' AND USER_NAME()='dbcmp_reader' AND IS_SRVROLEMEMBER('sysadmin')=0 AND IS_MEMBER('db_owner')=0 AND HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CREATE SCHEMA')=0 THEN 1 ELSE 0 END;",'dbcmp_reader')=='1','restored SQL dbcmp accessible by original nonadmin reader')
+        h.check(self.logical(dst,self.scopes[0])==self.logical(node,self.scopes[0]) and self.admin(dst,'SELECT n FROM dbo.bg_keep ORDER BY n;')==self.admin(node,'SELECT n FROM dbo.bg_keep ORDER BY n;'),'actual independently restored SQL backup sentinel catalog and rows match')
+        return node,'dbcmp',self.snapshot(node)
 
     def tx(self,node,cmd,outcome,user=OWNER):
         sep='\n' if self.pg else '\nGO\n'
