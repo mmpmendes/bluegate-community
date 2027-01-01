@@ -1,5 +1,5 @@
-import unittest
-from column_direct_null_normal_web import expected_sql,Bridge,LegacySqlLab,LegacyPgLab,PG_LABEL,PG_EVIDENCE,PG_BASIC,SQL_LABEL,SQL_EVIDENCE
+import unittest,json
+from column_direct_null_normal_web import expected_sql,Bridge,LegacySqlLab,LegacyPgLab,PG_LABEL,PG_EVIDENCE,PG_BASIC,SQL_LABEL,SQL_EVIDENCE,sql_terminal_diagnostic,sql_endpoint_diagnostic,sql_failure_readback
 from column_widen_normal_web import command_matches
 class H:LAB='offline'
 class DirectNullWebTests(unittest.TestCase):
@@ -41,4 +41,49 @@ class DirectNullWebTests(unittest.TestCase):
         b=Bridge(SQL_LABEL,SQL_EVIDENCE,'ok')
         self.assertNotEqual(a.evidence,b.evidence)
         self.assertFalse(a.owner_reader);self.assertFalse(b.owner_reader)
+
+class SqlDirectFailureTests(unittest.TestCase):
+    def snapshot(self,catalog='old',rows=('SECRET-ROW',),physical='id'):
+        return ((('SECRET-CATALOG',('security','sid'),'sentinel',()),'SECRET-MARKER'),(('fixture',physical,3,catalog,rows),))
+    def test_safe_actual_terminal(self):
+        result=sql_terminal_diagnostic({'state':'rejected','changes':0,'code':'native_direct_nullability_review','message':'SECRET-CREDENTIAL'},'committed','ok',1)
+        self.assertEqual(result['actual'],{'state':'rejected','code':'native_direct_nullability_review','unrecognizedCodeSha256':None,'changes':0})
+        self.assertEqual(result['expected']['changes'],1)
+        self.assertNotIn('SECRET-CREDENTIAL',json.dumps(result))
+        unrecognized=sql_terminal_diagnostic({'state':'unknown','changes':0,'code':'SECRET-CODE'},'committed','ok',1)
+        self.assertIsNone(unrecognized['actual']['code'])
+        self.assertNotIn('SECRET-CODE',json.dumps(unrecognized))
+    def test_full_native_snapshot_exact_comparison(self):
+        a=self.snapshot();b=self.snapshot(catalog='new')
+        result=sql_endpoint_diagnostic(a,b)
+        self.assertFalse(result['fullStateEqual'])
+        self.assertFalse(result['allNativeLogicalCatalogEqual'])
+        self.assertTrue(result['allCompleteRowsEqual'] and result['allNativePhysicalEqual'] and result['globalSecurityEqual'])
+        self.assertNotIn('SECRET',json.dumps(result))
+    def test_target_failure_readback_does_not_skip_other_endpoints(self):
+        a=self.snapshot();calls=[]
+        class Lab:
+            names=('source','target')
+            def state_columns(self,node,names):
+                calls.append(node)
+                if node=='target':raise RuntimeError('SECRET')
+                return a
+        result=sql_failure_readback(Lab(),'fixture',('fixture',),a,a,a,'restore','components')
+        self.assertEqual(calls,['target','source','restore'])
+        self.assertFalse(result['target']['observed'])
+        self.assertTrue(result['source']['fullStateEqual'] and result['restore']['fullStateEqual'])
+        self.assertNotIn('SECRET',json.dumps(result))
+    def test_components_read_failure_retains_independent_state(self):
+        a=self.snapshot();b=self.snapshot(catalog='new')
+        class Lab:
+            names=('source','target')
+            def state_columns(self,node,names):return {'target':b,'source':b,'restore':a}[node]
+            def components(self,node,name):raise RuntimeError('SECRET-COMPONENT')
+        result=sql_failure_readback(Lab(),'fixture',('fixture',),a,b,a,'restore','old')
+        self.assertTrue(result['target']['observed'])
+        self.assertTrue(result['target']['selectedNativeDesiredCatalogEqual'])
+        self.assertTrue(result['target']['selectedCompleteRowsEqual'])
+        self.assertFalse(result['target']['selectedComponentsObserved'])
+        self.assertNotIn('SECRET',json.dumps(result))
+
 if __name__=='__main__':unittest.main()

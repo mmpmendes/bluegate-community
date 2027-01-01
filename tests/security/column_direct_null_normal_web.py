@@ -154,8 +154,56 @@ class LegacyPgLab(P.NullLab):
                 n=self.qname(name);required=(i==0) if source else (i!=0)
                 self.tx(node,f'CREATE TABLE {n}(n integer '+('NOT NULL' if required else 'NULL')+'); INSERT INTO '+n+(' VALUES (99);' if source else ' VALUES (-7),(-7),(2147483647);')+(f' GRANT SELECT ON {n} TO dbcmp_reader;' if self.acl else ''),'COMMIT')
 
-def sql_exercise(api,lab,cases,names,mode,bridge,source,restored,backup,source_conn,target_conn,owner_conn,writer,legacy):
-    h=lab.h;src,dst=lab.names;results=[];auth_done=False
+def sql_diagnostic_digest(value):
+    return hashlib.sha256(json.dumps(value,ensure_ascii=True,sort_keys=True,separators=(',',':')).encode('utf-8')).hexdigest()
+def sql_terminal_diagnostic(outcome,expected_state,expected_code,expected_count):
+    o=outcome if isinstance(outcome,dict) else {};state=o.get('state');code=o.get('code');n=o.get('changes')
+    known={'committed','rejected','rolled_back','unknown'}
+    general={'ok','execution_unconfirmed','execution_cancelled','endpoint_changed','stale_plan','separate_writer','approval_invalid','destination_identity','confirmation_required','apply_unconfirmed','plan_blocked'}
+    safe=code if isinstance(code,str) and len(code)<=128 and (code in general or re.fullmatch(r'(?:native_(?:direct_)?nullability|sql_(?:explicit_acl|nullability|fill))_[a-z_0-9]+(?::[a-z_0-9]+)?',code)) else None
+    return {'expected':{'state':expected_state,'code':expected_code,'changes':expected_count},
+            'actual':{'state':state if isinstance(state,str) and state in known else 'unreported','code':safe,
+                      'unrecognizedCodeSha256':sql_diagnostic_digest(code) if code is not None and safe is None else None,
+                      'changes':n if type(n) is int and 0<=n<=1000000 else None}}
+def sql_endpoint_diagnostic(previous,current):
+    # Compare the original full native oracle, preserving all rows/ordinals,
+    # actual native table/index IDs, catalogues and database/server ACL.
+    # Export only hashes, equality flags, and bounded counts.
+    old={r[0]:r[1:] for r in previous[1]};new={r[0]:r[1:] for r in current[1]}
+    same_names=set(old)==set(new)
+    def eq(i):return same_names and all(old[k][i]==new[k][i] for k in old)
+    return {'observed':True,'fullStateEqual':previous==current,'rawGlobalCatalogEqual':previous[0][0][0]==current[0][0][0],
+            'globalSecurityEqual':previous[0][0][1:3]==current[0][0][1:3],'markerEqual':previous[0][1]==current[0][1],
+            'allNativePhysicalEqual':eq(0),'allOrdinalHighWaterEqual':eq(1),'allNativeLogicalCatalogEqual':eq(2),'allCompleteRowsEqual':eq(3),
+            'beforeStateSha256':sql_diagnostic_digest(previous),'observedStateSha256':sql_diagnostic_digest(current),
+            'beforeRowsSha256':sql_diagnostic_digest(tuple((k,old[k][3]) for k in sorted(old))),
+            'observedRowsSha256':sql_diagnostic_digest(tuple((k,new[k][3]) for k in sorted(new))),
+            'beforeCatalogSha256':sql_diagnostic_digest(tuple((k,old[k][2]) for k in sorted(old))),
+            'observedCatalogSha256':sql_diagnostic_digest(tuple((k,new[k][2]) for k in sorted(new))),
+            'observedTableCount':len(new)}
+def sql_failure_readback(lab,name,names,initial,source,restored,backup,old_components):
+    findings={}
+    for role,node,prior in (('target',lab.names[1],initial),('source',lab.names[0],source),('restore',backup,restored)):
+        try:
+            current=lab.state_columns(node,names);findings[role]=sql_endpoint_diagnostic(prior,current)
+            if role=='target':
+                before_item=next(x for x in prior[1] if x[0]==name);actual=next(x for x in current[1] if x[0]==name)
+                desired=next(x for x in source[1] if x[0]==name)
+                findings[role].update({'selectedCompleteRowsEqual':before_item[4]==actual[4],
+                    'selectedPhysicalEqual':before_item[1]==actual[1],'selectedNativeDesiredCatalogEqual':desired[3]==actual[3]})
+                try:
+                    components=lab.components(node,name)
+                    findings[role].update({'selectedComponentsObserved':True,'selectedComponentsEqual':components==old_components,
+                        'selectedBeforeComponentSha256':sql_diagnostic_digest(old_components),'selectedObservedComponentSha256':sql_diagnostic_digest(components)})
+                except Exception as e:findings[role].update({'selectedComponentsObserved':False,'selectedComponentsReadErrorType':type(e).__name__})
+        except Exception as e:
+            # No conclusion from unreadable endpoint; continue independent
+            # source/restore observations without repeating any DDL.
+            findings[role]={'observed':False,'errorType':type(e).__name__}
+    return findings
+
+def sql_exercise(api,lab,cases,names,mode,bridge,source,restored,backup,source_conn,target_conn,owner_conn,writer,legacy,results):
+    h=lab.h;src,dst=lab.names;assert isinstance(results,list);auth_done=False
     for c in cases:
         start=h.N
         # Only the separately qualified explicit ACL comparison uses the
@@ -164,49 +212,72 @@ def sql_exercise(api,lab,cases,names,mode,bridge,source,restored,backup,source_c
         api.connect('SqlServer',source_conn,read)
         state=lambda:lab.state_columns(dst,names)
         initial=state();old=lab.all_rows(dst,c.name);physical=lab.physical(dst,c.name);components=lab.components(dst,c.name);unselected=lab.unrelated(dst,c.name,names)
+        outcome=None
+        expected_state='committed';expected_code='ok' if legacy else bridge.terminal;expected_count=1
         if c.incompatible:
-            negative(api,lab,c.name,writer,state,bridge.owner_reader and mode=='admitted',bridge);kind='blocked'
-        elif c.acl and not legacy and not bridge.owner_reader:
-            # Ordinary-only scoped run must not claim explicit ACL coverage.
-            negative(api,lab,c.name,writer,state,False,bridge);kind='acl-scope-blocked'
-        else:
-            if c.acl and not legacy and bridge.owner_reader:
-                # Exact explicit ACL scopes require the genuine destination
-                # DB owner reference at comparison, not just metadata access.
-                # First prove the already-provisioned ordinary reader cannot
-                # qualify it; then reconnect with the independent owner.
-                api.connect('SqlServer',source_conn,target_conn)
-                api.compare('ddl');rr=find(api,lab,c.name);assert rr['state']=='Different'
-                refused(api,h,[rr['differenceId'] or rr['id']],writer,c.name+' missing actual owner reference')
-                h.check(state()==initial,'ordinary metadata reader cannot qualify explicit ACL; raw target untouched')
-                api.connect('SqlServer',source_conn,owner_conn)
-            api.compare('ddl');rr=find(api,lab,c.name);assert rr['state']=='Different'
-            identifier=rr['differenceId'] or rr['id'];admitted=mode=='admitted' or legacy
-            if not admitted and not rr['selectable']:
-                refused(api,h,[identifier],writer,c.name);kind='closed'
+            expected_state='rejected';expected_code='native_nullability_historical_null';expected_count=0
+        elif c.acl and not legacy and not bridge.owner_reader or mode=='closed' and not legacy:
+            expected_state='blocked';expected_code=None;expected_count=0
+        try:
+            if c.incompatible:
+                negative(api,lab,c.name,writer,state,bridge.owner_reader and mode=='admitted',bridge);kind='blocked'
+            elif c.acl and not legacy and not bridge.owner_reader:
+                # Ordinary-only scoped run must not claim explicit ACL coverage.
+                negative(api,lab,c.name,writer,state,False,bridge);kind='acl-scope-blocked'
             else:
-                r=review(api,lab,c.name,c.kind,c.tight,identifier,bridge,admitted,legacy,legacy and c.acl)
-                if not admitted:
-                    api.apply(r,writer,'export-only');kind='closed'
+                if c.acl and not legacy and bridge.owner_reader:
+                    # Exact explicit ACL scopes require the genuine destination
+                    # DB owner reference at comparison, not just metadata access.
+                    # First prove the already-provisioned ordinary reader cannot
+                    # qualify it; then reconnect with the independent owner.
+                    api.connect('SqlServer',source_conn,target_conn)
+                    api.compare('ddl');rr=find(api,lab,c.name);assert rr['state']=='Different'
+                    refused(api,h,[rr['differenceId'] or rr['id']],writer,c.name+' missing actual owner reference')
+                    h.check(state()==initial,'ordinary metadata reader cannot qualify explicit ACL; raw target untouched')
+                    api.connect('SqlServer',source_conn,owner_conn)
+                api.compare('ddl');rr=find(api,lab,c.name);assert rr['state']=='Different'
+                identifier=rr['differenceId'] or rr['id'];admitted=mode=='admitted' or legacy
+                if not admitted and not rr['selectable']:
+                    refused(api,h,[identifier],writer,c.name);kind='closed'
                 else:
-                    if not auth_done:auth(api,lab,r,writer,read,state);auth_done=True
-                    apply(api,h,r,writer,'ok' if legacy else bridge.terminal)
-                    api.compare('ddl');h.check(find(api,lab,c.name)['state']=='Equal','fresh normal direct NULL comparison equal')
-                    h.check(lab.catalog(dst,c.name)==lab.catalog(src,c.name) and lab.all_rows(dst,c.name)==old and lab.physical(dst,c.name)==physical and lab.components(dst,c.name)==components,'exact old full tuple values and physical/default/check/index identities retained')
-                    n=lab.qname(c.name)
-                    sql=f'INSERT INTO {n}(payload) VALUES (NULL);' if legacy else f'INSERT INTO {n}(id,payload,keep) VALUES (9191,NULL,0);'
-                    if c.tight:lab.reject(dst,lab.batch(sql),OWNER,'515')
-                    else:lab.tx(dst,lab.batch(sql),'ROLLBACK')
-                    h.check(lab.all_rows(dst,c.name)==old,'independent future NULL semantics and rollback exact')
-                    h.check(lab.unrelated(dst,c.name,names)==unselected and lab.snapshot_exact(dst)[0][1:3]==initial[0][0][1:3] and lab.marker(dst)==initial[0][1],'unselected native objects, ACL/roles, rows and marker exact')
-                    kind='committed'
-        if kind!='committed':h.check(state()==initial,'nonadmitted/negative actual target untouched')
-        h.check(lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored,'source and independently restored baseline untouched')
-        results.append({'case':c.name,'state':kind,'checks':h.N-start})
+                    r=review(api,lab,c.name,c.kind,c.tight,identifier,bridge,admitted,legacy,legacy and c.acl)
+                    if not admitted:
+                        api.apply(r,writer,'export-only');kind='closed'
+                    else:
+                        if not auth_done:auth(api,lab,r,writer,read,state);auth_done=True
+                        code,_=api.req('apply',body(r,writer));h.check(code==202,'apply accepted')
+                        outcome=api.wait().get('applyOutcome')
+                        h.check(isinstance(outcome,dict) and outcome.get('state')=='committed','apply terminal committed')
+                        h.check(outcome.get('changes')==1 and outcome.get('code')==('ok' if legacy else bridge.terminal),'actual exact direct nullability committed terminal')
+                        api.assert_consumed(r,writer)
+                        api.compare('ddl');h.check(find(api,lab,c.name)['state']=='Equal','fresh normal direct NULL comparison equal')
+                        h.check(lab.catalog(dst,c.name)==lab.catalog(src,c.name) and lab.all_rows(dst,c.name)==old and lab.physical(dst,c.name)==physical and lab.components(dst,c.name)==components,'exact old full tuple values and physical/default/check/index identities retained')
+                        n=lab.qname(c.name)
+                        sql=f'INSERT INTO {n}(payload) VALUES (NULL);' if legacy else f'INSERT INTO {n}(id,payload,keep) VALUES (9191,NULL,0);'
+                        if c.tight:lab.reject(dst,lab.batch(sql),OWNER,'515')
+                        else:lab.tx(dst,lab.batch(sql),'ROLLBACK')
+                        h.check(lab.all_rows(dst,c.name)==old,'independent future NULL semantics and rollback exact')
+                        h.check(lab.unrelated(dst,c.name,names)==unselected and lab.snapshot_exact(dst)[0][1:3]==initial[0][0][1:3] and lab.marker(dst)==initial[0][1],'unselected native objects, ACL/roles, rows and marker exact')
+                        kind='committed'
+            if kind!='committed':h.check(state()==initial,'nonadmitted/negative actual target untouched')
+            h.check(lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored,'source and independently restored baseline untouched')
+            results.append({'case':c.name,'state':kind,'checks':h.N-start})
+        except Exception as failed:
+            if outcome is None:
+                # A failing assertion in a negative route may have received
+                # a terminal before the helper raised. Status is read-only.
+                try:outcome=api.req('status')[1].get('applyOutcome')
+                except Exception:outcome=None
+            diagnosis={'terminal':sql_terminal_diagnostic(outcome,expected_state,expected_code,expected_count),
+                'nativeReadback':sql_failure_readback(lab,c.name,names,initial,source,restored,backup,components),
+                'failureType':type(failed).__name__,'qualificationPassed':False}
+            results.append({'case':c.name,'state':'failed','checks':h.N-start,'diagnostics':diagnosis})
+            print('DIAGNOSTIC direct SQL nullability '+json.dumps(diagnosis,ensure_ascii=True),flush=True)
+            raise
     return results
 
-def pg_exercise(api,lab,cases,module,names,mode,bridge,source,restored,backup,reader,writer,legacy):
-    h=lab.h;src,dst=lab.names;results=[];auth_done=False
+def pg_exercise(api,lab,cases,module,names,mode,bridge,source,restored,backup,reader,writer,legacy,results):
+    h=lab.h;src,dst=lab.names;assert isinstance(results,list);auth_done=False
     state=lambda:pg_state(lab,dst,names)
     if not legacy:
         for i,n in enumerate(module.NEG):
@@ -270,7 +341,7 @@ def main():
         cases=tuple(c for c in lab.cases if not a.case or c.name in a.case);names=tuple(c.name for c in cases)
     assert cases and (not a.case or len(cases)==len(a.case))
     if legacy:assert not a.case,'run both directions of each legacy profile together'
-    src,dst=lab.names;out=Path(tempfile.mkdtemp(prefix='f103-direct-null-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);made=False;results=[];log=out/'web.log'
+    src,dst=lab.names;out=Path(tempfile.mkdtemp(prefix='f103-direct-null-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);made=False;results=[];failure=None;log=out/'web.log'
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
         for i,node in enumerate(lab.names):
@@ -297,13 +368,15 @@ def main():
                     try:
                         if pg:
                             api.connect(a.engine,source_conn,target_conn)
-                            results=pg_exercise(api,lab,cases,module,names,a.mode,bridge,source,restored,backup,target_conn,writer,legacy)
-                        else:results=sql_exercise(api,lab,cases,names,a.mode,bridge,source,restored,backup,source_conn,target_conn,owner_conn,writer,legacy)
+                            pg_exercise(api,lab,cases,module,names,a.mode,bridge,source,restored,backup,target_conn,writer,legacy,results)
+                        else:sql_exercise(api,lab,cases,names,a.mode,bridge,source,restored,backup,source_conn,target_conn,owner_conn,writer,legacy,results)
                     finally:api.close()
                 finally:
                     if server.poll() is None:server.terminate()
                     try:server.wait(timeout=10)
                     except subprocess.TimeoutExpired:server.kill();server.wait(timeout=5)
+    except Exception as e:
+        failure=type(e).__name__;raise
     finally:
         if log.exists():
             safe=log.read_text(errors='replace')
@@ -314,7 +387,7 @@ def main():
             assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB
             h.cmd(['docker','network','rm',h.NETS[0]])
         clean=inventory(h)==before;h.check(clean,'exact owned Docker inventory restored')
-        receipt={'engine':a.engine,'scope':a.scope,'mode':a.mode,'candidateCommit':frozen[0],'src':a.src,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
+        receipt={'engine':a.engine,'scope':a.scope,'mode':a.mode,'candidateCommit':frozen[0],'src':a.src,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'failureType':failure,'completedMatrix':failure is None and len(results)==len(cases)+(len(module.NEG) if pg and not legacy else 0),'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==len(cases)+(len(module.NEG) if pg and not legacy else 0) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()
