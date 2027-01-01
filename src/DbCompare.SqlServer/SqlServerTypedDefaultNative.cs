@@ -113,7 +113,7 @@ internal static class SqlServerTypedDefaultNative
         if(!n.IsPositive&&magnitude!=0)magnitude=-magnitude;
         return NativeScalarValue.ExactNumeric(magnitude.ToString(Invariant),n.Scale);
     }
-    private static NativeScalarValue Value(SqlDataReader r,int i,NativeScalarSpec s)
+    internal static NativeScalarValue Value(SqlDataReader r,int i,NativeScalarSpec s)
     {
         if(r.IsDBNull(i))return NativeScalarValue.Null;
         if(Bytes(s.Kind)&&r.GetFieldType(i)==typeof(byte[]))return NativeScalarValue.NativeBytes(r.GetFieldValue<byte[]>(i).ToImmutableArray());

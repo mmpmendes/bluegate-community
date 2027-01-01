@@ -1,0 +1,142 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Collections.Immutable;
+using DbCompare.Core;
+using DbCompare.Data;
+using DbCompare.SqlServer;
+using Microsoft.Data.SqlClient;
+
+// Explicitly disposable closed native qualification; never a public Apply
+// bypass. Names, selections, principals, endpoints and fresh markers pinned.
+internal static class MultiDefaultAppendNativeLab
+{
+    sealed record Input(string Source,string Target,string Writer,string Table,string[] Columns,string SourceMarker,string TargetMarker,int ExpectedRows=0,long ExpectedRequiredCells=0,bool ExpectRejected=false);
+    static readonly Dictionary<string,string[]> Positives=new(StringComparer.Ordinal)
+    {
+        ["bg_multi_default_mixed"]=["tail_default","tail_required_unicode","tail_required_big","tail_plain"],
+        ["bg_multi_default_nullable"]=["tail_bytes","tail_date","tail_bit"],
+        ["bg_multi_default_required"]=["tail_decimal","tail_offset","tail_guid"]
+    };
+    static readonly Dictionary<string,string[]> Negatives=new(StringComparer.Ordinal)
+    {
+        ["bg_multi_default_gap"]=["tail_b","tail_c"],["bg_multi_default_expression"]=["tail_a","tail_b"]
+    };
+    static void Need(bool ok,string code){if(!ok)throw new InvalidOperationException(code);}
+    static void Pass(string label)=>Console.WriteLine("PASS "+label);
+    static bool MarkerText(string x)=>Regex.IsMatch(x,"^[0-9a-f]{32,64}$",RegexOptions.CultureInvariant);
+    static Endpoint Local(string raw,string user)
+    {
+        var b=new SqlConnectionStringBuilder(raw);var p=b.DataSource.Split(',');
+        Need(p.Length==2&&p[0]=="127.0.0.1"&&int.TryParse(p[1],out int port)&&port is >=1024 and <=65535&&
+            b.InitialCatalog=="dbcmp"&&b.UserID==user&&!b.IntegratedSecurity&&string.IsNullOrEmpty(b.AttachDBFilename)&&!string.IsNullOrEmpty(b.Password),"disposable_endpoint_required");
+        return new(Engine.SqlServer,b.ConnectionString,true);
+    }
+    static async Task Marker(DataSession s,string expected,CancellationToken token)
+    {
+        await using var q=s.Connection.CreateCommand();q.Transaction=s.Transaction;q.CommandText="SELECT marker FROM dbo.bg_identity_lab_marker;";
+        await using var r=await q.ExecuteReaderAsync(token);
+        Need(await r.ReadAsync(token)&&!r.IsDBNull(0)&&r.GetString(0)==expected&&!await r.ReadAsync(token),"fixture_marker_mismatch");
+    }
+    static async Task<SqlServerAdapter.ObservedCatalog> Observe(Endpoint e,string marker,CancellationToken token)
+    {
+        await using var s=await DataSession.Open(e,true,token);await Marker(s,marker,token);await s.CheckDdlTriggerSafety(token);
+        return await SqlServerAdapter.ObserveCatalogInTransaction((SqlConnection)s.Connection,(SqlTransaction)s.Transaction,token);
+    }
+    static async Task<SqlServerMultiDefaultAppend.Review?> Capture(Endpoint src,Endpoint dst,Input i,CancellationToken token)
+    {
+        var report=await new SqlServerAdapter().CompareAsync(src,dst,token);
+        var t=new ObjectKey(ObjectKind.Table,"dbo",i.Table);
+        var ids=i.Columns.Select(n=>new ObjectKey(ObjectKind.Column,"dbo",n,t.Name).Id).ToImmutableArray();
+        var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,ids,SourceEndpoint:report.SourceEndpoint,TargetEndpoint:report.TargetEndpoint);
+        await using var a=await DataSession.Open(src,true,token);await Marker(a,i.SourceMarker,token);await a.CheckDdlTriggerSafety(token);
+        await using var b=await DataSession.Open(dst,true,token);await Marker(b,i.TargetMarker,token);await b.CheckDdlTriggerSafety(token);
+        var review=await SqlServerMultiDefaultAppend.Capture(report,request,t,(SqlConnection)a.Connection,(SqlTransaction)a.Transaction,
+            (SqlConnection)b.Connection,(SqlTransaction)b.Transaction,token);
+        Need(!SqlServerMultiDefaultAppend.NativeGatePassed,"closed_multi_default_gate_required");
+        return review;
+    }
+    static async Task Attempt(SqlServerMultiDefaultAppend.Review r,Endpoint src,Endpoint dst,Endpoint writer,Input i,bool rollback,CancellationToken token)
+    {
+        var sa=await DatabaseGuard.Read(src,token);var tb=await DatabaseGuard.Read(dst,token);
+        var principal=await DatabaseGuard.CheckWriterPrincipal(src,dst,writer,token);
+        await using var w=await DataSession.Open(writer,true,token,write:true);
+        SqlServerMultiDefaultAppend.Witness? witness=null;bool completed=false;
+        try
+        {
+            await w.PrepareWrite(token);DatabaseGuard.Check(sa,tb,await w.ActualIdentity(token));
+            Need(await w.ActualPrincipal(token)==principal&&await w.ActualDatabasePrincipal(token)=="dbcmp_writer","ordinary_writer_required");
+            await Marker(w,i.TargetMarker,token);await w.CheckDdlTriggerSafety(token);
+            await using(var read=await DataSession.Open(src,true,token))
+            {
+                Need(await read.ActualIdentity(token)==sa,"source_identity_changed");await Marker(read,i.SourceMarker,token);await read.CheckDdlTriggerSafety(token);
+                witness=await SqlServerMultiDefaultAppend.VerifyBefore(r,new(r.Historical.ConfirmationSha256,r.Historical.Before.RowCount,r.Historical.RequiredHistoricalCells,true,r.Proposal.RequiresHistoricalConfirmation,true,true,r.Digest),(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)w.Connection,(SqlTransaction)w.Transaction,token);
+            }
+            await w.CheckDdlTriggerSafety(token);
+            await w.ExecuteApproved(r.Proposal.Sql,[],token);
+            await using(var read=await DataSession.Open(src,true,token))
+            {
+                Need(await read.ActualIdentity(token)==sa,"source_identity_changed");await Marker(read,i.SourceMarker,token);await read.CheckDdlTriggerSafety(token);
+                await SqlServerMultiDefaultAppend.VerifyAfter(r,witness!, (SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)w.Connection,(SqlTransaction)w.Transaction,token);
+            }
+            await w.CheckDdlTriggerSafety(token);
+            if(rollback)await w.Rollback(CancellationToken.None);else await w.Commit(token);
+            completed=true;
+        }
+        finally{if(!completed&&w.Transaction.Connection is not null)await w.Rollback(CancellationToken.None);}
+        await using var targetRead=await DataSession.Open(dst,true,token);
+        Need(await targetRead.ActualIdentity(token)==tb,"target_identity_changed");await Marker(targetRead,i.TargetMarker,token);await targetRead.CheckDdlTriggerSafety(token);
+        if(rollback)await SqlServerMultiDefaultAppend.VerifyRolledBack(r,witness!,(SqlConnection)targetRead.Connection,(SqlTransaction)targetRead.Transaction,token);
+        else await SqlServerMultiDefaultAppend.VerifyCommitted(r,witness!,(SqlConnection)targetRead.Connection,(SqlTransaction)targetRead.Transaction,token);
+    }
+    internal static async Task<int> Run()
+    {
+        if(Environment.GetEnvironmentVariable("BLUEGATE_LAB_TERMS_ACCEPTED")!="1"||
+            Environment.GetEnvironmentVariable("BLUEGATE_SQL_MULTI_DEFAULT_APPEND_NATIVE_ONLY")!="1")return 2;
+        try
+        {
+            var i=JsonSerializer.Deserialize<Input>(Console.ReadLine()??"",new JsonSerializerOptions{PropertyNameCaseInsensitive=true});
+            if(i is null||!MarkerText(i.SourceMarker)||!MarkerText(i.TargetMarker)||i.SourceMarker==i.TargetMarker||i.Columns is null||
+                (i.ExpectRejected?!Negatives.TryGetValue(i.Table,out var rejected)||!i.Columns.SequenceEqual(rejected):
+                 !Positives.TryGetValue(i.Table,out var allowed)||!i.Columns.SequenceEqual(allowed)))return 2;
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(240));var token=timeout.Token;
+            var src=Local(i.Source,"dbcmp_reader");var dst=Local(i.Target,"dbcmp_reader");var writer=Local(i.Writer,"dbcmp_writer");
+            var a=new SqlConnectionStringBuilder(i.Source);var b=new SqlConnectionStringBuilder(i.Target);var c=new SqlConnectionStringBuilder(i.Writer);
+            Need(a.DataSource!=b.DataSource&&b.DataSource==c.DataSource,"fixture_endpoints_distinct");
+            var beforeSource=await Observe(src,i.SourceMarker,token);var beforeTarget=await Observe(dst,i.TargetMarker,token);
+            Pass("distinct actual native fixture identities and marker");
+            var r=await Capture(src,dst,i,token);
+            if(i.ExpectRejected)
+            {
+                Need(r is null,"unsupported_group_unexpectedly_qualified");
+                Pass("skipped ordinal or unmodeled default expression refused without dispatch");
+                var sourceAgain=await Observe(src,i.SourceMarker,token);var targetAgain=await Observe(dst,i.TargetMarker,token);
+                Need(sourceAgain.Snapshot.Fingerprint==beforeSource.Snapshot.Fingerprint&&targetAgain.Snapshot.Fingerprint==beforeTarget.Snapshot.Fingerprint&&
+                    SqlServerDropExport.SameObservation(sourceAgain.Drop,beforeSource.Drop)&&SqlServerDropExport.SameObservation(targetAgain.Drop,beforeTarget.Drop),"rejected_native_state_changed");
+                Pass("independent source and destination native catalogs unchanged");return 0;
+            }
+            Need(r is not null&&r.Digest.Length==64&&r.Historical.Before.RowCount==i.ExpectedRows&&r.Historical.RequiredHistoricalCells==i.ExpectedRequiredCells&&
+                r.Proposal.Added.Select(x=>x.Column.Key.Name).SequenceEqual(i.Columns)&&!r.Proposal.CanApply,"native_exact_multi_default_review_required");
+            var consent=new SqlServerMultiDefaultAppend.Consent(r!.Historical.ConfirmationSha256,r.Historical.Before.RowCount,r.Historical.RequiredHistoricalCells,
+                true,r.Proposal.RequiresHistoricalConfirmation,true,true,r.Digest);
+            Need(SqlServerMultiDefaultAppend.Accepts(r,consent)&&!SqlServerMultiDefaultAppend.Accepts(r,consent with{NativeReviewSha256="wrong"})&&!SqlServerMultiDefaultAppend.Accepts(r.Historical,consent with{RowCount=consent.RowCount+1})&&
+                !SqlServerMultiDefaultAppend.Accepts(r.Historical,consent with{RequiredHistoricalCells=consent.RequiredHistoricalCells+1})&&
+                !SqlServerMultiDefaultAppend.Accepts(r.Historical,consent with{HistoricalEffectConfirmed=!consent.HistoricalEffectConfirmed}),"exact_group_effect_consent");
+            Pass("one exact affected historical tuple/cell review and per-column default effect confirmation");
+            Pass("exact source/target native identity, shape, high-water, named DEFAULT association and deterministic typed suffix review, gate closed");
+            await Attempt(r!,src,dst,writer,i,true,token);
+            Pass("actual typed ordered mixed DEFAULT ADD then complete independently verified rollback including old row multiset");
+            var fresh=await Capture(src,dst,i,token);
+            Need(fresh is not null&&fresh.Digest==r!.Digest,"fresh_review_changed_after_rollback");
+            Pass("fresh independent native review after rollback");
+            await Attempt(fresh!,src,dst,writer,i,false,token);
+            Pass("actual typed ADD committed; independent exact native projection and exact old rows and each new historical literal/NULL checked");
+            var final=await new SqlServerAdapter().CompareAsync(src,dst,token);
+            Need(final.TargetFingerprint==fresh!.Proposal.ExpectedTarget.Fingerprint&&
+                !final.Differences.Any(d=>fresh.Proposal.Added.Any(x=>x.Column.Key.Id==d.Id)),"committed_recompare_differences");
+            Pass("fresh actual comparison reproduces exact target projection");return 0;
+        }
+        catch(SqlException e){Console.WriteLine("multi_default_native_sql:"+e.Number);return 2;}
+        catch(PlanBlockedException e){Console.WriteLine("multi_default_native_blocked:"+e.Code);return 2;}
+        catch(Exception e){Console.WriteLine("multi_default_native_failed:"+(e is InvalidOperationException&&Regex.IsMatch(e.Message,"^[a-z_]+$")?e.Message:e.GetType().Name));return 2;}
+    }
+}

@@ -156,6 +156,64 @@ internal static class SqlServerAppendNullableColumnsOffline
             "legacy manual export remains visible but non-equivalent ordinal is not generic Apply eligible");
         var held=new SqlServerAppendNullableReview.Bound(webPlan,review);
         Check(!held.Consumed&&held.Consume()&&held.Consumed&&!held.Consume(),"server-held opaque native review is consumed only once");
+        // Independent closed multi-column default operation. Exact complete
+        // native graph and literal/effect contracts, not synthetic permission
+        // or actual engine qualification.
+        CatalogObject Default(string name,CatalogObject c,string expr)=>Change(C(name,"DEFAULT_CONSTRAINT"),j=>
+            {j["constraintColumn"]=c.Key.Name;j["definition"]=expr;});
+        var da=Col("tail_default",3,def:"((-7))");
+        var db=Col("tail_required_unicode",4,"nvarchar",false,24,0,0,"Latin1_General_100_CI_AS_SC",def:"(N'Å漢 ')");
+        var dd=Col("tail_required_big",5,"bigint",false,8,19,def:"((-9223372036854775808.))");
+        var dp=Col("tail_plain",6,"varbinary",true,8,0);
+        var de=Col("tail_later",7,"bit",true,1,1,def:"((1))");
+        var defs=new[]{Default("df_default",da,"((-7))"),Default("df_unicode",db,"(N'Å漢 ')"),Default("df_big",dd,"((-9223372036854775808.))"),Default("df_later",de,"((1))")};
+        var mixed=Snap([id,n,da,db,dd,dp,de],[..components,..defs]);var requestIds=ImmutableArray.Create(dp.Id,dd.Id,db.Id,da.Id);
+        var group=SqlServerMultiDefaultAppend.Project(mixed,before,Table,requestIds);
+        Check(group is {CanApply:false}&&!SqlServerMultiDefaultAppend.NativeGatePassed&&group.Added.Select(x=>x.Column.Key).SequenceEqual([da.Key,db.Key,dd.Key,dp.Key])&&
+            group.ExpectedSelected.Length==8&&group.NewComponents.Length==3&&group.ExpectedTarget.Fingerprint==Snap([id,n,da,db,dd,dp],[..components,..defs.Take(3)]).Fingerprint,
+            "closed mixed selected exact ordinal prefix with named constraints, unselected later DEFAULT excluded");
+        Check(group!.Sql.Contains("[tail_default] int NULL CONSTRAINT [df_default] DEFAULT (-7)")&&
+            group.Sql.Contains("[tail_required_unicode] nvarchar(12) COLLATE Latin1_General_100_CI_AS_SC NOT NULL CONSTRAINT [df_unicode] DEFAULT (N'Å漢 ')")&&
+            group.Sql.Contains("[tail_plain] varbinary(8) NULL")&&!group.Sql.Contains("WITH VALUES")&&group.Sql.Count(c=>c==';')==1,
+            "single typed ALTER ADD suffix, no implicit historical fill of nullable DEFAULT");
+        Check(SqlServerMultiDefaultAppend.Project(mixed,before,Table,[db.Id,dd.Id]) is null&&
+            SqlServerMultiDefaultAppend.Project(mixed,before,Table,[da.Id,dd.Id]) is null&&
+            SqlServerMultiDefaultAppend.Project(mixed,before,Table,[da.Id,da.Id]) is null&&
+            SqlServerMultiDefaultAppend.Project(mixed,before,Table,[da.Id]) is null,"gaps, skipped ordinal and duplicate/legacy single selections cannot become this group route");
+        var badDefault=Change(dd,j=>j["defaultDefinition"]="(ABS(7))");
+        Check(SqlServerMultiDefaultAppend.Project(Snap([id,n,da,db,badDefault,dp,de],[..components,defs[0],defs[1],Default("df_big",badDefault,"(ABS(7))"),defs[3]]),before,Table,requestIds) is null,
+            "arbitrary expression is not a typed literal even when named DEFAULT agrees");
+        Check(SqlServerMultiDefaultAppend.Project(Snap([id,n,da,db,Change(dd,j=>j["ordinal"]=6),dp,de],[..components,..defs]),before,Table,requestIds) is null&&
+            SqlServerMultiDefaultAppend.Project(Snap([id,n,da,db,dd,dp,de],[..components,..defs,C("unexpected","CHECK_CONSTRAINT")]),before,Table,requestIds) is null,
+            "native ordinal gap and unmodeled new child rejected");
+        Check(SqlServerMultiDefaultAppend.Project(mixed,Snap([id,Change(n,j=>j["is_nullable"]=false)],components),Table,requestIds) is null,
+            "unselected old column metadata cannot silently change");
+        var v1=ImmutableArray.Create(NativeScalarValue.Integer(10),NativeScalarValue.Null);
+        var v2=ImmutableArray.Create(NativeScalarValue.Integer(11),NativeScalarValue.Integer(7));
+        var values=ImmutableArray.Create(v1,v2,v1);
+        var effect=SqlServerMultiDefaultAppend.ReviewRows(group,values);
+        Check(effect is {RequiredHistoricalCells:6}&&effect.Before.RowCount==3&&effect.Effects.Length==4&&
+            effect.Effects[0].ExistingRowsBecomeNull&&effect.Effects[0].LiteralValueSha256 is not null&&!effect.Effects[1].ExistingRowsBecomeNull&&
+            effect.Effects[3].ExistingRowsBecomeNull&&effect.Effects[3].LiteralValueSha256 is null,"one exact effect with per-column value and historical cell count");
+        var afterValues=values.Select(v=>v.AddRange(group.Added.Select(e=>e.Historical))).ToImmutableArray();
+        Check(SqlServerMultiDefaultAppend.VerifyRows(effect!,[afterValues[2],afterValues[0],afterValues[1]])&&
+            !SqlServerMultiDefaultAppend.VerifyRows(effect!,[afterValues[0],afterValues[1]])&&
+            !SqlServerMultiDefaultAppend.VerifyRows(effect!,afterValues.SetItem(0,afterValues[0].SetItem(2,NativeScalarValue.Integer(-7)))),
+            "whole ordered tuple and duplicates, nullable DEFAULT must remain NULL");
+        Check(!SqlServerMultiDefaultAppend.VerifyRows(effect!,afterValues.SetItem(1,afterValues[1].SetItem(4,NativeScalarValue.Integer(1))))&&
+            !SqlServerMultiDefaultAppend.VerifyRows(effect!,afterValues.SetItem(1,afterValues[1].SetItem(1,NativeScalarValue.Null))),
+            "wrong required literal and unrelated old value refused");
+        var consent=new SqlServerMultiDefaultAppend.Consent(effect!.ConfirmationSha256,3,6,true,true,true,true);
+        Check(SqlServerMultiDefaultAppend.Accepts(effect,consent)&&!SqlServerMultiDefaultAppend.Accepts(effect,consent with{RequiredHistoricalCells=5})&&
+            !SqlServerMultiDefaultAppend.Accepts(effect,consent with{HistoricalEffectConfirmed=false})&&
+            !SqlServerMultiDefaultAppend.Accepts(effect with{RequiredHistoricalCells=5},consent with{RequiredHistoricalCells=5})&&
+            !SqlServerMultiDefaultAppend.Accepts(effect,consent with{BackupConfirmed=false}),"single exact confirmation binds counts, per-column effects, full tuple witnesses and backup/maintenance");
+        var allNullable=SqlServerMultiDefaultAppend.Project(Snap([id,n,da,Col("other",4,"bit",true,1,1,def:"((1))")],[..components,defs[0],Default("df_other",Col("other",4,"bit",true,1,1,def:"((1))"),"((1))")]),
+            before,Table,[da.Id,new ObjectKey(ObjectKind.Column,"dbo","other",Table.Name).Id]);
+        var nullableEffect=SqlServerMultiDefaultAppend.ReviewRows(allNullable!,values);
+        Check(nullableEffect is {RequiredHistoricalCells:0}&&!nullableEffect.Proposal.RequiresHistoricalConfirmation&&
+            SqlServerMultiDefaultAppend.Accepts(nullableEffect,new(nullableEffect.ConfirmationSha256,3,0,true,false,true,true)),
+            "all nullable named DEFAULT suffix has no historical value confirmation, but exact standard consent");
         Console.WriteLine($"Append nullable offline: {checks} checks passed.");return 0;
     }
 }

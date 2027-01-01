@@ -634,6 +634,7 @@ sealed class Workspace
         }
         var existingRowsEffect=sqlFill is not null?sqlFill.Effect:fill is not null?fill.Effect:planValue is ExportPlan requiredPlan&&report is ComparisonReport requiredReport
             ?SqlServerAddRequiredDefaultApply.ExistingRowsEffect(requiredPlan,requiredReport):null;
+        if(ddlSpec?.PgScalarWiden is {} scalarWiden)existingRowsEffect=scalarWiden.RewriteEffect;
         if(planValue is ExportPlan requiredScope&&requiredScope.Changes.Any(c=>SqlServerAddRequiredDefaultApply.IsGranularity(c.SelectionGranularity))&&
             (existingRowsEffect is null||ddlSpec is not null&&!DdlApply.MatchesRequiredDefaultExecution(requiredScope,ddlSpec,existingRowsEffect)))
             reason="Required DEFAULT effect is not bound to the exact reviewed operation.";
@@ -668,6 +669,8 @@ sealed class Workspace
                 if(ddlSpec?.SchemaComposition is { } composed&&!DdlApply.MatchesCompositionPhysical((ExportPlan)planValue,composed,a,b,ddlSpec.SchemaCompositionEvidenceSha256))
                     throw new PlanBlockedException("composition_physical","Exact original composed schema review is not bound to physical endpoints.");
                 if(ddlSpec?.ExistingRowsDefaultEffect is not null)ddlSpec=await DdlApply.BindAddDefaultHistory(ddlSpec,(ExportPlan)planValue,source!,read,a,b,token);
+                if(ddlSpec?.PgScalarWiden is {} pgWiden&&!pgWiden.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgScalarWidenEvidenceSha256))
+                    throw new PlanBlockedException("pg_scalar_widen_review","Exact reviewed scalar widening metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgNullableAppend is {} append&&!append.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgNullableAppendEvidenceSha256))
                     throw new PlanBlockedException("pg_nullable_append_review","Exact reviewed append metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgCompoundCreate is { } pgCompound)
@@ -798,6 +801,10 @@ sealed class Workspace
         lock(gate){Idle();Connected();var approval=review;var p=preview;
             if(approval is null||p is null||!approval.Eligible||approval.ExpiresUtc<=DateTimeOffset.UtcNow||approval.RevisionId!=r.RevisionId||approval.ReviewHash!=r.ReviewHash||approval.PlanHash!=r.PlanHash)throw new PlanBlockedException("approval_invalid","Review expired, changed, export-only, or already consumed. Generate a new comparison and preview.");
             if(!r.Reviewed||!r.BackupConfirmed||r.Confirmation!=approval.Confirmation||approval.Destructive&&r.DestructiveConfirmation!=approval.DestructiveConfirmation||approval.Mode=="ddl"&&!r.MaintenanceConfirmed||approval.Ddl?.ExistingRowsDefaultEffect is not null&&!r.ExistingRowsDefaultConfirmed)throw new PlanBlockedException("confirmation_required","Confirm exact plan, destination, verified backup and any explicitly reviewed data effects.");
+            if(p is ExportPlan wider&&PostgreSqlAdapter.IsScalarWidenWebReview(wider)&&
+                (approval.Ddl?.PgScalarWiden is not {} pgWider||approval.ExistingRowsEffect!=pgWider.RewriteEffect||approval.Ddl.PgScalarWidenRewrite!=pgWider.ExpectedRewrite||
+                    pgWider.ExpectedRewrite&&!r.ExistingRowsConfirmed))
+                throw new PlanBlockedException("pg_scalar_widen_confirmation","Confirm the exact reviewed physical rewrite before dispatch.");
             if(p is ExportPlan width&&PostgreSqlAdapter.IsVarcharReview(width)&&width.PlanSha256!=r.PlanHash)
                 throw new PlanBlockedException("pg_varchar_review","Confirm the exact VARCHAR preview.");
             if(p is ExportPlan requiredScope&&requiredScope.Changes.Any(c=>SqlServerAddRequiredDefaultApply.IsGranularity(c.SelectionGranularity))&&

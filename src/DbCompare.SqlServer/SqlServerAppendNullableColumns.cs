@@ -35,7 +35,7 @@ internal static class SqlServerAppendNullableColumns
     // Decode ordinary finite scalar metadata, retaining actual raw definition
     // identity and defaults/identity for prior columns. New columns must
     // additionally be entirely plain NULL columns.
-    static NativeScalarColumn? Column(CatalogObject o,JsonObject j,int ordinal,bool added)
+    internal static NativeScalarColumn? Column(CatalogObject o,JsonObject j,int ordinal,bool added)
     {
         if(!o.Supported||o.UnsupportedReason is not null||o.Key.Kind!=ObjectKind.Column||!Name(o.Key.Name)||S(j,"name")!=o.Key.Name||I(j,"ordinal")!=ordinal||
             j["is_nullable"] is not JsonValue nullable||!nullable.TryGetValue<bool>(out bool n)||
@@ -56,7 +56,7 @@ internal static class SqlServerAppendNullableColumns
         if(!SqlServerNullabilityExport.OrdinaryColumn(plain))return null;
         return NativeScalarContract.ValidateColumn(new(o.Key,ordinal,shape.Spec,n,ModelJson.Hash(o.Definition)));
     }
-    static bool Inventory(CatalogSnapshot snap,CatalogObject table,JsonObject root,
+    internal static bool Inventory(CatalogSnapshot snap,CatalogObject table,JsonObject root,
         out ImmutableArray<CatalogObject> columns,out ImmutableArray<CatalogObject> components)
     {
         columns=[];components=[];
@@ -84,7 +84,7 @@ internal static class SqlServerAppendNullableColumns
         if(columns.IsDefault||cc.IsDefault||ii.IsDefault||seen.Count!=children.Length)return false;
         components=cc.AddRange(ii);return true;
     }
-    static bool OldLocalComponents(ImmutableArray<CatalogObject> components,ImmutableArray<CatalogObject> columns)
+    internal static bool OldLocalComponents(ImmutableArray<CatalogObject> components,ImmutableArray<CatalogObject> columns)
     {
         var oldNames=columns.Select(o=>o.Key.Name).ToHashSet(StringComparer.Ordinal);
         var defaults=new HashSet<string>(StringComparer.Ordinal);
@@ -123,7 +123,7 @@ internal static class SqlServerAppendNullableColumns
         }
         return true;
     }
-    static bool OrdinaryRoot(CatalogObject table,JsonObject raw)
+    internal static bool OrdinaryRoot(CatalogObject table,JsonObject raw)
     {
         var stripped=(JsonObject)raw.DeepClone();
         if(Array(stripped,"columns") is not {} cols)return false;
@@ -134,7 +134,7 @@ internal static class SqlServerAppendNullableColumns
         stripped["children"]=null;stripped["indexes"]=null;
         return SqlServerNullabilityExport.OrdinaryTable(table,stripped);
     }
-    static bool IndependentlyOrdinary(CatalogSnapshot snap,CatalogObject table,ImmutableArray<CatalogObject> components)
+    internal static bool IndependentlyOrdinary(CatalogSnapshot snap,CatalogObject table,ImmutableArray<CatalogObject> components)
     {
         var removed=components.Select(c=>c.Id).ToHashSet(StringComparer.Ordinal);
         // Existing ordinary local objects are retained in the actual expected
@@ -257,16 +257,19 @@ internal static class SqlServerAppendNullableColumns
     static SqlCommand Query(SqlConnection db,SqlTransaction tx,string sql)
     {var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=45;q.CommandText=sql;return q;}
 
-    static bool GraphMatches(Scope scope,Side side,CatalogSnapshot expected,ImmutableArray<NativeScalarColumn> specs)
+    static bool GraphMatches(Scope scope,Side side,CatalogSnapshot expected,ImmutableArray<NativeScalarColumn> specs)=>
+        GraphMatches(scope.Proposal.Table,side,expected,specs,scope.Proposal.OldComponents);
+
+    internal static bool GraphMatches(ObjectKey key,Side side,CatalogSnapshot expected,ImmutableArray<NativeScalarColumn> specs,ImmutableArray<CatalogObject> components)
     {
         var n=side.Native;
         if(n.Id<=0||n.SchemaId<=0||string.IsNullOrEmpty(n.Created)||n.MaxColumnId!=specs.Length||n.Filegroup<=0||
             n.Columns.Length!=specs.Length||n.Columns.Select(c=>c.Id).Distinct().Count()!=n.Columns.Length||
-            !side.Physical.Objects.TryGetValue(scope.Proposal.Table.Id,out var table)||table.ObjectId!=n.Id||table.SchemaId!=n.SchemaId||table.Type!="U"||
-            n.Children.Length!=scope.Proposal.OldComponents.Count(c=>c.Key.Kind==ObjectKind.Constraint)||
+            !side.Physical.Objects.TryGetValue(key.Id,out var table)||table.ObjectId!=n.Id||table.SchemaId!=n.SchemaId||table.Type!="U"||
+            n.Children.Length!=components.Count(c=>c.Key.Kind==ObjectKind.Constraint)||
             n.Children.Any(c=>c.Id<=0||c.ParentId!=n.Id||string.IsNullOrEmpty(c.Created)||string.IsNullOrEmpty(c.Modified))||
             n.Children.Select(c=>c.Id).Append(n.Id).Distinct().Count()!=n.Children.Length+1||
-            n.Indexes.Length!=scope.Proposal.OldComponents.Count(c=>c.Key.Kind==ObjectKind.Index)+1||
+            n.Indexes.Length!=components.Count(c=>c.Key.Kind==ObjectKind.Index)+1||
             n.Indexes.Select(i=>i.Id).Distinct().Count()!=n.Indexes.Length||n.Indexes.Any(i=>i.DataSpace!=n.Filegroup)||
             n.Indexes.SingleOrDefault(i=>i.Id==0) is not {Name:null,Type:0,Unique:false,Primary:false,UniqueConstraint:false}||
             n.Partitions.Length!=n.Indexes.Length||n.Partitions.Any(p=>p.Number!=1||p.PartitionId<=0||p.HobtId<=0||p.Compression!=0)||
@@ -298,7 +301,7 @@ internal static class SqlServerAppendNullableColumns
             }
             else if(observed.DefaultId!=0)return false;
         }
-        foreach(var obj in scope.Proposal.OldComponents)
+        foreach(var obj in components)
         {
             if(JsonNode.Parse(obj.Definition) is not JsonObject j)return false;
             if(obj.Key.Kind==ObjectKind.Constraint)
@@ -330,10 +333,16 @@ internal static class SqlServerAppendNullableColumns
     internal static async Task<Side?> Read(SqlConnection db,SqlTransaction tx,Scope scope,bool source,bool after,CancellationToken token)
     {
         if(tx.Connection!=db||source&&after)return null;
-        var catalog=await SqlServerAdapter.ObserveCatalogInTransaction(db,tx,token);
-        if(!catalog.Drop.DdlSafe||catalog.Drop.Identity is null)return null;
         var expected=source?scope.Source:after?scope.Proposal.ExpectedTarget:scope.Before;
         var specs=source?scope.Proposal.SourceColumns:after?scope.Proposal.Old.AddRange(scope.Proposal.Added):scope.Proposal.Old;
+        return await ReadShape(db,tx,scope.Proposal.Table,expected,specs,scope.Proposal.OldComponents,token);
+    }
+    internal static async Task<Side?> ReadShape(SqlConnection db,SqlTransaction tx,ObjectKey table,CatalogSnapshot expected,
+        ImmutableArray<NativeScalarColumn> specs,ImmutableArray<CatalogObject> components,CancellationToken token)
+    {
+        if(tx.Connection!=db)return null;
+        var catalog=await SqlServerAdapter.ObserveCatalogInTransaction(db,tx,token);
+        if(!catalog.Drop.DdlSafe||catalog.Drop.Identity is null)return null;
         if(catalog.Snapshot.Fingerprint!=expected.Fingerprint)return null;
         await using var q=Query(db,tx,"""
 DECLARE @oid int=(SELECT object_id FROM sys.tables WHERE schema_id=SCHEMA_ID(N'dbo') AND CONVERT(varbinary(256),name)=CONVERT(varbinary(256),@table));
@@ -383,7 +392,7 @@ SELECT index_id,column_id,CONVERT(int,key_ordinal),is_descending_key,is_included
 FROM sys.index_columns WHERE object_id=@oid AND index_id>0 ORDER BY index_id,index_column_id;
 SELECT stats_id,name,user_created,auto_created,no_recompute,is_incremental FROM sys.stats WHERE object_id=@oid ORDER BY stats_id;
 """);
-        q.Parameters.Add("@table",SqlDbType.NVarChar,128).Value=scope.Proposal.Table.Name;
+        q.Parameters.Add("@table",SqlDbType.NVarChar,128).Value=table.Name;
         await using var r=await q.ExecuteReaderAsync(token);
         if(!await r.ReadAsync(token)||Enumerable.Range(0,5).Any(r.IsDBNull))return null;
         var id=r.GetInt32(0);var schema=r.GetInt32(1);var created=r.GetString(2);var high=r.GetInt32(3);var fg=r.GetInt32(4);
@@ -434,7 +443,7 @@ SELECT stats_id,name,user_created,auto_created,no_recompute,is_incremental FROM 
         if(await r.NextResultAsync(token))return null;
         var native=new NativeTable(id,schema,created,high,fg,cols.ToImmutable(),children.ToImmutable(),indexes.ToImmutable(),partitions.ToImmutable(),keys.ToImmutable(),stats.ToImmutable());
         var side=new Side(catalog.Snapshot,catalog.Drop,native);
-        return GraphMatches(scope,side,expected,specs)?side:null;
+        return GraphMatches(table,side,expected,specs,components)?side:null;
     }
 
     private static string NativeDigest(NativeTable t)=>ModelJson.Hash(ModelJson.Serialize(t));

@@ -30,6 +30,8 @@ LEGACY='bg_col_widen_legacy'
 REVERSE='bg_col_widen_reverse'
 STALE='bg_col_widen_stale'
 OLD_SQL_LABEL='Independent reviewed finite widening (fresh physical and statistics evidence required)'
+PG_WIDEN_LABEL='Independent PostgreSQL native scalar widening (typed review)'
+SQL_WIDEN_LABEL='Independently reviewed SQL Server native widening'
 
 @dataclass(frozen=True)
 class Bridge:
@@ -47,8 +49,11 @@ class Bridge:
         assert self.required_value!=self.not_required_value
     def effect(self,r):
         v=r
-        for name in self.rewrite_effect_path.split('.'):
-            assert isinstance(v,dict) and name in v
+        for i,name in enumerate(self.rewrite_effect_path.split('.')):
+            assert isinstance(v,dict)
+            if name not in v:
+                assert i==len(self.rewrite_effect_path.split('.'))-1 and self.not_required_value is None
+                return None
             v=v[name]
         return v
 
@@ -80,7 +85,7 @@ class WebWidenLab(WidenLab):
             typ+=' COLLATE '+coll
         return f'ALTER TABLE {n} ALTER COLUMN payload {typ}'+(' NULL' if c.nullable else ' NOT NULL')+';'
 
-def rewrite(case):return case.family=='integer'
+def rewrite(case):return case.family in ('integer','numeric','temporal')
 
 def row(api,lab,c):
     code,page=api.req(f'ddl/page?filter=All&offset=0&limit=100&search={c.name}')
@@ -119,6 +124,10 @@ def exact_review(api,lab,c,identifier,admitted,bridge,legacy=False):
         return r,False
     h.check(is_new and re.fullmatch('[0-9a-f]{64}',ddl.get(bridge.evidence,'')) is not None and r['source'] and r['target'] and r['source']!=r['target'],'new bridge exact label/evidence and independently identified endpoints; no generic fallback')
     h.check(bridge.effect(r)==(bridge.required_value if rewrite(c) else bridge.not_required_value),'explicit reviewed physical rewrite classification')
+    if bridge.rewrite_confirm=='existingRowsConfirmed' and rewrite(c):
+        h.check(isinstance(r.get('existingRowsEffect'),str) and bool(r['existingRowsEffect'].strip()),'review displays exact separate existing-row/physical rewrite effect before consent')
+    if lab.pg and not rewrite(c):
+        h.check(not r.get('existingRowsEffect'),'same-representation PG widening does not invent a physical rewrite confirmation')
     return r,True
 
 def apply_body(r,writer,bridge,is_new,c,confirmed=True,**extra):
@@ -170,7 +179,7 @@ def exercise(api,lab,mode,bridge,writer,reader,cases,counts,names,source,restore
     for c in cases:
         if c.name==REVERSE:continue
         api.compare('ddl');rr=row(api,lab,c);assert rr['state']=='Different'
-        identifier=rr['differenceId'] or rr['id'];legacy=(c.name==LEGACY or not lab.pg and c.name=='bg_sql_widen_varchar')
+        identifier=rr['differenceId'] or rr['id'];legacy=(c.name==LEGACY or not lab.pg and c.name in ('bg_sql_widen_varchar','bg_sql_widen_nvarchar'))
         admitted=mode=='admitted' or legacy
         initial=lab.state_columns(dst,names);n0=h.N
         if not admitted and not rr['selectable']:
@@ -217,6 +226,10 @@ def main():
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated synthetic normal widening Web selector required')
     bridge=None
     if a.mode=='admitted':
+        if a.engine=='PostgreSql' and not any((a.evidence_key,a.label,a.terminal_code,a.rewrite_confirm_key,a.rewrite_effect_path)):
+            a.evidence_key='pgScalarWidenEvidenceSha256';a.label=PG_WIDEN_LABEL;a.terminal_code='pg_scalar_widen_commit_verified';a.rewrite_confirm_key='existingRowsConfirmed';a.rewrite_effect_path='ddl.pgScalarWidenRewrite'
+        if a.engine=='SqlServer' and not any((a.evidence_key,a.label,a.terminal_code,a.rewrite_confirm_key,a.rewrite_effect_path)):
+            a.evidence_key='sqlNativeWideningEvidenceSha256';a.label=SQL_WIDEN_LABEL;a.terminal_code='ok';a.rewrite_confirm_key='physicalRewriteConfirmed';a.rewrite_effect_path='ddl.sqlNativeWideningRewriteRequired';a.rewrite_not_required_value='null'
         if not all((a.evidence_key,a.label,a.terminal_code,a.rewrite_confirm_key,a.rewrite_effect_path)):p.error('admitted requires exact frozen bridge API contract fields')
         bridge=Bridge(a.evidence_key,a.label,a.terminal_code,a.rewrite_confirm_key,a.rewrite_effect_path,json.loads(a.rewrite_required_value),json.loads(a.rewrite_not_required_value))
     root=a.candidate.resolve();frozen=exact_build(root,a.src)

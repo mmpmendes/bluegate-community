@@ -1209,7 +1209,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             differences[removed.Id]=removed with {Dependencies=deps.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray(),ExportSupported=removed.ExportSupported&&!blocked,
                 UnsupportedReason=blocked?"An unchanged/unsupported dependent object prevents removal":removed.UnsupportedReason};
         }
-        return new(Engine.PostgreSql,a,b,differences.Values.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),Limits.ToImmutableArray());
+        return PromoteScalarWidenCandidates(new(Engine.PostgreSql,a,b,differences.Values.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),Limits.ToImmutableArray()));
     }
     public async Task<ComparisonReport> CompareAsync(Endpoint source,Endpoint target,CancellationToken cancellationToken)
     {
@@ -1255,6 +1255,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         if(report.Differences.Any(d=>selection.ObjectIds.Contains(d.Id)&&d.SelectionGranularity==OrdinalReviewLabel))
             return await ReviewOrdinalPlan(report,source,target,selection,cancellationToken);
         if(await TryNullableAppendWebPlan(report,selection,source,target,cancellationToken) is {} appendPlan)return appendPlan;
+        if(await TryScalarWidenWebPlan(report,selection,source,target,cancellationToken) is {} widenPlan)return widenPlan;
         var plan=VarcharWideningValidated&&RequestsVarchar(report,selection)
             ?await ExportVarchar(report,selection,source,target,cancellationToken):Plan(report,selection);
         await VerifyLegacyAppendHighWater(report,selection with{ObjectIds=plan.Included},source,target,cancellationToken);
@@ -1270,6 +1271,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         var included=Planning.CloseSelection(report,selection);
         if(report.Differences.Any(d=>included.Contains(d.Id)&&d.SelectionGranularity==OrdinalReviewLabel))
             throw new PlanBlockedException("pg_ordinal_review","A dedicated fresh ordinal reconstruction review is required.");
+        if(RequestsScalarWiden(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_scalar_widen_review","Exact native scalar widening review required; no generic fallback.");
         if(VarcharWideningValidated&&RequestsVarchar(report,selection with {ObjectIds=included}))
             throw new PlanBlockedException("pg_varchar_review","Native VARCHAR review required.");
         if(report.Differences.Any(d=>included.Contains(d.Id)&&NullFillReview.Marked(d.SelectionGranularity)))

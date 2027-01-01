@@ -8,6 +8,7 @@ if(args is ["--broad-append-native-lab"]){Environment.ExitCode=await PgBroadAppe
 if(args is ["--broad-default-native-lab"]){Environment.ExitCode=await PgBroadDefaultNativeLab.Run();return;}
 if(args is ["--broad-default-offline"]){PgBroadDefaultOfflineTests.Run();return;}
 if(args is ["--broad-append-offline"]){PgBroadAppendOfflineTests.Run();return;}
+if(args is ["--additional-scalar-offline"]){Environment.ExitCode=PgAdditionalScalarOffline.Run();return;}
 if(args is ["--nullable-append-native-lab"]){Environment.ExitCode=await PgNullableAppendNativeLab.Run();return;}
 if(args is ["--nullable-append-offline"]){PgNullableAppendOfflineTests.Run();return;}
 if(args is ["--parameterized-compound-identity-native-lab"]){Environment.ExitCode=await PgParameterizedCompoundIdentityNativeLab.Run();return;}

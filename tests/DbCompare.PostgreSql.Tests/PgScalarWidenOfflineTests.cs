@@ -63,6 +63,34 @@ internal static class PgScalarWidenOfflineTests
             Check(BindScalarWidenDraft(report,request with{ObjectIds=[id.Id,payload.Id]},source,target,witness) is null&&
                 BindScalarWidenDraft(report,request,source with{Columns=source.Columns.SetItem(1,source.Columns[1] with{HasMissingValue=true})},target,witness) is null&&
                 BindScalarWidenDraft(report,request,source,target with{Columns=target.Columns.Reverse().ToImmutableArray()},witness) is null,"scalar widen extra selection historical value and ordinal rejected "+newType.Name);
+            if(newType.Oid is 23 or 1043)
+            {
+                var difference=report.Differences.Single(x=>x.Id==payload.Id);
+                Check(ScalarWidenLogicalCandidate(report,difference),"scalar widen normal comparison recognizes dedicated multi-column candidate "+newType.Name);
+                var synthetic=Planning.CreatePlan(report,request,[payload.Id],"-- detached",[]);
+                Check(RecognizedScalarWidenSelection(synthetic,report),"scalar widen generic selection explicitly belongs to typed route "+newType.Name);
+                var forged=synthetic with{Changes=synthetic.Changes.Select(c=>c with{SelectionGranularity="Independent PostgreSQL native scalar widening (typed review)"}).ToImmutableArray()};
+                Check(IsScalarWidenWebReview(forged)&&!ScalarWidenWebQualified&&PrepareScalarWidenWebExecution(forged,report) is null,
+                    "scalar widen closed normal Web gate and detached proof refused "+newType.Name);
+                var staticBlocked=false;try{_=PostgreSqlAdapter.Plan(report,request);}catch(PlanBlockedException){staticBlocked=true;}
+                Check(staticBlocked,"scalar widen no generic type-change fallback "+newType.Name);
+                var aa=new ScalarWidenRead(left,source,"reader",ModelJson.Hash("source raw"),null);
+                var bb=new ScalarWidenRead(right,target,"reader",ModelJson.Hash("target raw"),null);
+                var metadata=ScalarWidenWebExecution.MetadataDigest(draft,aa,bb);
+                Check(metadata==ScalarWidenWebExecution.MetadataDigest(draft with{OriginalRows=afterWitness,Digest=ModelJson.Hash("other row proof")},aa,bb)&&
+                    metadata!=ScalarWidenWebExecution.MetadataDigest(draft,aa,bb with{RawDigest=ModelJson.Hash("stale raw")}),
+                    "scalar widen metadata-only preview excludes placeholder rows and binds actual raw observation "+newType.Name);
+                if(!rewrite)
+                {
+                    // Preserve actual legacy source report selectability on the
+                    // independently qualified one-column VARCHAR path.
+                    var singleL=source with{Columns=[source.Columns[1] with{Position=1}]};
+                    var singleR=target with{Columns=[target.Columns[1] with{Position=1}]};
+                    var one=Compare(Catalog(singleL),Catalog(singleR)) with{SourceEndpoint=leftEndpoint,TargetEndpoint=rightEndpoint};
+                    var oneDiff=one.Differences.Single(d=>d.Id==payload.Id);
+                    Check(oneDiff.ExportSupported&&!ScalarWidenLogicalCandidate(one,oneDiff),"scalar widen leaves one-column legacy VARCHAR selectable");
+                }
+            }
         }
         WireTests();
     }

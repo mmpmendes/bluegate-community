@@ -105,7 +105,7 @@ internal static class SqlServerDirectNullabilityContract
             ModelJson.Hash(principals.Definition),rows.Count,Canonical(found));
     }
 
-    private static Local? DescribeLocal(CatalogSnapshot snapshot,ObjectKey table,ObjectKey selected,CatalogObject parent,bool fill=false)
+    private static Local? DescribeLocal(CatalogSnapshot snapshot,ObjectKey table,ObjectKey selected,CatalogObject parent,bool fill=false,bool typedFill=false)
     {
         if(!parent.Supported||!parent.Dependencies.IsEmpty||JsonNode.Parse(parent.Definition) is not JsonObject root||
             root["columns"] is not JsonArray cols||(cols.Count<(fill?1:2)||cols.Count>128)||Array(root,"children") is not {} constraints||
@@ -139,7 +139,8 @@ internal static class SqlServerDirectNullabilityContract
                         (SqlServerNewTableComponentContract.Default(item,dc) is null&&
                             !(fill&&dc.Key==selected&&JsonNode.Parse(dc.Definition) is JsonObject dj&&S(dj,"typeName") is "int" or "bigint"&&
                             S(d,"definition") is {} literal&&S(dj,"defaultDefinition")==literal&&
-                            SqlServerIntegerDefaultContract.Parse(literal,S(dj,"typeName")=="int"?OrdinaryIntegerType.Int:OrdinaryIntegerType.BigInt) is not null))||!defaults.Add(dc.Id))return null;
+                            SqlServerIntegerDefaultContract.Parse(literal,S(dj,"typeName")=="int"?OrdinaryIntegerType.Int:OrdinaryIntegerType.BigInt) is not null)&&
+                            !(typedFill&&dc.Key==selected&&TypedFillDefault(dc,d!)))||!defaults.Add(dc.Id))return null;
                     consumed.Add(item.Id);break;
                 case "CHECK_CONSTRAINT":
                     if(S(d,"constraintColumn") is not {} cn||!byColumn.TryGetValue(cn,out var cc)||cc.Key.Name!=cn||cc.Key==selected||
@@ -204,10 +205,20 @@ internal static class SqlServerDirectNullabilityContract
         return new(all,children,root,selectedShape,acl);
     }
 
+    // Only the new closed typed-fill opt-in may use broader literal forms.
+    // Existing direct and signed-int fill recognizers stay unchanged.
+    private static bool TypedFillDefault(CatalogObject column,JsonObject def)
+    {
+        if(JsonNode.Parse(column.Definition) is not JsonObject c||SqlServerAppendColumnType.FromCatalog(c) is not {} shape||
+            c["is_nullable"] is not JsonValue v||!v.TryGetValue<bool>(out var nullable)||
+            S(def,"definition") is not {} literal||S(c,"defaultDefinition")!=literal)return false;
+        return SqlServerTypedLiteralDefault.Parse(shape.Spec,nullable,literal) is {Value.Kind:not NativeScalarValueKind.Null};
+    }
     internal static Proposal? Analyze(CatalogSnapshot source,CatalogSnapshot target,ObjectKey column)=>AnalyzeCore(source,target,column,false);
     // Separate closed fill shape. Legacy/direct recognition remains unchanged.
     internal static Proposal? AnalyzeForFill(CatalogSnapshot source,CatalogSnapshot target,ObjectKey column)=>AnalyzeCore(source,target,column,true);
-    private static Proposal? AnalyzeCore(CatalogSnapshot source,CatalogSnapshot target,ObjectKey column,bool fill)
+    internal static Proposal? AnalyzeForTypedFill(CatalogSnapshot source,CatalogSnapshot target,ObjectKey column)=>AnalyzeCore(source,target,column,true,true);
+    private static Proposal? AnalyzeCore(CatalogSnapshot source,CatalogSnapshot target,ObjectKey column,bool fill,bool typedFill=false)
     {
         try
         {
@@ -221,7 +232,7 @@ internal static class SqlServerDirectNullabilityContract
             if(a is null||b is null||sc is null||tc is null||ss is null||ts is null||!Same(ss,ts)||!ss.Dependencies.IsEmpty||
                 !SqlServerNullabilityExport.DboSchema(ss)||a.UnsupportedReason!=b.UnsupportedReason||sc.UnsupportedReason!=tc.UnsupportedReason||
                 source.Objects.Concat(target.Objects).Any(o=>o.Key.Kind==ObjectKind.Table&&o.Key!=table&&Fold.Equals(o.Key.Schema,table.Schema)&&Fold.Equals(o.Key.Name,table.Name))||
-                DescribeLocal(source,table,column,a,fill) is not {} left||DescribeLocal(target,table,column,b,fill) is not {} right||
+                DescribeLocal(source,table,column,a,fill,typedFill) is not {} left||DescribeLocal(target,table,column,b,fill,typedFill) is not {} right||
                 left.Columns.Length!=right.Columns.Length||left.Children.Length!=right.Children.Length)return null;
             var desired=left.Columns.Single(c=>c.Key==column);var current=right.Columns.Single(c=>c.Key==column);
             if(desired.Nullable==current.Nullable||desired.Ordinal!=current.Ordinal||desired.Type!=current.Type||
@@ -279,14 +290,16 @@ internal static class SqlServerDirectNullabilityContract
         BindCore(report,selection,column,source,target,false);
     internal static Review? BindForFill(ComparisonReport report,SelectionRequest selection,ObjectKey column,NativeAclObservation? source,NativeAclObservation? target)=>
         BindCore(report,selection,column,source,target,true);
-    private static Review? BindCore(ComparisonReport report,SelectionRequest selection,ObjectKey column,NativeAclObservation? source,NativeAclObservation? target,bool fill)
+    internal static Review? BindForTypedFill(ComparisonReport report,SelectionRequest selection,ObjectKey column,NativeAclObservation? source,NativeAclObservation? target)=>
+        BindCore(report,selection,column,source,target,true,true);
+    private static Review? BindCore(ComparisonReport report,SelectionRequest selection,ObjectKey column,NativeAclObservation? source,NativeAclObservation? target,bool fill,bool typedFill=false)
     {
         try
         {
             Planning.ValidateFingerprints(report,selection);
             if(report.Engine!=Engine.SqlServer||report.SourceEndpoint is null||report.TargetEndpoint is null||report.SourceEndpoint==report.TargetEndpoint||
                 selection.SourceEndpoint!=report.SourceEndpoint||selection.TargetEndpoint!=report.TargetEndpoint||selection.AllowDestructive||
-                !selection.ObjectIds.SequenceEqual([column.Id])||AnalyzeCore(report.Source,report.Target,column,fill) is not {} p)return null;
+                !selection.ObjectIds.SequenceEqual([column.Id])||AnalyzeCore(report.Source,report.Target,column,fill,typedFill) is not {} p)return null;
             var delta=report.Differences.SingleOrDefault(d=>d.Id==column.Id);
             if(delta is not {Action:ChangeAction.Change}||delta.Key!=column||!delta.Dependencies.IsEmpty||delta.Risks.IsDefault||delta.Risks.Contains(Risk.PossibleDataLoss)||
                 (delta.SourceDefinition!=One(report.Source,column)?.Definition&&delta.SourceDefinition!=p.Sql)||
@@ -296,7 +309,7 @@ internal static class SqlServerDirectNullabilityContract
                 source is null||target is null||!SqlServerDropExport.Distinct(source.Physical.Identity,target.Physical.Identity)||
                 source.Physical.Identity!.Database!=report.SourceEndpoint.Database||target.Physical.Identity!.Database!=report.TargetEndpoint.Database||
                 p.TargetAcl.Profile==AclProfile.ExplicitAssignments&&!target.ActualOwnerReference)return null;
-            return new(p,source,target,ModelJson.Hash(ModelJson.Serialize(new{Scope=fill?"sql_existing_default_fill_closed_v1":"sql_direct_nullability_closed_v1",
+            return new(p,source,target,ModelJson.Hash(ModelJson.Serialize(new{Scope=typedFill?"sql_typed_default_fill_closed_v1":fill?"sql_existing_default_fill_closed_v1":"sql_direct_nullability_closed_v1",
                 report.SourceEndpoint,report.TargetEndpoint,report.SourceFingerprint,report.TargetFingerprint,selection.ObjectIds,selection.IncludeDependencies,
                 selection.AllowDestructive,p.Direction,p.Before,p.After,p.SourceAcl,p.TargetAcl,p.PreservedComponents,p.Sql,
                 Expected=p.ExpectedTarget.Fingerprint,SourceNative=Evidence(source),TargetNative=Evidence(target),Difference=delta})));

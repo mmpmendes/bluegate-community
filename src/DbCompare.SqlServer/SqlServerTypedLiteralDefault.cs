@@ -276,7 +276,7 @@ internal static class SqlServerTypedLiteralDefault
             fresh.OldLiteral?.ValueSha256==e.OldLiteral?.ValueSha256&&
             Identity(e.Operation,e.Table,e.Constraint,e.Before,e.After,e.Literal,e.OldLiteral,e.Historical,e.Commands)==e.EffectIdentitySha256;
     }
-    private static IEnumerable<ImmutableArray<NativeScalarValue>> ExactRows(ImmutableArray<NativeScalarColumn> columns,IEnumerable<ImmutableArray<NativeScalarValue>> rows)
+    internal static IEnumerable<ImmutableArray<NativeScalarValue>> ExactRows(ImmutableArray<NativeScalarColumn> columns,IEnumerable<ImmutableArray<NativeScalarValue>> rows)
     {
         foreach(var row in rows)
         {

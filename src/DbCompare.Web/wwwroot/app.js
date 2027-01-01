@@ -587,7 +587,9 @@ function updateApply(){
 }
 
 function showExecution(r){clearPreparation();if(r.reconstruction){$('reconstructionFields').hidden=false;$('finalInstruction').textContent=r.reconstruction.confirmation;$('finalCommands').textContent=r.reconstruction.commands||'';$('finalSpaceLabel').hidden=!r.reconstruction.spaceRequired;}if(r.preparation){$('preparationFields').hidden=false;$('prepInstruction').textContent=r.preparation.confirmation;$('prepCommands').textContent=r.preparation.commands||'';}
- $('existingRowsLabel').lastChild.textContent=(r.target?.engine==='PostgreSql'||planText.startsWith('-- Bluegate SQL Server NULL fill review only'))?
+ $('existingRowsLabel').lastChild.textContent=r.ddl?.pgScalarWidenRewrite===true?
+ ' Confirmo a reescrita física nativa da tabela, o espaço/WAL necessários e a duração do bloqueio.':
+ (r.target?.engine==='PostgreSql'||planText.startsWith('-- Bluegate SQL Server NULL fill review only'))?
  ' Confirmo o preenchimento dos NULL indicados com o DEFAULT revisto e a alteração para NOT NULL.':
  ' Confirmo o efeito SQL Server acima em todas as linhas existentes do destino.';
 $('existingRowsEffect').textContent=r.existingRowsEffect||'';$('existingRowsEffect').hidden=!r.existingRowsEffect;$('existingRowsLabel').hidden=!r.existingRowsEffect;$('executionReview').hidden=false;$('approvalFields').hidden=!r.eligible;$('planEligibility').className='plan-badge '+(r.eligible?'eligible':'export');$('planEligibility').textContent=r.eligible?'✓ Elegível para aplicação transacional':r.reconstruction?'⚠ Reconstrução: confirmação própria':planText.startsWith('-- Bluegate ordinal rebuild review only;')?'⚠ Apenas revisão não executável':'⚠ Apenas exportação (revisão manual)';
