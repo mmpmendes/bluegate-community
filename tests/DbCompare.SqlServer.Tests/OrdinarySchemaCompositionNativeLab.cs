@@ -11,7 +11,7 @@ internal static class OrdinarySchemaCompositionNativeLab
     {
         var b=new SqlConnectionStringBuilder(value);var parts=b.DataSource.Split(',');
         if(parts.Length!=2||parts[0] is not("127.0.0.1" or "tcp:127.0.0.1")||
-            !int.TryParse(parts[1],out int port)||port is <1024 or >65535||b.InitialCatalog!=(restored?"bg_composition_verify":"dbcmp")||
+            !int.TryParse(parts[1],out int port)||port is <1024 or >65535||b.InitialCatalog!="dbcmp"||
             b.UserID!=login||b.IntegratedSecurity||string.IsNullOrWhiteSpace(b.Password))
             throw new InvalidOperationException("fixture_connection_rejected");
         return b;
@@ -36,6 +36,8 @@ internal static class OrdinarySchemaCompositionNativeLab
                 review.Preview.Commands.Length==d.Proposal.Commands.Length,"native graph and exact closed independent review");
             Need(d.Proposal.ExistingNamespace==input.ExistingNamespace,"exact existing namespace selection");
             var backup=input.Restored is null?null:Local(input.Restored,"dbcmp_reader",true);
+            if(backup is not null&&(backup.DataSource==a.DataSource||backup.DataSource==b.DataSource))
+                throw new InvalidOperationException("independent_restored_endpoint_required");
             var restored=backup is null?null:new Endpoint(Engine.SqlServer,backup.ConnectionString,true);
             async Task<OrdinarySchemaExecutionHandle> ActualHandle(SqlServerOrdinarySchemaComposition.Draft draft)
             {
