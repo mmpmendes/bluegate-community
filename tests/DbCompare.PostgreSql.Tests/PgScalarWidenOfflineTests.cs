@@ -50,7 +50,7 @@ internal static class PgScalarWidenOfflineTests
             NativeScalarRowWitness Witness(ScalarWidenScope scope,ImmutableArray<ImmutableArray<NativeScalarValue>> r)=>NativeScalarWitness.Capture(ScalarWidenColumns(scope),r);
             var witness=Witness(target,values);
             var draft=BindScalarWidenDraft(report,request,source,target,witness);
-            Check(draft is not null&&!draft.CanApply&&!ScalarWidenNativeGatePassed&&draft.ExpectedRewrite==rewrite&&draft.ExpectedTarget.Fingerprint==left.Fingerprint,"scalar widen exact typed native closed review "+newType.Name);
+            Check(draft is not null&&!draft.CanApply&&ScalarWidenNativeGatePassed&&draft.ExpectedRewrite==rewrite&&draft.ExpectedTarget.Fingerprint==left.Fingerprint,"scalar widen exact typed proposal still cannot apply without bound review "+newType.Name);
             Check(draft!.Sql.Contains("TYPE "+sqlType,StringComparison.Ordinal)&&draft.MatchesBefore(left,right,source,target,witness),"scalar widen SQL and exact precondition "+newType.Name);
             var file=rewrite?999U:target.FileNode;
             var after=target with{FileNode=file,Columns=target.Columns.Select(c=>c.Column==payload?c with{Native=newType,AttributeVersion=11,NativeEvidenceSha256=ModelJson.Hash("after"),RelationFileNode=file}:c with{RelationFileNode=file}).ToImmutableArray()};
@@ -69,8 +69,8 @@ internal static class PgScalarWidenOfflineTests
                 var synthetic=Planning.CreatePlan(report,request,[payload.Id],"-- detached",[]);
                 Check(RecognizedScalarWidenSelection(synthetic,report),"scalar widen generic selection explicitly belongs to typed route "+newType.Name);
                 var forged=synthetic with{Changes=synthetic.Changes.Select(c=>c with{SelectionGranularity="Independent PostgreSQL native scalar widening (typed review)"}).ToImmutableArray()};
-                Check(IsScalarWidenWebReview(forged)&&!ScalarWidenCandidateQualified(report,difference)&&PrepareScalarWidenWebExecution(forged,report) is null,
-                    "scalar widen closed normal Web gate and detached proof refused "+newType.Name);
+                Check(IsScalarWidenWebReview(forged)&&ScalarWidenCandidateQualified(report,difference)&&PrepareScalarWidenWebExecution(forged,report) is null,
+                    "scalar widen recognized admitted family but detached proof refused "+newType.Name);
                 var staticBlocked=false;try{_=PostgreSqlAdapter.Plan(report,request);}catch(PlanBlockedException){staticBlocked=true;}
                 Check(staticBlocked,"scalar widen no generic type-change fallback "+newType.Name);
                 var aa=new ScalarWidenRead(left,source,"reader",ModelJson.Hash("source raw"),null);
@@ -108,8 +108,9 @@ internal static class PgScalarWidenOfflineTests
             ScalarWidenWebTypes("time(6) without time zone","time(3) without time zone") is null&&
             ScalarWidenWebTypes("timestamp(3) without time zone","timestamp(7) without time zone") is null,
             "temporal Web recognition preserves zone semantics and rejects precision narrowing");
-        Check(!ScalarWidenNumericTemporalWebQualified&&!ScalarWidenNumericSameScaleWebQualified,
-            "numeric/temporal gates independent and closed");
+        Check(ScalarWidenNumericTemporalWebQualified&&!ScalarWidenNumericSameScaleWebQualified&&
+            ScalarWidenWebTypes("integer","bigint")==ScalarWidenWebFamily.IntegerToBigInt&&!ScalarWidenFamilyQualified(ScalarWidenWebFamily.IntegerToBigInt),
+            "numeric/temporal families admitted, same-scale and BIGINT still separate non-admitted");
         WireTests();
     }
     private static void WireTests()

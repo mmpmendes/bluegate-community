@@ -10,7 +10,7 @@ public sealed partial class PostgreSqlAdapter
     // Closed independent ordinary heap widening, including bounded native
     // numeric and temporal precision. No default, missing value, dependency, identity, custom
     // collation or special table is assumed safe by type compatibility.
-    internal static bool ScalarWidenNativeGatePassed=>false;
+    internal static bool ScalarWidenNativeGatePassed=>true;
     internal sealed record ScalarWidenScope(IdentityEnvironment Environment,EndpointIdentity Endpoint,ObjectKey Table,uint RelationOid,uint FileNode,uint RowTypeOid,uint ArrayTypeOid,ImmutableArray<W.Observation> Columns);
     private const string ScalarWidenScopeSql="""
 WITH t AS (
