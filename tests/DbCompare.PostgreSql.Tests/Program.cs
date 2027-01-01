@@ -1038,3 +1038,38 @@ foreach(var pcCase in new[]{
     PvReport([..pcSource,PgCheck(pvTable,"another_check")],puT,[..pcContext,pcEvidence],[..pcContext,..puRemoved])
 })
     Check(PostgreSqlAdapter.PreparePrimaryKeyApply(PostgreSqlAdapter.Plan(pcCase,Select(pcCase,false,pcKey.Id)),pcCase) is null,"PG PK incomplete replication/dependency/index/nullability proof remains manual");
+
+// Ordinal reconstruction pure review contract; no actual database writes.
+
+var ordTable=new ObjectKey(ObjectKind.Table,"ord_rebuild","items");
+CatalogObject[] OrdObjects(bool reverse)=>
+ [Obj(Schema(ordTable.Schema),new{Kind="schema"}),SchemaPermission(ordTable.Schema,"dbcmp_writer"),Defaults(version:170012),Roles(),PgIndexTable(ordTable),PgIndexPermission(ordTable),
+  WithDefault(PgIndexColumn(ordTable,"a",reverse?2:1),null,false),WithDefault(PgIndexColumn(ordTable,"b",reverse?1:2),null,false)];
+string[] ordCoverage=[PostgreSqlAdapter.CheckEnvironmentEvidence,PostgreSqlAdapter.ViewEnvironmentEvidence,PostgreSqlAdapter.UniqueEnvironmentEvidence,
+    "PostgreSQL independent CHECK table: "+ordTable.Id,"PostgreSQL direct view base type context: "+ordTable.Id,"PostgreSQL UNIQUE table outbound context: "+ordTable.Id];
+var ordSource=CatalogSnapshot.Create(Engine.PostgreSql,OrdObjects(false),ordCoverage);
+var ordTarget=CatalogSnapshot.Create(Engine.PostgreSql,OrdObjects(true),ordCoverage);
+var ordSe=new EndpointIdentity("source","dbcmp");var ordTe=new EndpointIdentity("target","dbcmp");
+var ordNativeS=new PostgreSqlAdapter.OrdinalReorderNative(ordSe,ordTable,"dbcmp_writer",1,100,200,300,400,500,600,700,["a","b"],ordSource.Fingerprint,true,true,170012,new string('a',64),AttributeVersions:[]);
+var ordNativeT=new PostgreSqlAdapter.OrdinalReorderNative(ordTe,ordTable,"dbcmp_writer",2,100,200,300,400,500,600,700,["b","a"],ordTarget.Fingerprint,true,true,170012,new string('a',64),AttributeVersions:[]);
+var ordRequest=new SelectionRequest(ordSource.Fingerprint,ordTarget.Fingerprint,[ordTable.Id],false,false,ordSe,ordTe);
+ImmutableArray<PostgreSqlAdapter.OrdinalIntRow> ordRows=[new(int.MaxValue,int.MinValue),new(8,2),new(8,2),new(int.MinValue,int.MaxValue)];
+var ordDraft=PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordTarget,ordRequest,ordTable,ordNativeS,ordNativeT,ordRows);
+Check(ordDraft is {Count:4}&&ordDraft.First.Name=="a"&&ordDraft.First.From==2&&ordDraft.Second.Name=="b"&&ordDraft.Second.From==1,"PG ordinal pure draft maps by name and native order");
+Check(ordDraft!.Map(ordRows[0])==new PostgreSqlAdapter.OrdinalIntRow(int.MinValue,int.MaxValue)&&ordDraft.MatchesMappedRows([new(int.MinValue,int.MaxValue),new(2,8),new(2,8),new(int.MaxValue,int.MinValue)]),"PG ordinal pure expected destination multiset retains duplicates and signed extremes");
+Check(!ordDraft.MatchesMappedRows([new(int.MinValue,int.MaxValue),new(2,8),new(int.MaxValue,int.MinValue)]),"PG ordinal pure expected multiset retains count");
+Check(ordDraft.Preview.Contains("Non-executable review only")&&ordDraft.Preview.Contains("New OID/file"),"PG ordinal pure draft is explicitly non-executable and describes identity change");
+Check(ordDraft.ExpectedCatalogFingerprint==ordSource.Fingerprint,"PG ordinal pure expected logical catalog changes only reversed columns");
+Check(PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordTarget,ordRequest,ordTable,ordNativeS,ordNativeT,ordRows.Reverse().ToImmutableArray())?.ReviewDigest==ordDraft.ReviewDigest,"PG ordinal pure review is stable across row iteration order");
+Check(PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordTarget,ordRequest,ordTable,ordNativeS,ordNativeT with{CompleteReadObservation=false},ordRows) is null,"PG ordinal pure draft refuses incomplete observation");
+Check(PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordTarget,ordRequest,ordTable,ordNativeS,ordNativeT with{Columns=["a","b"]},ordRows) is null,"PG ordinal pure draft checks observed target order");
+Check(PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordTarget,ordRequest,ordTable,ordNativeS,ordNativeT with{SystemIdentifier=ordNativeS.SystemIdentifier},ordRows) is null,"PG ordinal pure draft requires distinct physical databases");
+var ordTargetExtra=CatalogSnapshot.Create(Engine.PostgreSql,[..OrdObjects(true),PgIndex(ordTable,"extra","a")],ordCoverage);
+Check(PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordTargetExtra,ordRequest with{TargetFingerprint=ordTargetExtra.Fingerprint},ordTable,ordNativeS,ordNativeT with{CatalogFingerprint=ordTargetExtra.Fingerprint},ordRows) is null,"PG ordinal pure draft excludes dependent objects");
+var ordAcl=CatalogSnapshot.Create(Engine.PostgreSql,OrdObjects(true).Select(o=>o.Key==new ObjectKey(ObjectKind.Permission,ordTable.Schema,"Table:"+ordTable.Name)?Obj(o.Key,new{Kind="Table",Owner="dbcmp_writer",Acl="{reader=r/dbcmp_writer}"},false,ordTable.Id):o),ordCoverage);
+Check(PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordAcl,ordRequest with{TargetFingerprint=ordAcl.Fingerprint},ordTable,ordNativeS,ordNativeT with{CatalogFingerprint=ordAcl.Fingerprint},ordRows) is null,"PG ordinal pure draft excludes an explicit ACL without matching native witness");
+var ordCommands=PostgreSqlAdapter.DescribeOrdinalCommands(ordDraft);
+Check(ordCommands is {Commands.Length:5}&&ordCommands.Commands[0].Contains("\"a\" pg_catalog.int4 NOT NULL, \"b\" pg_catalog.int4 NOT NULL")&&ordCommands.Commands[1].Contains("SELECT \"a\", \"b\" FROM ONLY \"ord_rebuild\".\"items\"")&&ordCommands.Commands[^1].EndsWith(" RESTRICT;"),"PG ordinal closed command review uses generic typed names, exact mapping, RESTRICT");
+Check(ordCommands!.StoppedArtifact.Contains("RAISE EXCEPTION")&&ordCommands.StoppedArtifact.Split('\n').Skip(2).All(x=>x.StartsWith("-- ")),"PG ordinal closed command artifact is non-executable and cannot serve as execution SQL");
+Check(ordCommands.Confirmed(ordDraft.ReviewDigest,ordCommands.PlanDigest,true,true,true)&&!ordCommands.Confirmed(ordDraft.ReviewDigest,ordCommands.PlanDigest,true,true,false),"PG ordinal closed command hash and specific replacement consent");
+Check(PostgreSqlAdapter.DescribeOrdinalCommands(ordDraft with{First=ordDraft.First with{Name="invalid name"}}) is null,"PG ordinal closed plan excludes unsupported identifiers");

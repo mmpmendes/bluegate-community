@@ -32,7 +32,7 @@ static class DdlApply
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report,bool allowNullableGuidApply=true,
         PostgreSqlAdapter.NullFillReview? fill=null,SqlServerNullFillExecution? sqlFill=null,SqlServerExplicitAclNullability? explicitAcl=null)
     {
-        if(SqlServerAdapter.IsReorderPreview(plan))return null; // Non-executable review, never generic DDL.
+        if(SqlServerAdapter.IsReorderPreview(plan)||PostgreSqlAdapter.IsOrdinalReorderPreview(plan))return null; // Non-executable review, never generic DDL.
         if(explicitAcl is not null||plan.Changes.Any(c=>SqlServerExplicitAclNullability.Marked(c.SelectionGranularity)))
             return fill is null&&sqlFill is null&&explicitAcl is not null&&explicitAcl.Plan().PlanSha256==plan.PlanSha256&&report.SourceFingerprint==plan.SourceFingerprint&&report.TargetFingerprint==plan.TargetFingerprint&&report.SourceEndpoint==plan.SourceEndpoint&&report.TargetEndpoint==plan.TargetEndpoint?DdlExplicitAcl.Spec(explicitAcl):null;
         if(sqlFill is not null||plan.Changes.Any(c=>SqlServerNullFillExecution.Marked(c.SelectionGranularity)))

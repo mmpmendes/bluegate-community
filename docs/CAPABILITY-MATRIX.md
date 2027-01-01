@@ -66,7 +66,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Criar tabela nova com IDENTITY inteiro/DEFAULT/CHECK nomeados | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-tabela-composta-sql-server) | ❌ Não — só deteta | F1 |
 | Criar tabela com dependências adicionais e estrutura complexa | ❌ Não — só deteta | ❌ Não — só gera SQL | F2 |
 | Adicionar coluna simples nullable, sem default ou geração | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#adicionar-coluna-nullable-simples) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#adicionar-coluna-nullable-simples) | F1 |
-| Reconstrução para inverter a ordem ordinal de duas colunas (candidato em revisão, não integrado na main) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#reconstrucao-ordinal-sql-server) | ❌ Não | F1 |
+| Reconstrução para inverter a ordem ordinal de duas colunas (candidato em revisão, não integrado na main) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#reconstrucao-ordinal-sql-server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#reconstrucao-ordinal-postgresql) | F1 |
 | Criar coluna computed/generated, com dependências da expressão | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Adicionar coluna NOT NULL ou com default, incluindo migração de dados | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#adicionar-coluna-obrigatória-com-default-sql-server) | ❌ Não — só deteta | F1 |
 | Aumentar tamanho/capacidade de coluna (widening) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#alargamento-varchar-nullable-sql-server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#alargamento-varchar-postgresql) | F1 |

@@ -1218,7 +1218,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         await ObserveSingleTableSchemaReviews(r,source,target,cancellationToken);
         await ObserveExistingDefaultDraft(r,SecretConnection(source),SecretConnection(target),cancellationToken);
         await ObserveRemoveDefaultDraft(r,SecretConnection(source),SecretConnection(target),cancellationToken);
-        return r;
+        return await PromoteOrdinalReviewAsync(r,source,target,cancellationToken);
     }
     private static string ColumnSql(ObjectKey k,ColumnDef d)=>Q(k.Name)+" "+d.Type+(d.Default is null?"":" DEFAULT "+d.Default)+(d.NotNull?" NOT NULL":"");
     private static int Level(Difference d)
@@ -1248,6 +1248,8 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
     public async Task<ExportPlan> ExportAsync(Endpoint source,Endpoint target,SelectionRequest selection,CancellationToken cancellationToken)
     {
         var report=await CompareAsync(source,target,cancellationToken);
+        if(report.Differences.Any(d=>selection.ObjectIds.Contains(d.Id)&&d.SelectionGranularity==OrdinalReviewLabel))
+            return await ReviewOrdinalPlan(report,source,target,selection,cancellationToken);
         var plan=VarcharWideningValidated&&RequestsVarchar(report,selection)
             ?await ExportVarchar(report,selection,source,target,cancellationToken):Plan(report,selection);
         Planning.VerifyUnchanged(report,await Catalog(SecretConnection(source),cancellationToken),await Catalog(SecretConnection(target),cancellationToken));
@@ -1258,6 +1260,8 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
     internal static ExportPlan Plan(ComparisonReport report,SelectionRequest selection)
     {
         var included=Planning.CloseSelection(report,selection);
+        if(report.Differences.Any(d=>included.Contains(d.Id)&&d.SelectionGranularity==OrdinalReviewLabel))
+            throw new PlanBlockedException("pg_ordinal_review","A dedicated fresh ordinal reconstruction review is required.");
         if(VarcharWideningValidated&&RequestsVarchar(report,selection with {ObjectIds=included}))
             throw new PlanBlockedException("pg_varchar_review","Native VARCHAR review required.");
         if(report.Differences.Any(d=>included.Contains(d.Id)&&NullFillReview.Marked(d.SelectionGranularity)))

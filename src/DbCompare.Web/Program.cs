@@ -105,8 +105,8 @@ record ApplyRequest(string RevisionId,string ReviewHash,string PlanHash,string C
 record ReorderTrialRequest(string RevisionId,string ReviewHash,string PlanHash,string TrialHash,string Confirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,bool PreparationConfirmed,string Writer,string RestoredBackup);
 record ReorderTrialReview(string TrialHash,string Confirmation,int Rows,string Commands);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
-record ReorderFinalRequest(string RevisionId,string ReviewHash,string PlanHash,string FinalHash,string Confirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,bool ReplaceConfirmed,string Writer,string RestoredBackup);
-record ReorderFinalReview(string FinalHash,string Confirmation,int Rows,string Commands);
+record ReorderFinalRequest(string RevisionId,string ReviewHash,string PlanHash,string FinalHash,string Confirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,bool ReplaceConfirmed,string Writer,string RestoredBackup,bool SpaceConfirmed=false);
+record ReorderFinalReview(string FinalHash,string Confirmation,int Rows,string Commands,bool SpaceRequired=false);
 
 record ExecutionReview(string RevisionId,string ReviewHash,string PlanHash,string Mode,PhysicalDatabase? Source,PhysicalDatabase? Target,DateTimeOffset ExpiresUtc,bool Eligible,string? Reason,bool Destructive,string Confirmation,string? DestructiveConfirmation,DdlExecutionSpec? Ddl,ImmutableArray<DataOperation> Data,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ExistingRowsEffect=null)
 {
@@ -221,17 +221,31 @@ sealed class Workspace
     public IResult DataPage(AlignmentFilter filter,long after,int limit){lock(gate){if(job is null||manifest is null||after<0||limit is <1 or >100||!Enum.IsDefined(filter))throw new PlanBlockedException("page","No data job or invalid page");return Results.Json(DataComparison.Page(job,filter,after,limit),ModelJson.Options);}}
     public IResult StartPreview(PreviewRequest r){lock(gate){Idle(); Connected();if(r.Selected is null||r.Selected.Length is <1 or >100000)throw new PlanBlockedException("selection","Select one or more differences");var ids=r.Selected.Distinct(StringComparer.Ordinal).ToImmutableArray();if(r.RestoredBackup is not null)
         {
-            if(r.Mode!="ddl"||ddl is not {} report||adapter is not SqlServerAdapter sql||ids is not [var only]||
+            if(r.Mode!="ddl"||ddl is not {} report||ids is not [var only]||
                 r.Selected.Length!=1||r.IncludeDependencies||r.AllowDestructive||r.AllowIdentity||
-                !report.Differences.Any(d=>d.Id==only&&d.SelectionGranularity=="SQL Server ordinal rebuild review (non-executable)")||
+                !report.Differences.Any(d=>d.Id==only&&(adapter is SqlServerAdapter&&d.SelectionGranularity=="SQL Server ordinal rebuild review (non-executable)"||adapter is PostgreSqlAdapter&&d.SelectionGranularity==PostgreSqlAdapter.OrdinalReviewLabel))||
                 string.IsNullOrWhiteSpace(r.RestoredBackup)||r.RestoredBackup.Length>8192)
-                throw new PlanBlockedException("reorder_recovery_scope","A restored backup connection may only accompany one selected ordinary SQL Server rebuild review.");
+                throw new PlanBlockedException("reorder_recovery_scope","A restored backup connection may only accompany one selected ordinary table rebuild review.");
             var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,ids,false,false,report.SourceEndpoint,report.TargetEndpoint);
-            return StartRecoveryPreview(sql,report,request,SafeEndpoint(Engine.SqlServer,r.RestoredBackup,target!.AllowInsecureLocalLab));
+            if(adapter is SqlServerAdapter sql)return StartRecoveryPreview(sql,report,request,SafeEndpoint(Engine.SqlServer,r.RestoredBackup,target!.AllowInsecureLocalLab));
+            if(adapter is PostgreSqlAdapter pg)return StartPgOrdinalRecoveryPreview(pg,report,request,SafeEndpoint(Engine.PostgreSql,r.RestoredBackup,target!.AllowInsecureLocalLab));
+            throw new PlanBlockedException("reorder_recovery_scope","Unsupported recovery provider.");
         }
         if(r.Mode=="ddl"&&ddl is not null){var report=ddl;return Start("preview",async token=>{var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,ids,r.IncludeDependencies,r.AllowDestructive,report.SourceEndpoint,report.TargetEndpoint);var fill=await DdlFill.Review(report,source!,target!,request,token);var sqlFill=await DdlSqlFill.Review(report,source!,target!,request,token);var explicitAcl=await DdlExplicitAcl.Review(report,source!,target!,request,token);var result=explicitAcl?.Plan()??sqlFill?.Plan()??fill?.Plan()??await DdlAddDefaultPreview.Prepare(report,adapter!,source!,target!,request,token)??await adapter!.ExportAsync(source!,target!,request,token);var execution=await BuildReview(result,report,token,fill,sqlFill,explicitAcl);lock(gate){review=execution;preview=result;script=result.Script;plan=ModelJson.Serialize(result);previewHash=result.PlanSha256;AddHistory("DDL preview",result.SourceEndpoint,result.TargetEndpoint,result.Included.Length,result.PlanSha256);} });}if(r.Mode=="data"&&job is not null){var currentJob=job;return Start("preview",async token=>{var result=await new DataPlanning().ExportAsync(source!,target!,currentJob,ids,r.AllowDestructive,r.AllowIdentity,lockingRead,token);var execution=await BuildReview(result,manifest!,token);lock(gate){review=execution;preview=result;script=result.Script;plan=ModelJson.Serialize(result);previewHash=result.PlanSha256;AddHistory("Data preview",result.SourceEndpoint,result.TargetEndpoint,result.Operations.Length,result.PlanSha256);} });}throw new PlanBlockedException("comparison","Compare before preview");}}
     // No endpoint is assigned to workspace state: only the derived opaque review
     // fingerprint is retained. Release the short-lived reference after the read.
+    IResult StartPgOrdinalRecoveryPreview(PostgreSqlAdapter pg,ComparisonReport report,SelectionRequest request,Endpoint? restored)
+    {
+        return Start("preview",async token=>{
+            ExportPlan result;PostgreSqlAdapter.OrdinalFinalReview final;
+            try{(result,final)=await pg.ReviewOrdinalFinalAsync(source!,target!,restored!,request,token);}
+            finally{restored=null;}
+            var execution=await BuildReview(result,report,token);
+            execution=execution with{Reconstruction=new(final.FinalHash,final.Confirmation,final.Rows,final.Commands,true),ReviewHash=ModelJson.Hash(ModelJson.Serialize(new{execution.ReviewHash,final}))};
+            lock(gate){review=execution;preview=result;script=result.Script;plan=ModelJson.Serialize(result);previewHash=result.PlanSha256;
+                AddHistory("DDL preview",result.SourceEndpoint,result.TargetEndpoint,result.Included.Length,result.PlanSha256);}
+        });
+    }
     IResult StartRecoveryPreview(SqlServerAdapter sql,ComparisonReport report,SelectionRequest request,Endpoint? restored)
     {
         return Start("preview",async token=>{
@@ -261,7 +275,7 @@ sealed class Workspace
     async Task<ExecutionReview> BuildReview(object planValue,object report,CancellationToken token,PostgreSqlAdapter.NullFillReview? fill=null,SqlServerNullFillExecution? sqlFill=null,SqlServerExplicitAclNullability? explicitAcl=null)
     {
         string? reason;DdlExecutionSpec? ddlSpec=null;ImmutableArray<DataOperation> operations=[];string hash,mode,db;bool destructive;
-        if(planValue is ExportPlan dd){hash=dd.PlanSha256;mode="ddl";db=dd.TargetEndpoint!.Database;destructive=dd.Changes.Any(c=>c.Risks.Contains(Risk.PossibleDataLoss));try{ddlSpec=DdlApply.Prepare(dd,(ComparisonReport)report,fill:fill,sqlFill:sqlFill,explicitAcl:explicitAcl);}catch{ddlSpec=null;}reason=ddlSpec is null?(SqlServerAdapter.IsReorderPreview(dd)?"Revisão de reconstrução não executável. A operação completa ainda não está qualificada.":dd.Engine==Engine.PostgreSql&&dd.Changes.Any(c=>c.Key.Kind==ObjectKind.Type)?PostgreSqlAdapter.ExplainEnumApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.Any(c=>c.Key.Kind==ObjectKind.Index)?PostgreSqlAdapter.ExplainIndexApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.Any(c=>c.Key.Kind==ObjectKind.View)?PostgreSqlAdapter.ExplainViewApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.All(c=>c.Key.Kind==ObjectKind.Column&&c.Action==ChangeAction.Change)?PostgreSqlAdapter.ExplainColumnApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?PostgreSqlAdapter.ExplainConstraintApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.Any(c=>c.Key.Kind==ObjectKind.Schema)?PostgreSqlAdapter.ExplainSchemaApply(dd,(ComparisonReport)report):null)??"This DDL is export-only. Review the generated SQL and its dependencies before manual execution.":null;}
+        if(planValue is ExportPlan dd){hash=dd.PlanSha256;mode="ddl";db=dd.TargetEndpoint!.Database;destructive=dd.Changes.Any(c=>c.Risks.Contains(Risk.PossibleDataLoss));try{ddlSpec=DdlApply.Prepare(dd,(ComparisonReport)report,fill:fill,sqlFill:sqlFill,explicitAcl:explicitAcl);}catch{ddlSpec=null;}reason=ddlSpec is null?(PostgreSqlAdapter.IsOrdinalReorderPreview(dd)?"A revisão não permite Apply genérico. A reconstrução exige revisão própria com backup verificado e confirmação específica.":SqlServerAdapter.IsReorderPreview(dd)?"Revisão de reconstrução não executável. A operação completa ainda não está qualificada.":dd.Engine==Engine.PostgreSql&&dd.Changes.Any(c=>c.Key.Kind==ObjectKind.Type)?PostgreSqlAdapter.ExplainEnumApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.Any(c=>c.Key.Kind==ObjectKind.Index)?PostgreSqlAdapter.ExplainIndexApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.Any(c=>c.Key.Kind==ObjectKind.View)?PostgreSqlAdapter.ExplainViewApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.All(c=>c.Key.Kind==ObjectKind.Column&&c.Action==ChangeAction.Change)?PostgreSqlAdapter.ExplainColumnApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.All(c=>c.Key.Kind==ObjectKind.Constraint)?PostgreSqlAdapter.ExplainConstraintApply(dd,(ComparisonReport)report):dd.Engine==Engine.PostgreSql&&dd.Changes.Any(c=>c.Key.Kind==ObjectKind.Schema)?PostgreSqlAdapter.ExplainSchemaApply(dd,(ComparisonReport)report):null)??"This DDL is export-only. Review the generated SQL and its dependencies before manual execution.":null;}
         else{var d=(DataExportPlan)planValue;hash=d.PlanSha256;mode="data";db=d.TargetEndpoint.Database;destructive=d.Operations.Any(o=>o.Action==ChangeAction.Remove);operations=d.Operations;reason=DataApply.BlockReason(d,(DataManifest)report);}
         var existingRowsEffect=sqlFill is not null?sqlFill.Effect:fill is not null?fill.Effect:planValue is ExportPlan requiredPlan&&report is ComparisonReport requiredReport
             ?SqlServerAddRequiredDefaultApply.ExistingRowsEffect(requiredPlan,requiredReport):null;
@@ -326,9 +340,33 @@ sealed class Workspace
             });
         }
     }
+    IResult StartPgOrdinalFinal(PostgreSqlAdapter pg,ReorderFinalRequest r)
+    {
+        // Called only under the workspace lock, consumes the exact review
+        // before any action; writer and restored credentials are transient.
+        var approval=review;
+        if(approval is null||approval.Eligible||approval.Reconstruction is not {SpaceRequired:true} finalReview||preview is not ExportPlan planValue||
+            !PostgreSqlAdapter.IsOrdinalReorderPreview(planValue)||ddl is not {} report||approval.ExpiresUtc<=DateTimeOffset.UtcNow||approval.RevisionId!=r.RevisionId||approval.ReviewHash!=r.ReviewHash||approval.PlanHash!=r.PlanHash||
+            finalReview.FinalHash!=r.FinalHash||finalReview.Confirmation!=r.Confirmation)
+            throw new PlanBlockedException("pg_ordinal_final_approval","A fresh separate exact PostgreSQL reconstruction review is required.");
+        if(!r.BackupConfirmed||!r.Reviewed||!r.MaintenanceConfirmed||!r.SpaceConfirmed||!r.ReplaceConfirmed||string.IsNullOrWhiteSpace(r.Writer)||r.Writer.Length>8192||string.IsNullOrWhiteSpace(r.RestoredBackup)||r.RestoredBackup.Length>8192)
+            throw new PlanBlockedException("pg_ordinal_final_confirmation","Confirm exact review, backup, space, exclusive maintenance and replacement; supply distinct original owner and restored reader credentials.");
+        var writer=SafeEndpoint(Engine.PostgreSql,r.Writer,target!.AllowInsecureLocalLab);var restored=SafeEndpoint(Engine.PostgreSql,r.RestoredBackup,target.AllowInsecureLocalLab);
+        var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,planValue.Requested,false,false,report.SourceEndpoint,report.TargetEndpoint);
+        var oldSource=source!;var oldTarget=target;var finalHash=r.FinalHash;var confirmation=r.Confirmation;var reviewed=r.Reviewed;var backup=r.BackupConfirmed;var maintenance=r.MaintenanceConfirmed;var space=r.SpaceConfirmed;var replacement=r.ReplaceConfirmed;
+        AddHistory("PostgreSQL reconstruction started — reconcile if no terminal result",planValue.SourceEndpoint,planValue.TargetEndpoint,0,approval.ReviewHash);
+        return Start("apply",async token=>{using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromMinutes(2));token=deadline.Token;ApplyOutcome result;
+            try{var receipt=await pg.ExecuteOrdinalFinalAsync(oldSource,oldTarget,restored,writer,request,planValue,finalHash,confirmation,reviewed,backup,maintenance,space,replacement,token);result=new(receipt.State,receipt.Changes,receipt.Code,receipt.Message);}
+            catch(PlanBlockedException e){result=new("rejected",0,e.Code,e.Message);}
+            catch(OperationCanceledException){result=new("unknown",0,"pg_ordinal_cancelled_unconfirmed","Reconstruction result unavailable. Inspect destination; do not retry.");}
+            catch(Exception){result=new("unknown",0,"pg_ordinal_unconfirmed","Reconstruction could not be confirmed. Inspect destination; do not retry.");}
+            finally{writer=null!;restored=null!;}
+            lock(gate){outcome=result;AddHistory("PostgreSQL reconstruction "+result.State,planValue.SourceEndpoint,planValue.TargetEndpoint,result.Changes,approval.ReviewHash);ddl=null;ddlRows=[];ClearData();}
+        });
+    }
     public IResult StartReorderFinal(ReorderFinalRequest r)
     {
-        lock(gate){Idle();Connected();var approval=review;
+        lock(gate){Idle();Connected();if(adapter is PostgreSqlAdapter pg)return StartPgOrdinalFinal(pg,r);var approval=review;
             if(approval is null||approval.Eligible||approval.Reconstruction is not {} finalReview||approval.Source is null||approval.Target is null||
                 preview is not ExportPlan planValue||!SqlServerAdapter.IsReorderPreview(planValue)||adapter is not SqlServerAdapter sql||ddl is not {} report||
                 approval.ExpiresUtc<=DateTimeOffset.UtcNow||approval.RevisionId!=r.RevisionId||approval.ReviewHash!=r.ReviewHash||approval.PlanHash!=r.PlanHash||
