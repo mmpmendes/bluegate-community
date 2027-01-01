@@ -3,7 +3,7 @@ using DbCompare.Core;
 
 namespace DbCompare.PostgreSql;
 
-public sealed partial class PostgreSqlAdapter:IOrdinarySchemaReviewProvider
+public sealed partial class PostgreSqlAdapter:IOrdinarySchemaExecutionProvider
 {
     // Independent bounded native read-only preview admission. Historical
     // single-table and empty schema paths are not changed. No generic Apply.
@@ -26,6 +26,10 @@ public sealed partial class PostgreSqlAdapter:IOrdinarySchemaReviewProvider
         var a=await ReadComposedSchema(s,key!.Name,true,false,ct);var b=await ReadComposedSchema(t,key.Name,false,false,ct);
         var draft=BindComposedSchemaClosedDraft(report,a.Scope,b.Absence);
         RequireComposed(a.Catalog.Fingerprint==report.SourceFingerprint&&b.Catalog.Fingerprint==report.TargetFingerprint&&draft is not null,"pg_composed_schema_review");
+        return BuildComposedSchemaPreview(draft!,a,b);
+    }
+    private static OrdinarySchemaProviderPreview BuildComposedSchemaPreview(ComposedSchemaClosedDraft draft,ComposedSchemaRead a,ComposedSchemaRead b)
+    {
         var steps=ImmutableArray.CreateBuilder<OrdinarySchemaCommandStep>();
         var nodes=draft!.Graph.Ordered.Where(n=>n.Kind is OrdinarySchemaKind.Schema or OrdinarySchemaKind.Table).ToArray();
         for(var i=0;i<nodes.Length;i++)
