@@ -540,6 +540,18 @@ ORDER BY s.name,t.name;
         // the entire export engine. Never infer native DDL for an inventory delta.
         bool ProvenVersion(CatalogSnapshot c)=>c.CoverageLimits.Any(x=>x is "SQL Server catalog major version: 16" or "SQL Server catalog major version: 17");
         var proven=ProvenVersion(ac)&&ProvenVersion(bc);
+        var mixedDefault=proven?SqlServerMultiDefaultAppendReview.Candidates(ac,bc):new Dictionary<string,SqlServerMultiDefaultAppend.Proposal>(StringComparer.Ordinal);
+        var mixedDefaultColumns=mixedDefault.Values.SelectMany(x=>x.Added).Select(x=>x.Column.Key.Id).ToHashSet(StringComparer.Ordinal);
+        foreach(var p in mixedDefault.Values)
+        {
+            explained.Add(p.Table.Id);foreach(var c in p.NewComponents)explained.Add(c.Id);
+        }
+        var nativeTypedDefaults=proven?SqlServerTypedDefaultReview.Candidates(ac,bc):new Dictionary<string,SqlServerTypedDefaultNative.Proposal>(StringComparer.Ordinal);
+        foreach(var c in nativeTypedDefaults.Values)
+        {
+            explained.Add(c.Effect.Table.Id);
+            explained.Add(c.Effect.Constraint.Id);
+        }
         var nativeIntegerDefaults=proven?SqlServerIntegerDefaultReview.Candidates(ac,bc):new Dictionary<string,SqlServerIntegerDefaultNative.Candidate>(StringComparer.Ordinal);
         foreach(var c in nativeIntegerDefaults.Values)
         {
@@ -599,6 +611,12 @@ ORDER BY s.name,t.name;
             am.TryGetValue(id,out var a);bm.TryGetValue(id,out var b);
             if(a?.Definition==b?.Definition)continue;
             var key=(a??b!).Key;var action=a is null?ChangeAction.Remove:b is null?ChangeAction.Add:ChangeAction.Change;
+            if(mixedDefaultColumns.Contains(id))
+            {
+                diffs.Add(new(id,key,action,"-- Ordered mixed DEFAULT append: select the contiguous missing suffix from the next native ordinal.",b?.Definition,true,null,[],
+                    [Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerMultiDefaultAppendReview.DraftLabel));
+                continue;
+            }
             if(append.Contains(id))
             {
                 diffs.Add(new(id,key,action,"-- Ordered nullable append: select the contiguous missing suffix beginning at the next native ordinal.",b?.Definition,true,null,[],
@@ -635,6 +653,11 @@ ORDER BY s.name,t.name;
             if(action==ChangeAction.Change&&SqlServerNativeWideningReview.Candidate(ac,bc,key) is {} nativeWidening)
             {
                 diffs.Add(new(id,key,action,nativeWidening.Sql,b?.Definition,true,null,[],[Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerNativeWideningReview.DraftLabel));
+                continue;
+            }
+            if(nativeTypedDefaults.TryGetValue(id,out var nativeTypedDefault))
+            {
+                diffs.Add(new(id,key,action,nativeTypedDefault.Effect.Commands.Single(),b?.Definition,true,null,[],[Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerTypedDefaultReview.DraftLabel));
                 continue;
             }
             if(nativeIntegerDefaults.TryGetValue(id,out var nativeDefault))
@@ -766,7 +789,7 @@ ORDER BY s.name,t.name;
                     state=PromoteRequiredDefault(state,requiredReview);
             }
         }
-        // Observe statistics only for a single finite string widening candidate.
+        // Observe each independent finite widening candidate against the exact full comparison.
         // This is additional evidence, not an authorization to apply the DDL.
         // Existing manual export and all other operation policies are unchanged.
         var wideningCandidates=SqlServerWideningExport.Build(ac.Snapshot,bc.Snapshot).Keys.Where(id=>
@@ -777,9 +800,10 @@ ORDER BY s.name,t.name;
             var table=new ObjectKey(ObjectKind.Table,column.Key.Schema,column.Key.Parent);
             return SqlServerFiniteWideningApply.Candidate(ac.Snapshot,bc.Snapshot,column,targetColumn,table);
         }).ToArray();
-        if(wideningCandidates.Length==1&&ac.Drop.Identity is not null&&bc.Drop.Identity is not null)
+        if(ac.Drop.Identity is not null&&bc.Drop.Identity is not null)
+        foreach(var wideningId in wideningCandidates)
         {
-            var column=ac.Snapshot.Objects.Single(o=>o.Id==wideningCandidates[0]);
+            var column=ac.Snapshot.Objects.Single(o=>o.Id==wideningId);
             var table=new ObjectKey(ObjectKind.Table,column.Key.Schema,column.Key.Parent!);
             SqlServerWideningStatisticsReview.Remember(state.Report,
                 await CaptureWideningReview(a,b,table,ac.Drop,bc.Drop,token));
@@ -1185,7 +1209,7 @@ ORDER BY s.name,t.name;
         // An eligible widening must be bound to the exact fresh preview plan,
         // not just an earlier comparison. Unavailable or changed observations
         // leave this manual export unchanged and incapable of automatic apply.
-        var widening=SqlServerWideningStatisticsReview.For(state.Report);
+        var widening=plan.Included.Length==1?SqlServerWideningStatisticsReview.ForSelection(state.Report,plan.Included[0]):null;
         if(stable&&widening is not null&&plan.Changes.Length==1&&plan.Included.Length==1&&
             plan.Changes[0].Action==ChangeAction.Change&&plan.Changes[0].Key.Kind==ObjectKind.Column&&
             plan.Changes[0].Key.Schema==widening.Source.Table.Schema&&plan.Changes[0].Key.Parent==widening.Source.Table.Name&&
@@ -1206,6 +1230,10 @@ ORDER BY s.name,t.name;
             var fresh=await SqlServerNamedCheckTableApply.Capture(a,b,state.Report,state.SourceDrop,state.TargetDrop,cancellationToken);
             if(SqlServerNamedCheckTableApply.SameReview(checkedTable,fresh))SqlServerNamedCheckTableApply.RememberPlan(plan,checkedTable);
         }
+        if(stable&&SqlServerMultiDefaultAppendReview.IsScope(plan))
+            return await SqlServerMultiDefaultAppendReview.Qualify(plan,a,b,cancellationToken);
+        if(stable&&SqlServerTypedDefaultReview.IsScope(plan))
+            return await SqlServerTypedDefaultReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerIntegerDefaultReview.IsScope(plan))
             return await SqlServerIntegerDefaultReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerAppendNullableReview.IsScope(plan))
@@ -1223,6 +1251,10 @@ ORDER BY s.name,t.name;
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)
     {
         var selected=Planning.CloseSelection(state.Report,selection);
+        if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerMultiDefaultAppendReview.DraftLabel))
+            return SqlServerMultiDefaultAppendReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
+        if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerTypedDefaultReview.DraftLabel))
+            return SqlServerTypedDefaultReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerIntegerDefaultReview.DraftLabel))
             return SqlServerIntegerDefaultReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerAppendNullableColumns.DraftLabel))
@@ -1291,7 +1323,7 @@ ORDER BY s.name,t.name;
             script=SqlServerModuleExport.Script(dbName,selected,state.ModuleSql);
             var arithmeticCheck=selected.Any(id=>state.Report.Source.Objects.Any(o=>o.Id==id&&SqlServerConstraintExport.IsArithmeticCheck(o)));
             if(arithmeticCheck&&selected.Length!=1)throw new PlanBlockedException("arithmetic_check_selection","Review one named arithmetic CHECK separately.");
-            var nullableVarchar=selected.Length==1&&SqlServerWideningStatisticsReview.For(state.Report) is { } vwReview&&
+            var nullableVarchar=selected.Length==1&&SqlServerWideningStatisticsReview.ForSelection(state.Report,selected[0]) is { } vwReview&&
                 state.Report.Source.Objects.SingleOrDefault(o=>o.Id==selected[0]) is { } vwSource&&state.Report.Target.Objects.SingleOrDefault(o=>o.Id==selected[0]) is { } vwTarget&&
                 SqlServerFiniteWideningApply.Classify(state.Report.Source,state.Report.Target,vwSource,vwTarget,vwReview.Source.Table) is SqlServerFiniteWideningApply.Scope.NullableVarchar or SqlServerFiniteWideningApply.Scope.NullableVarcharGeneral;
             warnings=arithmeticCheck

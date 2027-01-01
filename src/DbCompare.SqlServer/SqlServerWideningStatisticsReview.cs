@@ -11,7 +11,7 @@ internal static class SqlServerWideningStatisticsReview
 {
     internal sealed record Bound(ObservedSqlDatabase Identity,ObjectKey Table,SqlServerWideningStatistics.Observation Statistics,DropObservation Physical);
     internal sealed record Review(Bound Source,Bound Target);
-    private static readonly ConditionalWeakTable<ComparisonReport,Review> Reviews=new();
+    private static readonly ConditionalWeakTable<ComparisonReport,Dictionary<ObjectKey,Review>> Reviews=new();
     private static readonly ConditionalWeakTable<ExportPlan,Review> Plans=new();
 
     internal static Bound? Bind(DropObservation? physical,ObjectKey table,SqlServerWideningStatistics.Observation? statistics)
@@ -62,9 +62,20 @@ internal static class SqlServerWideningStatisticsReview
     }
     internal static void Remember(ComparisonReport report,Review? review)
     {
-        if(review is not null)Reviews.Add(report,review);
+        if(review is null)return;
+        var entries=Reviews.GetValue(report,_=>new());
+        lock(entries)entries.Add(review.Source.Table,review);
     }
-    internal static Review? For(ComparisonReport report)=>Reviews.TryGetValue(report,out var review)?review:null;
+    internal static Review? For(ComparisonReport report,ObjectKey table)
+    {
+        if(!Reviews.TryGetValue(report,out var entries))return null;
+        lock(entries)return entries.TryGetValue(table,out var review)?review:null;
+    }
+    internal static Review? ForSelection(ComparisonReport report,string id)
+    {
+        var column=report.Source.Objects.SingleOrDefault(o=>o.Id==id)?.Key;
+        return column is {Kind:ObjectKind.Column,Parent:not null}?For(report,new(ObjectKind.Table,column.Schema,column.Parent)):null;
+    }
     internal static void RememberPlan(ExportPlan plan,Review? review)
     {
         if(review is not null)Plans.Add(plan,review);

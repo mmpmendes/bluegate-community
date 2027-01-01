@@ -9,7 +9,7 @@ public sealed partial class PostgreSqlAdapter
 {
     private const string BroadAppendGranularity="Independent ordered PostgreSQL broad nullable append (typed review)";
     private static readonly ConditionalWeakTable<ExportPlan,BroadAppendWebExecution> BroadAppendWebPlans=new();
-    public static bool BroadAppendWebQualified=>false;
+    public static bool BroadAppendWebQualified=>true;
     public static bool IsBroadAppendWebReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.SelectionGranularity==BroadAppendGranularity);
     // Existing one-column generic append retains the previously qualified
     // route. Ordered noninteger suffix goes only through this native proof.

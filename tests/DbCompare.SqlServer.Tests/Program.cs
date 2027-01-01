@@ -1494,6 +1494,44 @@ var vrOld=VarcharWidenSet(10,false);var vrNew=VarcharWidenSet(40,false);
 Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(vrNew),AutoRelaxSnap(vrOld),vrNew[1],vrOld[1],vrNew[0].Key)==SqlServerFiniteWideningApply.Scope.FiniteString,"legacy varchar required scope unchanged");
 var vnOld=VarcharWidenSet(20,true,"nvarchar");var vnNew=VarcharWidenSet(80,true,"nvarchar");
 Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(vnNew),AutoRelaxSnap(vnOld),vnNew[1],vnOld[1],vnNew[0].Key)==SqlServerFiniteWideningApply.Scope.FiniteString,"legacy nullable nvarchar scope unchanged");
+// Multiple independent legacy finite widening differences remain selectable one at a time.
+CatalogObject[] OtherWide(int length)=>RelaxSet("widen_unicode_other",true,"nvarchar",length,0,c=>{
+    c["is_ansi_padded"]=true;c["collation_name"]="SQL_Latin1_General_CP1_CI_AS";});
+var mwOld=AutoRelaxSnap(vwOld.Concat(OtherWide(20)).ToArray());
+var mwNew=AutoRelaxSnap(vwNew.Concat(OtherWide(80)).ToArray());
+var mwState=AutoRelaxState(mwNew,mwOld);
+var unicodeDelta=OtherWide(80)[1].Key;var bothKeys=new[]{vwNew[1].Key,unicodeDelta};
+SqlServerWideningStatisticsReview.Review MultiEvidence(ObjectKey t)
+{
+    SqlServerWideningStatisticsReview.Bound B(DropObservation observation)=>SqlServerWideningStatisticsReview.Bind(observation,t,
+        new(observation.Objects[t.Id].ObjectId,t.Schema,t.Name,[new(null,null,null,null,null,null,null)]))!;
+    return SqlServerWideningStatisticsReview.Make(B(mwState.SourceDrop!),B(mwState.TargetDrop!))!;
+}
+var firstReview=MultiEvidence(vwNew[0].Key);
+var secondReview=MultiEvidence(OtherWide(80)[0].Key);
+SqlServerWideningStatisticsReview.Remember(mwState.Report,firstReview);
+SqlServerWideningStatisticsReview.Remember(mwState.Report,secondReview);
+Check(bothKeys.All(k=>mwState.Report.Differences.Any(d=>d.Id==k.Id&&d.ExportSupported))&&
+    SqlServerWideningStatisticsReview.ForSelection(mwState.Report,bothKeys[0].Id)==firstReview&&
+    SqlServerWideningStatisticsReview.ForSelection(mwState.Report,bothKeys[1].Id)==secondReview,
+    "mixed actual comparison retains independently keyed native widening reviews");
+var firstWidenPlan=SqlServerAdapter.PlanCatalog(mwState,Selection(mwState.Report,bothKeys[0].Id));
+var secondWidenPlan=SqlServerAdapter.PlanCatalog(mwState,Selection(mwState.Report,bothKeys[1].Id));
+Check(SqlServerFiniteWideningApply.Prepare(firstWidenPlan,mwState.Report)is null&&SqlServerFiniteWideningApply.Prepare(secondWidenPlan,mwState.Report)is null,
+    "mixed comparison review alone never authorizes either writer");
+SqlServerWideningStatisticsReview.RememberPlan(firstWidenPlan,firstReview);
+SqlServerWideningStatisticsReview.RememberPlan(secondWidenPlan,secondReview);
+Check(SqlServerFiniteWideningApply.Prepare(firstWidenPlan,mwState.Report)?.Table==firstReview.Source.Table&&
+    SqlServerFiniteWideningApply.Prepare(secondWidenPlan,mwState.Report)?.Table==secondReview.Source.Table,
+    "each exact independently bound plan retains original legacy execution and physical table");
+var crossPlan=SqlServerAdapter.PlanCatalog(mwState,Selection(mwState.Report,bothKeys[0].Id));
+SqlServerWideningStatisticsReview.RememberPlan(crossPlan,secondReview);
+Check(SqlServerFiniteWideningApply.Prepare(crossPlan,mwState.Report)is null&&
+    SqlServerWideningStatisticsReview.ForSelection(mwState.Report with{ },bothKeys[0].Id)is null,
+    "cross-table or copied report evidence cannot authorize selected widening");
+var groupedWidenPlan=SqlServerAdapter.PlanCatalog(mwState,Selection(mwState.Report,bothKeys[0].Id,bothKeys[1].Id));
+SqlServerWideningStatisticsReview.RememberPlan(groupedWidenPlan,firstReview);
+Check(SqlServerFiniteWideningApply.Prepare(groupedWidenPlan,mwState.Report)is null,"grouped legacy widening remains manual; one independent selection required");
 var vwValues=new[]{SqlServerNullableVarcharWideningRows.Encode(null),SqlServerNullableVarcharWideningRows.Encode([]),SqlServerNullableVarcharWideningRows.Encode([97]),
     SqlServerNullableVarcharWideningRows.Encode([97,32]),SqlServerNullableVarcharWideningRows.Encode([97,32])}.Order(StringComparer.Ordinal).ToImmutableArray();
 Check(SqlServerNullableVarcharWideningRows.Equivalent(vwValues,vwValues),"nullable varchar multiset distinguishes null, empty, bytes, spaces and duplicates");

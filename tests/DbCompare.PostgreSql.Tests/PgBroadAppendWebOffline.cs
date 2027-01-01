@@ -29,6 +29,6 @@ internal static class PgBroadAppendWebOffline
             Check(A.BroadAppendWebSuffix(r with{Source=CatalogSnapshot.Create(Engine.PostgreSql,[t,id,y],[])},table).IsEmpty,"gap not accepted "+type);
             Check(A.BroadAppendWebSuffix(r with{Source=CatalogSnapshot.Create(Engine.PostgreSql,[t,id,Col("tail_other",2,type,storage,true)],[])},table).IsEmpty,"legacy singleton unaffected "+type);
         }
-        Check(!A.BroadAppendWebQualified,"broad append Web admission closed");
+        Check(A.BroadAppendWebQualified,"native qualified broad append still requires bound review; detached proofs rejected above");
     }
 }

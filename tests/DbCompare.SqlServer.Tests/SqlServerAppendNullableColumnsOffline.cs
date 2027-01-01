@@ -214,6 +214,22 @@ internal static class SqlServerAppendNullableColumnsOffline
         Check(nullableEffect is {RequiredHistoricalCells:0}&&!nullableEffect.Proposal.RequiresHistoricalConfirmation&&
             SqlServerMultiDefaultAppend.Accepts(nullableEffect,new(nullableEffect.ConfirmationSha256,3,0,true,false,true,true)),
             "all nullable named DEFAULT suffix has no historical value confirmation, but exact standard consent");
+        var mixedState=State(mixed,before);
+        Check(mixedState.Report.Differences.Where(d=>d.Key.Parent==Table.Name).Count()==5&&
+            mixedState.Report.Differences.Where(d=>d.Key.Parent==Table.Name).All(d=>d.Key.Kind==ObjectKind.Column&&d.ExportSupported&&
+                d.SelectionGranularity==SqlServerMultiDefaultAppendReview.DraftLabel)&&
+            !mixedState.Report.Differences.Any(d=>d.Key==Table||defs.Any(x=>x.Key==d.Key)),"actual adapter owns whole mixed default group; named child and table cannot leak as independent selection");
+        var mixedPlan=SqlServerAdapter.PlanCatalog(mixedState,Request(mixedState.Report,requestIds.ToArray()));
+        Check(SqlServerMultiDefaultAppendReview.IsScope(mixedPlan)&&mixedPlan.Script.Contains(group.Sql)&&mixedPlan.Script.Contains("Application-only review")&&
+            SqlServerMultiDefaultAppendReview.Prepare(mixedPlan,mixedState.Report) is null,"actual mixed group preview retains exact typed SQL and closed gate/opaque witness");
+        var fakeMixed=mixedPlan with{Changes=mixedPlan.Changes.Select(c=>c with{SelectionGranularity=SqlServerMultiDefaultAppendReview.ApplyLabel}).ToImmutableArray()};
+        var fakeOld=mixedPlan with{Changes=mixedPlan.Changes.Select(c=>c with{SelectionGranularity="Independent typed nullable-column addition"}).ToImmutableArray()};
+        Check(SqlServerMultiDefaultAppendReview.OwnsSelection(fakeOld,mixedState.Report)&&
+            SqlServerMultiDefaultAppendReview.Prepare(fakeMixed,mixedState.Report) is null&&SqlServerMultiDefaultAppendReview.Prepare(fakeOld,mixedState.Report) is null,
+            "forged admitted or old nullable label cannot bypass exact group category");
+        Check(Blocked(()=>SqlServerAdapter.PlanCatalog(mixedState,Request(mixedState.Report,db.Id,dd.Id)))&&
+            Blocked(()=>SqlServerAdapter.PlanCatalog(mixedState,Request(mixedState.Report,da.Id,dd.Id))),
+            "actual mixed group selection rejects skipped or noncontiguous native suffix");
         Console.WriteLine($"Append nullable offline: {checks} checks passed.");return 0;
     }
 }

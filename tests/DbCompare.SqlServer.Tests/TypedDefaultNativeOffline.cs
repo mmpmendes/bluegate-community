@@ -101,6 +101,20 @@ internal static class TypedDefaultNativeOffline
         Check(!After(review!,committed with{Rows=committed.Rows.SetItem(0,[NativeScalarValue.Integer(-7),NativeScalarValue.Null])}),
             "required Unicode historical value cannot turn NULL");
         Check(Same(b,b,table)&&!Same(b,b with{HighWater=2},table),"rollback requires exact native high-water");
+        var state=SqlServerAdapter.CatalogOnly(unicode,target,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",a.Bound.Physical,b.Bound.Physical);
+        var diff=state.Report.Differences.Single(d=>d.Id==column.Id);
+        Check(diff.ExportSupported&&diff.SelectionGranularity==SqlServerTypedDefaultReview.DraftLabel&&
+            !state.Report.Differences.Any(d=>d.Id==constraint.Id||d.Id==table.Id),"actual adapter broad typed append owns column/parent/default atomically");
+        var sel=new SelectionRequest(state.Report.SourceFingerprint,state.Report.TargetFingerprint,[column.Id],true,false,state.Report.SourceEndpoint,state.Report.TargetEndpoint);
+        var plan=SqlServerAdapter.PlanCatalog(state,sel);
+        Check(plan.Script.Contains("Application-only review")&&plan.Script.Contains(p0.Effect.Commands.Single())&&
+            SqlServerTypedDefaultReview.Prepare(plan,state.Report)is null,"guarded actual adapter plan remains ineligible until native qualification");
+        var forged=plan with{Changes=plan.Changes.Select(c=>c with{SelectionGranularity=SqlServerTypedDefaultReview.ApplyLabel}).ToImmutableArray()};
+        var legacy=plan with{Changes=plan.Changes.Select(c=>c with{SelectionGranularity="Independent typed nullable-column addition"}).ToImmutableArray()};
+        Check(SqlServerTypedDefaultReview.Prepare(forged,state.Report)is null&&SqlServerTypedDefaultReview.OwnsSelection(legacy,state.Report)&&
+            SqlServerTypedDefaultReview.Prepare(legacy,state.Report)is null,"forged label or fallback cannot manufacture broad typed native review");
+        Check(!SqlServerTypedDefaultReview.Candidates(Source("bigint",8,19,0,true,"((-7))"),target).ContainsKey(column.Id),
+            "integer DEFAULT keeps its independent legacy or signed route");
         Console.WriteLine("Total: "+n);return 0;
     }
 }
