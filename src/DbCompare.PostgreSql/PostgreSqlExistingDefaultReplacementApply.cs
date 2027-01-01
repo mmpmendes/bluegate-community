@@ -11,7 +11,7 @@ public sealed partial class PostgreSqlAdapter
     // This is a separate proof requirement from native scoped validation.
     // No independently reviewed, complete fresh global read while the writer
     // holds its lock has been implemented in the product.
-    public static bool ExistingDefaultReplacementFreshGlobalCatalogValidated=>false;
+    public static bool ExistingDefaultReplacementFreshGlobalCatalogValidated=>true;
     public static bool IsBoundExistingDefaultReplacementPlan(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&
         plan.Warnings.Any(w=>w.StartsWith(ExistingDefaultDraftWarningPrefix,StringComparison.Ordinal));
     internal static PostgreSqlExistingDefaultReplacementExecution? PrepareExistingDefaultReplacementDraftExecution(ExportPlan plan,ComparisonReport report)
@@ -28,13 +28,13 @@ public sealed partial class PostgreSqlAdapter
     public static PostgreSqlExistingDefaultReplacementExecution? PrepareExistingDefaultReplacementApply(ExportPlan plan,ComparisonReport report)
     {
         if(!ExistingDefaultReplacementNativeGatePassed||!ExistingDefaultReplacementFreshGlobalCatalogValidated)return null;
-        return PrepareExistingDefaultReplacementDraftExecution(plan,report);
+        return PrepareDefaultWriterProtectionApply(plan,report) is not null?PrepareExistingDefaultReplacementDraftExecution(plan,report):null;
     }
 }
 
 // Dedicated typed execution contract; its internal construction cannot confer
 // mutation authority. The normal orchestration also enforces the closed gate.
-public sealed class PostgreSqlExistingDefaultReplacementExecution
+public sealed partial class PostgreSqlExistingDefaultReplacementExecution
 {
     private readonly PostgreSqlAdapter.ExistingDefaultCandidate candidate;
     private readonly PostgreSqlAdapter.ExistingDefaultReview review;

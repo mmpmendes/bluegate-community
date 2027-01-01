@@ -314,6 +314,11 @@ sealed class Workspace
             if(mode=="ddl"){
                 await read.CheckDdlTriggerSafety(token);
                 if(ddlSpec?.ExistingRowsDefaultEffect is not null)ddlSpec=await DdlApply.BindAddDefaultHistory(ddlSpec,(ExportPlan)planValue,source!,read,a,b,token);
+                if(ddlSpec?.PgDefaultWriterProtection is { } defaultProtection&&
+                    !defaultProtection.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgDefaultWriterProtectionSha256!))
+                    throw new PlanBlockedException("pg_default_writer_protection","Exact captured DEFAULT review not bound to physical endpoints.");
+                if(ddlSpec?.PgDateCreate is { } dateProtection)
+                    ddlSpec=ddlSpec with{PgDateProtectionSha256=await dateProtection.CaptureProtection(source!,target!,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),token)};
             }
             else await DataApply.CheckDependencySafety(read,((DataManifest)report).Target,operations,token);
         }catch(PlanBlockedException e){reason=e.Message;}catch(OperationCanceledException){throw;}catch{reason="Actual destination identity could not be established; export only.";}

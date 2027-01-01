@@ -2,6 +2,13 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
 
+if (args is ["--manual-default-positive-review-lab"]){Environment.ExitCode=await PgManualDefaultPositiveReviewLab.Run();return;}
+if (args is ["--existing-default-protection-offline"]){Environment.ExitCode=await PgExistingDefaultProtectionOffline.Run();return;}
+if (args is ["--drop-protection-offline"]){Environment.ExitCode=PgDropProtectionOffline.Run();return;}
+if (args is ["--date-protection-identity-offline"]){Environment.ExitCode=PgDateProtectionIdentityOffline.Run();return;}
+if (args is ["--global-default-projection-native-lab"]){Environment.ExitCode=await PgGlobalDefaultProjectionNativeLab.Run();return;}
+if (args is ["--global-default-projection-offline"]){Environment.ExitCode=PgGlobalDefaultProjectionOffline.Run();return;}
+
 
 if (args is ["--null-fill-pipeline"] or ["--null-fill-observe"] or ["--null-fill-draft"] or ["--null-fill-read"] or ["--null-fill-review"] or ["--null-fill-boundary"])
 {
@@ -555,6 +562,26 @@ foreach(var defCase in new[]{
 })
     Check(PostgreSqlAdapter.PrepareDefaultApply(PostgreSqlAdapter.Plan(defCase,Select(defCase,false,pdCol.Id)),defCase) is null,"PG DEFAULT missing/ambiguous proof, role, previous default or changed nullability/dependency fails closed");
 Check(PostgreSqlAdapter.ExplainDefaultApply(pdPlan,pdReport) is null,"PG DEFAULT eligible no manual-only reason");
+
+// Exercise the actual manual SET DEFAULT plan/review entry offline. Journal
+// capture is unavailable here; its optional failure must not change the plan.
+var setOld=WithDefault(piCol,"5");
+var setReport=PostgreSqlAdapter.Compare(PdSnap([..pdBase,pdCol],piTable,piCol.Key,true,true,PdEvidence(pdCol)),
+    PdSnap([..pdBase,setOld],piTable,piCol.Key,true,true,PdEvidence(piCol,5))) with
+    {SourceEndpoint=new("src:5432","source_db"),TargetEndpoint=new("dst:5432","target_db")};
+var setRequest=Select(setReport,false,pdCol.Id) with{SourceEndpoint=setReport.SourceEndpoint,TargetEndpoint=setReport.TargetEndpoint};
+var setUnbound=PostgreSqlAdapter.Plan(setReport,setRequest);
+var setSource=new PostgreSqlAdapter.ExistingDefaultObservation(pdCol.Id,"123",10,"source_db","source_reader","dbcmp_writer",11,"5:(0,1)","6:(0,1)",7,
+    new(pdCol.Id,101,1,PostgreSqlAdapter.MissingValueKind.Int4Literal,2),new(-1,null));
+var setTarget=new PostgreSqlAdapter.ExistingDefaultObservation(pdCol.Id,"124",20,"target_db","target_reader","dbcmp_writer",22,"7:(0,1)","8:(0,1)",5,
+    new(pdCol.Id,201,1,PostgreSqlAdapter.MissingValueKind.Int4Literal,3),new(-1,null));
+Check(PostgreSqlAdapter.BindExistingDefaultDraft(setReport,setUnbound,setSource,setTarget),"PG existing DEFAULT manual review binds independent histories");
+var setBound=PostgreSqlAdapter.Plan(setReport,setRequest);var setHash=setBound.PlanSha256;
+Check(PostgreSqlAdapter.IsBoundExistingDefaultReplacementPlan(setBound)&&PostgreSqlAdapter.PrepareExistingDefaultReplacementDraftExecution(setBound,setReport) is not null&&
+    PostgreSqlAdapter.PrepareExistingDefaultReplacementApply(setBound,setReport) is null,"PG existing DEFAULT bound review remains closed to Apply");
+await PostgreSqlAdapter.CaptureOptionalExistingDefaultManualProtection(setBound,_=>Task.FromResult<PostgreSqlExistingDefaultReplacementExecution.ReadOnlyProtection?>(null),CancellationToken.None);
+Check(setBound.PlanSha256==setHash&&PostgreSqlExistingDefaultReplacementExecution.ForClosedManualReview(setBound) is null&&
+    PostgreSqlAdapter.PrepareExistingDefaultReplacementApply(setBound,setReport) is null,"PG missing optional journal retains exact manual review and closed Apply");
 
 // Independent actual PG17 output from a disposable two-column projection.
 var pvAst="({QUERY :commandType 1 :querySource 0 :canSetTag true :utilityStmt <> :resultRelation 0 :hasAggs false :hasWindowFuncs false :hasTargetSRFs false :hasSubLinks false :hasDistinctOn false :hasRecursive false :hasModifyingCTE false :hasForUpdate false :hasRowSecurity false :isReturn false :cteList <> :rtable ({RANGETBLENTRY :alias <> :eref {ALIAS :aliasname heap :colnames (\"id\" \"code\")} :rtekind 0 :relid 16386 :inh true :relkind r :rellockmode 1 :perminfoindex 1 :tablesample <> :lateral false :inFromCl true :securityQuals <>}) :rteperminfos ({RTEPERMISSIONINFO :relid 16386 :inh true :requiredPerms 2 :checkAsUser 0 :selectedCols (b 8 9) :insertedCols (b) :updatedCols (b)}) :jointree {FROMEXPR :fromlist ({RANGETBLREF :rtindex 1}) :quals <>} :mergeActionList <> :mergeTargetRelation 0 :mergeJoinCondition <> :targetList ({TARGETENTRY :expr {VAR :varno 1 :varattno 1 :vartype 23 :vartypmod -1 :varcollid 0 :varnullingrels (b) :varlevelsup 0 :varnosyn 1 :varattnosyn 1 :location -1} :resno 1 :resname id :ressortgroupref 0 :resorigtbl 16386 :resorigcol 1 :resjunk false} {TARGETENTRY :expr {VAR :varno 1 :varattno 2 :vartype 23 :vartypmod -1 :varcollid 0 :varnullingrels (b) :varlevelsup 0 :varnosyn 1 :varattnosyn 2 :location -1} :resno 2 :resname code :ressortgroupref 0 :resorigtbl 16386 :resorigcol 2 :resjunk false}) :override 0 :onConflict <> :returningList <> :groupClause <> :groupDistinct false :groupingSets <> :havingQual <> :windowClause <> :distinctClause <> :sortClause <> :limitOffset <> :limitCount <> :limitOption 0 :rowMarks <> :setOperations <> :constraintDeps <> :withCheckOptions <> :stmt_location -1 :stmt_len -1})";

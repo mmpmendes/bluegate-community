@@ -144,11 +144,11 @@ public sealed partial class PostgreSqlAdapter
 
     public static string? ExplainDefaultApply(ExportPlan plan,ComparisonReport report)
     {
-        if(PrepareDefaultApply(plan,report) is not null||PrepareDateCreateExecution(plan,report) is not null||PrepareExistingDefaultReplacementApply(plan,report) is not null)return null;
+        if(PrepareDefaultApply(plan,report) is not null||PrepareDateCreateExecution(plan,report) is not null||PrepareExistingDefaultReplacementApply(plan,report) is not null||PrepareRemoveDefaultApply(plan,report) is not null)return null;
         if(PrepareRemoveDefaultExecutionDraft(plan,report) is not null)
-            return "pg_remove_default_gate: DEFAULT removal has a bound scoped review but independently validated native and fresh global catalog proof are required. Existing rows remain unchanged; future omitted values may be NULL or fail NOT NULL. Export only.";
+            return "pg_remove_default_gate: DEFAULT removal has a scoped review but the eligible ordinary two-int4-column nullable scope and exact live protection are required. Existing rows remain unchanged; future omitted values may be NULL or fail NOT NULL. Export only.";
         if(PrepareExistingDefaultReplacementDraftExecution(plan,report) is not null)
-            return "pg_existing_default_gate: Existing DEFAULT replacement has a bound scoped review, but native and independently fresh global catalog validation under the writer lock remain required. Export only.";
+            return "pg_existing_default_gate: Existing DEFAULT replacement has a scoped review, but the eligible ordinary two-int4-column nullable scope and exact live protection are required. Export only.";
         return DateFunctionDefaultValidated
             ?"pg_default_proof: Only a single independent nonnegative int4 DEFAULT addition, or an independent nullable date column with the exact pinned make_date of valid positive Gregorian literal components and no previous default, qualifies. Other column modifications remain manual."
             :"pg_default_proof: Only a single independent nonnegative int4 DEFAULT addition to an existing equivalent ordinary column with no previous default qualifies. Other column modifications remain manual.";

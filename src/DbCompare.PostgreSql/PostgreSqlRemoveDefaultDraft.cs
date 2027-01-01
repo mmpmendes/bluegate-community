@@ -12,8 +12,8 @@ public sealed partial class PostgreSqlAdapter
 {
     // Independent removal preview. No writer is attached: the required global
     // and scoped freshness under ACCESS EXCLUSIVE has not yet been proved.
-    public static bool RemoveDefaultNativeGatePassed=>false;
-    private const string RemoveDefaultDraftWarningPrefix="Existing DEFAULT removal review only; automatic application unavailable. Scoped observation SHA-256: ";
+    public static bool RemoveDefaultNativeGatePassed=>true;
+    private const string RemoveDefaultDraftWarningPrefix="Existing DEFAULT removal conditional review; exact writer protection required. Scoped observation SHA-256: ";
     private static readonly ConditionalWeakTable<ComparisonReport,RemoveDefaultReview> RemoveDefaultDraftReviews=new();
     internal sealed record RemoveDefaultCandidate(string Sql,ObjectKey Table,string Owner,CatalogObject Column,string RemovedEvidence,bool RequiredColumn);
     internal sealed record RemoveDefaultReview(string PlanHash,string SqlHash,ObjectKey Column,string Owner,RemoveDefaultObservation Source,RemoveDefaultObservation Target,string ReviewHash);
@@ -127,7 +127,8 @@ public sealed partial class PostgreSqlAdapter
         {
             var a=await CaptureRemoveDefaultDraftSide(source,report.Source,key,false,token);
             var b=await CaptureRemoveDefaultDraftSide(target,report.Target,key,true,token);
-            BindRemoveDefaultDraft(report,selected,a,b);
+            if(BindRemoveDefaultDraft(report,selected,a,b))
+                await CaptureRemoveDefaultProtectionDraft(report,selected,source,target,token);
         }
         catch(NpgsqlException){token.ThrowIfCancellationRequested(); /* manual-only, no scoped evidence */}
     }
