@@ -36,35 +36,45 @@ internal static class OrdinarySchemaCompositionNativeLab
                 review.Preview.Commands.Length==d.Proposal.Commands.Length,"native graph and exact closed independent review");
             Need(d.Proposal.ExistingNamespace==input.ExistingNamespace,"exact existing namespace selection");
             var backup=input.Restored is null?null:Local(input.Restored,"dbcmp_reader",true);
-            async Task<SqlServerOrdinarySchemaComposition.RecoveryReview?> Recovery(SqlServerOrdinarySchemaComposition.Draft draft)
+            var restored=backup is null?null:new Endpoint(Engine.SqlServer,backup.ConnectionString,true);
+            async Task<OrdinarySchemaExecutionHandle> ActualHandle(SqlServerOrdinarySchemaComposition.Draft draft)
             {
-                if(backup is null)return null;
-                var side=await SqlServerOrdinarySchemaComposition.ReadIndependent(backup.ConnectionString,draft.Proposal.Schema,
-                    draft.Proposal.Owner,draft.Proposal.ExistingNamespace,CancellationToken.None,draft.Proposal.ExistingTables);
-                return side is null?null:SqlServerOrdinarySchemaComposition.BindRecovery(draft,side);
+                var fresh=await adapter.CompareAsync(src,dst,CancellationToken.None);
+                var freshRead=await adapter.ObserveOrdinarySchemaPreviewAsync(src,dst,fresh,key.Id,CancellationToken.None);
+                if(freshRead.Handle.Draft.ReviewSha256!=draft.ReviewSha256)throw new InvalidOperationException("stale_fixture_review");
+                var read=OrdinarySchemaReview.Bind(fresh,key.Id,freshRead.Preview);
+                return await adapter.ObserveNativeOrdinarySchemaExecutionReview(src,dst,restored!,fresh,read,CancellationToken.None);
             }
             async Task<SqlServerOrdinarySchemaComposition.Receipt> Execute(SqlServerOrdinarySchemaComposition.Draft draft,string writer,bool rollback)
             {
                 if(backup is null)return await SqlServerOrdinarySchemaComposition.Qualify(draft,a.ConnectionString,b.ConnectionString,writer,rollback,CancellationToken.None);
-                var recovery=await Recovery(draft)??throw new InvalidOperationException("restored_review_unavailable");
-                return await SqlServerOrdinarySchemaComposition.QualifyWithRecovery(recovery,recovery.ReviewSha256,true,true,true,
-                    a.ConnectionString,b.ConnectionString,backup.ConnectionString,writer,rollback,CancellationToken.None);
+                var actual=await ActualHandle(draft);
+                var approvals=new OrdinarySchemaExecutionApproval(actual.ExecutionSha256,true,true,true,true);
+                var result=await SqlServerAdapter.ExecuteNativeOrdinarySchemaQualification(actual,approvals,src,dst,restored!,
+                    new Endpoint(Engine.SqlServer,writer,true),rollback,CancellationToken.None);
+                // The public-like provider reports only terminal state/code.
+                // Independent native oracle verifies the complete graph; do
+                // not invent internal batch-count observations here.
+                return new(result.State,result.Code,-1);
             }
             if(input.ExistingNamespace&&backup is null)return 2;
             if(backup is not null)
             {
-                var recovered=await Recovery(d);Need(recovered is not null,"physically independent restored baseline bound to review");
-                var rejected=await SqlServerOrdinarySchemaComposition.QualifyWithRecovery(recovered!,recovered!.ReviewSha256,true,false,true,
-                    a.ConnectionString,b.ConnectionString,backup.ConnectionString,w.ConnectionString,true,CancellationToken.None);
-                var replay=await SqlServerOrdinarySchemaComposition.QualifyWithRecovery(recovered!,recovered.ReviewSha256,true,true,true,
-                    a.ConnectionString,b.ConnectionString,backup.ConnectionString,w.ConnectionString,true,CancellationToken.None);
-                Need(rejected.State=="rejected"&&replay.State=="rejected"&&replay.Acknowledged==0,"missing backup consent consumes review without dispatch");
+                var recovered=await ActualHandle(d);Need(recovered.ExecutionSha256.Length==64&&
+                    recovered.ProviderPreview.Commands.Length==d.Proposal.Commands.Length,"physically independent restored baseline bound to review");
+                var writerEndpoint=new Endpoint(Engine.SqlServer,w.ConnectionString,true);
+                var rejected=await SqlServerAdapter.ExecuteNativeOrdinarySchemaQualification(recovered,
+                    new(recovered.ExecutionSha256,true,false,true,true),src,dst,restored!,writerEndpoint,true,CancellationToken.None);
+                var replay=await SqlServerAdapter.ExecuteNativeOrdinarySchemaQualification(recovered,
+                    new(recovered.ExecutionSha256,true,true,true,true),src,dst,restored!,writerEndpoint,true,CancellationToken.None);
+                Need(rejected.State=="rejected"&&replay.State=="rejected"&&
+                    replay.Code=="ordinary_schema_approval_or_consumed","missing backup consent consumes review without dispatch");
             }
             var wrong=await Execute(d,b.ConnectionString,true);
-            Need(wrong.State=="rejected"&&wrong.Acknowledged==0,"read-only account rejected before dispatch");
+            Need(wrong.State=="rejected"&&(backup is not null||wrong.Acknowledged==0),"read-only account rejected before dispatch");
             var result=await Execute(d,w.ConnectionString,true);
             Console.WriteLine("Native ordinary SQL schema rollback terminal: "+result.State+" "+result.Code);
-            Need(result.State=="rolled_back"&&result.Code=="ordinary_schema_rollback_verified"&&result.Acknowledged==d.Proposal.Commands.Length,
+            Need(result.State=="rolled_back"&&result.Code=="ordinary_schema_rollback_verified"&&(backup is not null||result.Acknowledged==d.Proposal.Commands.Length),
                 "all typed commands rollback and independent catalogs unchanged");
             if(input.Commit)
             {
@@ -73,7 +83,7 @@ internal static class OrdinarySchemaCompositionNativeLab
                 Need(review2.Handle.Draft.ReviewSha256==d.ReviewSha256,"fresh review after rollback");
                 var commit=await Execute(review2.Handle.Draft,w.ConnectionString,false);
                 Console.WriteLine("Native ordinary SQL schema commit terminal: "+commit.State+" "+commit.Code);
-                Need(commit.State=="committed"&&commit.Code=="ordinary_schema_commit_verified"&&commit.Acknowledged==d.Proposal.Commands.Length,
+                Need(commit.State=="committed"&&commit.Code=="ordinary_schema_commit_verified"&&(backup is not null||commit.Acknowledged==d.Proposal.Commands.Length),
                     "typed commit with fresh independent exact postcondition");
                 var final=await adapter.CompareAsync(src,dst,CancellationToken.None);
                 Need(!final.Differences.Any(x=>d.Proposal.Graph.Closure.Contains(x.Id)),"all selected logical objects recompare equal");
