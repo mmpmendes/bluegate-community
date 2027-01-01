@@ -60,7 +60,9 @@ internal static class PostgreSqlNativeNullFillEffect
                 !source.Columns.Zip(target.Columns).All(x=>SameLogical(x.First,x.Second,x.First.Scalar.Key==selected)))return null;
             var desired=source.Columns.SingleOrDefault(c=>c.Scalar.Key==selected);var old=target.Columns.SingleOrDefault(c=>c.Scalar.Key==selected);
             if(desired is null||old is null||desired.Scalar.Nullable||!old.Scalar.Nullable||desired.CurrentDefault is not {} defaultSource||
-                old.CurrentDefault is not {} defaultTarget||defaultSource.Literal!=defaultTarget.Literal)return null;
+                old.CurrentDefault is not {} defaultTarget||defaultSource.Literal!=defaultTarget.Literal||
+                desired.TupleRevision is not {Valid:true}||old.TupleRevision is not {Valid:true}||
+                desired.DefaultRevision is not {Valid:true}||old.DefaultRevision is not {Valid:true})return null;
             int ordinal=old.Scalar.Ordinal-1;var before=NativeScalarWitness.Capture(target.Columns.Select(c=>c.Scalar).ToImmutableArray(),rows.Values);
             long count=rows.Values.LongCount(r=>r[ordinal].Kind==NativeScalarValueKind.Null);
             if(count==0)return null; // direct tightening is a different contract
@@ -81,8 +83,9 @@ internal static class PostgreSqlNativeNullFillEffect
                 N.PermissionDigest(permissions,after.ColumnCount)!=rule.Target.PermissionStateSha256||after.NativeEvidenceSha256==rule.Target.NativeEvidenceSha256||
                 H(after with{Columns=rule.Target.Columns,NativeEvidenceSha256=rule.Target.NativeEvidenceSha256})!=H(rule.Target))return false;
             var before=rule.Target.Columns[rule.Ordinal-1];var now=after.Columns[rule.Ordinal-1];
-            if(now.Scalar.Nullable||now.AttributeVersion==before.AttributeVersion||now.RawAttributeSha256==before.RawAttributeSha256||
-                now!=(before with{Scalar=before.Scalar with{Nullable=false},AttributeVersion=now.AttributeVersion,RawAttributeSha256=now.RawAttributeSha256})||
+            if(now.Scalar.Nullable||now.AttributeVersion!=before.AttributeVersion||now.RawAttributeSha256==before.RawAttributeSha256||
+                now.TupleRevision is not {Valid:true} revision||!revision.ChangedFrom(before.TupleRevision)||now.DefaultRevision!=before.DefaultRevision||
+                now!=(before with{Scalar=before.Scalar with{Nullable=false},TupleRevision=now.TupleRevision,RawAttributeSha256=now.RawAttributeSha256})||
                 !after.Columns.Where(c=>c.Scalar.Key!=rule.Column).SequenceEqual(rule.Target.Columns.Where(c=>c.Scalar.Key!=rule.Column)))return false;
             var witness=NativeScalarWitness.Capture(after.Columns.Select(c=>c.Scalar).ToImmutableArray(),rows.Values);
             return witness==rule.Expected;

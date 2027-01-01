@@ -101,7 +101,7 @@ WHERE NOT EXISTS((SELECT * FROM observed EXCEPT ALL SELECT * FROM expected) UNIO
         await using(var q=new NpgsqlCommand("""
 SELECT a.attname,a.attnum::int,a.attnotnull,a.attoptions,to_jsonb(a)::text,d.oid::bigint,d.adbin::text,
  pg_catalog.pg_get_expr(d.adbin,d.adrelid,true),to_jsonb(d)::text,a.atthasmissing,a.attmissingval::text,
- p.typlen,p.typbyval,p.typstorage::text,p.typcollation::bigint,pg_catalog.format_type(a.atttypid,a.atttypmod)
+ p.typlen,p.typbyval,p.typstorage::text,p.typcollation::bigint,pg_catalog.format_type(a.atttypid,a.atttypmod),a.xmin::text,a.ctid::text,d.xmin::text,d.ctid::text
 FROM pg_catalog.pg_attribute a JOIN pg_type p ON p.oid=a.atttypid LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
 WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
 """,db,tx){CommandTimeout=45})
@@ -126,9 +126,16 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
                 else if(!r.IsDBNull(6)||!r.IsDBNull(7)||!r.IsDBNull(8))return null;
                 var rawMissing=r.IsDBNull(10)?null:r.GetString(10);if(!TryAddDefaultMissingLiteral(r.GetBoolean(9),rawMissing,out var missing))return null;
                 var logical=key==selected?ModelJson.Hash(ModelJson.Serialize(def with{NotNull=false})):ModelJson.Hash(obj.Definition);
-                if(key==selected)selectedShape=logical;
-                var scalar=NativeScalarContract.ValidateColumn(new(key,pos,mapped,!def.NotNull,logical));var raw=ModelJson.Hash(r.GetString(4));
-                cols.Add(new(scalar,23,-1,true,false,false,false,false,version.Value,raw,d,new(r.GetBoolean(9),missing,rawMissing)));
+                PostgreSqlCatalogTupleRevision? revision=null,defaultRevision=null;
+                if(key==selected)
+                {
+                    selectedShape=logical;
+                    revision=PostgreSqlCatalogTupleRevision.Parse(r.GetString(16),r.GetString(17));
+                    defaultRevision=r.IsDBNull(18)||r.IsDBNull(19)?null:PostgreSqlCatalogTupleRevision.Parse(r.GetString(18),r.GetString(19));
+                    if(revision is null||defaultRevision is null||d is null)return null;
+                }
+                var scalar=NativeScalarContract.ValidateColumn(new(key,pos,mapped,!def.NotNull,logical));var raw=key==selected?FillHash(new{Attribute=r.GetString(4),revision,defaultRevision}):ModelJson.Hash(r.GetString(4));
+                cols.Add(new(scalar,23,-1,true,false,false,false,false,version.Value,raw,d,new(r.GetBoolean(9),missing,rawMissing),revision,defaultRevision));
                 nativeCols.Add(new(scalar,int4,version.Value,raw));
             }
         }

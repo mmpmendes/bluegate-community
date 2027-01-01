@@ -84,8 +84,8 @@ internal static class PgBroadNullFillEffectOffline
         {
             var d=Bound(c.Type,Raw(c.Type,c.Datum),c.Wire);var targetDefault=Bound(c.Type,Raw(c.Type,c.Datum),c.Wire,2);
             var a=Col(K("a"),1,integer,true,null,Absent("old sibling"),"old sibling");
-            var before=Col(selected,2,c.Type,true,targetDefault,Missing(c.Type,c.History,"target native history"),"old attr");
-            var desired=Col(selected,2,c.Type,false,d,Absent("source history"),"source attr");
+            var before=Col(selected,2,c.Type,true,targetDefault,Missing(c.Type,c.History,"target native history"),"old attr") with{TupleRevision=new(100,1,2),DefaultRevision=new(101,1,3)};
+            var desired=Col(selected,2,c.Type,false,d,Absent("source history"),"source attr") with{TupleRevision=new(200,1,2),DefaultRevision=new(201,1,3)};
             var s=new F.Scope(Table(true,a,desired),c.Toast?new A.BroadAppendToast(104,105,106,107,H("source toast")):null);
             var t=new F.Scope(Table(false,a,before),c.Toast?new A.BroadAppendToast(204,205,206,207,H("target toast")):null);
             ImmutableArray<ImmutableArray<NativeScalarValue>> old=[[Cell("00000001"),NativeScalarValue.Null],[NativeScalarValue.Null,Cell(c.History)],[Cell("00000001"),NativeScalarValue.Null]];
@@ -94,11 +94,16 @@ internal static class PgBroadNullFillEffectOffline
             Check(r is {CanApply:false,NullCount:2,RequiresExistingRowsConfirmation:true}&&r.ExistingDefault.Value.BinaryHex==c.Wire&&r.TargetHistory.BinaryHex==c.History,
                 "exact broad typed literal replacement not historical missing "+c.Type.Native.FormatType);
             Check(r!.AcceptsConsent(r.Digest,true)&&!r.AcceptsConsent(r.Digest,false)&&!r.AcceptsConsent(H("wrong"),true),"explicit count/hash consent");
-            var afterCol=before with{Scalar=before.Scalar with{Nullable=false},AttributeVersion=11,AttributeRawSha256=H("new attr"),
+            var afterCol=before with{Scalar=before.Scalar with{Nullable=false},TupleRevision=new(102,1,4),AttributeRawSha256=H("new attr"),
                 HistoricalMissing=Missing(c.Type,c.History,"target native history")};
             var after=t with{Table=t.Table with{Columns=[a,afterCol],MetadataSha256=H("after meta")}};
             var expected=old.SetItem(0,old[0].SetItem(1,Cell(c.Wire))).SetItem(2,old[2].SetItem(1,Cell(c.Wire)));
             Check(F.MatchesAfter(r,s,after,p,Rows(after,expected),2),"binary full tuple effect, independently re-read same history "+c.Type.Native.FormatType);
+            Check(!F.MatchesAfter(r,s,after with{Table=after.Table with{Columns=[a,afterCol with{AttributeVersion=11}]}},p,Rows(after,expected),2)&&
+                !F.MatchesAfter(r,s,after with{Table=after.Table with{Columns=[a,afterCol with{TupleRevision=before.TupleRevision}]}},p,Rows(after,expected),2)&&
+                !F.MatchesAfter(r,s,after with{Table=after.Table with{Columns=[a,afterCol with{TupleRevision=new(100,1,4)}]}},p,Rows(after,expected),2)&&
+                !F.MatchesAfter(r,s,after with{Table=after.Table with{Columns=[a,afterCol with{DefaultRevision=new(102,1,9)}]}},p,Rows(after,expected),2),
+                "stable attver, actual changed xmin/ctid and retained default tuple required "+c.Type.Native.FormatType);
             Check(!F.MatchesAfter(r,s,after,p,Rows(after,expected),1)&&!F.MatchesAfter(r,s,after,p,Rows(after,expected.RemoveAt(0)),2),"exact update count and multiplicity required");
             Check(!F.MatchesAfter(r,s,after,p,Rows(after,expected.SetItem(1,expected[1].SetItem(1,Cell(c.Wire)))),2),"non-NULL history untouched");
             Check(!F.MatchesAfter(r,s,after with{Table=after.Table with{Columns=[a,afterCol with{HistoricalMissing=Missing(c.Type,c.Wire,"wrong history")}]}},p,Rows(after,expected),2),

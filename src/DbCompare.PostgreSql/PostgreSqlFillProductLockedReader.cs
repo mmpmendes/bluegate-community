@@ -22,10 +22,11 @@ public sealed partial class PostgreSqlAdapter
         var ordinal=scope.Columns.Single(c=>c.Scalar.Key==scope.Selected).Scalar.Ordinal;
         const string sql="""
 SELECT c.oid::bigint,c.relfilenode::bigint,c.reltype::bigint,rt.typarray::bigint,c.relnatts::int,c.reltoastrelid::bigint,
-       to_jsonb(a)::text
+       to_jsonb(a)::text,a.xmin::text,a.ctid::text,to_jsonb(d)::text,d.xmin::text,d.ctid::text
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 JOIN pg_catalog.pg_type rt ON rt.oid=c.reltype
 JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=@ordinal
+JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
 WHERE n.nspname=@schema AND c.relname=@table AND a.attname=@column AND NOT a.attisdropped
 """;
         string selected;
@@ -36,7 +37,10 @@ WHERE n.nspname=@schema AND c.relname=@table AND a.attname=@column AND NOT a.att
             await using var r=await q.ExecuteReaderAsync(ct);
             if(!await r.ReadAsync(ct)||r.GetInt64(0)!=scope.RelationOid||r.GetInt64(1)!=scope.FileNode||
                 r.GetInt64(2)!=scope.RowTypeOid||r.GetInt64(3)!=scope.ArrayTypeOid||r.GetInt32(4)!=scope.Columns.Length||r.GetInt64(5)!=scope.ToastOid)return null;
-            selected=ModelJson.Hash(r.GetString(6));if(await r.ReadAsync(ct))return null;
+            var attrRevision=PostgreSqlCatalogTupleRevision.Parse(r.GetString(7),r.GetString(8));
+            var defRevision=PostgreSqlCatalogTupleRevision.Parse(r.GetString(10),r.GetString(11));
+            if(attrRevision is null||defRevision is null)return null;
+            selected=FillHash(new{Attribute=r.GetString(6),attrRevision,Default=r.GetString(9),defRevision});if(await r.ReadAsync(ct))return null;
         }
         var ledger=await NullRawDigest(db,tx,scope.RelationOid,ordinal,scope.ToastOid,ct);
         return ledger==scope.OtherRaw?selected:null;

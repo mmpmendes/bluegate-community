@@ -31,7 +31,8 @@ internal static class PgNativeNullFillEffectOffline
         var prefix=Col("a",1,true,101);var suffix=Col("q",3,true,102);
         foreach(var literal in new[]{0,-7,int.MinValue,int.MaxValue})
         {
-            var old=Col("n",2,true,103,Def(literal,201),8);var desired=Col("n",2,false,99,Def(literal,301),null);
+            var old=Col("n",2,true,103,Def(literal,201),8) with{TupleRevision=new(100,1,2),DefaultRevision=new(101,1,3)};
+            var desired=Col("n",2,false,99,Def(literal,301),null) with{TupleRevision=new(200,1,2),DefaultRevision=new(201,1,3)};
             var s=T(true,prefix,desired,suffix);var t=T(false,prefix,old,suffix);
             ImmutableArray<ImmutableArray<NativeScalarValue>> cells=[[V(1),NativeScalarValue.Null,V(3)],[V(1),NativeScalarValue.Null,V(3)],
                 [V(1),V(8),NativeScalarValue.Null],[V(2),V(-4),V(7)]];
@@ -40,10 +41,14 @@ internal static class PgNativeNullFillEffectOffline
             Check(effect is {CanApply:false,NullCount:2,RequiresExistingRowsConfirmation:true}&&effect.Literal==literal&&effect.Before.RowCount==4,
                 "existing signed/zero default exact NULL effect "+literal);
             Check(effect!.AcceptsConsent(effect.Digest,true)&&!effect.AcceptsConsent(effect.Digest,false)&&!effect.AcceptsConsent(H("wrong"),true),"explicit reviewed effect consent "+literal);
-            var after=t with{Columns=t.Columns.SetItem(1,old with{Scalar=old.Scalar with{Nullable=false},AttributeVersion=104,RawAttributeSha256=H("new attr")}),NativeEvidenceSha256=H("native after")};
+            var after=t with{Columns=t.Columns.SetItem(1,old with{Scalar=old.Scalar with{Nullable=false},TupleRevision=new(102,1,4),RawAttributeSha256=H("new attr")}),NativeEvidenceSha256=H("native after")};
             var expected=cells.Select(r=>r[1].Kind==NativeScalarValueKind.Null?r.SetItem(1,V(literal)):r).ToImmutableArray();
             var actual=Rows(after,expected);
             Check(F.MatchesAfter(effect,s,after,p,actual,2),"only NULL replacement with exact count preserves whole tuple and prior missing history "+literal);
+            Check(!F.MatchesAfter(effect,s,after with{Columns=after.Columns.SetItem(1,after.Columns[1] with{AttributeVersion=104})},p,actual,2)&&
+                !F.MatchesAfter(effect,s,after with{Columns=after.Columns.SetItem(1,after.Columns[1] with{TupleRevision=old.TupleRevision})},p,actual,2)&&
+                !F.MatchesAfter(effect,s,after with{Columns=after.Columns.SetItem(1,after.Columns[1] with{TupleRevision=new(102,1,2)})},p,actual,2)&&
+                !F.MatchesAfter(effect,s,after with{Columns=after.Columns.SetItem(1,after.Columns[1] with{DefaultRevision=new(102,1,9)})},p,actual,2),"stable attver, actual changed xmin/ctid and retained default tuple required "+literal);
             Check(!F.MatchesAfter(effect,s,after,p,actual,3)&&!F.MatchesAfter(effect,s,after,p,actual with{Values=expected.RemoveAt(0)},2),
                 "wrong affected count or lost duplicate rejected "+literal);
             Check(!F.MatchesAfter(effect,s,after,p,actual with{Values=expected.SetItem(2,expected[2].SetItem(1,V(literal)))},2),

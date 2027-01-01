@@ -64,7 +64,9 @@ internal static class PostgreSqlBroadNullFillEffect
             var desired=source.Table.Columns.SingleOrDefault(c=>c.Scalar.Key==selected);var old=target.Table.Columns.SingleOrDefault(c=>c.Scalar.Key==selected);
             if(desired is null||old is null||desired.Scalar.Nullable||!old.Scalar.Nullable||old.Scalar.Type.Kind==NativeScalarKind.Int||
                 desired.CurrentDefault is not {} sourceDefault||old.CurrentDefault is not {} current||sourceDefault.Value!=current.Value||
-                L.DecodeMissing(old.Native,old.HistoricalMissing) is not {} history)return null;
+                L.DecodeMissing(old.Native,old.HistoricalMissing) is not {} history||
+                desired.TupleRevision is not {Valid:true}||old.TupleRevision is not {Valid:true}||
+                desired.DefaultRevision is not {Valid:true}||old.DefaultRevision is not {Valid:true})return null;
             int ordinal=old.Scalar.Ordinal-1;var before=Capture(target.Table.Columns,rows.Values);
             long count=rows.Values.LongCount(r=>r[ordinal].Kind==NativeScalarValueKind.Null);if(count==0)return null;
             var replacement=NativeScalarValue.NativeBytes(Convert.FromHexString(current.Value.BinaryHex).ToImmutableArray());
@@ -86,8 +88,9 @@ internal static class PostgreSqlBroadNullFillEffect
             var before=r.Target.Table.Columns[r.Ordinal-1];var after=target.Table.Columns[r.Ordinal-1];
             // NativeMissing stores an ImmutableArray<byte>; compare canonical
             // serialization so independently read identical byte arrays match.
-            if(after.Scalar.Nullable||after.AttributeVersion==before.AttributeVersion||after.AttributeRawSha256==before.AttributeRawSha256||
-                H(after)!=H(before with{Scalar=before.Scalar with{Nullable=false},AttributeVersion=after.AttributeVersion,AttributeRawSha256=after.AttributeRawSha256})||
+            if(after.Scalar.Nullable||after.AttributeVersion!=before.AttributeVersion||after.AttributeRawSha256==before.AttributeRawSha256||
+                after.TupleRevision is not {Valid:true} revision||!revision.ChangedFrom(before.TupleRevision)||after.DefaultRevision!=before.DefaultRevision||
+                H(after)!=H(before with{Scalar=before.Scalar with{Nullable=false},TupleRevision=after.TupleRevision,AttributeRawSha256=after.AttributeRawSha256})||
                 H(target.Table.Columns.Where(c=>c.Scalar.Key!=r.Column))!=H(r.Target.Table.Columns.Where(c=>c.Scalar.Key!=r.Column)))return false;
             return Capture(target.Table.Columns,rows.Values)==r.Expected;
         }

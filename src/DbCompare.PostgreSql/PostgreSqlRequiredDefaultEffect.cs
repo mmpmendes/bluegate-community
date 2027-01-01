@@ -14,7 +14,7 @@ internal static class PostgreSqlRequiredDefaultEffect
     internal sealed record MissingValue(bool Present,int? Literal,string? RawArray);
     internal sealed record Column(NativeScalarColumn Scalar,uint TypeOid,int Typmod,bool OrdinaryInt4,
         bool Generated,bool Identity,bool OwnedSequence,bool Dropped,ulong AttributeVersion,string RawAttributeSha256,
-        NativeDefault? CurrentDefault,MissingValue Missing);
+        NativeDefault? CurrentDefault,MissingValue Missing,PostgreSqlCatalogTupleRevision? TupleRevision=null,PostgreSqlCatalogTupleRevision? DefaultRevision=null);
     internal sealed record Table(ObjectKey Key,ulong SystemIdentifier,uint DatabaseOid,uint NamespaceOid,uint RelationOid,
         uint RelationFileNode,uint RowTypeOid,uint ArrayTypeOid,string Owner,int ColumnCount,ImmutableArray<Column> Columns,
         bool OrdinaryIndependentHeap,bool CompleteMetadata,bool ActiveEventTriggers,int ServerVersionNumber,

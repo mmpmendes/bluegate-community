@@ -133,7 +133,7 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
     }
 
 
-    internal static async Task<BroadDefaultColumnObservation?> ObserveBroadFillDefaultColumn(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey column,T.Observation type,CancellationToken ct)
+    internal static async Task<BroadDefaultColumnObservation?> ObserveBroadFillDefaultColumn(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey column,T.Observation type,CancellationToken ct,bool captureRevision=false)
     {
         if(!ReferenceEquals(db,tx.Connection)||tx.IsolationLevel is not(System.Data.IsolationLevel.RepeatableRead or System.Data.IsolationLevel.Serializable)||
             column.Kind!=ObjectKind.Column||column.Parent is null||!ValidIdentityName(column.Name)||T.Describe(type) is not {} declaration)return null;
@@ -144,11 +144,11 @@ SELECT has_table_privilege('pg_catalog.pg_proc','SELECT') AND has_table_privileg
  AND has_function_privilege('pg_catalog.array_send(anyarray)','EXECUTE')
 """,db,tx){CommandTimeout=10})
             if(await gate.ExecuteScalarAsync(ct) is not true)return null;
-        long relation,defaultOid;int ordinal;bool nullable,present;ulong version;string attrSha;ImmutableArray<byte> missing;string? tree,expression,defaultSha;
+        long relation,defaultOid;int ordinal;bool nullable,present;ulong version;string attrSha;ImmutableArray<byte> missing;string? tree,expression,defaultSha;PostgreSqlCatalogTupleRevision? attributeRevision=null,defaultRevision=null;
         await using(var q=new NpgsqlCommand("""
 SELECT t.oid::bigint,a.attnum::int,a.attnotnull,a.attoptions,to_jsonb(a)::text,a.atthasmissing,
  CASE WHEN a.attmissingval IS NOT NULL THEN pg_catalog.array_send(a.attmissingval) END,
- COALESCE(d.oid,0)::bigint,d.adbin::text,pg_catalog.pg_get_expr(d.adbin,d.adrelid,true),to_jsonb(d)::text
+ COALESCE(d.oid,0)::bigint,d.adbin::text,pg_catalog.pg_get_expr(d.adbin,d.adrelid,true),to_jsonb(d)::text,a.xmin::text,a.ctid::text,d.xmin::text,d.ctid::text
 FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
 JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid JOIN pg_catalog.pg_type p ON p.oid=a.atttypid
 JOIN pg_catalog.pg_proc f ON f.oid=p.typsend JOIN pg_catalog.pg_namespace fn ON fn.oid=f.pronamespace
@@ -189,7 +189,15 @@ WHERE n.nspname=@schema AND t.relname=@table AND a.attname=@column
             if(!await r.ReadAsync(ct)||NativeIdentityAttributeVersion(170012,r.IsDBNull(3)?null:r.GetFieldValue<string[]>(3)) is not {} observedVersion)return null;
             relation=r.GetInt64(0);ordinal=r.GetInt32(1);nullable=!r.GetBoolean(2);version=observedVersion;attrSha=ModelJson.Hash(r.GetString(4));present=r.GetBoolean(5);
             missing=r.IsDBNull(6)?ImmutableArray<byte>.Empty:r.GetFieldValue<byte[]>(6).ToImmutableArray();defaultOid=r.GetInt64(7);tree=r.IsDBNull(8)?null:r.GetString(8);
-            expression=r.IsDBNull(9)?null:r.GetString(9);defaultSha=r.IsDBNull(10)?null:ModelJson.Hash(r.GetString(10));if(await r.ReadAsync(ct))return null;
+            expression=r.IsDBNull(9)?null:r.GetString(9);defaultSha=r.IsDBNull(10)?null:ModelJson.Hash(r.GetString(10));
+            if(captureRevision)
+            {
+                attributeRevision=PostgreSqlCatalogTupleRevision.Parse(r.GetString(11),r.GetString(12));
+                defaultRevision=r.IsDBNull(13)||r.IsDBNull(14)?null:PostgreSqlCatalogTupleRevision.Parse(r.GetString(13),r.GetString(14));
+                if(attributeRevision is null||defaultRevision is null||defaultOid<=0)return null;
+                attrSha=ModelJson.Hash(ModelJson.Serialize(new{attrSha,attributeRevision,defaultRevision}));
+            }
+            if(await r.ReadAsync(ct))return null;
         }
         // Bind same physical attribute and actual historical bytes separately
         // from mutable DEFAULT expression and attribute version. SET DEFAULT
@@ -209,7 +217,7 @@ WHERE n.nspname=@schema AND t.relname=@table AND a.attname=@column
         }
         else if(tree is not null||expression is not null||defaultSha is not null)return null;
         return new(column,relation,ordinal,nullable,version,type,current,rawHistory,attrSha,
-            ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_broad_default_observation_v1",env,column,relation,ordinal,nullable,version,type,current,rawHistory,attrSha})));
+            ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_broad_default_observation_v1",env,column,relation,ordinal,nullable,version,type,current,rawHistory,attrSha,attributeRevision,defaultRevision})),attributeRevision,defaultRevision);
     }
 
     internal static async Task<BroadFillScope?> ReadBroadFillScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey selected,CatalogSnapshot catalog,CancellationToken ct)
@@ -233,12 +241,12 @@ WHERE n.nspname=@schema AND t.relname=@table AND a.attname=@column
             if(def.Position!=col.Ordinal||def.Type!=col.Declaration.Canonical||def.TypeSchema!="pg_catalog"||def.NotNull==col.Nullable||
                 def.Identity!=""||def.Generated!=""||def.Collation is not null||def.CollationSchema is not null||def.Storage!=col.Native.Native.Storage||
                 def.TypeStorage!=col.Native.Native.Storage||def.Compression!=""||def.StatisticsTarget!=-1||def.Options is not null||!def.IsLocal||def.InheritanceCount!=0)return null;
-            var observed=await ObserveBroadFillDefaultColumn(db,tx,col.Key,col.Native,ct);
+            var observed=await ObserveBroadFillDefaultColumn(db,tx,col.Key,col.Native,ct,captureRevision:col.Key==selected);
             if(observed is null||observed.Key!=col.Key||observed.TableOid!=native.RelationOid||observed.Ordinal!=col.Ordinal||
                 observed.Nullable!=col.Nullable||observed.AttributeVersion!=col.AttributeVersion||observed.Current?.Native.DeparsedExpression!=def.Default)return null;
             var logical=col.Key==selected?ModelJson.Hash(ModelJson.Serialize(def with{NotNull=false})):ModelJson.Hash(item.Definition);
             var scalar=NativeScalarContract.ValidateColumn(new(col.Key,col.Ordinal,col.Declaration.Type,col.Nullable,logical));
-            columns.Add(new(scalar,col.Native,observed.Current,observed.Historical,col.AttributeVersion,observed.AttributeSha256,true,false,false,false,false));
+            columns.Add(new(scalar,col.Native,observed.Current,observed.Historical,col.AttributeVersion,observed.AttributeSha256,true,false,false,false,false,observed.TupleRevision,observed.DefaultRevision));
             // ACL query view uses only real table/column identities. All broad
             // type/default eligibility remains independently proved above.
             var n=col.Native.Native;var c=n.Collation is {} l?new N.Collation(l.Oid,l.Schema,l.Name,l.Provider,l.Encoding,l.Deterministic,l.DatabaseEncoding,
