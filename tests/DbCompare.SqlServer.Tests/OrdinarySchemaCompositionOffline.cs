@@ -163,7 +163,7 @@ internal static class OrdinarySchemaCompositionOffline
         var replay=SqlServerOrdinarySchemaComposition.QualifyWithRecovery(recovery!,recovery.ReviewSha256,true,true,true,"","","","",true,CancellationToken.None).GetAwaiter().GetResult();
         Check(rejected.State=="rejected"&&replay.State=="rejected"&&replay.Acknowledged==0,"missing backup consent consumes opaque review before connection");
         var adapter=new SqlServerAdapter();
-        Check(!adapter.OrdinarySchemaPreviewQualified&&!adapter.OrdinarySchemaExecutionQualified,"public variable reader/writer gates remain independently closed");
+        Check(!adapter.OrdinarySchemaExecutionQualified||adapter.OrdinarySchemaPreviewQualified,"writer qualification requires independently qualified reader");
         Console.WriteLine($"Ordinary schema composition offline: {passes} checks passed.");return 0;
     }
 }

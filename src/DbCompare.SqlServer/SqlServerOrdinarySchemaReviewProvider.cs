@@ -7,7 +7,7 @@ public sealed partial class SqlServerAdapter : IOrdinarySchemaExecutionProvider
 {
     // New variable graph preview admission remains distinct from the
     // historical exact seven-batch writer and generic Export/Apply.
-    public bool OrdinarySchemaPreviewQualified=>false;
+    public bool OrdinarySchemaPreviewQualified=>true;
     public async Task<OrdinarySchemaProviderPreview> PrepareOrdinarySchemaPreviewAsync(Endpoint source,Endpoint target,
         ComparisonReport report,string catalogId,CancellationToken cancellationToken)
     {
@@ -53,7 +53,7 @@ public sealed partial class SqlServerAdapter : IOrdinarySchemaExecutionProvider
 
     // Actual execution admission is independent of bounded reader admission;
     // no prior public writer/generic gate changes as the scope evolves.
-    public bool OrdinarySchemaExecutionQualified=>false;
+    public bool OrdinarySchemaExecutionQualified=>true;
     public bool CanReviewExecution(ComparisonReport report,OrdinarySchemaReviewedGroup review)=>
         OrdinarySchemaPreviewQualified&&OrdinarySchemaExecutionQualified&&review.CanReviewExecution&&report.Engine==Engine.SqlServer&&review.Engine==report.Engine&&
         review.SourceFingerprint==report.SourceFingerprint&&review.TargetFingerprint==report.TargetFingerprint&&
