@@ -1290,9 +1290,9 @@ Check(!PostgreSqlAdapter.CheckClusterResult(cuTarget,cuAfterRewrite with{Rows=cu
 
 // Product contract stays deliberately separate from normal DDL/export.
 var clusterCapability=PostgreSqlAdapter.ClusterCapability();
-Check(clusterCapability.Mode=="postgresql_cluster"&&clusterCapability.NativeValidated&&clusterCapability.CanPreview&&!clusterCapability.CanApply&&!clusterCapability.CanExport&&
+Check(clusterCapability.Mode=="postgresql_cluster"&&clusterCapability.NativeValidated&&clusterCapability.CanPreview&&clusterCapability.CanApply&&!clusterCapability.CanExport&&
     clusterCapability.MaxRowsPerEndpoint==4096&&clusterCapability.Actions.Length==2&&clusterCapability.Warnings.Any(x=>x.Contains("ACCESS EXCLUSIVE")),
-    "PG native CLUSTER product capability admits bounded reader only, exposes explicit rewrite risk, disables apply/export");
+    "PG native CLUSTER capability admits separately confirmed bounded native Apply, never generic export");
 Check(PostgreSqlAdapter.ClusterCatalogSelection(cuReport,puKey.Id)==puKey&&PostgreSqlAdapter.ClusterCatalogSelection(clReport,pcKey.Id)==pcKey&&
     PostgreSqlAdapter.ClusterCatalogSelection(cuReport,pvTable.Id) is null&&PostgreSqlAdapter.ClusterCatalogSelection(cuReport,pcKey.Id) is null&&
     PostgreSqlAdapter.ClusterCatalogSelection(cuReport,"CLUSTER vtest.heap") is null,

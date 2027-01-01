@@ -6,7 +6,7 @@ namespace DbCompare.PostgreSql;
 public sealed partial class PostgreSqlAdapter
 {
     // Native physical application admission is independent of the historical
-    // draft flag and the already qualified bounded read-only preview. It remains
+    // draft flag and the already qualified bounded read-only preview.
     // The independently proven bounded owner transaction admits this isolated
     // Web candidate; normal Web qualification must pass before publication.
     public static bool ClusterNativeProductWriterQualified=>true;
