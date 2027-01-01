@@ -17,14 +17,14 @@ public static class SqlServerClusteredPrimaryKeyApply
     // Independent compile-time gates: validation of PK cannot enable UNIQUE.
     public static bool NativeGatePassed=>true;
     public static bool NativeUniqueGatePassed=>true;
-    // Separate native evidence for a single descending PK; does not open
-    // clustered UNIQUE DESC or any other independent shape.
+    // Independent native evidence for named single-column descending keys.
     internal static bool NativePrimaryKeyDescGatePassed=>true;
+    internal static bool NativeUniqueDescGatePassed=>true;
     internal enum ConstraintKind { PrimaryKey, Unique }
     internal static bool Gate(ConstraintKind kind,bool descending=false)=>kind switch
     {
         ConstraintKind.PrimaryKey=>NativeGatePassed&&(!descending||NativePrimaryKeyDescGatePassed),
-        ConstraintKind.Unique=>NativeUniqueGatePassed&&!descending,
+        ConstraintKind.Unique=>NativeUniqueGatePassed&&(!descending||NativeUniqueDescGatePassed),
         _=>false
     };
     internal sealed record Candidate(ObjectKey Table,ObjectKey Column,ObjectKey Constraint,ObjectKey Index,string Filegroup,string Sql,ImmutableArray<CatalogObject> Expected,CatalogSnapshot ExpectedTarget,ConstraintKind Kind,bool Descending=false);
@@ -62,7 +62,7 @@ public static class SqlServerClusteredPrimaryKeyApply
                 !JsonNode.DeepEquals(children[0],constraint)||!JsonNode.DeepEquals(indexes[0],i)||S(constraint,"type_desc")!=(pk?"PRIMARY_KEY_CONSTRAINT":"UNIQUE_CONSTRAINT")||
                 S(constraint,"name")!=key.Name||S(i,"name")!=index.Name||S(i,"type_desc")!="CLUSTERED"||!Flag(i,"is_primary_key",pk)||!Flag(i,"is_unique",true)||
                 !Flag(i,"is_unique_constraint",!pk)||!Flag(i,"is_disabled",false)||!Flag(i,"has_filter",false)||!i.ContainsKey("filter_definition")||i["filter_definition"] is not null||
-                i["columns"] is not JsonArray {Count:1} keys||S(keys[0],"name")!=name||!Int(keys[0],"key_ordinal",1)||!Int(keys[0],"partition_ordinal",0)||!(Flag(keys[0],"is_descending_key",false)||pk&&Flag(keys[0],"is_descending_key",true))||!Flag(keys[0],"is_included_column",false)||
+                i["columns"] is not JsonArray {Count:1} keys||S(keys[0],"name")!=name||!Int(keys[0],"key_ordinal",1)||!Int(keys[0],"partition_ordinal",0)||!(Flag(keys[0],"is_descending_key",false)||Flag(keys[0],"is_descending_key",true))||!Flag(keys[0],"is_included_column",false)||
                 !Int(i,"serverDefaultFillFactor",0)||!Int(q,"serverDefaultFillFactor",0)||S(i,"defaultFilegroup") is not {Length:>0} fg||fg!=S(q,"defaultTableFilegroup"))return null;
             using(var j=JsonDocument.Parse(ix.Definition))if(!SqlServerIndexExport.DefaultOptions(j.RootElement))return null;
             var column=new ObjectKey(ObjectKind.Column,table.Schema,name,table.Name);var sc=Get(source,column);var tc=Get(target,column);

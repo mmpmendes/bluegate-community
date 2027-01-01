@@ -1421,7 +1421,7 @@ Check(!SqlServerNullableVarcharWideningRows.Equivalent(vwValues,vwValues.RemoveA
 Check(!SqlServerNullableVarcharWideningRows.Equivalent(["N","V"],["V","V"]),"nullable varchar null remains distinct from empty bytes");
 Check(!SqlServerNullableVarcharWideningRows.Equivalent(["V"+new string('A',22)],["V"+new string('A',22)]),"nullable varchar old byte-capacity bound");
 Check(SqlServerNullableVarcharWideningRows.Equivalent([],[]),"nullable varchar empty complete multiset");
-// Native-qualified descending PK only. Keep ordinary ASC PK/UNIQUE
+// Native-qualified descending named PK and UNIQUE. Keep ordinary ASC PK/UNIQUE
 // policy and review digest layout unchanged; direction is separately bound.
 static CatalogObject[] ClusterDirectionSet(bool pk,bool descending)
 {
@@ -1443,8 +1443,21 @@ Check(caCandidate is {Descending:false}&&caCandidate.Sql.Contains("PRIMARY KEY C
 var cuObjects=ClusterDirectionSet(false,false);var cuCandidate=SqlServerClusteredPrimaryKeyApply.AnalyzeUnique(AutoRelaxSnap(cuObjects),cdHeap,cuObjects[2].Key);
 Check(cuCandidate is {Descending:false}&&cuCandidate.Sql.Contains("UNIQUE CLUSTERED ([n] ASC)",StringComparison.Ordinal),"Clustered UNIQUE ASC existing typed scope unchanged");
 var udObjects=ClusterDirectionSet(false,true);
-Check(SqlServerClusteredPrimaryKeyApply.AnalyzeUnique(AutoRelaxSnap(udObjects),cdHeap,udObjects[2].Key) is null&&
-    !SqlServerClusteredPrimaryKeyApply.Gate(SqlServerClusteredPrimaryKeyApply.ConstraintKind.Unique,true),"Clustered UNIQUE DESC remains outside independently qualified PK slice");
+var udSource=AutoRelaxSnap(udObjects);
+var udCandidate=SqlServerClusteredPrimaryKeyApply.AnalyzeUnique(udSource,cdHeap,udObjects[2].Key);
+Check(udCandidate is {Descending:true,Kind:SqlServerClusteredPrimaryKeyApply.ConstraintKind.Unique}&&udCandidate.Sql.Contains("UNIQUE CLUSTERED ([n] DESC)",StringComparison.Ordinal)&&udCandidate.Expected.Length==3,"Clustered UNIQUE DESC exact independent typed export");
+Check(SqlServerClusteredPrimaryKeyApply.Gate(SqlServerClusteredPrimaryKeyApply.ConstraintKind.Unique,true),"Clustered DESC UNIQUE has independent native gate");
+Check(SqlServerClusteredPrimaryKeyApply.Analyze(udSource,cdHeap,udObjects[2].Key) is null,"Clustered UNIQUE does not qualify as PK");
+if(udCandidate is { } ud)
+{
+    var up=DropObs("src","10.0.0.2",udSource);var physical=up.Objects[ud.Table.Id];
+    var layout=new SqlServerClusteredPrimaryKeyApply.Layout(physical.ObjectId,physical.SchemaId,"2026-01-01",1,1,ud.Index.Name,ud.Filegroup,200,"2026-01-01",1,"UQ",false,true,true);
+    var stats=new SqlServerWideningStatistics.Observation(physical.ObjectId,ud.Table.Schema,ud.Table.Name,[new(1,ud.Index.Name,false,false,1,1,ud.Column.Name)]);
+    var bound=new SqlServerClusteredPrimaryKeyApply.Bound(udSource.Fingerprint,up,stats,layout);
+    Check(SqlServerClusteredPrimaryKeyApply.ValidShape(ud,bound,true),"Clustered DESC UNIQUE precise native layout");
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(ud,bound with{Layout=layout with{Descending=false}},true),"Clustered DESC UNIQUE needs matching direction");
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(ud,bound with{Layout=layout with{ConstraintType="PK",IsPrimaryKey=true,IsUniqueConstraint=false}},true),"Clustered DESC UNIQUE needs matching constraint kind");
+}
 Check(SqlServerClusteredPrimaryKeyApply.Gate(SqlServerClusteredPrimaryKeyApply.ConstraintKind.PrimaryKey,true),"Clustered DESC PK has independent native gate");
 if(cdCandidate is { } cd)
 {
