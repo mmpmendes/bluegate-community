@@ -29,6 +29,13 @@ class DirectNullWebTests(unittest.TestCase):
             self.assertEqual(len(a.cases),2)
             self.assertTrue(all(c.acl==acl and c.kind=='int' and not c.indexed for c in a.cases))
             self.assertEqual(len(b.legacy_names),2);self.assertEqual(b.acl,acl)
+    def test_new_explicit_acl_scope_distinguished(self):
+        from sql_direct_nullability_typed_native import CASES
+        from sql_direct_nullability_family_typed_native import CASES as families
+        self.assertTrue(any(c.acl and c.indexed for c in CASES))
+        self.assertTrue(any(c.acl and c.tight for c in families))
+        self.assertTrue(any(c.acl and not c.tight for c in families))
+        self.assertTrue(Bridge(SQL_LABEL,SQL_EVIDENCE,'ok',True).owner_reader)
     def test_distinct_native_evidence_fields(self):
         a=Bridge(PG_LABEL,PG_EVIDENCE,PG_BASIC)
         b=Bridge(SQL_LABEL,SQL_EVIDENCE,'ok')

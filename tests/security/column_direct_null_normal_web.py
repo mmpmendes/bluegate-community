@@ -116,7 +116,7 @@ def negative(api,lab,name,writer,state,allow_engine_rejection=False,bridge=None)
             h.check(command_matches(ddl.get('sql',''),expected_sql(lab,name,'integer' if lab.pg else 'int',True)) and not r.get('existingRowsEffect'),'incompatible NULL reviewed as direct no-fill only')
             h.check(bridge is not None and re.fullmatch('[0-9a-f]{64}',ddl.get(bridge.evidence,'')) is not None,'incompatible direct attempt uses exact typed guard, not generic route')
             code,_=api.req('apply',body(r,writer));h.check(code==202,'incompatible direct guard entered')
-            outcome=api.wait()['applyOutcome'];h.check(outcome['state']=='rejected' and outcome['changes']==0 and (not lab.pg or outcome['code']=='pg_direct_null_product_preflight'),'incompatible existing NULL refuses at exact native preflight; no mutation')
+            outcome=api.wait()['applyOutcome'];h.check(outcome['state']=='rejected' and outcome['changes']==0 and outcome['code']==('pg_direct_null_product_preflight' if lab.pg else 'native_nullability_historical_null'),'incompatible existing NULL refuses at exact native preflight; no mutation')
             api.assert_consumed(r,writer)
         elif status==202 and p is None:h.check(res['state']=='blocked' and not res['hasPreview'],'incompatible existing NULL blocked before review')
         elif status!=202:h.check(status in (400,409,422) and isinstance(res.get('code'),str),'incompatible selection denied before dispatch')
@@ -165,11 +165,21 @@ def sql_exercise(api,lab,cases,names,mode,bridge,source,restored,backup,source_c
         state=lambda:lab.state_columns(dst,names)
         initial=state();old=lab.all_rows(dst,c.name);physical=lab.physical(dst,c.name);components=lab.components(dst,c.name);unselected=lab.unrelated(dst,c.name,names)
         if c.incompatible:
-            negative(api,lab,c.name,writer,state,False,bridge);kind='blocked'
-        elif c.acl and not legacy:
-            # New ordinary bridge must never claim explicit ACL coverage.
+            negative(api,lab,c.name,writer,state,bridge.owner_reader and mode=='admitted',bridge);kind='blocked'
+        elif c.acl and not legacy and not bridge.owner_reader:
+            # Ordinary-only scoped run must not claim explicit ACL coverage.
             negative(api,lab,c.name,writer,state,False,bridge);kind='acl-scope-blocked'
         else:
+            if c.acl and not legacy and bridge.owner_reader:
+                # Exact explicit ACL scopes require the genuine destination
+                # DB owner reference at comparison, not just metadata access.
+                # First prove the already-provisioned ordinary reader cannot
+                # qualify it; then reconnect with the independent owner.
+                api.connect('SqlServer',source_conn,target_conn)
+                api.compare('ddl');rr=find(api,lab,c.name);assert rr['state']=='Different'
+                refused(api,h,[rr['differenceId'] or rr['id']],writer,c.name+' missing actual owner reference')
+                h.check(state()==initial,'ordinary metadata reader cannot qualify explicit ACL; raw target untouched')
+                api.connect('SqlServer',source_conn,owner_conn)
             api.compare('ddl');rr=find(api,lab,c.name);assert rr['state']=='Different'
             identifier=rr['differenceId'] or rr['id'];admitted=mode=='admitted' or legacy
             if not admitted and not rr['selectable']:
@@ -234,26 +244,29 @@ def pg_exercise(api,lab,cases,module,names,mode,bridge,source,restored,backup,re
     return results
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('initial','families','legacy','legacy-acl'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append')
+    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('initial','families','compatible','families-acl','legacy','legacy-acl'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append')
     p.add_argument('--label');p.add_argument('--evidence-key');p.add_argument('--terminal-code');p.add_argument('--acl-target-owner',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated disposable direct NULL normal Web selector required')
     pg=a.engine=='PostgreSql';legacy=a.scope.startswith('legacy');acl=a.scope=='legacy-acl'
+    compatible=a.scope in ('compatible','families-acl')
+    if pg and (compatible or a.acl_target_owner):p.error('SQL explicit ACL owner reference scope only')
+    families=a.scope in ('families','families-acl')
     bridge=Bridge(a.label or (PG_LABEL if pg else SQL_LABEL),a.evidence_key or (PG_EVIDENCE if pg else SQL_EVIDENCE),
-                  a.terminal_code or (PG_BROAD if pg and a.scope=='families' else PG_BASIC if pg else 'ok'),a.acl_target_owner)
+                  a.terminal_code or (PG_BROAD if pg and families else PG_BASIC if pg else 'ok'),a.acl_target_owner or compatible)
     root=a.candidate.resolve();frozen=exact_build(root,a.src)
     assert shutil.disk_usage(root).free>=120*2**30 and shutil.disk_usage('/').free>=35*2**30
     assert next(int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:'))>=12*1024**2
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip()
     import run as h
     h.cmd(['docker','image','inspect',h.PG_IMAGE if pg else h.SQL_IMAGE]);before=inventory(h)
-    module=(PF if a.scope=='families' else P) if pg else (SF if a.scope=='families' else S)
+    module=(PF if families else P) if pg else (SF if families else S)
     if pg:
         lab=LegacyPgLab(h,acl) if legacy else module.NullLab(h)
         all_cases=lab.legacy_names if legacy else tuple(module.CASES)
         cases=tuple(x for x in all_cases if not a.case or x in a.case);names=cases if legacy else (*cases,*module.NEG)
     else:
-        lab=LegacySqlLab(h,acl) if legacy else SF.FamilyLab(h) if a.scope=='families' else S.NullLab(h)
+        lab=LegacySqlLab(h,acl) if legacy else SF.FamilyLab(h) if families else S.NullLab(h)
         cases=tuple(c for c in lab.cases if not a.case or c.name in a.case);names=tuple(c.name for c in cases)
     assert cases and (not a.case or len(cases)==len(a.case))
     if legacy:assert not a.case,'run both directions of each legacy profile together'

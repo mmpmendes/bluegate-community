@@ -1,6 +1,6 @@
 import unittest
 import json
-from column_widen_normal_web import Bridge, WebWidenLab, command_matches, safe_review_diagnostic, preview_failure, checked_preview, matrix_cases, SQL_LEGACY_CASES, apply_body, rewrite, LEGACY, REVERSE, STALE
+from column_widen_normal_web import Bridge, WebWidenLab, command_matches, safe_review_diagnostic, preview_failure, checked_preview, matrix_cases, SQL_LEGACY_CASES, PG_BIGINT, apply_body, rewrite, LEGACY, REVERSE, STALE
 from column_widen_native_reference import SQL_CASES, PG_CASES
 
 class H:LAB='offline'
@@ -89,6 +89,16 @@ class WidenWebTests(unittest.TestCase):
         self.assertEqual(diag['code'],'pg_varchar_review')
         self.assertNotIn('SECRET-CONNECTION',json.dumps(diag))
         self.assertIn('messageSha256',diag)
+    def test_pg_bigint_narrow_web_recut_exact_only(self):
+        lab=WebWidenLab(H(),'PostgreSql',True)
+        selected=matrix_cases(lab,'admitted','bigint-single',[PG_BIGINT])
+        self.assertEqual(len(selected),1)
+        self.assertEqual(selected[0],next(c for c in PG_CASES if c.name==PG_BIGINT))
+        self.assertTrue(rewrite(selected[0]))
+        self.assertTrue(lab.expected_sql(selected[0]).endswith('TYPE pg_catalog.int8;'))
+        self.assertFalse(selected[0].nullable)
+        with self.assertRaises(ValueError):matrix_cases(lab,'admitted','bigint-single',None)
+        with self.assertRaises(ValueError):matrix_cases(WebWidenLab(H(),'SqlServer'),'admitted','bigint-single',[PG_BIGINT])
     def test_cases_match_native_reference(self):
         a=WebWidenLab(H(),'SqlServer');b=WebWidenLab(H(),'PostgreSql')
         self.assertEqual(a.cases[:-3],SQL_CASES)

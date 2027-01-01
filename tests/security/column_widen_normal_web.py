@@ -29,6 +29,7 @@ SELECTOR='BLUEGATE_F1_COLUMN_WIDEN_WEB_ONLY'
 LEGACY='bg_col_widen_legacy'
 REVERSE='bg_col_widen_reverse'
 STALE='bg_col_widen_stale'
+PG_BIGINT='bg_col_widen_bigint'
 OLD_SQL_LABEL='Independent reviewed finite widening (fresh physical and statistics evidence required)'
 SQL_LEGACY_CASES=frozenset(('bg_sql_widen_varchar','bg_sql_widen_nvarchar',LEGACY,STALE))
 PG_WIDEN_LABEL='Independent PostgreSQL native scalar widening (typed review)'
@@ -59,9 +60,9 @@ class Bridge:
         return v
 
 class WebWidenLab(WidenLab):
-    def __init__(self,h,engine):
+    def __init__(self,h,engine,include_bigint=False):
         super().__init__(h,engine)
-        selected=tuple(c for c in PG_CASES if c.name!='bg_col_widen_bigint') if self.pg else SQL_CASES
+        selected=tuple(c for c in PG_CASES if include_bigint or c.name!=PG_BIGINT) if self.pg else SQL_CASES
         base=selected[0]
         if self.pg:
             self.legacy=replace(base,name=LEGACY,old_type='character varying(12)',new_type='character varying(48)',nullable=False,with_id=False)
@@ -257,11 +258,12 @@ def exercise(api,lab,mode,bridge,writer,reader,cases,counts,names,source,restore
     h=lab.h;src,dst=lab.names;assert isinstance(results,list)
     # reverse/narrow true source different, never generic Apply even if
     # export is possible; native source itself is deliberately valid.
-    c=lab.reverse;api.compare('ddl');rr=row(api,lab,c);assert rr['state']=='Different'
-    snapshot=lab.state_columns(dst,names);n0=h.N
-    refused(api,h,[rr['differenceId'] or rr['id']],writer,c.name)
-    h.check(lab.state_columns(dst,names)==snapshot,'reverse/shrink rejection leaves native data/catalogue untouched')
-    results.append({'case':c.name,'state':'blocked','checks':h.N-n0})
+    if lab.reverse in cases:
+        c=lab.reverse;api.compare('ddl');rr=row(api,lab,c);assert rr['state']=='Different'
+        snapshot=lab.state_columns(dst,names);n0=h.N
+        refused(api,h,[rr['differenceId'] or rr['id']],writer,c.name)
+        h.check(lab.state_columns(dst,names)==snapshot,'reverse/shrink rejection leaves native data/catalogue untouched')
+        results.append({'case':c.name,'state':'blocked','checks':h.N-n0})
     auth_done=False
     for c in cases:
         if c.name==REVERSE:continue
@@ -317,6 +319,11 @@ def matrix_cases(lab,mode,scope,requested):
     # multi-difference matrix available to prove the eventual product fix;
     # separate qualification runs must explicitly select that older scope.
     eligible=tuple(c for c in lab.cases if c.name!=REVERSE and (mode=='admitted' or c.name!=STALE))
+    if scope=='bigint-single':
+        if not lab.pg or requested!=[PG_BIGINT]:raise ValueError('exact PostgreSQL integer→bigint --case required')
+        only=tuple(c for c in eligible if c.name==PG_BIGINT)
+        if len(only)!=1:raise ValueError('isolated bigint fixture not selected')
+        return only
     isolated_legacy={LEGACY} if lab.pg else SQL_LEGACY_CASES
     if scope=='native':
         excluded={LEGACY,STALE} if lab.pg else SQL_LEGACY_CASES
@@ -333,7 +340,7 @@ def matrix_cases(lab,mode,scope,requested):
     return selected+(lab.reverse,)
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--scope',choices=('multi','native','legacy-single','stale-single'),default='multi')
+    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--scope',choices=('multi','native','legacy-single','stale-single','bigint-single'),default='multi')
     p.add_argument('--evidence-key');p.add_argument('--label');p.add_argument('--terminal-code');p.add_argument('--rewrite-confirm-key');p.add_argument('--rewrite-effect-path');p.add_argument('--rewrite-required-value',default='true');p.add_argument('--rewrite-not-required-value',default='false');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated synthetic normal widening Web selector required')
@@ -351,7 +358,7 @@ def main():
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip()
     import run as h
     h.cmd(['docker','image','inspect',h.PG_IMAGE if a.engine=='PostgreSql' else h.SQL_IMAGE]);before=inventory(h)
-    lab=WebWidenLab(h,a.engine);src,dst=lab.names
+    lab=WebWidenLab(h,a.engine,include_bigint=a.scope=='bigint-single');src,dst=lab.names
     cases=matrix_cases(lab,a.mode,a.scope,a.case);names=tuple(c.name for c in cases)
     out=Path(tempfile.mkdtemp(prefix='f1-column-widen-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);made=False;results=[];failure=None;log=out/'web.log'
     legacy_pg_reader=lab.pg and set(names)=={LEGACY,REVERSE}

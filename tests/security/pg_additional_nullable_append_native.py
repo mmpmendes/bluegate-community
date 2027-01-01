@@ -48,7 +48,7 @@ class Lab(ColumnLab):
     def probe_insert(self,name):
         values=PROBE+(("'native TOAST é'",) if name==CASES[1] else ())
         return f"INSERT INTO {self.qname(name)}(sentinel,"+','.join(c for c,_,_ in self.tail(name))+") VALUES(9191,"+','.join(values)+");"
-    def state(self,node,name,fields):
+    def case_state(self,node,name,fields):
         return self.snapshot_exact(node),self.physical(node,name),self.catalog(node,name),self.rows(node,name,fields),toast(self,node,name),self.unrelated(node,name,(name,SENTINEL))
 
 def run_case(h,root,frozen,out,name,results):
@@ -59,7 +59,7 @@ def run_case(h,root,frozen,out,name,results):
         for i,node in enumerate(lab.names):
             actual,_=h.launch('PostgreSql',('src','dst')[i]);assert actual==node;lab.initialize(node,i==0)
         lab.seed(name);backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
-        desired=BASE+lab.tail(name);source=lab.state(src,name,desired);old=lab.state(dst,name,BASE);restored=lab.state(backup,name,BASE)
+        desired=BASE+lab.tail(name);source=lab.case_state(src,name,desired);old=lab.case_state(dst,name,BASE);restored=lab.case_state(backup,name,BASE)
         h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and old[2:4]==restored[2:4],'actual restored target old declaration and exact native binary values')
         h.check(no_toast(old[4]) and no_toast(restored[4]) and (ordinary_toast(source[4]) if name==CASES[1] else no_toast(source[4])),'native exact TOAST scope before operation')
         h.check(len(old[3])==5 and len(set(old[3]))==4 and any('80000000' in row for row in old[3]) and any('7f800000' in row for row in old[3]),'actual signed zero/infinity native bytes and historical tuple witness')
@@ -72,7 +72,7 @@ def run_case(h,root,frozen,out,name,results):
         for secret in (h.READ,h.WRITE,h.PASSWORD,lab.nonce,*lab.markers):safe=safe.replace(secret,'[redacted]')
         log=out/(name+'-driver.log');log.write_text(safe);print(safe,flush=True);count=sum(x.startswith('PASS ') for x in safe.splitlines())
         h.check(result.returncode==0 and count==9,'exact closed additional scalar append driver count')
-        after=lab.state(dst,name,desired)
+        after=lab.case_state(dst,name,desired)
         h.check(after[2]==source[2] and lab.ordinal(dst,name)==lab.ordinal(src,name),'exact native declaration and ordered tail')
         h.check(stable_main(old[4],after[4]) and old[1]==after[1] and (ordinary_toast(after[4]) if name==CASES[1] else after[4]==old[4]),'main identity and physical file unchanged with exact TOAST transition')
         expected=tuple(sorted(json.dumps(json.loads(row)+[None]*len(lab.tail(name)),separators=(',',':')) for row in old[3]))
@@ -81,7 +81,7 @@ def run_case(h,root,frozen,out,name,results):
         ref=lab.admin(src,lab.binary_query(name,lab.tail(name),True)).strip()
         observed=lab.tx(dst,lab.probe_insert(name)+lab.binary_query(name,lab.tail(name),True),'ROLLBACK')
         h.check(ref in observed.splitlines() and lab.rows(dst,name,desired)==after[3],'native insertion witness exact binary roundtrip; rollback leaves original rows')
-        h.check(after[5]==old[5] and lab.state(src,name,desired)==source and lab.state(backup,name,BASE)==restored,'unselected/source/independent restored raw metadata and binary rows intact')
+        h.check(after[5]==old[5] and lab.case_state(src,name,desired)==source and lab.case_state(backup,name,BASE)==restored,'unselected/source/independent restored raw metadata and binary rows intact')
         results.append({'case':name,'driverPassLines':count,'driverLogSha256':sha(log)})
     finally:
         for node in (*lab.names,lab.restore_name):h.cleanup_container(node)
