@@ -2,6 +2,40 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
 
+if(args is ["--existing-composed-schema-native-lab"]){Environment.ExitCode=await PgExistingComposedSchemaNativeLab.Run();return;}
+if(args is ["--existing-composed-schema-offline"]){
+    const string sc="bg_schema_many";var sk=Schema(sc);var owner="dbcmp_writer";
+    var common=new[]{Defaults(version:170012),Roles(),PgIndexEvidence(true,true)};
+    string[] env=[PostgreSqlAdapter.SchemaEnvironmentEvidence,PostgreSqlAdapter.CheckEnvironmentEvidence,PostgreSqlAdapter.DefaultEnvironmentEvidence,
+        PostgreSqlAdapter.ViewEnvironmentEvidence,PostgreSqlAdapter.UniqueEnvironmentEvidence,PostgreSqlAdapter.SingleTableSchemaEnvironmentEvidence];
+    foreach(int count in new[]{2,3,7,32})
+    {
+        var tables=Enumerable.Range(0,count).Select(i=>new ObjectKey(ObjectKind.Table,sc,$"table_{i:D2}")).ToArray();
+        var cols=tables.Select(t=>PgIndexColumn(t,"n")).ToArray();
+        var more=tables.Zip(cols).SelectMany(x=>new[]{"PostgreSQL independent CHECK table: "+x.First.Id,
+            "PostgreSQL independent DEFAULT column: "+x.Second.Key.Id,"PostgreSQL direct view base type context: "+x.First.Id,"PostgreSQL UNIQUE table outbound context: "+x.First.Id}).ToArray();
+        var objects=new List<CatalogObject>(common){Obj(sk,new{Kind="schema"}),SchemaPermission(sc,owner)};
+        foreach(var (manyTable,manyColumn) in tables.Zip(cols))objects.AddRange([PgIndexTable(manyTable),manyColumn,PgIndexPermission(manyTable)]);
+        objects.Add(Namespace(tables.SelectMany(t=>new[]{(sc,"_"+t.Name),(sc,t.Name)}).ToArray()));objects.Add(PgRelationNames(true,tables.Select(t=>(sc,t.Name,"r")).ToArray()));
+        var source=CatalogSnapshot.Create(Engine.PostgreSql,objects,[..env,..more]);var target=CatalogSnapshot.Create(Engine.PostgreSql,[..common,Namespace(),PgRelationNames(true),Obj(sk,new{Kind="schema"}),SchemaPermission(sc,owner)],[..env,PostgreSqlAdapter.EmptySchemaEvidence(sk.Id)]);
+        var manyReport=PostgreSqlAdapter.Compare(source,target) with{SourceEndpoint=new("127.0.0.1:5432","dbcmp"),TargetEndpoint=new("127.0.0.1:5433","dbcmp")};
+        var native=new PostgreSqlAdapter.IdentityEnvironment(new("dbcmp",1,"1234","127.0.0.1",5432),9,owner);
+        var heaps=tables.Select((t,i)=>{long oid=100+i*10;return new PostgreSqlAdapter.ComposedSchemaHeap(new("127.0.0.1",5432,"dbcmp","1234",1,sc,t.Name,"n","_"+t.Name,9,oid,1,oid+1,oid+2,oid+3,170012,1),false);}).ToImmutableArray();
+        var scope=new PostgreSqlAdapter.ComposedSchemaScope(native,heaps);
+        var existing=new PostgreSqlAdapter.IdentityEnvironment(new("dbcmp",1,"5678","127.0.0.1",5433),10,owner);
+        var endpoint=manyReport.TargetEndpoint!;
+        var draft=PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport,scope,existing,endpoint);
+        Check(!PostgreSqlAdapter.ExistingComposedSchemaWriterQualified&&draft is not null&&draft.ExpectedTarget.Fingerprint==source.Fingerprint&&draft.Tables.SequenceEqual(tables),"PG existing exact projected namespace "+count);
+        Check(draft!.Commands.Length==count&&draft.Commands.All(c=>c.StartsWith("CREATE TABLE ",StringComparison.Ordinal))&&draft.Graph.Ordered.Length==1+2*count&&draft.Graph.Ordered.Single(n=>n.Id==sk.Id).State==OrdinarySchemaState.Equivalent&&draft.Graph.Ordered.Where(n=>n.Id!=sk.Id).All(n=>n.State==OrdinarySchemaState.Absent),"PG existing graph equivalent root and exact new table batches "+count);
+        Check(PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport,scope with{Heaps=heaps.RemoveAt(0)},existing,endpoint) is null,"PG existing partial scope rejected "+count);
+        Check(PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport,scope,existing with{Database=native.Database},endpoint) is null,"PG existing same physical endpoint rejected "+count);
+        Check(PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport,scope,existing with{Owner="wrong_owner"},endpoint) is null,"PG existing owner mismatch rejected "+count);
+        Check(PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport,scope,existing with{NamespaceOid=0},endpoint) is null,"PG existing invalid namespace physical descriptor rejected "+count);
+        Check(PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport with{Target=CatalogSnapshot.Create(Engine.PostgreSql,target.Objects,env)},scope,existing,endpoint) is null,"PG existing missing empty marker rejected "+count);
+        Check(PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport with{Target=CatalogSnapshot.Create(Engine.PostgreSql,target.Objects.Append(PgIndexTable(tables[0])),target.CoverageLimits)},scope,existing,endpoint) is null,"PG populated target cannot enter empty namespace path "+count);
+    }
+    return;
+}
 if(args is ["--related-schema-projection-offline"]){
     const string sc="bg_related",owner="dbcmp_writer";var sk=Schema(sc);ObjectKey parent=new ObjectKey(ObjectKind.Table,sc,"parent"),child=new ObjectKey(ObjectKind.Table,sc,"child"),third=new ObjectKey(ObjectKind.Table,sc,"third");
     string[] env=[PostgreSqlAdapter.SchemaEnvironmentEvidence,PostgreSqlAdapter.CheckEnvironmentEvidence,PostgreSqlAdapter.DefaultEnvironmentEvidence,PostgreSqlAdapter.ViewEnvironmentEvidence,PostgreSqlAdapter.UniqueEnvironmentEvidence,PostgreSqlAdapter.PrimaryCreationEnvironmentEvidence,PostgreSqlAdapter.ForeignKeyEnvironmentEvidence,PostgreSqlAdapter.SingleTableSchemaEnvironmentEvidence];
