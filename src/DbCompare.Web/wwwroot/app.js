@@ -1,5 +1,5 @@
 'use strict';
-const $=id=>document.getElementById(id);let clusterCapability=null,clusterReviewTimer=null;let token='',connected=false,busy=false,connecting=false,invalidating=false,mode='ddl',filter='Different',offset=0,cursor=0,previous=[],nextCursor=null,statusData=null,selection=new Map(),reorderIds=new Set(),pollTimer=null,pendingReset=Promise.resolve(),reviewHash='',executionReview=null,expanded=new Set(),revision=0,uiMode='ddl',visibleIds=new Set(),selectionLimit=100,configuredEngine='SqlServer',configuredLab=false,dataOptionsSnapshot=null,identityInfo=null,pageCanPrev=false,pageCanNext=false,pageLoading=false,currentDetail=null,detailTab='diff',detailTrigger=null,dataGridPage=null,catalogAvailable=false,catalogOffset=0,catalogTotal=null,catalogEpoch=0,catalogLoading=false,catalogTables=new Map(),knownObjects=new Map();
+const $=id=>document.getElementById(id);let clusterCapability=null,clusterReviewTimer=null,clusterReadReview=null,clusterExecutionReview=null;let token='',connected=false,busy=false,connecting=false,invalidating=false,mode='ddl',filter='Different',offset=0,cursor=0,previous=[],nextCursor=null,statusData=null,selection=new Map(),reorderIds=new Set(),pollTimer=null,pendingReset=Promise.resolve(),reviewHash='',executionReview=null,expanded=new Set(),revision=0,uiMode='ddl',visibleIds=new Set(),selectionLimit=100,configuredEngine='SqlServer',configuredLab=false,dataOptionsSnapshot=null,identityInfo=null,pageCanPrev=false,pageCanNext=false,pageLoading=false,currentDetail=null,detailTab='diff',detailTrigger=null,dataGridPage=null,catalogAvailable=false,catalogOffset=0,catalogTotal=null,catalogEpoch=0,catalogLoading=false,catalogTables=new Map(),knownObjects=new Map();
 let planText='',planEpoch=0,sqlHits=[],sqlHit=-1,applyPending=false,applyUncertain=false,reviewExpiryTimer=null,commandsInspected=false;
 const presentation=globalThis.DbComparePresentation;
 const states={Equal:'Igual',Different:'Diferente',SourceOnly:'Só origem',TargetOnly:'Só destino',Indeterminate:'Indeterminado'};
@@ -78,7 +78,7 @@ function updateIdentity(){
  $('connectionSummary').textContent=connected?'Ligações de leitura validadas · '+configuredEngine:'Configura as bases de dados de leitura';
  $('settings').setAttribute('aria-expanded',String($('connectionCard').open));
 }
-function updateButtons(){const locked=busy||invalidating||applyPending;for(const id of ['ddl','data'])$(id).disabled=locked||!connected;for(const id of ['history','exportHistory'])$(id).disabled=!token||busy;for(const id of ['connect','close','engine','source','target','restoredBackup','lab','schema','table','key','quota','locking','limit','clear','deps','destructive','identity','modeDdl','modeData','settings','search','objectKind','selectionJump','moreSelection','onlyChangedColumns','catalogTable','catalogMore','detailClose','detailDiff','detailDeps','detailRisks','detailJson','detailHeight'])$(id).disabled=locked;$('cancel').disabled=!busy||connecting;$('recoverStatus').hidden=!applyPending||!applyUncertain;$('recompare').disabled=locked||!connected;$('copySql').disabled=$('exportSql').disabled=$('exportPlan').disabled=locked||!reviewHash;$('prev').disabled=locked||pageLoading||!pageCanPrev;$('next').disabled=locked||pageLoading||!pageCanNext;$('preview').disabled=locked||selection.size===0;$('previewJump').disabled=$('preview').disabled;document.querySelectorAll('.filters button,#rows input,#rows button,#selectionList button,#detailBody button').forEach(n=>n.disabled=locked||n.dataset.disabled==='true');$('progress').hidden=!busy;updateApply();updateIdentity();$('catalogTable').disabled=locked;$('catalogMore').disabled=locked||catalogLoading||!catalogAvailable||(catalogTotal!==null&&catalogOffset>=catalogTotal);}
+function updateButtons(){const locked=busy||invalidating||applyPending;for(const id of ['ddl','data'])$(id).disabled=locked||!connected;for(const id of ['history','exportHistory'])$(id).disabled=!token||busy;for(const id of ['connect','close','engine','source','target','restoredBackup','lab','schema','table','key','quota','locking','limit','clear','deps','destructive','identity','modeDdl','modeData','settings','search','objectKind','selectionJump','moreSelection','onlyChangedColumns','catalogTable','catalogMore','detailClose','detailDiff','detailDeps','detailRisks','detailJson','detailHeight'])$(id).disabled=locked;$('cancel').disabled=!busy||connecting;$('recoverStatus').hidden=!applyPending||!applyUncertain;$('recompare').disabled=locked||!connected;$('copySql').disabled=$('exportSql').disabled=$('exportPlan').disabled=locked||!reviewHash;$('prev').disabled=locked||pageLoading||!pageCanPrev;$('next').disabled=locked||pageLoading||!pageCanNext;$('preview').disabled=locked||selection.size===0;$('previewJump').disabled=$('preview').disabled;document.querySelectorAll('.filters button,#rows input,#rows button,#selectionList button,#detailBody button').forEach(n=>n.disabled=locked||n.dataset.disabled==='true');$('progress').hidden=!busy;updateApply();updateClusterApply();updateIdentity();$('catalogTable').disabled=locked;$('catalogMore').disabled=locked||catalogLoading||!catalogAvailable||(catalogTotal!==null&&catalogOffset>=catalogTotal);}
 function resetSelection(){selection.clear();reorderIds.clear();$('restoredBackup').value='';visibleIds.clear();expanded.clear();selectionLimit=100;invalidateLocal();updateSelection();}
 function selectionSummary(){
  const outside=[...selection.keys()].filter(id=>!visibleIds.has(id)).length, count=selection.size+(selection.size===1?' selecionada':' selecionadas'), hidden=outside+' fora da página/filtro atual';
@@ -159,7 +159,25 @@ function blockedReason(reason){
  if(reason.includes('Only valid ordinary btree'))return 'Apenas índices btree ordinários válidos são exportáveis.';
  return 'Motivo técnico: '+reason;
 }
-function clearClusterReview(){clearTimeout(clusterReviewTimer);clusterReviewTimer=null;$('clusterReview').hidden=true;$('clusterReviewSummary').textContent=$('clusterCommand').textContent=$('clusterExpiry').textContent='';$('clusterWarnings').replaceChildren();}
+function clearClusterReview(){clearTimeout(clusterReviewTimer);clusterReviewTimer=null;clusterReadReview=clusterExecutionReview=null;$('clusterReview').hidden=$('clusterExecutionReviewFields').hidden=$('clusterApplyFields').hidden=true;$('clusterReviewSummary').textContent=$('clusterCommand').textContent=$('clusterExpiry').textContent=$('clusterConfirmationText').textContent='';$('clusterWarnings').replaceChildren();for(const id of ['clusterRestore','clusterWriter','clusterConfirmation'])$(id).value='';for(const id of ['clusterReviewed','clusterBackup','clusterMaintenance','clusterSpace','clusterRewrite'])$(id).checked=false;updateClusterApply();}
+function updateClusterApply(){
+ const locked=busy||invalidating||applyPending;
+ $('clusterReviewExecution').disabled=locked||!clusterCapability?.canPreviewExecution||!clusterReadReview||!$('clusterRestore').value.trim();
+ const r=clusterExecutionReview,p=r?.preview;
+ $('clusterApply').disabled=locked||!r||!p?.canApply||!clusterCapability?.canApply||Date.parse(r.expiresUtc)<=Date.now()||!$('clusterReviewed').checked||!$('clusterBackup').checked||!$('clusterMaintenance').checked||
+ (p.spaceRequired&&!$('clusterSpace').checked)||(p.physicalRewriteRequired&&!$('clusterRewrite').checked)||$('clusterConfirmation').value!==r.confirmation||!$('clusterWriter').value.trim();
+}
+for(const id of ['clusterRestore','clusterWriter','clusterConfirmation','clusterReviewed','clusterBackup','clusterMaintenance','clusterSpace','clusterRewrite'])$(id).oninput=updateClusterApply;
+$('clusterReviewExecution').onclick=()=>guard(async()=>{
+ const p=clusterReadReview;updateClusterApply();if(!p||$('clusterReviewExecution').disabled)return;
+ const body={catalogId:p.catalogId,action:p.action,restoredBackup:$('clusterRestore').value};clearClusterReview();busy=true;updateButtons();try{await api('ddl/postgresql-cluster/review-execution',body);}finally{delete body.restoredBackup;}await poll();
+});
+$('clusterApply').onclick=()=>guard(async()=>{
+ const r=clusterExecutionReview;updateClusterApply();if(!r||$('clusterApply').disabled)return;
+ const body={revisionId:r.revisionId,reviewSha256:r.preview.reviewSha256,action:r.preview.action,confirmation:$('clusterConfirmation').value,reviewed:true,backupConfirmed:true,maintenanceConfirmed:true,spaceConfirmed:$('clusterSpace').checked,physicalRewriteConfirmed:$('clusterRewrite').checked,writer:$('clusterWriter').value};
+ busy=true;applyPending=true;applyUncertain=false;invalidateLocal();$('results').hidden=$('review').hidden=true;selectionSummary();updateButtons();showApplyResult('pending','Pedido de operação nativa CLUSTER em curso.');
+ try{await api('ddl/postgresql-cluster/apply',body);}catch(e){clearComparison();if(!token){applyPending=false;showApplyResult('unknown','Sessão perdida durante CLUSTER. Verifica manualmente o destino antes de repetir.');}else{busy=false;applyUncertain=true;showApplyResult('unknown','Não foi possível confirmar o pedido CLUSTER. Consulta o estado sem reenviar.');}return;}finally{delete body.writer;}await poll();
+});
 async function refreshClusterCapability(){
  clusterCapability=null;$('clusterAvailability').hidden=true;
  if(configuredEngine!=='PostgreSql'||mode!=='ddl')return;
@@ -171,15 +189,23 @@ function isClusterPair(r){
  if(configuredEngine!=='PostgreSql'||!clusterCapability?.canPreview||r.key.kind!=='Constraint'||r.state!=='Equal'||!r.source?.catalogSupported||!r.target?.catalogSupported)return false;
  try{const sr=JSON.parse(r.source.definition),tr=JSON.parse(r.target.definition);return (sr.type==='p'||sr.type==='u')&&sr.type===tr.type&&sr.valid===true&&tr.valid===true;}catch{return false;}
 }
+function isMissingClusterPair(r){
+ if(configuredEngine!=='PostgreSql'||!clusterCapability?.canPreviewLogicalKey||r.key.kind!=='Constraint'||r.state!=='SourceOnly'||!r.source?.catalogSupported||r.target)return false;
+ try{const sr=JSON.parse(r.source.definition);return (sr.type==='p'||sr.type==='u')&&sr.valid===true;}catch{return false;}
+}
 async function startClusterReview(id,action){
- if(!clusterCapability?.canPreview||busy||invalidating||applyPending||!confirmDiscard('Rever CLUSTER numa operação separada'))return;
- await pendingReset;resetSelection();busy=true;updateButtons();await api('ddl/postgresql-cluster/preview',{catalogId:id,action});await poll();
+ const logical=action==='CreateLogicalKey';
+ if(!(logical?clusterCapability?.canPreviewLogicalKey:clusterCapability?.canPreview)||busy||invalidating||applyPending||!confirmDiscard('Rever CLUSTER numa operação separada'))return;
+ await pendingReset;resetSelection();busy=true;updateButtons();await api('ddl/postgresql-cluster/'+(logical?'preview-key':'preview'),logical?{catalogId:id}:{catalogId:id,action});await poll();
 }
 async function showClusterReview(){
- const {preview:p,expiresUtc}=await json('ddl/postgresql-cluster/preview');clearClusterReview();
- if(!p||!expiresUtc||Date.parse(expiresUtc)<=Date.now()||p.canApply||p.canExport)throw Error('Revisão CLUSTER não disponível neste candidato.');
- $('clusterReviewSummary').textContent=(p.action==='MarkPreference'?'Guardar preferência (não reorganiza a tabela)':'Reorganizar fisicamente uma vez')+' · '+(p.keyKind==='PrimaryKey'?'PRIMARY KEY':'UNIQUE')+' · '+objectLabel(p.constraint)+' · Origem: '+p.sourceRows+' linhas · Destino: '+p.targetRows+' linhas';
- $('clusterCommand').textContent=p.command;$('clusterWarnings').replaceChildren(...(p.warnings||[]).map(w=>el('li',w)));$('clusterExpiry').textContent='Expira às '+new Date(expiresUtc).toLocaleTimeString();$('clusterReview').hidden=false;$('clusterReviewTitle').focus({preventScroll:true});$('clusterReview').scrollIntoView({block:'start'});
+ const review=await json('ddl/postgresql-cluster/preview'),{preview:p,expiresUtc,revisionId,confirmation}=review;clearClusterReview();
+ if(!p||!expiresUtc||Date.parse(expiresUtc)<=Date.now()||p.canExport||(p.canApply&&(!clusterCapability?.canApply||!revisionId||!confirmation)))throw Error('Revisão CLUSTER não disponível neste candidato.');
+ $('clusterReviewSummary').textContent=(p.action==='CreateLogicalKey'?'Criar apenas chave lógica, sem CLUSTER':p.action==='MarkPreference'?'Guardar preferência (não reorganiza a tabela)':'Reorganizar fisicamente uma vez')+' · '+(p.keyKind==='PrimaryKey'?'PRIMARY KEY':'UNIQUE')+' · '+objectLabel(p.constraint)+' · Origem: '+p.sourceRows+' linhas · Destino: '+p.targetRows+' linhas';
+ $('clusterCommand').textContent=p.command;$('clusterWarnings').replaceChildren(...(p.warnings||[]).map(w=>el('li',w)));$('clusterExpiry').textContent='Expira às '+new Date(expiresUtc).toLocaleTimeString();$('clusterReview').hidden=false;
+ if(p.canApply){clusterExecutionReview=review;$('clusterApplyFields').hidden=false;$('clusterSpaceLabel').hidden=!p.spaceRequired;$('clusterRewriteLabel').hidden=!p.physicalRewriteRequired;$('clusterConfirmationText').textContent=confirmation;}
+ else if(p.action!=='CreateLogicalKey'&&clusterCapability?.canPreviewExecution&&p.catalogId){clusterReadReview=p;$('clusterExecutionReviewFields').hidden=false;}
+ updateClusterApply();$('clusterReviewTitle').focus({preventScroll:true});$('clusterReview').scrollIntoView({block:'start'});
  clusterReviewTimer=setTimeout(()=>{clearClusterReview();info('Revisão CLUSTER expirada. Volta a comparar.',true);},Math.max(0,Date.parse(expiresUtc)-Date.now()));
 }
 $('clusterReviewClose').onclick=()=>guard(invalidate);
@@ -209,6 +235,7 @@ function ddlRow(item){
    action.append(estimate);
   }
  }
+ if(isMissingClusterPair(r)){const b=el('button','Rever criação de chave lógica (sem CLUSTER)');b.onclick=()=>guard(()=>startClusterReview(r.id,'CreateLogicalKey'));action.append(b);}
  if(isClusterPair(r)){for(const [a,label] of [['MarkPreference','Rever preferência CLUSTER'],['RewriteHeapOnce','Rever reorganização pontual']]){const b=el('button',label);b.onclick=()=>guard(()=>startClusterReview(r.id,a));action.append(b);}}
  if(k.kind==='Table'&&r.source&&r.target){const b=el('button','Comparar dados desta tabela');b.onclick=()=>guard(()=>start('data',{schema:k.schema,table:k.name,key:[],allowLockingRead:$('locking').checked,maxSpoolMiB:Number($('quota').value)},()=>{$('schema').value=k.schema;$('table').value=k.name;$('key').value='';}));action.append(b);}
  n.append(action);

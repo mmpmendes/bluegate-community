@@ -23,7 +23,7 @@ def snapshot(node):
      'marker',(SELECT value FROM bg_cluster_review.marker))::text;""",True)
 
 def main():
-    before=inventory();h.check(not h.cmd(['docker','ps','-q']),'no concurrent Docker workloads');h.cmd(['docker','image','inspect',h.PG_IMAGE]);nonce=secrets.token_hex(24)
+    missing=os.environ.get('BLUEGATE_CLUSTER_MISSING_OBSERVER')=='1';before=inventory();h.check(not h.cmd(['docker','ps','-q']),'no concurrent Docker workloads');h.cmd(['docker','image','inspect',h.PG_IMAGE]);nonce=secrets.token_hex(24)
     names=[h.LAB+'-postgresql-'+x for x in ('src','dst')]
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]])
@@ -40,8 +40,8 @@ INSERT INTO bg_cluster_review.marker VALUES ('{marker}');
 GRANT USAGE ON SCHEMA bg_cluster_review TO dbcmp_reader;
 GRANT SELECT ON bg_cluster_review.marker TO dbcmp_reader;
 SET ROLE dbcmp_writer;
-CREATE TABLE bg_cluster_review.pk_items(id int NOT NULL CONSTRAINT pk_items_key PRIMARY KEY);
-CREATE TABLE bg_cluster_review.uq_items(id int NOT NULL CONSTRAINT uq_items_key UNIQUE);
+CREATE TABLE bg_cluster_review.pk_items(id int NOT NULL{' CONSTRAINT pk_items_key PRIMARY KEY' if is_src or not missing else ''});
+CREATE TABLE bg_cluster_review.uq_items(id int NOT NULL{' CONSTRAINT uq_items_key UNIQUE' if is_src or not missing else ''});
 INSERT INTO bg_cluster_review.pk_items VALUES {rows}; INSERT INTO bg_cluster_review.uq_items VALUES {rows};
 GRANT SELECT ON bg_cluster_review.pk_items,bg_cluster_review.uq_items TO dbcmp_reader;
 {('ALTER TABLE bg_cluster_review.pk_items CLUSTER ON pk_items_key; ALTER TABLE bg_cluster_review.uq_items CLUSTER ON uq_items_key;') if is_src else ''}
@@ -49,7 +49,7 @@ RESET ROLE;""")
             h.check(sql(node,"SHOW server_version_num;",True)=='170012','pinned native PG17.12 fixture')
         snapshots=[snapshot(n) for n in names]
         with h.relay_endpoint('PostgreSql',names[0],h.NETS[0]) as sp,h.relay_endpoint('PostgreSql',names[1],h.NETS[0]) as tp:
-            payload=json.dumps({'source':h.connection('PostgreSql',sp,'dbcmp_reader',h.READ),'target':h.connection('PostgreSql',tp,'dbcmp_reader',h.READ),'nonce':nonce})
+            payload=json.dumps({'source':h.connection('PostgreSql',sp,'dbcmp_reader',h.READ),'target':h.connection('PostgreSql',tp,'dbcmp_reader',h.READ),'nonce':nonce,'missing':missing})
             response=h.cmd([str(h.DOTNET),str(h.PG_CHECK_OBSERVER_HARNESS),'--cluster-product-readonly-lab'],input=payload+'\n',timeout=100)
             results=response.splitlines();h.check(len(results)==6 and all(x.startswith('PASS CLUSTER observer: ') for x in results),'six exact actual read-only witness checks')
             for x in results:print(x,flush=True)
@@ -62,11 +62,35 @@ RESET ROLE;""")
                         h.waitfor(lambda:urllib.request.urlopen(url,timeout=2).status==200,20);api=h.Api(url)
                         cap=api.req('ddl/postgresql-cluster/capability')[1]
                         h.check(cap['canPreview'] and cap['nativeValidated'] and not cap['canApply'] and not cap['canExport'],'authorized capability: qualified read-only review, no apply/export')
+                        if missing and not cap['canPreviewLogicalKey']:
+                            # Native typed reader qualification occurs before the
+                            # separately admitted normal-Web preview. Still prove
+                            # that the route refuses before a live connection.
+                            h.check(api.req('ddl/postgresql-cluster/preview-key',{'catalogId':'unqualified'})[0]==409,'missing logical review remains closed before qualification')
+                            api.req('close',{})
+                            return_after_observer=True
+                        else:
+                            return_after_observer=False
+                        if return_after_observer:
+                            h.check([snapshot(n) for n in names]==snapshots,'native physical rows and observed metadata unchanged both endpoints')
+                            return
+
                         api.connect('PostgreSql',h.connection('PostgreSql',sp,'dbcmp_reader',h.READ),h.connection('PostgreSql',tp,'dbcmp_reader',h.READ));api.compare('ddl')
                         status,page=api.req('ddl/page?filter=All&offset=0&limit=100&search=bg_cluster_review&objectKind=Constraint')
                         keys={x['row']['key']['name']:x['row'] for x in page['rows']};h.check(status==200 and set(keys)=={'pk_items_key','uq_items_key'},'two exact catalog object IDs visible in normal report')
                         for name,kind,table in (('pk_items_key','PrimaryKey','pk_items'),('uq_items_key','UniqueConstraint','uq_items')):
-                            row=keys[name];h.check(row['state']=='Equal' and row['source']['catalogSupported'] and row['target']['catalogSupported'],'logical constraint equal, physical review separate')
+                            row=keys[name]
+                            if missing:
+                                h.check(row['state']=='SourceOnly' and row['source']['catalogSupported'] and row['target'] is None,'source-only native logical key selection')
+                                h.check(api.req('ddl/postgresql-cluster/preview-key',{'catalogId':row['id']})[0]==202,'separate logical preview accepted '+kind)
+                                job=api.wait();h.check(job['state']=='complete' and not job['hasPreview'],'logical preview completed without generic eligibility')
+                                code,res=api.req('ddl/postgresql-cluster/preview');p=res['preview']
+                                sql_type='PRIMARY KEY' if kind=='PrimaryKey' else 'UNIQUE'
+                                expected=f"SET LOCAL default_tablespace = '';\nALTER TABLE ONLY \"bg_cluster_review\".\"{table}\" ADD CONSTRAINT \"{name}\" {sql_type} (\"id\");"
+                                h.check(code==200 and p['action']=='CreateLogicalKey' and p['keyKind']==kind and p['command']==expected and p['sourceRows']==p['targetRows']==3 and not p['canApply'] and not p['canExport'],'exact logical-only review, no physical command')
+                                h.check(api.req('review')[0]!=200 and api.req('export/sql?hash='+p['reviewSha256'])[0]!=200,'generic apply review and export unavailable')
+                                continue
+                            h.check(row['state']=='Equal' and row['source']['catalogSupported'] and row['target']['catalogSupported'],'logical constraint equal, physical review separate')
                             hashes=[]
                             for mode,sql_text in (('MarkPreference',f'ALTER TABLE "bg_cluster_review"."{table}" CLUSTER ON "{name}";'),('RewriteHeapOnce',f'CLUSTER "bg_cluster_review"."{table}" USING "{name}";')):
                                 h.check(api.req('ddl/postgresql-cluster/preview',{'catalogId':row['id'],'action':mode})[0]==202,'explicit typed preview accepted '+kind+' '+mode)
@@ -75,7 +99,7 @@ RESET ROLE;""")
                                 h.check(code==200 and p['action']==mode and p['keyKind']==kind and p['command']==sql_text and p['sourceRows']==p['targetRows']==3 and not p['canApply'] and not p['canExport'] and re.fullmatch('[a-f0-9]{64}',p['reviewSha256']) and 'expiresUtc' in res,'exact typed command and bounded redacted review')
                                 h.check(api.req('review')[0]!=200 and api.req('export/sql?hash='+p['reviewSha256'])[0]!=200,'generic apply review and export unavailable')
                             h.check(hashes[0]!=hashes[1],'mode-specific review digests')
-                        h.check(api.req('ddl/postgresql-cluster/preview',{'catalogId':'CLUSTER arbitrary','action':'MarkPreference'})[0]==202 and api.wait()['state']=='blocked','arbitrary id rejected without native command')
+                        h.check(api.req('ddl/postgresql-cluster/preview-key' if missing else 'ddl/postgresql-cluster/preview',{'catalogId':'CLUSTER arbitrary'} if missing else {'catalogId':'CLUSTER arbitrary','action':'MarkPreference'})[0]==202 and api.wait()['state']=='blocked','arbitrary id rejected without native command')
                         h.check(api.req('ddl/postgresql-cluster/preview')[0]==404,'failed review never leaves earlier approval state')
                         api.req('invalidate',{});h.check(api.req('ddl/postgresql-cluster/preview')[0]==404,'preview invalidated')
                         api.req('close',{})

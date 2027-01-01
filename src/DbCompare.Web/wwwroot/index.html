@@ -65,6 +65,11 @@
     <p id="clusterReviewSummary"></p><pre id="clusterCommand" tabindex="0"></pre>
     <ul id="clusterWarnings"></ul><p class="warning">Apenas revisão independente. Não é uma autorização de execução nem um equivalente de ordenação física mantida.</p>
     <p id="clusterExpiry" class="muted"></p>
+    <div id="clusterExecutionReviewFields" hidden><label>Cópia restaurada independente (ligação de leitura)<input id="clusterRestore" type="password" autocomplete="off" maxlength="8192"></label><button id="clusterReviewExecution" type="button" disabled>Qualificar revisão com cópia restaurada</button></div>
+    <div id="clusterApplyFields" hidden><p class="warning">Nunca repetir uma operação com resultado desconhecido. A operação atua apenas sobre a tabela e índice revistos.</p>
+      <div class="approval-checks"><label><input id="clusterReviewed" type="checkbox"> Li os comandos e aceito a operação revista.</label><label><input id="clusterBackup" type="checkbox"> Confirmei o backup e restauro independente.</label><label><input id="clusterMaintenance" type="checkbox"> Confirmei janela exclusiva de manutenção sem alterações concorrentes de catálogo/permissões.</label><label id="clusterSpaceLabel" hidden><input id="clusterSpace" type="checkbox"> Confirmei espaço suficiente para heap, índices, WAL e ordenação.</label><label id="clusterRewriteLabel" hidden><input id="clusterRewrite" type="checkbox"> Confirmo explicitamente a reorganização física pontual e alteração de endereços de linhas (CTIDs).</label></div>
+      <label>Escreve <span id="clusterConfirmationText"></span><input id="clusterConfirmation" autocomplete="off"></label><label>Credencial de escrita ordinária do destino (distinta dos leitores)<input id="clusterWriter" type="password" autocomplete="off" maxlength="8192"></label><button class="danger" id="clusterApply" type="button" disabled>Aplicar operação CLUSTER revista</button>
+    </div>
   </section>
   <section class="card review-card" id="review" hidden>
     <div class="toolbar"><div><h2>Revisão da seleção</h2><small id="selected">0 selecionadas</small></div><button id="clear">Limpar seleção</button></div>

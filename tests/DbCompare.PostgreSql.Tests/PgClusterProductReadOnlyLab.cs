@@ -7,9 +7,9 @@ using Npgsql;
 // Explicit disposable read-only test; never changes or opens a writer connection.
 internal static class PgClusterProductReadOnlyLab
 {
-    private sealed record Request(string Source,string Target,string Nonce);
+    private sealed record Request(string Source,string Target,string Nonce,bool Missing=false);
     private sealed class LabFailure(string message):Exception(message);
-    private static void Require(bool condition,string detail){if(!condition)throw new LabFailure(detail);}
+    private static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool condition,string detail){if(!condition)throw new LabFailure(detail);}
     private static void Pass(string detail)=>Console.WriteLine("PASS CLUSTER observer: "+detail);
     private static NpgsqlConnection Local(string raw)
     {
@@ -40,7 +40,21 @@ internal static class PgClusterProductReadOnlyLab
             foreach(var (table,name,kind) in new[]{("pk_items","pk_items_key",PostgreSqlAdapter.ClusterKeyKind.PrimaryKey),("uq_items","uq_items_key",PostgreSqlAdapter.ClusterKeyKind.UniqueConstraint)})
             {
                 var key=new ObjectKey(ObjectKind.Constraint,"bg_cluster_review",name,table);
-                var left=await PostgreSqlAdapter.ObserveClusterPreference(a,at,key,ct);var right=await PostgreSqlAdapter.ObserveClusterPreference(b,bt,key,ct);
+                var left=await PostgreSqlAdapter.ObserveClusterPreference(a,at,key,ct);
+                if(req.Missing)
+                {
+                    var missing=await PostgreSqlAdapter.ObserveClusterMissingHeap(b,bt,key,"id",ct);
+                    Require(left is not null&&missing is not null,kind+": source or target missing-key observation unavailable (source="+(left is not null)+", target="+(missing is not null)+")");
+                    Require(left!.KeyKind==kind&&left.Clustered&&left.Physical.SystemIdentifier!=missing!.SystemIdentifier&&left.Rows.SequenceEqual([1,5,9])&&missing.Rows.SequenceEqual([2,6,8]),kind+": exact marked source and independent target heap");
+                    Pass(kind+": marked source and independent exact missing heap observed");
+                    Require(report.SourceFingerprint==left.Catalog.Fingerprint&&report.TargetFingerprint==missing.Catalog.Fingerprint,kind+": missing key comparison fingerprint differs");
+                    Pass(kind+": missing heap tied to normal comparison fingerprints");
+                    var logical=PostgreSqlAdapter.ClusterLogicalKeyProductReview(report,left,missing);
+                    Require(logical is not null&&logical.KeyKind==kind&&logical.Command.Contains(" ADD CONSTRAINT ")&&!logical.Command.Contains("CLUSTER")&&logical.Action=="CreateLogicalKey"&&logical.SourceRows==3&&logical.TargetRows==3&&!logical.CanApply&&!logical.CanExport,kind+": typed logical-only review unavailable");
+                    Pass(kind+": typed logical-only creation review, counts only, no Apply or physical command");
+                    continue;
+                }
+                var right=await PostgreSqlAdapter.ObserveClusterPreference(b,bt,key,ct);
                 Require(left is not null&&right is not null,kind+": complete actual read-only observations unavailable (source="+(left is not null)+", target="+(right is not null)+")");
                 Require(left!.KeyKind==kind&&right!.KeyKind==kind&&left.Clustered&&!right.Clustered&&left.Physical.SystemIdentifier!=right.Physical.SystemIdentifier&&left.Rows.SequenceEqual([1,5,9])&&right.Rows.SequenceEqual([2,6,8]),kind+": markers, physical identities and distinct exact rows required");
                 Pass(kind+": ordinary native marker, exact local physical identity and row preservation witness");

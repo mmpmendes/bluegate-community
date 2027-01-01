@@ -10,18 +10,24 @@ namespace DbCompare.PostgreSql;
 public sealed partial class PostgreSqlAdapter
 {
     public sealed record ClusterProductCapability(string Mode,bool NativeValidated,bool CanPreview,bool CanApply,bool CanExport,
-        int MaxRowsPerEndpoint,ImmutableArray<ClusterPreferenceAction> Actions,ImmutableArray<string> Warnings);
+        int MaxRowsPerEndpoint,ImmutableArray<ClusterPreferenceAction> Actions,ImmutableArray<string> Warnings)
+    {
+        public bool CanPreviewLogicalKey=>ClusterLogicalKeyReaderQualified;
+        public bool CanPreviewExecution=>ClusterNativeProductWriterQualified;
+        public string LogicalKeyAction=>"CreateLogicalKey";
+    }
     public sealed record ClusterProductPreview(string Mode,ClusterPreferenceAction Action,ClusterKeyKind KeyKind,ObjectKey Constraint,
         string Command,string ReviewSha256,int SourceRows,int TargetRows,ImmutableArray<Risk> Risks,ImmutableArray<string> Warnings)
     {
         public bool CanApply=>false;
         public bool CanExport=>false;
+        public string CatalogId=>Constraint.Id;
     }
     // Separately qualified bounded reader, by actual PG17.12 source/target
     // observations and native typed review. This is not writer admission.
     public static bool ClusterProductReaderQualified=>true;
     public static ClusterProductCapability ClusterCapability()=>new("postgresql_cluster",ClusterProductReaderQualified,
-        ClusterProductReaderQualified,false,false,ClusterObservationRowLimit,[ClusterPreferenceAction.MarkPreference,ClusterPreferenceAction.RewriteHeapOnce],
+        ClusterProductReaderQualified,ClusterNativeProductWriterQualified,false,ClusterObservationRowLimit,[ClusterPreferenceAction.MarkPreference,ClusterPreferenceAction.RewriteHeapOnce],
         ["PostgreSQL CLUSTER is not a maintained clustered index like SQL Server; later writes do not preserve physical order.",
          "MarkPreference stores an index preference without reordering; the draft writer requires an ACCESS EXCLUSIVE witness for both modes. RewriteHeapOnce physically rewrites the heap and index, can change CTIDs, and requires a verified maintenance window and free space.",
          "Native bounded reader review only; no executable export or apply. Select an existing constraint-owned PRIMARY KEY or ordinary UNIQUE index."]);
