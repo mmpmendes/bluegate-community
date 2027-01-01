@@ -46,7 +46,8 @@ def verify_candidate(path,expected):
 def main():
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Explicit dedicated disposable writer selector required')
-    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--schema',choices=[x[0] for x in (*CASES,*EXISTING_CASES)]);a=p.parse_args();root=a.candidate.resolve()
+    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--schema',choices=[x[0] for x in (*CASES,*EXISTING_CASES)]);p.add_argument('--restore-bound',action='store_true',help='Qualify opaque provider wrapper on one new schema using independent restored dbcmp.');a=p.parse_args();root=a.candidate.resolve()
+    if a.restore_bound and a.schema not in ('bg_compose_n3','bg_compose_c4'):p.error('--restore-bound requires one new schema: bg_compose_n3 or bg_compose_c4')
     head,provider,dll,provider_hash,dll_hash=verify_candidate(root,a.src)
     assert shutil.disk_usage(root).free>=120*2**30 and shutil.disk_usage('/').free>=35*2**30
     assert next(int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:'))>=12*1024**2
@@ -55,6 +56,7 @@ def main():
     h.cmd(['docker','image','inspect',h.SQL_IMAGE]);before_inventory=inventory(h)
     out=Path(tempfile.mkdtemp(prefix='schema-variable-writer-evidence.',dir=root.parent));print('Evidence:',out,flush=True)
     lab=Lab(h,'SqlServer');src,dst=lab.names;existing=a.schema in {x[0] for x in EXISTING_CASES};cases=tuple(x for x in (EXISTING_CASES if existing else CASES) if a.schema is None or x[0]==a.schema)
+    restore_bound=existing or a.restore_bound
     results=[];made=False;failure=None
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
@@ -68,7 +70,7 @@ def main():
         if existing:
             assert len(cases)==1;s=cases[0][0];partial=[(s,1,True)]
             lab.tx(dst,f'CREATE SCHEMA {s} AUTHORIZATION {OWNER};\nGO\nCREATE TABLE {s}.parent (id int NOT NULL, code int NOT NULL);\nALTER TABLE {s}.parent ADD CONSTRAINT pk_parent PRIMARY KEY NONCLUSTERED (id);\nALTER TABLE {s}.parent ADD CONSTRAINT uq_parent UNIQUE NONCLUSTERED (code);\nGO\nINSERT {s}.parent VALUES(3,30),(4,40);\nGO\n','COMMIT')
-        backup,backup_db,backup_before=lab.backup_sql_cluster(dst) if existing else lab.backup(dst)
+        backup,backup_db,backup_before=lab.backup_sql_cluster(dst) if restore_bound else lab.backup(dst)
         if existing:
             h.check(lab.logical(dst,s)==lab.logical(backup,s,backup_db) and lab.rows(dst,partial[0])==lab.rows(backup,partial[0],backup_db),'actual restored existing parent schema and rows equal before review')
             backup_before=lab.snapshot(backup,partial,db=backup_db)
@@ -80,18 +82,18 @@ def main():
         source_before=lab.snapshot(src,cases);created=list(partial)
         with ExitStack() as stack:
             sp=stack.enter_context(h.relay_endpoint('SqlServer',src,h.NETS[0]));tp=stack.enter_context(h.relay_endpoint('SqlServer',dst,h.NETS[0]))
-            rp=stack.enter_context(h.relay_endpoint('SqlServer',backup,h.NETS[0])) if existing else tp
-            assert sp!=tp and (not existing or rp not in (sp,tp) and backup_db=='dbcmp')
+            rp=stack.enter_context(h.relay_endpoint('SqlServer',backup,h.NETS[0])) if restore_bound else tp
+            assert sp!=tp and (not restore_bound or rp not in (sp,tp) and backup_db=='dbcmp')
             for case in cases:
                 schema,n,chain=case;target_before=lab.snapshot(dst,created)
                 if existing:parent_before=existing_parent_raw(lab,dst,schema);existing_rows=lab.rows(dst,partial[0]);assert existing_rows[0]
                 else:assert not lab.raw(dst,schema).strip()
                 payload={'source':h.connection('SqlServer',sp,'dbcmp_reader',h.READ),'target':h.connection('SqlServer',tp,'dbcmp_reader',h.READ),'writer':h.connection('SqlServer',tp,OWNER,h.WRITE),'schema':schema,'owner':OWNER,'commit':True}
-                if existing:payload.update(existingNamespace=True,restored=h.connection('SqlServer',rp,'dbcmp_reader',h.READ))
+                if restore_bound:payload.update(existingNamespace=existing,restored=h.connection('SqlServer',rp,'dbcmp_reader',h.READ))
                 result=subprocess.run([str(h.DOTNET),str(dll),'--ordinary-schema-composition-native-lab'],input=json.dumps(payload)+'\n',cwd=root,text=True,capture_output=True,timeout=240)
                 safe=(result.stdout+'\n'+result.stderr).replace(h.READ,'[redacted]').replace(h.WRITE,'[redacted]').replace(h.PASSWORD,'[redacted]');log=out/(schema+'.log');log.write_text(safe);print(safe,flush=True)
                 checks=sum(x.startswith('PASS ') for x in safe.splitlines())
-                assert result.returncode==0 and checks==(10 if existing else 7) and 'Native ordinary SQL schema rollback terminal: rolled_back ordinary_schema_rollback_verified' in safe and 'Native ordinary SQL schema commit terminal: committed ordinary_schema_commit_verified' in safe,'native typed rollback/commit driver not fully qualified'
+                assert result.returncode==0 and checks==(10 if restore_bound else 7) and 'Native ordinary SQL schema rollback terminal: rolled_back ordinary_schema_rollback_verified' in safe and 'Native ordinary SQL schema commit terminal: committed ordinary_schema_commit_verified' in safe,'native typed rollback/commit driver not fully qualified'
                 created=[case] if existing else created+[case];after=lab.snapshot(dst,created);idx=lab.scopes.index(schema)
                 h.check(lab.logical(src,schema)==lab.logical(dst,schema),schema+' independent native normalized graph equals source')
                 h.check(lab.rows(dst,case)==(existing_rows+('',)*(n-1) if existing else ('',)*n),schema+' new tables empty; existing target rows preserved, no source data copied')
@@ -108,7 +110,7 @@ def main():
             assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB
             h.cmd(['docker','network','rm',h.NETS[0]])
     immutable=verify_candidate(root,a.src)==(head,provider,dll,provider_hash,dll_hash);unchanged=inventory(h)==before_inventory
-    receipt={'candidateCommit':head,'src':a.src,'providerSha256':provider_hash,'driverSha256':dll_hash,'inventoryUnchanged':unchanged,'sourceAndBuildUnchanged':immutable,'results':results,'failure':failure,'scope':'Native typed SQL ordinary schema writer, not normal Web Apply; independent restored target backup oracle.'}
+    receipt={'candidateCommit':head,'src':a.src,'restoreBound':restore_bound,'providerSha256':provider_hash,'driverSha256':dll_hash,'inventoryUnchanged':unchanged,'sourceAndBuildUnchanged':immutable,'results':results,'failure':failure,'scope':'Native typed SQL ordinary schema writer, not normal Web Apply; independent restored target backup oracle.'}
     f=out/'receipt.json';f.write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt SHA256:',sha(f),flush=True)
     assert unchanged and immutable and failure is None and len(results)==len(cases)
 
