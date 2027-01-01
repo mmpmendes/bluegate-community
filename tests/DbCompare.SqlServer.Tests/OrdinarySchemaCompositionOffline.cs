@@ -89,12 +89,13 @@ internal static class OrdinarySchemaCompositionOffline
         // Independent restored backup shape and existing row equality are both
         // necessary. These synthetic checks do not establish actual native proof.
         var existingProposal=existingTables!;
-        var existingCatalog=Snap([schema,..parent]);
+        var permission=new CatalogObject(new(ObjectKind.Permission,"dbo","database_permissions"),"[]",false,"inventory",[]);
+        var existingCatalog=Snap([schema,..parent,permission]);
         var parentKey=parent[0].Key;
         SqlServerOrdinarySchemaComposition.Side NativeSide(string server,int db,string digest)
         {
             var physical=new DropObservation(new ObservedSqlDatabase(server,"dbcmp",db,server,1433),true,
-                ImmutableDictionary<string,DropPhysicalObject>.Empty.Add(s.Id,new(s,5,0,"SCHEMA",null)).Add(parentKey.Id,new(parentKey,5,99,"U","version")));
+                ImmutableDictionary<string,DropPhysicalObject>.Empty.Add(s.Id,new(s,5,0,"SCHEMA",null)).Add(parentKey.Id,new(parentKey,5,99,"U","2026-01-01T00:00:00.000")));
             var native=new SqlServerSchemaCompositionObservation.Side(existingCatalog,physical,5,null,
                 [new("parent","U",99,0),new("PK_parent","PK",101,99),new("UQ_parent","UQ",102,99)],
                 [new("parent",99,"id",1),new("parent",99,"code",2)],
@@ -118,6 +119,40 @@ internal static class OrdinarySchemaCompositionOffline
               "physical replacement remains distinct and rejected");
         Check(SqlServerOrdinarySchemaComposition.BoundaryFailure(draft,asWriter with{ExistingRows=[new(parentKey,2,new string('c',64))]},true)=="rows",
               "existing target row-change boundary rejected");
+        var incoming=existingProposal.Commands.Single(c=>c.Kind==SqlServerSchemaCompositionGraph.Kind.ForeignKey&&c.Key.Parent=="child");
+        Check(SqlServerOrdinarySchemaComposition.ExistingInboundParent(existingProposal,incoming)==parentKey.Id,
+            "only typed inbound FK identifies the existing parent");
+        Check(SqlServerOrdinarySchemaComposition.ExistingInboundParent(existingProposal,existingProposal.Commands.First(c=>c.Kind==SqlServerSchemaCompositionGraph.Kind.Table)) is null,
+            "CREATE TABLE does not authorize existing parent version change");
+        var changedDate=ChangedPhysical(x=>x with{Modified="2026-01-01T00:00:01.000"});
+        Check(SqlServerOrdinarySchemaComposition.BoundaryFailure(draft,changedDate,true,acknowledgedParent:parentKey.Id) is null,
+            "immediate reviewed inbound FK accepts only monotonic parent version");
+        Check(SqlServerOrdinarySchemaComposition.BoundaryFailure(draft,ChangedPhysical(x=>x with{Modified="2025-01-01T00:00:00.000"}),true,acknowledgedParent:parentKey.Id)=="physical_modified_Table",
+            "inbound FK cannot accept decreasing parent version");
+        Check(SqlServerOrdinarySchemaComposition.BoundaryFailure(draft,ChangedPhysical(x=>x with{ObjectId=x.ObjectId+1,Modified="2026-01-01T00:00:01.000"}),true,acknowledgedParent:parentKey.Id)=="physical_identity_Table",
+            "inbound FK cannot accept replaced parent identity");
+        Check(SqlServerOrdinarySchemaComposition.BoundaryFailure(draft,asWriter,true,acknowledgedParent:parentKey.Id) is null,
+            "equal parent version is allowed after the exact FK at native timestamp precision");
+        Check(SqlServerOrdinarySchemaComposition.BoundaryFailure(draft,changedDate,true,acknowledgedParent:s.Id)=="physical_modified_Table",
+            "an unrelated acknowledged identity cannot authorize parent modification");
+        var unrelated=incoming with{Key=new(ObjectKind.Constraint,s.Name,"unreviewed_fk","child")};
+        Check(SqlServerOrdinarySchemaComposition.ExistingInboundParent(existingProposal,unrelated) is null,
+            "a foreign-key command outside the reviewed graph has no acknowledged parent");
+        var changedRows=changedDate with{ExistingRows=[new(parentKey,2,new string('d',64))]};
+        Check(SqlServerOrdinarySchemaComposition.BoundaryFailure(draft,changedRows,true,acknowledgedParent:parentKey.Id)=="rows",
+            "acknowledging parent version cannot mask simultaneous changed rows");
+        var catalog=changedDate.Native.Catalog;
+        var aclDrift=CatalogSnapshot.Create(Engine.SqlServer,catalog.Objects.Select(o=>o.Id==permission.Id?o with{Definition="[{\"state_desc\":\"GRANT\"}]"}:o),catalog.CoverageLimits);
+        var changedAcl=changedDate with{Native=changedDate.Native with{Catalog=aclDrift}};
+        Check(SqlServerOrdinarySchemaComposition.BoundaryFailure(draft,changedAcl,true,acknowledgedParent:parentKey.Id)=="catalog_definition_Permission",
+            "acknowledging parent version cannot mask simultaneous ACL metadata drift");
+        var changedColumn=changedDate with{Native=changedDate.Native with{Columns=changedDate.Native.Columns.SetItem(0,changedDate.Native.Columns[0] with{ColumnId=9})}};
+        Check(SqlServerOrdinarySchemaComposition.BoundaryFailure(draft,changedColumn,true,acknowledgedParent:parentKey.Id)=="existing_native_members",
+            "acknowledging parent version cannot mask simultaneous native column identity drift");
+        var bound=changedDate.Native.Physical.Objects;
+        Check(SqlServerOrdinarySchemaComposition.BoundaryFailure(draft,changedDate,true,bound) is null&&
+            SqlServerOrdinarySchemaComposition.BoundaryFailure(draft,ChangedPhysical(x=>x with{Modified="2026-01-01T00:00:02.000"}),true,bound)=="physical_modified_Table",
+            "subsequent boundary requires exact newly bound version");
         var restored=NativeSide("restored",5,rowDigest);
         var recovery=SqlServerOrdinarySchemaComposition.BindRecovery(draft,restored);
         Check(recovery is not null&&recovery.ReviewSha256.Length==64,"restored logical baseline and existing row digest bound");
