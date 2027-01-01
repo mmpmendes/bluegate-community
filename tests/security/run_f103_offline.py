@@ -1,0 +1,56 @@
+"""One fast, explicit offline F1-03 CI step; no live database or Docker."""
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+# Run only named, reviewed offline entry points. Never infer native-lab
+# selectors from source or invoke the disposable integration harness here.
+SELECTORS = {
+    'SqlServer': (
+        'append-nullable-offline', 'additional-scalar-offline',
+        'additional-nullable-append-offline', 'closed-widening-offline',
+        'integer-default-contract-offline', 'typed-literal-default-offline',
+        'typed-default-native-offline', 'additional-default-native-offline',
+        'direct-nullability-contract-offline', 'typed-null-fill-offline',
+    ),
+    'PostgreSql': (
+        'native-scalar-link-offline', 'additional-scalar-offline',
+        'nullable-append-offline', 'additional-append-offline',
+        'additional-append-web-offline', 'broad-append-offline',
+        'broad-append-web-offline', 'native-widening-offline',
+        'scalar-widen-offline', 'required-default-effect-offline',
+        'broad-default-offline', 'broad-default-web-offline',
+        'native-nullability-offline', 'broad-direct-null-offline',
+        'direct-null-product-web-offline', 'native-null-fill-effect-offline',
+        'broad-null-fill-effect-offline', 'fill-product-web-offline',
+    ),
+}
+PYTHON = (
+    'test_column_append_normal_web', 'test_column_default_native_reference',
+    'test_column_direct_null_normal_web', 'test_column_existing_default_fill_normal_web',
+    'test_column_family_native_reference', 'test_column_nullability_native_reference',
+    'test_column_signed_default_normal_web', 'test_column_widen_native_reference',
+    'test_column_widen_normal_web', 'test_native_snapshot_batch',
+    'test_pg_additional_nullable_append_normal_web', 'test_pg_broad_append_normal_web',
+    'test_pg_broad_default_normal_web', 'test_sql_additional_literal_default_typed_native',
+    'test_sql_additional_nullable_append_normal_web', 'test_sql_broad_existing_default_fill_native',
+    'test_sql_integer_default_typed_native', 'test_sql_multi_default_append_normal_web',
+    'test_sql_multi_default_append_typed_native', 'test_sql_typed_default_native',
+    'test_sql_typed_default_normal_web',
+)
+
+
+def main():
+    for engine, selectors in SELECTORS.items():
+        assembly = ROOT / 'tests' / f'DbCompare.{engine}.Tests' / 'bin' / 'Release' / 'net10.0' / f'DbCompare.{engine}.Tests.dll'
+        if not assembly.is_file():
+            raise SystemExit(f'Build Release solution first: {assembly.name}')
+        for selector in selectors:
+            print(f'\n{engine}: --{selector}', flush=True)
+            subprocess.run(['dotnet', str(assembly), '--' + selector], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, '-B', '-m', 'unittest', *PYTHON], cwd=ROOT / 'tests' / 'security', check=True)
+
+
+if __name__ == '__main__':
+    main()
