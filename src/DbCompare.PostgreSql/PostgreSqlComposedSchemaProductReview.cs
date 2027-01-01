@@ -8,10 +8,20 @@ public sealed partial class PostgreSqlAdapter:IOrdinarySchemaExecutionProvider
     // Independent bounded native read-only preview admission. Historical
     // single-table and empty schema paths are not changed. No generic Apply.
     public static bool ComposedSchemaNativeReaderQualified=>false;
-    public bool OrdinarySchemaPreviewQualified=>ComposedSchemaNativeReaderQualified;
+    public bool OrdinarySchemaPreviewQualified=>ComposedSchemaNativeReaderQualified||RelatedSchemaNativeReaderQualified;
+    private static bool RelatedSelection(ComparisonReport report,string catalogId)
+    {
+        var schema=report.Source.Objects.SingleOrDefault(o=>o.Id==catalogId)?.Key;
+        return schema is {Kind:ObjectKind.Schema,Parent:null}&&schema.Schema==schema.Name&&report.Source.Objects.Any(o=>o.Key.Schema==schema.Name&&o.Key.Kind is ObjectKind.Constraint or ObjectKind.Index);
+    }
     public Task<OrdinarySchemaProviderPreview> PrepareOrdinarySchemaPreviewAsync(Endpoint source,Endpoint target,ComparisonReport report,
         string catalogId,CancellationToken cancellationToken)
     {
+        if(RelatedSelection(report,catalogId))
+        {
+            if(!RelatedSchemaNativeReaderQualified)throw new PlanBlockedException("pg_related_schema_reader_pending","Native related schema review qualification is pending.");
+            return PrepareRelatedSchemaReadOnlyAsync(source,target,report,catalogId,cancellationToken);
+        }
         if(!ComposedSchemaNativeReaderQualified)throw new PlanBlockedException("pg_composed_schema_reader_pending","Native multi-table schema review qualification is pending.");
         return PrepareComposedSchemaReadOnlyAsync(source,target,report,catalogId,cancellationToken);
     }
