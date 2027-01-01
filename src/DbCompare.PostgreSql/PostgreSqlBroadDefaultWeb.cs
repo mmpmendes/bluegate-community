@@ -15,7 +15,7 @@ public sealed partial class PostgreSqlAdapter
     private static readonly ConditionalWeakTable<ExportPlan,BroadDefaultWebExecution> BroadDefaultWebPlans=new();
     public static bool BroadRequiredDefaultWebQualified=>true;
     public static bool BroadNullableDefaultWebQualified=>true;
-    public static bool BroadFutureDefaultWebQualified=>false;
+    public static bool BroadFutureDefaultWebQualified=>true;
     private static bool BroadDefaultQualified(E.Operation op,ComparisonReport report,ObjectKey key)=>op switch
     {
         E.Operation.AddRequiredDefault=>BroadRequiredDefaultWebQualified,

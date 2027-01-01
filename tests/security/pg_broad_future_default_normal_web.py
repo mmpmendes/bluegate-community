@@ -25,7 +25,16 @@ class Lab(P.BroadDefaultLab):
             n=self.qname(NEG[0]);default="DEFAULT 'new future'" if source else "";self.tx(node,f"CREATE TABLE {n}(id integer NOT NULL,value text {default} NULL); INSERT INTO {n}(id,value) VALUES (1,NULL);",'COMMIT')
             n=self.qname(NEG[1]);self.tx(node,f"CREATE TABLE {n}(id integer NOT NULL,value boolean DEFAULT {'true' if source else 'false'} NULL); INSERT INTO {n}(id) VALUES (1);",'COMMIT')
     def negative_state(self,node):
-        return tuple((self.catalog(node,n),self.all_rows(node,n),self.admin(node,f"SELECT to_jsonb(a)::text FROM pg_attribute a WHERE a.attrelid='{self.qname(n)}'::regclass ORDER BY a.attnum; SELECT to_jsonb(d)::text FROM pg_attrdef d WHERE d.adrelid='{self.qname(n)}'::regclass ORDER BY d.adnum;")) for n in NEG)
+        # Negative tables deliberately lack the positive case's old_value column.
+        # Observe their exact declarations, complete native binary tuples (with
+        # duplicates and explicit NULL framing), and raw attribute/default rows.
+        observed=[]
+        for n,send in zip(NEG,('textsend','boolsend'),strict=True):
+            table=self.qname(n)
+            rows=tuple(sorted(self.admin(node,f"SELECT (CASE WHEN id IS NULL THEN 'N' ELSE 'V'||encode(pg_catalog.int4send(id),'hex') END)||':'||(CASE WHEN value IS NULL THEN 'N' ELSE 'V'||encode(pg_catalog.{send}(value),'hex') END) FROM {table};").splitlines()))
+            raw=self.admin(node,f"SELECT to_jsonb(a)::text FROM pg_attribute a WHERE a.attrelid='{table}'::regclass ORDER BY a.attnum; SELECT to_jsonb(d)::text FROM pg_attrdef d WHERE d.adrelid='{table}'::regclass ORDER BY d.adnum;")
+            observed.append((self.case_logical(node,n),rows,raw))
+        return tuple(observed)
     def revision(self,node):
         n=self.qname(CASE)
         return json.loads(self.admin(node,f"""SELECT jsonb_build_object('attrXmin',a.xmin::text,'attrCtid',a.ctid::text,'attver',a.attoptions,

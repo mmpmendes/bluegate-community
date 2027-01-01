@@ -14,4 +14,22 @@ class FutureDefaultWebTests(unittest.TestCase):
         lab=Lab(H(),'PostgreSql')
         self.assertNotEqual(lab.qname(NEG[0]),lab.qname(NEG[1]))
         self.assertEqual(lab.fields(CASE)[0].name,'value')
+    def test_negative_oracle_uses_actual_column_shapes_and_native_bytes(self):
+        class Probe(Lab):
+            def case_logical(self,node,name):
+                return (node,name,'declaration')
+            def admin(self,node,sql):
+                self.queries.append((node,sql))
+                return 'V00000001:N\nV00000001:N\nV00000002:V01' if 'int4send' in sql else 'raw catalog'
+        lab=Probe(H(),'PostgreSql');lab.queries=[]
+        state=lab.negative_state('target')
+        self.assertEqual(len(state),2)
+        for idx,(decl,rows,raw) in enumerate(state):
+            self.assertEqual(decl,('target',NEG[idx],'declaration'))
+            self.assertEqual(rows,('V00000001:N','V00000001:N','V00000002:V01'))
+            self.assertEqual(raw,'raw catalog')
+        self.assertIn('pg_catalog.textsend(value)',lab.queries[0][1])
+        self.assertIn('pg_catalog.boolsend(value)',lab.queries[2][1])
+        self.assertTrue(all('old_value' not in q for _,q in lab.queries))
+        self.assertTrue(all('pg_attrdef' in lab.queries[i][1] for i in (1,3)))
 if __name__=='__main__':unittest.main()
