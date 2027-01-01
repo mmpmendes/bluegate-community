@@ -18,7 +18,7 @@ python3 -m py_compile tests/security/pg_existing_schema_normal_apply.py tests/se
 Only after the coordinator qualifies the provider, gates, local pinned image and resources, and builds the exact candidate normally, run:
 
 ```sh
-BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_EXISTING_SCHEMA_NORMAL_APPLY_ONLY=1 DB_SECURITY_DOTNET=/m_data/db-compare-work/tools/dotnet10/dotnet python3 tests/security/pg_existing_schema_normal_apply.py --candidate /path/to/qualified/candidate --src 40_HEX_GIT_SRC_TREE
+BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_EXISTING_SCHEMA_NORMAL_APPLY_ONLY=1 DB_SECURITY_DOTNET=/path/to/dotnet python3 tests/security/pg_existing_schema_normal_apply.py --candidate /path/to/qualified/candidate --src 40_HEX_GIT_SRC_TREE
 ```
 
 `--schema` may be repeated to restrict cases. The script requires exactly its selector, verifies source tree and Web binary hashes, at least 120 GiB free on the candidate filesystem, 35 GiB on root, 12 GiB available memory, no running Docker workloads and the harness's pinned PostgreSQL image. It records a receipt and inventory comparison under the candidate's parent. Four positive cases plus four separate late-collision labs run by default; there is no claimed native/Web pass count before execution. With gates false the capability check aborts before any Apply request, produces no passing receipt, and cleans up its own labels. It does not activate or ask to activate gates.
