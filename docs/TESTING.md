@@ -328,3 +328,29 @@ Candidato congelado `e204acf`, árvore `src` `9ebf2fd645f0c86b1ffb0a2bce9dda8403
 | Aplicação Web de PK/UNIQUE ausentes (criação lógica, preferência e reescrita distintas) | 140/140 | `cf1d267c6e39d6a02a1d9682a76924122e4f00a93f0a7ca1df0cf8ccf669b8f8` |
 
 **Total: 2.491/2.491 verificações reais.** As três execuções verificaram inventário Docker, código e build intactos. Provas adicionais nativas anteriores à integração: 67/67 semântica de motor, 66/66 escritor físico tipado, 34/34 e 40/40 escritor lógico rollback e commit. [Âmbito e limitações](POSTGRESQL-CLUSTER-PREFERENCE.md), [seletores e instruções](F1-PG-CLUSTER-NORMAL-WEB-FIXTURE.md). A regressão é funcional ordinária, com ensaios específicos de segurança/rollback e rejeição de revisão desatualizada; não certifica adversariedade global ou perda física de confirmação durante commit. Não é uma publicação de imagem ou prova de ordenação física mantida no PostgreSQL.
+
+## F1-01 Grupos ordinários de schema
+
+Os seguintes ensaios dedicados são evidência de variantes representativas, em motores reais descartáveis e cópias restauradas independentes. As provas foram realizadas em candidatos sucessivos, não são contagem de uma única regressão nem prova exaustiva.
+
+| Percurso | Verificações reais aprovadas | Âmbito |
+|---|---:|---|
+| Referências nativas independentes (SQL Server e PostgreSQL) | 107 | Grafos 1–4 tabelas, constraints/FKs, rollback e inventário. |
+| SQL Server variável, executor nativo + wrapper de restauro | 60 + 47 | Owner não-dbo, schema novo ou equivalente com novos membros. |
+| SQL Server Web normal | 350 | Sete cenários positivos (1/2/3 independentes, 2/4 relacionadas, 2/4 com pai existente), colisão tardia e recomparação. |
+| SQL Server FK composta | 45 + 7 diretas | Web normal; ordem de chave dupla ASC/DESC e referência; rollback; rejeição nativa da referência invertida. |
+| PostgreSQL schema novo Web | 169 + 32 | Duas/três independentes, duas/quatro relacionadas, colisão tardia. |
+| PostgreSQL schema existente vazio Web | 184 | Duas/três heaps e colisões, owner sem CREATE na base. |
+| PostgreSQL pai existente + prova de backup | 34 nativas + 150 Web | PK e UNIQUE, duas/quatro tabelas, restore de catálogo igual mas dados divergentes rejeitado antes de escrita, commit/rollback e colisão. |
+
+Todos os percursos com commit verificaram recompare, novos objetos vazios, origem, dados anteriores e objetos não selecionados preservados. Os ensaios confirmaram inventário Docker intacto e rejeição de reutilização da revisão. Os oracles independentes SQL Server distinguem exclusivamente o avanço de `modify_date` por FK inbound legítima; preservam a restante identidade, metadados, ACL e dados. O grupo PostgreSQL populado lê o pai no destino e restore em transação só de leitura na revisão; revalida o testemunho do destino sob lock e da restauração imediatamente antes de executar. O requisito de manutenção exclusiva prevalece; não é certificação de toda a cópia restaurada.
+
+Seletores dedicados (cada um exige `BLUEGATE_LAB_TERMS_ACCEPTED=1`, build Release exato, Docker local sem workloads alheios, bases descartáveis e recursos conforme documentado; não combinar seletores):
+
+- `BLUEGATE_SCHEMA_VARIABLE_NORMAL_APPLY_ONLY=1` com `tests/security/schema_variable_normal_apply.py --engine SqlServer|PostgreSql --candidate <checkout> --src <árvore-src-exata> --schema <caso>` (repetir opções de schema conforme a fixture; sem alternativa por Apply genérico).
+- `BLUEGATE_PG_EXISTING_SCHEMA_NORMAL_APPLY_ONLY=1` com `tests/security/pg_existing_schema_normal_apply.py` para schema existente.
+- `BLUEGATE_SQL_COMPOSITE_SCHEMA_NORMAL_APPLY_ONLY=1` com `tests/security/sql_schema_composite_normal_apply.py` para FK composta.
+
+Rever os limites por operação na [matriz de restrições](CAPABILITY-RESTRICTIONS.md). A regressão integral e o CI do candidato final são condições de integração separadas. A árvore de produto `83d9b1b41a499f360f2244ef92c67c27c355dda4` passou build Release locked sem erros/avisos, **1.615 testes unitários/servidor**, **335 verificações focadas**, **66 testes Python offline** e **96 verificações de browser offline** mais os controlos JavaScript. No mesmo produto houve **216/216 verificações reais adicionais** de compatibilidade da revisão SQL Server existente, PostgreSQL novo e schema PostgreSQL vazio existente, além do ensaio populado de 150 verificações acima.
+
+A regressão ordinária integral do candidato passou **79/79 casos, 2.245/2.245 verificações**, com quatro executores e inventário Docker, código e build inalterados. O manifesto de staging vinculou o commit de produto `ea2d8a4c5a47413e6f06f99b3b4dee5871b4cc60` à árvore de produto acima; a cópia test-only adicionou apenas as fixtures da allowlist anterior. SHA-256 do recibo: `e543666286e913109002f8c10ea9dfb4fdcb1b78654e8c9de70532d365ba9898`. Alterações documentais posteriores não alteram essa árvore. A cobertura não é certificação de todas as permutações possíveis ou de segurança universal; CI e integração são etapas distintas.

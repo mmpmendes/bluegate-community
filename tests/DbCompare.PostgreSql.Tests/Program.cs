@@ -2,6 +2,191 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
 
+if(args is ["--populated-related-schema-native-lab"]){Environment.ExitCode=await PgPopulatedRelatedSchemaNativeLab.Run();return;}
+if(args is ["--existing-composed-schema-native-lab"]){Environment.ExitCode=await PgExistingComposedSchemaNativeLab.Run();return;}
+if(args is ["--existing-composed-schema-offline"]){
+    const string sc="bg_schema_many";var sk=Schema(sc);var owner="dbcmp_writer";
+    var common=new[]{Defaults(version:170012),Roles(),PgIndexEvidence(true,true)};
+    string[] env=[PostgreSqlAdapter.SchemaEnvironmentEvidence,PostgreSqlAdapter.CheckEnvironmentEvidence,PostgreSqlAdapter.DefaultEnvironmentEvidence,
+        PostgreSqlAdapter.ViewEnvironmentEvidence,PostgreSqlAdapter.UniqueEnvironmentEvidence,PostgreSqlAdapter.SingleTableSchemaEnvironmentEvidence];
+    foreach(int count in new[]{2,3,7,32})
+    {
+        var tables=Enumerable.Range(0,count).Select(i=>new ObjectKey(ObjectKind.Table,sc,$"table_{i:D2}")).ToArray();
+        var cols=tables.Select(t=>PgIndexColumn(t,"n")).ToArray();
+        var more=tables.Zip(cols).SelectMany(x=>new[]{"PostgreSQL independent CHECK table: "+x.First.Id,
+            "PostgreSQL independent DEFAULT column: "+x.Second.Key.Id,"PostgreSQL direct view base type context: "+x.First.Id,"PostgreSQL UNIQUE table outbound context: "+x.First.Id}).ToArray();
+        var objects=new List<CatalogObject>(common){Obj(sk,new{Kind="schema"}),SchemaPermission(sc,owner)};
+        foreach(var (manyTable,manyColumn) in tables.Zip(cols))objects.AddRange([PgIndexTable(manyTable),manyColumn,PgIndexPermission(manyTable)]);
+        objects.Add(Namespace(tables.SelectMany(t=>new[]{(sc,"_"+t.Name),(sc,t.Name)}).ToArray()));objects.Add(PgRelationNames(true,tables.Select(t=>(sc,t.Name,"r")).ToArray()));
+        var source=CatalogSnapshot.Create(Engine.PostgreSql,objects,[..env,..more]);var target=CatalogSnapshot.Create(Engine.PostgreSql,[..common,Namespace(),PgRelationNames(true),Obj(sk,new{Kind="schema"}),SchemaPermission(sc,owner)],[..env,PostgreSqlAdapter.EmptySchemaEvidence(sk.Id)]);
+        var manyReport=PostgreSqlAdapter.Compare(source,target) with{SourceEndpoint=new("127.0.0.1:5432","dbcmp"),TargetEndpoint=new("127.0.0.1:5433","dbcmp")};
+        var native=new PostgreSqlAdapter.IdentityEnvironment(new("dbcmp",1,"1234","127.0.0.1",5432),9,owner);
+        var heaps=tables.Select((t,i)=>{long oid=100+i*10;return new PostgreSqlAdapter.ComposedSchemaHeap(new("127.0.0.1",5432,"dbcmp","1234",1,sc,t.Name,"n","_"+t.Name,9,oid,1,oid+1,oid+2,oid+3,170012,1),false);}).ToImmutableArray();
+        var scope=new PostgreSqlAdapter.ComposedSchemaScope(native,heaps);
+        var existing=new PostgreSqlAdapter.IdentityEnvironment(new("dbcmp",1,"5678","127.0.0.1",5433),10,owner);
+        var endpoint=manyReport.TargetEndpoint!;
+        var draft=PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport,scope,existing,endpoint);
+        Check(draft is not null&&!draft.Graph.CanApply&&draft.ExpectedTarget.Fingerprint==source.Fingerprint&&draft.Tables.SequenceEqual(tables),"PG existing exact projected namespace "+count);
+        Check(draft!.Commands.Length==count&&draft.Commands.All(c=>c.StartsWith("CREATE TABLE ",StringComparison.Ordinal))&&draft.Graph.Ordered.Length==1+2*count&&draft.Graph.Ordered.Single(n=>n.Id==sk.Id).State==OrdinarySchemaState.Equivalent&&draft.Graph.Ordered.Where(n=>n.Id!=sk.Id).All(n=>n.State==OrdinarySchemaState.Absent),"PG existing graph equivalent root and exact new table batches "+count);
+        Check(PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport,scope with{Heaps=heaps.RemoveAt(0)},existing,endpoint) is null,"PG existing partial scope rejected "+count);
+        Check(PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport,scope,existing with{Database=native.Database},endpoint) is null,"PG existing same physical endpoint rejected "+count);
+        Check(PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport,scope,existing with{Owner="wrong_owner"},endpoint) is null,"PG existing owner mismatch rejected "+count);
+        Check(PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport,scope,existing with{NamespaceOid=0},endpoint) is null,"PG existing invalid namespace physical descriptor rejected "+count);
+        Check(PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport with{Target=CatalogSnapshot.Create(Engine.PostgreSql,target.Objects,env)},scope,existing,endpoint) is null,"PG existing missing empty marker rejected "+count);
+        Check(PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport with{Target=CatalogSnapshot.Create(Engine.PostgreSql,target.Objects.Append(PgIndexTable(tables[0])),target.CoverageLimits)},scope,existing,endpoint) is null,"PG populated target cannot enter empty namespace path "+count);
+    }
+    return;
+}
+if(args is ["--related-schema-projection-offline"]){
+    const string sc="bg_related",owner="dbcmp_writer";var sk=Schema(sc);ObjectKey parent=new ObjectKey(ObjectKind.Table,sc,"parent"),child=new ObjectKey(ObjectKind.Table,sc,"child"),third=new ObjectKey(ObjectKind.Table,sc,"third");
+    string[] env=[PostgreSqlAdapter.SchemaEnvironmentEvidence,PostgreSqlAdapter.CheckEnvironmentEvidence,PostgreSqlAdapter.DefaultEnvironmentEvidence,PostgreSqlAdapter.ViewEnvironmentEvidence,PostgreSqlAdapter.UniqueEnvironmentEvidence,PostgreSqlAdapter.PrimaryCreationEnvironmentEvidence,PostgreSqlAdapter.ForeignKeyEnvironmentEvidence,PostgreSqlAdapter.SingleTableSchemaEnvironmentEvidence];
+    var sourceEndpoint=new EndpointIdentity("127.0.0.1:5432","dbcmp");var targetEndpoint=new EndpointIdentity("127.0.0.1:5433","dbcmp");
+    var sourceEnv=new PostgreSqlAdapter.IdentityEnvironment(new("dbcmp",1,"1234","10.0.0.2",5432),9,owner);var absent=new PostgreSqlAdapter.SingleTableSchemaAbsence("127.0.0.1",5433,"dbcmp","5678",1,sc,170012);
+    foreach(var (kind,nullable,withIndex,independentKey,twoParentKeys) in new[]{("p",true,true,false,false),("u",false,false,true,false),("p",false,false,false,false),("u",true,false,false,false),("p",true,true,false,true)})
+    {
+        var pc=WithDefault(PgIndexColumn(parent,"id"),null,false);var payload=twoParentKeys?WithDefault(PgIndexColumn(parent,"payload",2),null,false):PgIndexColumn(parent,"payload",2);var cc=WithDefault(PgIndexColumn(child,"parent_id"),null,nullable);var tc=WithDefault(PgIndexColumn(third,"n"),null,false);
+        var pk=new ObjectKey(ObjectKind.Constraint,sc,"key_parent","parent");var fk=new ObjectKey(ObjectKind.Constraint,sc,"fk_child","child");var uk=new ObjectKey(ObjectKind.Constraint,sc,"key_third","third");
+        string keySql=(kind=="p"?"PRIMARY KEY":"UNIQUE")+" (id)";string indexSql=$"CREATE UNIQUE INDEX key_parent ON {sc}.parent USING btree (id)";string fkSql=$"FOREIGN KEY (parent_id) REFERENCES {sc}.parent(id)";
+        var pkObj=Obj(pk,new{Type=kind,Sql=keySql,Valid=true},true,parent.Id,pc.Id);var fkObj=Obj(fk,new{Type="f",Sql=fkSql,Valid=true,RiTriggers="OOOO"},true,child.Id,cc.Id,parent.Id,pc.Id,pk.Id);
+        var srcObjs=new List<CatalogObject>{Defaults(version:170012),Roles(),Obj(sk,new{Kind="schema"}),SchemaPermission(sc,owner),PgIndexTable(parent),PgIndexPermission(parent),pc,payload,PgIndexTable(child),PgIndexPermission(child),cc,PgIndexTable(third),PgIndexPermission(third),tc,pkObj,fkObj};
+        var relations=new List<(string Schema,string Name,string Kind)>{(sc,"parent","r"),(sc,"child","r"),(sc,"third","r"),(sc,"key_parent","i")};
+        var proofs=new List<(string Schema,string Table,string Name,string Owner,string[] Keys,bool Ordinary)>{(sc,"parent","key_parent",owner,["id"],false)};
+        var ids=new List<PostgreSqlAdapter.RelatedIndex>{new(400,100,401,"key_parent","id",true,kind=="p",500,indexSql)};
+        var constraints=new List<PostgreSqlAdapter.RelatedConstraint>{new(500,100,"key_parent",kind,"id",400,0,null,keySql),new(501,110,"fk_child","f","parent_id",400,100,"id",fkSql)};
+        if(twoParentKeys)
+        {
+            var k2=new ObjectKey(ObjectKind.Constraint,sc,"key_payload","parent");
+            string x2=$"CREATE UNIQUE INDEX key_payload ON {sc}.parent USING btree (payload)";
+            srcObjs.Add(Obj(k2,new{Type="u",Sql="UNIQUE (payload)",Valid=true},true,parent.Id,payload.Id));
+            relations.Add((sc,"key_payload","i"));proofs.Add((sc,"parent","key_payload",owner,["payload"],false));
+            ids.Add(new(430,100,431,"key_payload","payload",true,false,503,x2));
+            constraints.Add(new(503,100,"key_payload","u","payload",430,0,null,"UNIQUE (payload)"));
+        }
+        var coverage=new List<string>(env);
+        foreach(var t in new[]{parent,child,third})coverage.AddRange(["PostgreSQL direct view base type context: "+t.Id,"PostgreSQL UNIQUE table outbound context: "+t.Id]);
+        if(withIndex){var ix=PgIndex(child,"ix_child","parent_id");srcObjs.Add(ix);relations.Add((sc,"ix_child","i"));proofs.Add((sc,"child","ix_child",owner,["parent_id"],true));ids.Add(new(410,110,411,"ix_child","parent_id",false,false,0,$"CREATE INDEX ix_child ON {sc}.child USING btree (parent_id)"));}
+        if(independentKey){var thirdSql=$"CREATE UNIQUE INDEX key_third ON {sc}.third USING btree (n)";srcObjs.Add(Obj(uk,new{Type="u",Sql="UNIQUE (n)",Valid=true},true,third.Id,tc.Id));relations.Add((sc,"key_third","i"));proofs.Add((sc,"third","key_third",owner,["n"],false));ids.Add(new(420,120,421,"key_third","n",true,false,502,thirdSql));constraints.Add(new(502,120,"key_third","u","n",420,0,null,"UNIQUE (n)"));coverage.Add(PostgreSqlAdapter.ReferenceKeyEvidence(uk,"n","key_third","UNIQUE (n)",thirdSql,"u")!);}
+        else coverage.AddRange(["PostgreSQL independent CHECK table: "+third.Id,"PostgreSQL independent DEFAULT column: "+tc.Id]);
+        if(!nullable&&!withIndex)coverage.Add(PostgreSqlAdapter.ForeignKeyEvidence(fk,"parent_id","parent","id","key_parent",fkSql,keySql,indexSql,kind)!);
+        srcObjs.AddRange([Namespace(new[]{parent,child,third}.SelectMany(t=>new[]{(sc,t.Name),(sc,"_"+t.Name)}).ToArray()),PgRelationNames(true,relations.ToArray()),PgIndexEvidence(true,true,proofs.ToArray())]);
+        var src=CatalogSnapshot.Create(Engine.PostgreSql,srcObjs,coverage);var dst=CatalogSnapshot.Create(Engine.PostgreSql,[Defaults(version:170012),Roles(),Namespace(),PgRelationNames(true),PgIndexEvidence(true,true)],env);
+        ComparisonReport Make(CatalogSnapshot a,CatalogSnapshot b)=>PostgreSqlAdapter.Compare(a,b) with{SourceEndpoint=sourceEndpoint,TargetEndpoint=targetEndpoint};
+        var relatedReport=Make(src,dst);
+        var scope=new PostgreSqlAdapter.RelatedSchemaScope(sourceEnv,[new(100,101,102,103,"parent"),new(110,111,112,113,"child"),new(120,121,122,123,"third")],
+            [new(100,1,"id",true,1),new(100,2,"payload",twoParentKeys,1),new(110,1,"parent_id",!nullable,1),new(120,1,"n",true,1)],ids.ToImmutableArray(),constraints.ToImmutableArray(),[900,901,902,903]);
+        var draft=PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,scope,absent,sourceEndpoint);
+        Check(draft is not null&&!draft.CanApply&&!draft.Graph.CanApply&&draft.ExpectedTarget.Fingerprint==src.Fingerprint,"PG related whole-schema exact predicted catalog/coverage "+kind+"/nullable:"+nullable+"/IX:"+withIndex+"/third key:"+independentKey);
+        var parentPrimitives=srcObjs.Where(o=>o.Key.Schema==sc&&(o.Key.Kind==ObjectKind.Schema||
+            o.Key.Kind==ObjectKind.Permission&&(o.Key.Name=="Schema:"+sc||o.Key.Name=="Table:parent")||o.Key==parent||o.Key.Parent=="parent")).ToList();
+        var parentCoverage=new List<string>(env){ "PostgreSQL direct view base type context: "+parent.Id, "PostgreSQL UNIQUE table outbound context: "+parent.Id };
+        if(!twoParentKeys)parentCoverage.Add(PostgreSqlAdapter.ReferenceKeyEvidence(pk,"id","key_parent",keySql,indexSql,kind)!);
+        var existingObjects=new List<CatalogObject>{Defaults(version:170012),Roles(),Namespace((sc,"parent"),(sc,"_parent")),
+            PgRelationNames(true,relations.Where(r=>r.Name=="parent"||r.Name=="key_parent"||r.Name=="key_payload").ToArray()),
+            PgIndexEvidence(true,true,proofs.Where(p=>p.Table=="parent").ToArray())};
+        existingObjects.AddRange(parentPrimitives);
+        var existingCatalog=CatalogSnapshot.Create(Engine.PostgreSql,existingObjects,parentCoverage);
+        var existingReport=Make(src,existingCatalog);
+        var existingEnv=new PostgreSqlAdapter.IdentityEnvironment(new("dbcmp",1,"5678","10.0.0.3",5432),19,owner);
+        var targetIndexes=scope.Indexes.Where(i=>i.TableOid==100).Select(i=>i with{Oid=i.Oid+1000,File=i.File+1000,TableOid=200,OwnerConstraintOid=i.OwnerConstraintOid+1000}).ToImmutableArray();
+        var targetKeys=scope.Constraints.Where(c=>c.TableOid==100).Select(c=>c with{Oid=c.Oid+1000,TableOid=200,BackingIndexOid=c.BackingIndexOid+1000}).ToImmutableArray();
+        var existingScope=new PostgreSqlAdapter.RelatedSchemaScope(existingEnv,[new(200,201,202,203,"parent")],
+            scope.Columns.Where(c=>c.TableOid==100).Select(c=>c with{TableOid=200,Version=9}).ToImmutableArray(),targetIndexes,targetKeys,[]);
+        var existingDraft=PostgreSqlAdapter.BindExistingRelatedSchemaClosedDraft(existingReport,sk,scope,existingScope,sourceEndpoint,targetEndpoint);
+        Check(existingDraft is not null&&existingDraft.ExpectedTarget.Fingerprint==src.Fingerprint&&existingDraft.Commands.Length==draft!.Commands.Length-(2+targetKeys.Length),
+            "PG existing equivalent parent predicts full target "+kind+"/two keys:"+twoParentKeys);
+        Check(existingDraft!.Commands.All(c=>!c.Contains("CREATE SCHEMA")&&!c.StartsWith("CREATE TABLE \"bg_related\".\"parent\"")&&!c.StartsWith("ALTER TABLE \"bg_related\".\"parent\""))&&
+            existingDraft.Graph.Ordered.Where(n=>n.State==OrdinarySchemaState.Equivalent).Select(n=>n.Id).ToHashSet().SetEquals(parentPrimitives.Where(o=>o.Key.Kind!=ObjectKind.Permission).Select(o=>o.Id)),
+            "PG existing exact equivalent nodes, no parent/schema SQL");
+        Check(PostgreSqlAdapter.BindExistingRelatedSchemaClosedDraft(existingReport,sk,scope,existingScope with{Columns=existingScope.Columns.RemoveAt(1)},sourceEndpoint,targetEndpoint) is null,
+            "PG existing missing parent column rejected");
+        Check(PostgreSqlAdapter.BindExistingRelatedSchemaClosedDraft(existingReport,sk,scope,existingScope with{TriggerOids=[777]},sourceEndpoint,targetEndpoint) is null,
+            "PG existing unexpected trigger rejected");
+        Check(PostgreSqlAdapter.BindExistingRelatedSchemaClosedDraft(existingReport,sk,scope,existingScope with{Indexes=existingScope.Indexes.SetItem(0,existingScope.Indexes[0] with{OwnerConstraintOid=123})},sourceEndpoint,targetEndpoint) is null,
+            "PG existing stale backing ownership rejected");
+        Check(PostgreSqlAdapter.BindExistingRelatedSchemaClosedDraft(existingReport,sk,scope,existingScope with{Environment=sourceEnv},sourceEndpoint,targetEndpoint) is null,
+            "PG existing same physical database rejected");
+        Check(PostgreSqlAdapter.BindExistingRelatedSchemaClosedDraft(existingReport,sk,scope,existingScope,sourceEndpoint,new("wrong","dbcmp")) is null,
+            "PG existing stale target endpoint rejected");
+        var targetCollision=CatalogSnapshot.Create(Engine.PostgreSql,existingCatalog.Objects.Append(PgIndexTable(new ObjectKey(ObjectKind.Table,sc,"extra"))),existingCatalog.CoverageLimits);
+        Check(PostgreSqlAdapter.BindExistingRelatedSchemaClosedDraft(Make(src,targetCollision),sk,scope,existingScope,sourceEndpoint,targetEndpoint) is null,
+            "PG existing target-only object rejected");
+        var targetMixed=CatalogSnapshot.Create(Engine.PostgreSql,existingCatalog.Objects.Select(o=>o.Id==payload.Id?WithDefault(payload,null,twoParentKeys):o),existingCatalog.CoverageLimits);
+        Check(PostgreSqlAdapter.BindExistingRelatedSchemaClosedDraft(Make(src,targetMixed),sk,scope,existingScope,sourceEndpoint,targetEndpoint) is null,
+            "PG existing changed parent nullability rejected");
+        var targetMarkerMissing=CatalogSnapshot.Create(Engine.PostgreSql,existingCatalog.Objects,existingCatalog.CoverageLimits.Where(m=>m!="PostgreSQL direct view base type context: "+parent.Id));
+        Check(PostgreSqlAdapter.BindExistingRelatedSchemaClosedDraft(Make(src,targetMarkerMissing),sk,scope,existingScope,sourceEndpoint,targetEndpoint) is null,
+            "PG existing incomplete prior marker rejected");
+        var targetChangedId=existingScope with{Tables=[existingScope.Tables[0] with{File=204}]};
+        Check(PostgreSqlAdapter.BindExistingRelatedSchemaClosedDraft(existingReport,sk,scope,targetChangedId,sourceEndpoint,targetEndpoint)?.Digest!=existingDraft.Digest,
+            "PG existing target physical identity binds reviewed digest");
+        var d=draft!;var fkNode=d.Graph.Ordered.Single(n=>n.Id==fk.Id);Check(fkNode.Dependencies.ToHashSet().SetEquals([child.Id,parent.Id,cc.Id,pc.Id,pk.Id])&&d.Graph.Ordered.Count(n=>n.Kind==OrdinarySchemaKind.BackingIndex)==0,"PG related graph implicit key proof, no fabricated backing node");
+        Check(d.Commands.Length==1+3+constraints.Count+(withIndex?1:0)&&d.Commands.Any(c=>c=="ALTER TABLE \"bg_related\".\"child\" ADD CONSTRAINT \"fk_child\" FOREIGN KEY (\"parent_id\") REFERENCES \"bg_related\".\"parent\" (\"id\") ON UPDATE NO ACTION ON DELETE NO ACTION;")&&d.Commands.Any(c=>c.Contains("\"payload\" integer"))&&d.Commands[^1].Contains("FOREIGN KEY"),"PG related exact reviewed typed graph commands incl multi-column table and FK last");
+        var shuffled=scope with{Tables=scope.Tables.Reverse().ToImmutableArray(),Columns=scope.Columns.Reverse().ToImmutableArray(),Indexes=scope.Indexes.Reverse().ToImmutableArray(),Constraints=scope.Constraints.Reverse().ToImmutableArray(),TriggerOids=scope.TriggerOids.Reverse().ToImmutableArray()};
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,shuffled,absent,sourceEndpoint)?.Digest==d.Digest,"PG related canonical digest despite observation ordering");
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,scope with{TriggerOids=scope.TriggerOids.RemoveAt(0)},absent,sourceEndpoint) is null,"PG related missing RI trigger evidence rejected");
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,scope with{Constraints=scope.Constraints.Select(x=>x.Kind=="f"?x with{NativeSql=x.NativeSql+" ON DELETE CASCADE"}:x).ToImmutableArray()},absent,sourceEndpoint) is null,"PG related unsafe native FK definition rejected");
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,scope with{Indexes=scope.Indexes.Select(x=>x.OwnerConstraintOid==500?x with{OwnerConstraintOid=0}:x).ToImmutableArray()},absent,sourceEndpoint) is null,"PG related implicit index cannot become autonomous");
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,scope with{Columns=scope.Columns.RemoveAt(1)},absent,sourceEndpoint) is null,"PG related omitted observed physical column rejected");
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,scope,absent with{SystemId="1234"},sourceEndpoint) is null,"PG related same physical endpoint rejected");
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,scope,absent,new("wrong","dbcmp")) is null,"PG related stale source endpoint rejected");
+        var forged=CatalogSnapshot.Create(Engine.PostgreSql,src.Objects,src.CoverageLimits.Append(PostgreSqlAdapter.ReferenceKeyEvidence(pk,"id","key_parent",keySql,indexSql,kind)!));
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(Make(forged,dst),sk,scope,absent,sourceEndpoint) is null,"PG related does not fabricate independent key coverage for referenced key");
+        var badIndex=CatalogSnapshot.Create(Engine.PostgreSql,src.Objects.Select(o=>o.Id==PgIndexEvidence(true,true).Id?PgIndexEvidence(true,true,proofs.Select(p=>p.Name=="key_parent"?(p.Schema,p.Table,p.Name,p.Owner,p.Keys,true):p).ToArray()):o),src.CoverageLimits);
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(Make(badIndex,dst),sk,scope,absent,sourceEndpoint) is null,"PG related contradictory owned index evidence rejected");
+    }
+    return;
+}
+if(args is ["--populated-parent-witness-offline"]){
+    var a=new PostgreSqlAdapter.ExistingParentWitness(2,new string('A',64));
+    Check(PostgreSqlAdapter.SameParentWitness(a,a with{}),"identical bounded canonical parent witnesses accepted");
+    Check(!PostgreSqlAdapter.SameParentWitness(a,a with{Count=3}),"different row count rejected");
+    Check(!PostgreSqlAdapter.SameParentWitness(a,a with{Digest=new string('B',64)}),"different row content rejected");
+    Check(!PostgreSqlAdapter.SameParentWitness(a,null),"missing restored witness rejected");
+    Check(!PostgreSqlAdapter.SameParentWitness(a,a with{Digest="secret"}),"malformed witness rejected");
+    Check(!PostgreSqlAdapter.SameParentWitness(a,a with{Count=1000001}),"excessive row count rejected");
+    Check(!PostgreSqlAdapter.SameParentWitness(a with{Digest=new string('z',64)},a with{Digest=new string('z',64)}),"noncanonical digest rejected");
+    bool Boundary(string? owner="owner",string? source="source-reader",string? target="target-reader",string? writer="owner",string? restore="owner",string? sc="source-cluster",string? tc="target-cluster",string? rc="restore-cluster")=>
+        PostgreSqlAdapter.PopulatedOwnerBoundary(owner,source,target,writer,restore,sc,tc,rc);
+    Check(Boundary(),"same owner name accepted only with independent restore cluster");
+    Check(!Boundary(rc:"target-cluster"),"restore on target cluster rejected");
+    Check(!Boundary(rc:"source-cluster"),"restore on source cluster rejected");
+    Check(!Boundary(source:"owner"),"owner cannot be source metadata reader");
+    Check(!Boundary(target:"owner"),"owner cannot be destination metadata reader");
+    Check(!Boundary(restore:"other"),"restore must authenticate as owner");
+    Check(!Boundary(writer:"other"),"target witness must authenticate as owner");
+    Check(!Boundary(rc:null),"missing physical identity rejected");
+    return;
+}
+if(args is ["--related-schema-native-lab"]){Environment.ExitCode=await PgRelatedSchemaNativeLab.Run();return;}
+if(args is ["--composed-schema-native-lab"]){Environment.ExitCode=await PgComposedSchemaNativeLab.Run();return;}
+if(args is ["--composed-schema-offline"]){
+    const string sc="bg_schema_many";var sk=Schema(sc);var owner="dbcmp_writer";
+    var common=new[]{Defaults(version:170012),Roles(),PgIndexEvidence(true,true)};
+    string[] env=[PostgreSqlAdapter.SchemaEnvironmentEvidence,PostgreSqlAdapter.CheckEnvironmentEvidence,PostgreSqlAdapter.DefaultEnvironmentEvidence,
+        PostgreSqlAdapter.ViewEnvironmentEvidence,PostgreSqlAdapter.UniqueEnvironmentEvidence,PostgreSqlAdapter.SingleTableSchemaEnvironmentEvidence];
+    foreach(int count in new[]{2,3,7,32})
+    {
+        var tables=Enumerable.Range(0,count).Select(i=>new ObjectKey(ObjectKind.Table,sc,$"table_{i:D2}")).ToArray();
+        var cols=tables.Select(t=>PgIndexColumn(t,"n")).ToArray();
+        var more=tables.Zip(cols).SelectMany(x=>new[]{"PostgreSQL independent CHECK table: "+x.First.Id,
+            "PostgreSQL independent DEFAULT column: "+x.Second.Key.Id,"PostgreSQL direct view base type context: "+x.First.Id,"PostgreSQL UNIQUE table outbound context: "+x.First.Id}).ToArray();
+        var objects=new List<CatalogObject>(common){Obj(sk,new{Kind="schema"}),SchemaPermission(sc,owner)};
+        foreach(var (manyTable,manyColumn) in tables.Zip(cols))objects.AddRange([PgIndexTable(manyTable),manyColumn,PgIndexPermission(manyTable)]);
+        objects.Add(Namespace(tables.SelectMany(t=>new[]{(sc,"_"+t.Name),(sc,t.Name)}).ToArray()));objects.Add(PgRelationNames(true,tables.Select(t=>(sc,t.Name,"r")).ToArray()));
+        var source=CatalogSnapshot.Create(Engine.PostgreSql,objects,[..env,..more]);var target=CatalogSnapshot.Create(Engine.PostgreSql,[..common,Namespace(),PgRelationNames(true)],env);
+        var manyReport=PostgreSqlAdapter.Compare(source,target) with{SourceEndpoint=new("127.0.0.1:5432","dbcmp"),TargetEndpoint=new("127.0.0.1:5433","dbcmp")};
+        var native=new PostgreSqlAdapter.IdentityEnvironment(new("dbcmp",1,"1234","127.0.0.1",5432),9,owner);
+        var heaps=tables.Select((t,i)=>{long oid=100+i*10;return new PostgreSqlAdapter.ComposedSchemaHeap(new("127.0.0.1",5432,"dbcmp","1234",1,sc,t.Name,"n","_"+t.Name,9,oid,1,oid+1,oid+2,oid+3,170012,1),false);}).ToImmutableArray();
+        var scope=new PostgreSqlAdapter.ComposedSchemaScope(native,heaps);var absent=new PostgreSqlAdapter.SingleTableSchemaAbsence("127.0.0.1",5433,"dbcmp","5678",1,sc,170012);
+        var draft=PostgreSqlAdapter.BindComposedSchemaClosedDraft(manyReport,scope,absent);
+        Check(!PostgreSqlAdapter.ComposedSchemaNativeGatePassed&&draft is not null&&draft.ExpectedTarget.Fingerprint==source.Fingerprint&&draft.Tables.SequenceEqual(tables),"PG composed exact expected namespace "+count);
+        Check(draft!.Commands.Length==count+1&&draft.Commands[0]=="CREATE SCHEMA \"bg_schema_many\" AUTHORIZATION \"dbcmp_writer\";"&&draft.Graph.Ordered.Length==1+2*count&&draft.Graph.Ordered.All(n=>n.State==OrdinarySchemaState.Absent),"PG graph and typed batches "+count);
+        Check(PostgreSqlAdapter.BindComposedSchemaClosedDraft(manyReport,scope with{Heaps=heaps.RemoveAt(0)},absent) is null,"PG partial scope rejected "+count);
+        Check(PostgreSqlAdapter.BindComposedSchemaClosedDraft(manyReport with{Source=CatalogSnapshot.Create(Engine.PostgreSql,source.Objects,source.CoverageLimits.Where(x=>x!=more[^1]))},scope,absent) is null,"PG missing independent metadata rejected "+count);
+        Check(PostgreSqlAdapter.BindComposedSchemaClosedDraft(manyReport,scope,absent with{SystemId="1234"}) is null,"PG same physical endpoint rejected "+count);
+    }
+    return;
+}
 if (args is ["--cluster-native-execution-lab"]){Environment.ExitCode=await PgClusterNativeExecutionLab.Run();return;}
 if (args is ["--cluster-product-readonly-lab"]){Environment.ExitCode=await PgClusterProductReadOnlyLab.Run();return;}
 if (args is ["--cluster-primary-missing-offline"]){Environment.ExitCode=PgClusterPrimaryMissingOffline.Run();return;}
@@ -10,6 +195,7 @@ if (args is ["--cluster-missing-key-rollback-lab"]){Environment.ExitCode=await P
 if (args is ["--manual-default-positive-review-lab"]){Environment.ExitCode=await PgManualDefaultPositiveReviewLab.Run();return;}
 if (args is ["--add-default-writer-protection-offline"]){Environment.ExitCode=PgAddDefaultWriterProtectionOffline.Run();return;}
 if (args is ["--add-default-writer-rollback-lab"]){Environment.ExitCode=await PgAddDefaultWriterRollbackLab.Run();return;}
+if (args is ["--schema-scope-capability-offline"]){Environment.ExitCode=PgSchemaScopeCapabilityOffline.Run();return;}
 if (args is ["--existing-default-protection-offline"]){Environment.ExitCode=await PgExistingDefaultProtectionOffline.Run();return;}
 if (args is ["--drop-protection-offline"]){Environment.ExitCode=PgDropProtectionOffline.Run();return;}
 if (args is ["--date-protection-identity-offline"]){Environment.ExitCode=PgDateProtectionIdentityOffline.Run();return;}

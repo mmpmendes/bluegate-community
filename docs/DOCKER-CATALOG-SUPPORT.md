@@ -184,3 +184,7 @@ Trigger novo num heap ordinário sem elementos filhos pode ser exportado quando 
 Referências oficiais para as extensões manuais: [ALTER SEQUENCE](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-sequence-transact-sql), [ALTER TABLE / constraints](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-table-constraint-transact-sql) e [CREATE INDEX](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-index-transact-sql).
 
 A [validação integral F1](TESTING.md#validação-integral-f1) comprova 7.083 verificações reais em 28 modos e 853 unitários, incluindo os seis recortes adicionais; não amplia as condições de elegibilidade.
+
+## Grupos ordinários de schemas F1-01
+
+A revisão dedicada associa namespace, tabelas, colunas, constraints, índices e FKs tipados aos comandos em ordem determinística; a disponibilidade é vinculada ao recorte e ao hash de revisão, não é uma autorização de Apply genérico ou exportação executável. O escritor é legitimamente autorizado, a cópia restaurada é independente, os objetos equivalentes são preservados e as novas tabelas nascem vazias. O PostgreSQL populado exige leitura do owner restrita ao pai e à restauração, com prova limitada de dados antes de executar. Consultar [SQL Server](CAPABILITY-RESTRICTIONS.md#criar-schema-composto-sql-server), [PostgreSQL](CAPABILITY-RESTRICTIONS.md#criar-schema-postgresql-com-uma-tabela) e [provas](TESTING.md#f1-01-grupos-ordinários-de-schema).

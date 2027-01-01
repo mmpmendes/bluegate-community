@@ -7,6 +7,8 @@ if(args is ["--schema-composition-writer-rollback-lab"])return await SchemaCompo
 if(args is ["--schema-composition-observation-offline"])return SchemaCompositionObservationOffline.Run();
 if(args is ["--schema-composition-graph-offline"])return SchemaCompositionGraphOffline.Run();
 if(args is ["--abs-default-closed-offline"])return AbsDefaultClosedLab.Offline();
+if (args is ["--ordinary-schema-composition-native-lab"])return await OrdinarySchemaCompositionNativeLab.Run();
+if (args is ["--ordinary-schema-composition-offline"])return OrdinarySchemaCompositionOffline.Run();
 if (args is ["--reorder-draft"])
 {
     static CatalogSnapshot Side(bool reverse, bool nullable = false, bool indexed = false)
