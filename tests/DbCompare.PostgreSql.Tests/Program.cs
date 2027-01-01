@@ -212,6 +212,7 @@ if (args is ["--ordinary-table-commands-offline"]){Environment.ExitCode=PgOrdina
 if (args is ["--native-widening-offline"]){Environment.ExitCode=PgNativeWideningOffline.Run();return;}
 if (args is ["--native-nullability-offline"]){Environment.ExitCode=PgNativeNullabilityOffline.Run();return;}
 if (args is ["--required-default-effect-offline"]){Environment.ExitCode=PgRequiredDefaultEffectOffline.Run();return;}
+if (args is ["--required-default-native-lab"]){Environment.ExitCode=await PgRequiredDefaultNativeLab.Run();return;}
 if (args is ["--native-scalar-link-offline"]){Environment.ExitCode=PgNativeScalarLinkOffline.Run();return;}
 if (args is ["--existing-default-protection-offline"]){Environment.ExitCode=await PgExistingDefaultProtectionOffline.Run();return;}
 if (args is ["--drop-protection-offline"]){Environment.ExitCode=PgDropProtectionOffline.Run();return;}
