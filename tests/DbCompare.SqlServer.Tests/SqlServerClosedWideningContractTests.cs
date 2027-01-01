@@ -150,6 +150,34 @@ internal static class SqlServerClosedWideningContractTests
             "stats bound to actual object and complete absence, not inferred from flags");
         Check(Bind(report,request with{TargetFingerprint="stale"},column,stats)is null&&Bind(report,request with{AllowDestructive=true},column,stats)is null,
             "stale or destructive review refused");
+        // Closed native writer physical postcondition: all these observations
+        // are synthetic predicate controls, not a qualification of real DDL.
+        var boundReview=Bind(report,request,column,stats)!;
+        SqlServerNativeWideningWriter.Heap Heap(int id,int type,int bytes,int precision)=>new(id,1,"2027-01-01T00:00:00",1,1,
+            column.Name,type,type,bytes,precision,0,null,true,1,55,66,0,77);
+        var sideA=new SqlServerNativeWideningWriter.Side(source,src,Heap(101,56,4,10));
+        var sideB=new SqlServerNativeWideningWriter.Side(target,dst,Heap(102,52,2,5));
+        var nativeReview=new SqlServerNativeWideningWriter.Review(boundReview,sideA,sideB);
+        var postPhysical=dst.Physical with{Objects=dst.Physical.Objects.SetItem(table.Id,dst.Physical.Objects[table.Id] with{Modified="2027-01-01T00:00:01"})};
+        var postBound=dst with{Physical=postPhysical};
+        var nativePost=new SqlServerNativeWideningWriter.Side(p0.ExpectedTarget,postBound,Heap(102,56,4,10));
+        Check(!SqlServerNativeWideningWriter.NativeGatePassed&&SqlServerNativeWideningWriter.Scope(p0)&&SqlServerNativeWideningWriter.Scope(binary!)&&
+            !SqlServerNativeWideningWriter.Scope(decimalWide!),"native widening writer closed and initially limited to finite bytes or exact integer range");
+        Check(SqlServerNativeWideningWriter.After(nativeReview,nativePost)&&SqlServerNativeWideningWriter.Same(sideB,sideB)&&
+            SqlServerNativeWideningWriter.Digest(nativeReview).Length==64,"exact typed native heap postcondition preserves original physical identity and allocation");
+        Check(!SqlServerNativeWideningWriter.After(nativeReview,nativePost with{Native=nativePost.Native with{Allocation=88}})&&
+            !SqlServerNativeWideningWriter.After(nativeReview,nativePost with{Native=nativePost.Native with{Hobt=99}})&&
+            !SqlServerNativeWideningWriter.After(nativeReview,nativePost with{Native=nativePost.Native with{ObjectId=999}}),
+            "unexpected allocation, heap or object replacement rejected");
+        Check(!SqlServerNativeWideningWriter.After(nativeReview,nativePost with{Native=nativePost.Native with{HighWater=2}})&&
+            !SqlServerNativeWideningWriter.After(nativeReview,nativePost with{Catalog=target})&&
+            !SqlServerNativeWideningWriter.After(nativeReview,nativePost with{Native=nativePost.Native with{UserType=123}}),
+            "ordinal allocator, selected native alias and catalog drift refused");
+        Check(SqlServerNativeWideningWriter.SameNarrowRows(p0,[(short)-7,(short)-7,null],[(short)-7,null,(short)-7])&&
+            !SqlServerNativeWideningWriter.SameNarrowRows(p0,[(short)-7,null],[(short)-8,null])&&
+            !SqlServerNativeWideningWriter.SameNarrowRows(p0,[(short)-7],[-7]),"independent narrow rollback exact typed row multiset and no implicit coercion");
+        Check(SqlServerNativeWideningWriter.SameNarrowRows(binary!,[zero,empty,null],[null,empty,zero])&&
+            !SqlServerNativeWideningWriter.SameNarrowRows(binary!,[zero,null],[empty,null]),"native exact byte rollback preserves empty vs NULL");
         Console.WriteLine("Total: "+n);return 0;
     }
 }
