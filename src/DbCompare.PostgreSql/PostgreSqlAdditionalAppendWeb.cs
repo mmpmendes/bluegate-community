@@ -10,7 +10,52 @@ public sealed partial class PostgreSqlAdapter
 {
     private const string AdditionalAppendGranularity="Independent ordered PostgreSQL additional nullable append (typed review)";
     private static readonly ConditionalWeakTable<ExportPlan,AdditionalAppendWebExecution> AdditionalAppendWebPlans=new();
-    public static bool AdditionalAppendWebQualified=>false;
+    // Admission covers the independently qualified extra scalar declarations
+    // with the existing native ordinary-heap/complete-tail guards. Do not
+    // require the example fixture's names, count or placement of families.
+    // Keep wider recognition ahead of generic exports so unproved typmods
+    // and shapes still fail closed.
+    public static bool AdditionalAppendWebQualified=>true;
+    internal static bool QualifiedAdditionalAppendExtraType(string type)=>type is
+        "real" or "double precision" or "time with time zone" or "time(3) with time zone" or
+        "interval" or "interval day to second(3)" or "interval year to month";
+    private static bool QualifiedAdditionalAppendType(string type)=>QualifiedAdditionalAppendExtraType(type)||NullProductBroadType(type);
+    internal static bool QualifiedAdditionalAppendPattern(IEnumerable<(string Type,bool Nullable)> prefix,IEnumerable<(string Type,bool Nullable)> full)
+    {
+        var before=prefix.ToArray();var after=full.ToArray();
+        if(before.Length is <1 or >64||after.Length-before.Length is <2 or >64||
+           !after.Take(before.Length).SequenceEqual(before)||
+           before.Any(c=>!QualifiedAdditionalAppendType(c.Type))||after.Any(c=>!QualifiedAdditionalAppendType(c.Type)))return false;
+        var tail=after.Skip(before.Length).ToArray();
+        return tail.All(c=>c.Nullable)&&tail.Any(c=>QualifiedAdditionalAppendExtraType(c.Type));
+    }
+    internal static bool QualifiedAdditionalAppendWebShape(ComparisonReport report,ObjectKey table)
+    {
+        try
+        {
+            if(AdditionalAppendWebSuffix(report,table).IsEmpty)return false;
+            var before=OrderedAppendColumns(report.Target,table).Select(c=>Parse<ColumnDef>(c.Definition));
+            var after=OrderedAppendColumns(report.Source,table).Select(c=>Parse<ColumnDef>(c.Definition));
+            return QualifiedAdditionalAppendPattern(before.Select(c=>(c.Type,!c.NotNull)),after.Select(c=>(c.Type,!c.NotNull)));
+        }
+        catch(Exception e) when(e is System.Text.Json.JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return false;}
+    }
+    internal static bool QualifiedAdditionalToastTransition(bool targetToast,bool sourceToast,bool createsToast)=>
+        !targetToast&&sourceToast==createsToast;
+    private static bool QualifiedAdditionalAppendNativeShape(AdditionalAppendDraft draft)
+    {
+        var before=draft.Target.Columns;var after=draft.Source.Columns;
+        // BindAdditionalAppendDraft already checks each descriptor against
+        // the actual OID/typmod/send and entire native scope. Independently
+        // restrict the observed extra descriptors to the qualified family
+        // declarations; common columns retain their earlier native contract.
+        bool Types(ImmutableArray<AdditionalAppendColumn> columns)=>columns.All(c=>
+            c.Extra is not null?QualifiedAdditionalAppendExtraType(c.Canonical):
+            c.Common is not null&&NullProductBroadType(c.Canonical));
+        return Types(before)&&Types(after)&&
+            QualifiedAdditionalAppendPattern(before.Select(c=>(c.Canonical,c.Nullable)),after.Select(c=>(c.Canonical,c.Nullable)))&&
+            QualifiedAdditionalToastTransition(draft.Target.Toast is not null,draft.Source.Toast is not null,draft.CreatesToast);
+    }
     public static bool IsAdditionalAppendWebReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.SelectionGranularity==AdditionalAppendGranularity);
     // Existing one-column generic append retains the previously qualified
     // route. The admitted broad native family remains separate; this scope
@@ -67,6 +112,8 @@ public sealed partial class PostgreSqlAdapter
             selected.Any(d=>!AdditionalAppendCandidate(report,d))||selected.Select(d=>(d.Key.Schema,d.Key.Parent)).Distinct().Count()!=1)
             throw new PlanBlockedException("pg_additional_nullable_append_selection","Select the complete independent tail of one existing table; no generic fallback.");
         var key=selected[0].Key;var table=new ObjectKey(ObjectKind.Table,key.Schema,key.Parent!);
+        if(!QualifiedAdditionalAppendWebShape(report,table))
+            throw new PlanBlockedException("pg_additional_nullable_append_unqualified_shape","Only the independently native-qualified ordered additional scalar shape is admitted; other typmods and compositions remain closed.");
         var s=ClusterConnection(source);var t=ClusterConnection(target);
         if(ClusterEndpoint(s)!=report.SourceEndpoint||ClusterEndpoint(t)!=report.TargetEndpoint||ClusterEndpoint(s)==ClusterEndpoint(t))
             throw new PlanBlockedException("pg_additional_nullable_append_endpoint","Exact independent metadata readers required.");
@@ -81,6 +128,8 @@ public sealed partial class PostgreSqlAdapter
         var placeholder=S.Capture(AdditionalAppendProjection(a.Native),Array.Empty<ImmutableArray<NativeScalarValue>>());
         var draft=BindAdditionalAppendDraft(report,selection,a.Native,b.Native,placeholder)
             ??throw new PlanBlockedException("pg_additional_nullable_append_scope","Exact append-tail scope unavailable; no generic fallback.");
+        if(!QualifiedAdditionalAppendNativeShape(draft))
+            throw new PlanBlockedException("pg_additional_nullable_append_unqualified_shape","Exact native additional append qualification shape or TOAST transition unavailable.");
         var proof=AdditionalAppendWebExecution.MetadataDigest(draft,a,b);
         var plan=Planning.CreatePlan(report,selection,included,AdditionalAppendWebScript(draft),
             ["Complete ordered additional native scalar nullable append; IEEE bits, native time offsets, interval month/day/microsecond values and duplicate tuples remain intact; new cells are NULL. Source rows are not copied.",
@@ -111,6 +160,7 @@ public sealed partial class PostgreSqlAdapter
         internal static string MetadataDigest(AdditionalAppendDraft d,AdditionalAppendRead a,AdditionalAppendRead b)=>ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_additional_nullable_append_web_metadata_v1",d.Table,d.Selected,d.Commands,d.TypedColumns,
             InitialSource=d.InitialSource.Fingerprint,InitialTarget=d.InitialTarget.Fingerprint,Expected=d.ExpectedTarget.Fingerprint,d.Source,d.Target,d.CreatesToast,SourceReader=a.Principal,TargetReader=b.Principal,SourceRaw=a.RawDigest,TargetRaw=b.RawDigest}));
         public bool MatchesPlan(ExportPlan approved)=>ReferenceEquals(approved,plan)&&approved.PlanSha256==planHash&&IsAdditionalAppendWebReview(approved)&&
+            QualifiedAdditionalAppendWebShape(report,draft.Table)&&QualifiedAdditionalAppendNativeShape(draft)&&
             approved.Changes.All(c=>c.SelectionGranularity==AdditionalAppendGranularity&&c.Action==ChangeAction.Add)&&
             approved.Requested.ToHashSet(StringComparer.Ordinal).SetEquals(draft.Selected)&&approved.Included.SequenceEqual(approved.Requested)&&
             approved.AddedDependencies.IsEmpty&&!approved.DependenciesAllowed&&!approved.DestructiveAllowed&&approved.Script==AdditionalAppendWebScript(draft);
@@ -135,7 +185,8 @@ public sealed partial class PostgreSqlAdapter
             {
                 var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
                 var actual=await PrepareAdditionalAppendExecutionReviewAsync(sourceReader,targetReader,writer,report,request,ct);
-                if(MetadataDigest(actual.Draft,actual.Source,actual.Target)!=EvidenceSha256||!SameAdditionalAppendRead(source,actual.Source)||!SameAdditionalAppendRead(target,actual.Target))
+                if(!QualifiedAdditionalAppendNativeShape(actual.Draft)||MetadataDigest(actual.Draft,actual.Source,actual.Target)!=EvidenceSha256||
+                    !SameAdditionalAppendRead(source,actual.Source)||!SameAdditionalAppendRead(target,actual.Target))
                     return ("rejected","pg_additional_nullable_append_stale_review");
                 var result=await ExecuteAdditionalAppendNativeAsync(actual,new(actual.Hash,reviewed,backup,maintenance),sourceReader,targetReader,writer,false,ct);
                 return (result.State,result.Code);

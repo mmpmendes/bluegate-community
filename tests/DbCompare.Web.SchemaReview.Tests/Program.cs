@@ -17,7 +17,7 @@ if(args is ["--broad-default-web-policy"]){PgBroadDefaultWebPolicyTests.Run();re
 
 if(args is ["--fill-product-web-policy"]){PgFillProductWebPolicyTests.Run();return;}
 
-if(args is ["--additional-append-web-policy"]){PgAdditionalAppendWebPolicyTests.Run();return;}
+if(args is ["--pg-additional-append-web-policy"]){PgAdditionalAppendWebPolicyTests.Run();return;}
 
 if(args is ["--broad-append-web-policy"]){PgBroadAppendWebPolicyTests.Run();return;}
 

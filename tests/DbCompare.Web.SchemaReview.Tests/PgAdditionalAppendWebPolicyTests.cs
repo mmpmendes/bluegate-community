@@ -29,5 +29,23 @@ internal static class PgAdditionalAppendWebPolicyTests
             var detached=p with{Changes=p.Changes.Select(c=>c with{SelectionGranularity="Independent ordered PostgreSQL additional nullable append (typed review)"}).ToImmutableArray()};
             Check(PostgreSqlAdapter.IsAdditionalAppendWebReview(detached)&&Prepare(detached,r) is null,"Web refuses detached additional nullable append "+type);
         }
+        var prefix=new[]{("real","p"),("double precision","p"),("time with time zone","p"),("interval","p"),("integer","p")};
+        var tail=new[]{("real","p"),("double precision","p"),("time(3) with time zone","p"),("interval day to second(3)","p"),("interval year to month","p")};
+        Check(PostgreSqlAdapter.AdditionalAppendWebQualified,"Web additional nullable append narrow gate prepared");
+        foreach(var shape in new[]{tail,tail.Append(("text","x")).ToArray()})
+        {
+            var retained=prefix.Select((c,i)=>Col("old_"+i,i+1,c.Item1,c.Item2,true)).ToArray();
+            var extra=shape.Select((c,i)=>Col("new_"+i,retained.Length+i+1,c.Item1,c.Item2,true)).ToArray();
+            var a=CatalogSnapshot.Create(Engine.PostgreSql,new[]{t}.Concat(retained).Concat(extra),[]);
+            var b=CatalogSnapshot.Create(Engine.PostgreSql,new[]{t}.Concat(retained),[]);
+            var diffs=extra.Select(c=>new Difference(c.Id,c.Key,ChangeAction.Add,c.Definition,null,true,null,[table.Id],[Risk.Locking])).ToImmutableArray();
+            var r=new ComparisonReport(Engine.PostgreSql,a,b,diffs,[],SourceEndpoint:se,TargetEndpoint:te);
+            var ids=extra.Select(c=>c.Id).ToImmutableArray();
+            var req=new SelectionRequest(a.Fingerprint,b.Fingerprint,ids,false,false,se,te);
+            var p=Planning.CreatePlan(r,req,ids,"-- unreviewed native-qualified shape",[]);
+            Check(PostgreSqlAdapter.RecognizedAdditionalAppendSelection(p,r)&&Prepare(p,r) is null,"Web refuses generic additional append even for qualified shape "+shape.Length);
+            var detached=p with{Changes=p.Changes.Select(c=>c with{SelectionGranularity="Independent ordered PostgreSQL additional nullable append (typed review)"}).ToImmutableArray()};
+            Check(PostgreSqlAdapter.IsAdditionalAppendWebReview(detached)&&Prepare(detached,r) is null,"Web refuses detached additional append even for qualified shape "+shape.Length);
+        }
     }
 }
