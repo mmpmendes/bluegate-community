@@ -316,3 +316,15 @@ Recibos locais de prova (SHA-256, sem credenciais, caminhos ou dados):
 - schema: `b05142bc2b16853d62caf43f11e30dc84f5c2c40ec774167130f09408726303d`
 - set_drop: `ab7441bc348578dfb37d2b082a53919b046bb197908d9d4845dd67209887d991`
 - mixed: `4412b63102070721f298f6167e7e6b2ee630fd9abbf9dab21315aee82d93efea`
+
+## Validação final F1: clustering nativo PostgreSQL
+
+Candidato congelado `e204acf`, árvore `src` `9ebf2fd645f0c86b1ffb0a2bce9dda84038ade0e`. Build Release sem warnings/erros, 1.436 testes unitários (Core 79, Data 163, SQL Server 660, PostgreSQL 534), 26 controlos lógicos focados, 70 anteriores, 29 verificações Python e 111 da interface Chromium com respostas sintéticas, além dos controlos anteriores de interface.
+
+| Ensaio real na árvore exata | Resultado | SHA256 do recibo |
+|---|---:|---|
+| Regressão ordinária SQL Server/PostgreSQL (4 executores, 79 cenários) | 2.245/2.245 | `d8c328fc61d1f68a74eddef965caf65c3d051193b4c7ef57c7f352f26d885737` |
+| Aplicação Web de PK/UNIQUE preexistentes (preferência e reescrita) | 106/106 | `a598ce2e6c6d9af7184133fadd0c64cb0ceed520bee130c413c71cf00eab9f43` |
+| Aplicação Web de PK/UNIQUE ausentes (criação lógica, preferência e reescrita distintas) | 140/140 | `cf1d267c6e39d6a02a1d9682a76924122e4f00a93f0a7ca1df0cf8ccf669b8f8` |
+
+**Total: 2.491/2.491 verificações reais.** As três execuções verificaram inventário Docker, código e build intactos. Provas adicionais nativas anteriores à integração: 67/67 semântica de motor, 66/66 escritor físico tipado, 34/34 e 40/40 escritor lógico rollback e commit. [Âmbito e limitações](POSTGRESQL-CLUSTER-PREFERENCE.md), [seletores e instruções](F1-PG-CLUSTER-NORMAL-WEB-FIXTURE.md). A regressão é funcional ordinária, com ensaios específicos de segurança/rollback e rejeição de revisão desatualizada; não certifica adversariedade global ou perda física de confirmação durante commit. Não é uma publicação de imagem ou prova de ordenação física mantida no PostgreSQL.
