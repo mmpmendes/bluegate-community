@@ -100,6 +100,8 @@ internal static class SqlServerAdditionalNullableAppend
 
     private static string Digest(Proposal p)=>ModelJson.Hash(ModelJson.Serialize(new{Scope="sql_additional_append_nullable_v1",p.Table,p.SourceFingerprint,p.TargetFingerprint,p.Old,p.Added,p.OldComponents,p.ExpectedSelected,Expected=p.ExpectedTarget.Fingerprint,p.Sql}));
 
+    internal static bool HasExactDigest(Proposal p)=>p is not null&&NativeScalarContract.IsDigest(p.ReviewSha256)&&p.ExpectedTarget is not null&&p.ReviewSha256==Digest(p);
+
     // Source native metadata, independent of raw catalogue, must be the exact
     // selected suffix in order. Unbounded lengths/codepages remain observed.
     internal static Bound? Bind(Proposal p,ImmutableArray<A.NativeMetadata> metadata)

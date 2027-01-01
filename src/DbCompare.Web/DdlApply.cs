@@ -1793,7 +1793,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             throw new PlanBlockedException("required_empty_review","Exact independently reviewed empty required suffix required.");
         if(SqlServerAdditionalAppendReview.IsScope(plan)!=(spec.SqlAdditionalAppend is not null)||
             (spec.SqlAdditionalAppend is null)!=(spec.SqlAdditionalAppendEvidenceSha256 is null)||spec.SqlAdditionalAppend is { } extraAppend&&
-            (!SqlServerAdditionalNullableAppendNative.NativeGatePassed||plan.Engine!=Engine.SqlServer||!requiredReviewed||!requiredBackupConfirmed||!requiredMaintenanceConfirmed||
+            (!extraAppend.Admitted||plan.Engine!=Engine.SqlServer||!requiredReviewed||!requiredBackupConfirmed||!requiredMaintenanceConfirmed||
              spec.Sql!=extraAppend.Sql||!MatchesAdditionalAppendPhysical(plan,extraAppend,reviewedSource,reviewedTarget,spec.SqlAdditionalAppendEvidenceSha256)||
              spec.Tables is not [var extraTable]||extraTable!=new TableRef(extraAppend.Table.Schema,extraAppend.Table.Name)||
              spec.SqlAppendNullable is not null||spec.NullabilityChange||spec.AddDefault is not null||spec.RequiredDefault is not null||

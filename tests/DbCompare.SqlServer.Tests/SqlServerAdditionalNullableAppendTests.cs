@@ -125,6 +125,74 @@ internal static class SqlServerAdditionalNullableAppendTests
         Check(SqlServerAdditionalAppendReview.Prepare(fake,report)is null&&SqlServerAdditionalAppendReview.OwnsSelection(oldLabel,report)&&
             SqlServerAdditionalAppendReview.Prepare(oldLabel,report)is null,"forged admitted or finite label cannot fall through extra native suffix");
         Check(SqlServerAdditionalAppendReview.OwnsSelection(plan with{Included=[Table.Id]},report),"forged parent table selection cannot bypass additional route");
+        var purePlain=Col("id",1,"int",false,4,10);
+        var plainSuffix=suffix.Select((c,i)=>Change(c,j=>j["ordinal"]=i+2)).ToArray();
+        var plain=Project(Snap([purePlain,..plainSuffix]),Snap([purePlain]),plainSuffix);
+        Check(SqlServerAdditionalAppendReview.Admitted(all)&&plain is not null&&SqlServerAdditionalAppendReview.Admitted(plain)&&
+            !SqlServerAdditionalNullableAppendNative.NativeGatePassed,"all native-qualified families recognized on either ordinary old heap, broad gate stays closed");
+        var singletonSource=Snap([id,old,r],components);
+        var singleton=Project(singletonSource,before,r)!;
+        var subset=new[]{r,Change(v,j=>j["ordinal"]=4)};
+        var subsetSource=Snap([id,old,..subset],components);
+        var subsetProposal=Project(subsetSource,before,subset)!;
+        var permuted=suffix.Reverse().Select((c,i)=>Change(c,j=>j["ordinal"]=i+3)).ToArray();
+        var permutedSource=Snap([id,old,..permuted],components);
+        var permutedProposal=Project(permutedSource,before,permuted)!;
+        var repeated=new[]{r,Col("r2",4,"real",true,4,24)};
+        var repeatedSource=Snap([id,old,..repeated],components);
+        var repeatedProposal=Project(repeatedSource,before,repeated)!;
+        var extraPrior=Col("prior",3,"bit",true,1,1);
+        var variableBefore=Snap([id,old,extraPrior],components);
+        var variableSuffix=Change(r,j=>j["ordinal"]=4);
+        var variableSource=Snap([id,old,extraPrior,variableSuffix],components);
+        var variableProposal=Project(variableSource,variableBefore,variableSuffix)!;
+        bool Qualifies(SqlServerAdditionalNullableAppend.Proposal prop,CatalogSnapshot src,CatalogSnapshot dst)=>
+            SqlServerAdditionalAppendReview.AdmittedScope(new(prop,src,dst,srcPhysical,dstPhysical));
+        Check(Qualifies(singleton,singletonSource,before)&&Qualifies(subsetProposal,subsetSource,before)&&
+            Qualifies(permutedProposal,permutedSource,before)&&Qualifies(repeatedProposal,repeatedSource,before)&&
+            Qualifies(variableProposal,variableSource,variableBefore),
+            "generalizable whole contiguous additional suffix: singleton, mixed subset, actual changed ordinal order, repeated family, variable finite old prefix");
+        Check(!Qualifies(first!,source,before)&&SqlServerAdditionalNullableAppendNative.Describe(source,before,Table,[r.Id],srcPhysical,dstPhysical) is null&&
+            !SqlServerAdditionalAppendReview.Admitted(all with{Added=all.Added.SetItem(6,all.Added[6] with{Collation="Latin1_General_100_BIN2"})})&&
+            !SqlServerAdditionalAppendReview.Admitted(all with{Added=all.Added.Reverse().ToImmutableArray()})&&
+            !Qualifies(all with{OldComponents=[]},source,before),
+            "partial source selection, forged order, unproved collation and altered component inventory remain closed");
+        // All MAX length/representation checks and dynamic per-column
+        // codepage binding are retained even when a text MAX is first.
+        var permutedNative=permutedProposal.Added.Select(c=>new SqlServerAdditionalScalar.NativeMetadata(16,c.Ordinal,c.SystemTypeId,c.SystemTypeId,c.CatalogBytes,c.Precision,c.Scale,c.Nullable,c.Collation,c.Collation is null?null:1252)).ToImmutableArray();
+        Check(SqlServerAdditionalNullableAppend.Bind(permutedProposal,permutedNative) is not null&&
+            SqlServerAdditionalNullableAppend.Bind(permutedProposal,permutedNative.Reverse().ToImmutableArray()) is null,
+            "native metadata bound by actual ordinal, not previous fixture position");
+        // Test-only registry simulation. Synthetic graph is not native proof;
+        // actual qualification must obtain complete live source and target.
+        var shape=new SqlServerAdditionalNullableAppendNative.Scope(all,source,before,srcPhysical,dstPhysical);
+        var oldNative=ImmutableArray.Create(
+            new SqlServerAppendNullableColumns.NativeColumn(1,id.Key.Name,127,127,8,19,0,null,false,true,0,10,1,"10",false),
+            new SqlServerAppendNullableColumns.NativeColumn(2,old.Key.Name,56,56,4,10,0,null,true,false,0,null,null,null,null));
+        var nt=new SqlServerAppendNullableColumns.NativeTable(102,1,"synthetic",2,1,oldNative,[],[],[],[],[]);
+        var witness=SqlServerAppendNullableColumns.CanonicalRows([],2)!;
+        var reviewNative=new SqlServerAdditionalNullableAppendNative.Review(shape,bound!,
+            new(new(source,srcPhysical,nt),native,witness,[]),new(new(before,dstPhysical,nt),[],witness,[]));
+        var opaque=new SqlServerAdditionalAppendReview.Bound(fake,reviewNative);
+        var exec=new SqlServerAdditionalAppendExecution(opaque);
+        Check(!exec.Admitted&&!exec.MatchesFreshPlan(fake),"detached additional bound proposal cannot dispatch");
+        var registry=(System.Runtime.CompilerServices.ConditionalWeakTable<ExportPlan,SqlServerAdditionalAppendReview.Bound>)
+            typeof(SqlServerAdditionalAppendReview).GetField("Qualified",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+        registry.Add(fake,opaque);
+        try
+        {
+            Check(exec.Admitted&&exec.MatchesFreshPlan(fake)&&!SqlServerAdditionalNullableAppendNative.NativeGatePassed,
+                "registered exact synthetic narrow profile passes same Web dispatch predicate, broad native flag closed");
+            Check(!new SqlServerAdditionalAppendExecution(new(fake,reviewNative)).Admitted&&!exec.MatchesFreshPlan(fake with{}),
+                "copied execution or plan not accepted");
+            var wrong=fake with{Script="synthetic wrong codepage"};
+            var unsafeReview=reviewNative with{Source=reviewNative.Source with{Added=native.SetItem(6,native[6] with{CodePage=65001})}};
+            var denied=new SqlServerAdditionalAppendReview.Bound(wrong,unsafeReview);registry.Add(wrong,denied);
+            try{Check(!new SqlServerAdditionalAppendExecution(denied).Admitted,"registered but unproved native codepage/digest rejected");}
+            finally{registry.Remove(wrong);}
+            Check(opaque.Consume()&&!opaque.Consume()&&!exec.Admitted&&!exec.MatchesFreshPlan(fake),"consumed extra append cannot replay");
+        }
+        finally{registry.Remove(fake);}
         var finite=Col("finite",3,"nvarchar",true,16,0,0,coll);
         var finiteState=SqlServerAdapter.CatalogOnly(Snap([id,old,finite],components),before,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",srcPhysical,dstPhysical);
         Check(finiteState.Report.Differences.Single(d=>d.Id==finite.Id).SelectionGranularity==SqlServerAppendNullableColumns.DraftLabel&&

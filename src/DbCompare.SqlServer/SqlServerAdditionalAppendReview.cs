@@ -25,6 +25,48 @@ internal static class SqlServerAdditionalAppendReview
     private static readonly ConditionalWeakTable<ExportPlan,Draft> Drafts=new();
     private static readonly ConditionalWeakTable<ExportPlan,Bound> Qualified=new();
 
+    // Native qualification exercised all nine additional scalar families
+    // on ordinary plain and indexed heaps. The observer reads each declared
+    // ordinal and each native DATALENGTH/value independently, not a fixed
+    // tuple shape; the existing finite prefix and every old component are
+    // validated by GraphMatches and preserved as an exact native inventory.
+    // Therefore any complete contiguous suffix composed of these families
+    // can use that same evidence, regardless of order or multiplicity.
+    // This does not admit different collations/codepages, nonordinary layouts,
+    // old additional/MAX columns, partial selections, or unsupported ACLs.
+    internal static bool InitialGroupedNativeGatePassed=>true;
+    private static bool TextMax(SqlServerAdditionalScalar.Shape c)=>
+        c.Kind is SqlServerAdditionalScalar.Kind.VarCharMax or SqlServerAdditionalScalar.Kind.NVarCharMax;
+    internal static bool Admitted(SqlServerAdditionalNullableAppend.Proposal p)=>
+        InitialGroupedNativeGatePassed&&!p.Old.IsDefaultOrEmpty&&!p.Added.IsDefaultOrEmpty&&
+        p.Old.Length<=1024-p.Added.Length&&
+        p.Old.Select(c=>c.Ordinal).SequenceEqual(Enumerable.Range(1,p.Old.Length))&&
+        p.Added.Select(c=>c.Ordinal).SequenceEqual(Enumerable.Range(p.Old.Length+1,p.Added.Length))&&
+        p.Old.Select(c=>c.Key).Concat(p.Added.Select(c=>c.Key)).Distinct().Count()==p.Old.Length+p.Added.Length&&
+        p.Added.All(c=>c.Nullable&&SqlServerAdditionalScalar.Declaration(c) is not null&&
+            (!TextMax(c)||c.Collation=="Latin1_General_100_CI_AS_SC"));
+    internal static bool AdmittedScope(SqlServerAdditionalNullableAppendNative.Scope scope)
+    {
+        var p=scope.Proposal;
+        return Admitted(p)&&SqlServerAdditionalNullableAppend.HasExactDigest(p)&&scope.Source.Objects.Count(o=>o.Key.Kind==ObjectKind.Column&&o.Key.Schema==p.Table.Schema&&o.Key.Parent==p.Table.Name)==p.Old.Length+p.Added.Length&&
+            SqlServerAdditionalNullableAppend.Project(scope.Source,scope.Target,p.Table,p.Added.Select(c=>c.Key.Id).ToImmutableArray()) is {} reprojection&&
+            reprojection.ReviewSha256==p.ReviewSha256&&reprojection.Sql==p.Sql;
+    }
+    internal static bool AdmittedNative(SqlServerAdditionalNullableAppendNative.Review r)
+    {
+        var p=r.Scope.Proposal;
+        // Native capture has independently checked actual layout and old
+        // column types, metadata, identities, components and whole rows.
+        // Rebind every added field and enforce the actual proved codepage by
+        // its own index (not by a fixture-specific fixed position).
+        return AdmittedScope(r.Scope)&&r.Source.Added.Length==p.Added.Length&&
+            r.Target.Side.Native.Columns.Length==p.Old.Length&&r.Source.Rows.Valid&&r.Target.Rows.Valid&&
+            SqlServerAdditionalNullableAppend.Bind(p,r.Source.Added)?.BoundSha256==r.Bound.BoundSha256&&
+            p.Added.Select((c,i)=>!TextMax(c)||r.Source.Added[i].CodePage==1252).All(x=>x);
+    }
+    internal static bool BoundAdmitted(Bound b)=>!b.Consumed&&Qualified.TryGetValue(b.Plan,out var registered)&&
+        ReferenceEquals(registered,b)&&AdmittedNative(b.Native);
+
     internal static bool IsScope(ExportPlan p)=>Drafts.TryGetValue(p,out _)||Qualified.TryGetValue(p,out _)||
         p.Changes.Any(c=>c.SelectionGranularity is DraftLabel or ApplyLabel);
     internal static bool OwnsDifference(ComparisonReport report,string id)
@@ -71,11 +113,11 @@ internal static class SqlServerAdditionalAppendReview
     }
     internal static async Task<ExportPlan> Qualify(ExportPlan p,string source,string target,CancellationToken token)
     {
-        if(!SqlServerAdditionalNullableAppendNative.NativeGatePassed||!Drafts.TryGetValue(p,out var draft)||!ReferenceEquals(p,draft.Plan))return p;
+        if(!Drafts.TryGetValue(p,out var draft)||!ReferenceEquals(p,draft.Plan)||!AdmittedScope(draft.Scope))return p;
         try
         {
             var review=await SqlServerAdditionalNullableAppendNative.CaptureReview(draft.Scope,source,target,token);
-            if(review is null)return p;
+            if(review is null||!AdmittedNative(review))return p;
             var qualified=p with{Changes=p.Changes.Select(c=>c with{SelectionGranularity=ApplyLabel}).ToImmutableArray(),
                 Warnings=["Independently reviewed exact additional nullable-column append; no DEFAULT, generation or row copying.",
                 "Verify backup and exclusive maintenance; actual authorized writer, exact physical/native catalog and old row witness required. New historical values are NULL."]};
@@ -85,7 +127,7 @@ internal static class SqlServerAdditionalAppendReview
     }
     internal static SqlServerAdditionalAppendExecution? Prepare(ExportPlan p,ComparisonReport report)
     {
-        if(!SqlServerAdditionalNullableAppendNative.NativeGatePassed||!Qualified.TryGetValue(p,out var bound)||bound.Consumed||!ReferenceEquals(bound.Plan,p)||
+        if(!Qualified.TryGetValue(p,out var bound)||!BoundAdmitted(bound)||!ReferenceEquals(bound.Plan,p)||
             p.Engine!=Engine.SqlServer||report.Engine!=p.Engine||p.SourceFingerprint!=report.SourceFingerprint||p.TargetFingerprint!=report.TargetFingerprint||
             p.SourceEndpoint!=report.SourceEndpoint||p.TargetEndpoint!=report.TargetEndpoint||p.DestructiveAllowed||
             !p.AddedDependencies.IsEmpty||p.Included.Length!=p.Requested.Length||!p.Included.ToHashSet(StringComparer.Ordinal).SetEquals(p.Requested))return null;
@@ -101,7 +143,7 @@ internal static class SqlServerAdditionalAppendReview
             SqlServerAdditionalNullableAppend.Bind(reprojection,bound.Native.Source.Added)?.BoundSha256!=bound.Native.Bound.BoundSha256)return null;
         return new(bound);
     }
-    internal static bool Matches(Bound old,ExportPlan fresh)=>SqlServerAdditionalNullableAppendNative.NativeGatePassed&&!old.Consumed&&Qualified.TryGetValue(fresh,out var now)&&!now.Consumed&&
+    internal static bool Matches(Bound old,ExportPlan fresh)=>BoundAdmitted(old)&&Qualified.TryGetValue(fresh,out var now)&&BoundAdmitted(now)&&
         fresh.PlanSha256==old.Plan.PlanSha256&&fresh.Script==old.Plan.Script&&
         Digest(old.Native)==Digest(now.Native);
 
@@ -125,11 +167,12 @@ internal sealed class SqlServerAdditionalAppendExecution(SqlServerAdditionalAppe
     internal ObjectKey Table=>bound.Native.Scope.Proposal.Table;
     internal ImmutableArray<CatalogObject> Expected=>bound.Native.Scope.Proposal.ExpectedSelected;
     internal string EvidenceSha256=>SqlServerAdditionalAppendReview.Digest(bound.Native);
+    internal bool Admitted=>SqlServerAdditionalAppendReview.BoundAdmitted(bound);
     internal bool MatchesFreshPlan(ExportPlan fresh)=>SqlServerAdditionalAppendReview.Matches(bound,fresh);
     internal bool MatchesPhysical(ObservedSqlDatabase a,ObservedSqlDatabase b)=>bound.Native.Source.Side.Physical.Identity==a&&bound.Native.Target.Side.Physical.Identity==b;
     internal Task<SqlServerAdditionalNullableAppendNative.Witness> VerifyBefore(SqlConnection source,SqlTransaction sourceTx,SqlConnection writer,SqlTransaction writerTx,CancellationToken token)
     {
-        if(!SqlServerAdditionalNullableAppendNative.NativeGatePassed||!bound.Consume())throw new PlanBlockedException("additional_append_consumed","Exact unconsumed native additional append required.");
+        if(!Admitted||!bound.Consume())throw new PlanBlockedException("additional_append_consumed","Exact unconsumed native additional append required.");
         return SqlServerAdditionalNullableAppendNative.VerifyBefore(bound.Native,source,sourceTx,writer,writerTx,token);
     }
     internal Task CheckBoundary(SqlServerAdditionalNullableAppendNative.Witness witness,SqlConnection source,SqlTransaction sourceTx,CancellationToken token)
