@@ -9,8 +9,9 @@ public sealed partial class PostgreSqlAdapter
 {
     // Logical creation of a missing marked source key is separate from the
     // two physical operations. No implicit physical preference or rewrite.
-    // Gate remains pending independent native read-only qualification.
-    public static bool ClusterLogicalKeyReaderQualified=>false;
+    // Independently qualified native read-only marker/missing-heap reviews
+    // for both key kinds; this distinct gate never authorizes mutation.
+    public static bool ClusterLogicalKeyReaderQualified=>true;
     public sealed record ClusterLogicalKeyProductPreview(ClusterKeyKind KeyKind,ObjectKey Constraint,string Command,string ReviewSha256,
         int SourceRows,int TargetRows,ImmutableArray<Risk> Risks,ImmutableArray<string> Warnings)
     {

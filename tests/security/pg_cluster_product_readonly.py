@@ -61,7 +61,7 @@ RESET ROLE;""")
                     try:
                         h.waitfor(lambda:urllib.request.urlopen(url,timeout=2).status==200,20);api=h.Api(url)
                         cap=api.req('ddl/postgresql-cluster/capability')[1]
-                        h.check(cap['canPreview'] and cap['nativeValidated'] and not cap['canApply'] and not cap['canExport'],'authorized capability: qualified read-only review, no apply/export')
+                        h.check(cap['canPreview'] and cap['nativeValidated'] and cap['canApply']==cap['canPreviewExecution'] and not cap['canExport'],'authorized capability: qualified separate reader; no executable export')
                         if missing and not cap['canPreviewLogicalKey']:
                             # Native typed reader qualification occurs before the
                             # separately admitted normal-Web preview. Still prove
