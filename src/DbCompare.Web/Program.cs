@@ -77,6 +77,10 @@ app.MapPost("/api/cancel", (HttpContext c) => W(c).Cancel());
 app.MapGet("/api/ddl/page", (HttpContext c, AlignmentFilter filter, int offset, int limit, string? search, string? objectKind) => W(c).DdlPage(filter, offset, limit, search, objectKind));
 app.MapGet("/api/data/page", (HttpContext c, AlignmentFilter filter, long after, int limit) => W(c).DataPage(filter, after, limit));
 app.MapPost("/api/preview", (HttpContext c, PreviewRequest r) => W(c).StartPreview(r));
+// Dedicated PostgreSQL-native metadata/maintenance review. Not a DDL/DML plan.
+app.MapGet("/api/ddl/postgresql-cluster/capability", () => Results.Json(PostgreSqlAdapter.ClusterCapability(),ModelJson.Options));
+app.MapPost("/api/ddl/postgresql-cluster/preview", (HttpContext c, ClusterProductRequest r) => W(c).StartClusterProductPreview(r));
+app.MapGet("/api/ddl/postgresql-cluster/preview", (HttpContext c) => W(c).ClusterProductPreview());
 app.MapPost("/api/invalidate", (HttpContext c) => W(c).Invalidate());
 app.MapGet("/api/preview", (HttpContext c) => W(c).Preview());
 app.MapGet("/api/review", (HttpContext c) => W(c).Review());
@@ -124,12 +128,15 @@ record ExecutionReview(string RevisionId,string ReviewHash,string PlanHash,strin
         Ddl is { NullabilityChange: true, SqlFill:null } ? (Ddl.SqlServerNullabilityTightening ? "tighten" : "relax") : null;
 }
 record PreviewRequest(string Mode, string[] Selected, bool IncludeDependencies = false, bool AllowDestructive = false, bool AllowIdentity = false, string? RestoredBackup = null);
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+record ClusterProductRequest(string CatalogId,PostgreSqlAdapter.ClusterPreferenceAction? Action);
 
 sealed class Workspace
 {
     readonly object gate = new(); readonly string path; readonly bool lab, containerMode; readonly TimeSpan reviewTtl; readonly SessionHistory history = new();
     Endpoint? source, target; IDdlAdapter? adapter; ComparisonReport? ddl; ImmutableArray<AlignedRow> ddlRows = [];
     DataManifest? manifest; string? job; bool lockingRead; Task? active; CancellationTokenSource? cts; string state = "idle", message = "", kind = "";
+    PostgreSqlAdapter.ClusterProductPreview? clusterPreview; DateTimeOffset clusterPreviewExpires;
     object? preview; string? script, plan, previewHash; ExecutionReview? review; ApplyOutcome? outcome; bool closed, connecting; long rowsProcessed; int requests; long touched = Environment.TickCount64; CancellationTokenSource? connectCts; TaskCompletionSource? connectFinished;
     public string Token { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     public Workspace(string path, TimeSpan reviewTtl, bool lab, bool containerMode) { this.path = path; this.reviewTtl=reviewTtl; this.lab = lab; this.containerMode = containerMode; Directory.CreateDirectory(path); if(!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute); }
@@ -152,7 +159,7 @@ sealed class Workspace
     public bool CanErase { get { lock(gate) return closed&&!Running&&requests==0; } }
     void Idle() { if (closed) throw new PlanBlockedException("closed", "Session closed"); if (connecting || active is { IsCompleted: false }) throw new PlanBlockedException("busy", "Wait or cancel current operation"); }
     void Connected() { if(source is null || target is null || adapter is null) throw new PlanBlockedException("connect", "Configure connections first"); }
-    void ClearPreview() { preview = null; script = null; plan = null; previewHash=null; review=null; }
+    void ClearPreview() { preview = null; script = null; plan = null; previewHash=null; review=null; clusterPreview=null; clusterPreviewExpires=default; }
     void ClearData() { var oldJob=job;job=null;manifest=null; if(oldJob is not null && Directory.Exists(oldJob)) Directory.Delete(oldJob,true); }
     Endpoint SafeEndpoint(Engine engine,string raw,bool insecureLab)
     {
@@ -296,6 +303,35 @@ sealed class Workspace
             lock(gate){review=execution;preview=result;script=result.Script;plan=ModelJson.Serialize(result);previewHash=result.PlanSha256;
                 AddHistory("DDL preview",result.SourceEndpoint,result.TargetEndpoint,result.Included.Length,result.PlanSha256);}
         });
+    }
+    public IResult StartClusterProductPreview(ClusterProductRequest r)
+    {
+        lock(gate)
+        {
+            Idle();
+            // Hard gate checked before endpoints, credentials or observations.
+            if(!PostgreSqlAdapter.ClusterCapability().CanPreview)
+                throw new PlanBlockedException("cluster_native_validation_pending","PostgreSQL native CLUSTER requires independent validation; preview and apply disabled.");
+            Connected();
+            if(ddl is not {Engine:Engine.PostgreSql} report||r.Action is not { } action||!Enum.IsDefined(action)||
+                string.IsNullOrWhiteSpace(r.CatalogId)||r.CatalogId.Length>128)
+                throw new PlanBlockedException("cluster_selection","Select one existing catalog constraint and explicit native operation after PostgreSQL comparison.");
+            return Start("postgresql-cluster-preview",async token=>
+            {
+                var candidate=await PostgreSqlAdapter.PrepareClusterProductPreviewAsync(source!,target!,report,r.CatalogId,action,token);
+                token.ThrowIfCancellationRequested();
+                lock(gate){clusterPreview=candidate;clusterPreviewExpires=DateTimeOffset.UtcNow.Add(reviewTtl);}
+            });
+        }
+    }
+    public IResult ClusterProductPreview()
+    {
+        lock(gate)
+        {
+            if(clusterPreview is null)return Results.NotFound();
+            if(clusterPreviewExpires<=DateTimeOffset.UtcNow)throw new PlanBlockedException("cluster_preview_expired","Recompare before a new native CLUSTER preview.");
+            return Results.Json(new{preview=clusterPreview,expiresUtc=clusterPreviewExpires},ModelJson.Options);
+        }
     }
     async Task<ExecutionReview> BuildReview(object planValue,object report,CancellationToken token,PostgreSqlAdapter.NullFillReview? fill=null,SqlServerNullFillExecution? sqlFill=null,SqlServerExplicitAclNullability? explicitAcl=null)
     {

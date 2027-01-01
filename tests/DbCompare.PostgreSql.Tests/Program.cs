@@ -2,6 +2,9 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
 
+if (args is ["--cluster-product-readonly-lab"]){Environment.ExitCode=await PgClusterProductReadOnlyLab.Run();return;}
+if (args is ["--cluster-primary-missing-offline"]){Environment.ExitCode=PgClusterPrimaryMissingOffline.Run();return;}
+if (args is ["--cluster-missing-key-rollback-lab"]){Environment.ExitCode=await PgClusterMissingKeyRollbackLab.Run();return;}
 if (args is ["--manual-default-positive-review-lab"]){Environment.ExitCode=await PgManualDefaultPositiveReviewLab.Run();return;}
 if (args is ["--add-default-writer-protection-offline"]){Environment.ExitCode=PgAddDefaultWriterProtectionOffline.Run();return;}
 if (args is ["--add-default-writer-rollback-lab"]){Environment.ExitCode=await PgAddDefaultWriterRollbackLab.Run();return;}
@@ -1215,3 +1218,162 @@ Check(ordCommands is {Commands.Length:5}&&ordCommands.Commands[0].Contains("\"a\
 Check(ordCommands!.StoppedArtifact.Contains("RAISE EXCEPTION")&&ordCommands.StoppedArtifact.Split('\n').Skip(2).All(x=>x.StartsWith("-- ")),"PG ordinal closed command artifact is non-executable and cannot serve as execution SQL");
 Check(ordCommands.Confirmed(ordDraft.ReviewDigest,ordCommands.PlanDigest,true,true,true)&&!ordCommands.Confirmed(ordDraft.ReviewDigest,ordCommands.PlanDigest,true,true,false),"PG ordinal closed command hash and specific replacement consent");
 Check(PostgreSqlAdapter.DescribeOrdinalCommands(ordDraft with{First=ordDraft.First with{Name="invalid name"}}) is null,"PG ordinal closed plan excludes unsupported identifiers");
+
+// Research-only differentiation: CLUSTER ON is preference metadata; CLUSTER
+// itself rewrites the heap/index once and does not maintain physical order.
+var clBase=pcSource.Where(o=>o.Id!=pvCode.Id).ToArray();
+var clReport=PvReport(clBase,clBase,pcContext,[..pcContext,pcEvidence]);
+var clSourcePhysical=new PostgreSqlAdapter.ClusterPhysicalIdentity("123456789",16384,20001,20002,20003,30001,30003);
+var clTargetPhysical=new PostgreSqlAdapter.ClusterPhysicalIdentity("987654321",16385,21001,21002,21003,31001,31003);
+var clSource=new PostgreSqlAdapter.ClusterPreferenceObservation(pvTable,pcKey,"id","dbcmp_writer","PRIMARY KEY (id)","CREATE UNIQUE INDEX pk_id ON vtest.heap USING btree (id)",true,clSourcePhysical,clReport.Source,[1,2]);
+var clTarget=clSource with{Clustered=false,Physical=clTargetPhysical,Catalog=clReport.Target,Rows=[10,20]};
+var clMark=PostgreSqlAdapter.PrepareClusterPreferenceDraft(clReport,clSource,clTarget,PostgreSqlAdapter.ClusterPreferenceAction.MarkPreference);
+var clRewrite=PostgreSqlAdapter.PrepareClusterPreferenceDraft(clReport,clSource,clTarget,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce);
+Check(clMark is not null&&clMark.Command=="ALTER TABLE \"vtest\".\"heap\" CLUSTER ON \"pk_id\";"&&clMark.Warnings.Any(x=>x.Contains("does not rewrite")),"PG CLUSTER preference-only draft does not rewrite heap");
+Check(clRewrite is not null&&clRewrite.Command=="CLUSTER \"vtest\".\"heap\" USING \"pk_id\";"&&clRewrite.Warnings.Any(x=>x.Contains("Rewrites the heap"))&&clRewrite.Warnings.Any(x=>x.Contains("Future writes do not preserve"))&&
+    clRewrite.Risks.Contains(Risk.Locking)&&clRewrite.ReviewSha256!=clMark!.ReviewSha256&&!clRewrite.CanApply&&!clMark.CanApply&&!PostgreSqlAdapter.ClusterPreferenceNativeGatePassed,
+    "PG one-off CLUSTER rewrite risk and scope bound separately, never automatic");
+Check(PostgreSqlAdapter.PrepareClusterPreferenceDraft(clReport,clSource,clTarget with{Physical=clSourcePhysical},PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce) is null&&
+    PostgreSqlAdapter.PrepareClusterPreferenceDraft(clReport,clSource,clTarget with{Clustered=true},PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce) is null&&
+    PostgreSqlAdapter.PrepareClusterPreferenceDraft(clReport,clSource,clTarget with{Catalog=clReport.Source},PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce) is null,
+    "PG CLUSTER refuses same physical database, already marked target, or stale observation");
+Check(PostgreSqlAdapter.PrepareClusterPreferenceDraft(clReport,clSource,clTarget with{Rows=[10,30]},PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce)?.ReviewSha256!=clRewrite!.ReviewSha256,
+    "PG CLUSTER review digest binds target rows without copying source rows");
+foreach(var bad in new[]{clTarget with{Rows=[10,10]},clTarget with{Rows=[20,10]},clTarget with{Rows=default},clTarget with{Rows=Enumerable.Range(0,4097).ToImmutableArray()},clTarget with{Physical=clTargetPhysical with{TableFile=0}},clTarget with{IndexSql=clTarget.IndexSql+" INCLUDE (code)"}})
+    Check(PostgreSqlAdapter.PrepareClusterPreferenceDraft(clReport,clSource,bad,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce) is null,"PG CLUSTER draft refuses incomplete/malformed row, physical or PK evidence");
+var clAfterMark=clTarget with{Clustered=true,Catalog=clReport.Source};
+var clAfterRewrite=clAfterMark with{Physical=clTargetPhysical with{TableFile=32001,IndexFile=32003}};
+var clMarkedReport=PvReport(clBase,clBase,pcContext,pcContext);
+var clMarkedTarget=clAfterMark with{Catalog=clMarkedReport.Target};
+Check(PostgreSqlAdapter.PrepareClusterPreferenceDraft(clMarkedReport,clSource,clMarkedTarget,PostgreSqlAdapter.ClusterPreferenceAction.MarkPreference) is null&&
+    PostgreSqlAdapter.PrepareClusterPreferenceDraft(clMarkedReport,clSource,clMarkedTarget,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce) is not null&&
+    PostgreSqlAdapter.CheckClusterResult(clMarkedTarget,clMarkedTarget with{Physical=clAfterRewrite.Physical},PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce,PostgreSqlAdapter.ClusterPreferenceOutcome.Committed),
+    "PG already marked target needs explicit one-off rewrite, never an automatic repeat or redundant marker");
+Check(PostgreSqlAdapter.CheckClusterResult(clTarget,clAfterMark,PostgreSqlAdapter.ClusterPreferenceAction.MarkPreference,PostgreSqlAdapter.ClusterPreferenceOutcome.Committed)&&
+    !PostgreSqlAdapter.CheckClusterResult(clTarget,clAfterMark,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce,PostgreSqlAdapter.ClusterPreferenceOutcome.Committed),"PG CLUSTER mark-only expected files unchanged, rewrite requires different physical files");
+Check(PostgreSqlAdapter.CheckClusterResult(clTarget,clAfterRewrite,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce,PostgreSqlAdapter.ClusterPreferenceOutcome.Committed)&&
+    !PostgreSqlAdapter.CheckClusterResult(clTarget,clAfterRewrite,PostgreSqlAdapter.ClusterPreferenceAction.MarkPreference,PostgreSqlAdapter.ClusterPreferenceOutcome.Committed),"PG CLUSTER intended rewrite keeps OIDs/rows and changes files, not equivalent to mark");
+Check(PostgreSqlAdapter.CheckClusterResult(clTarget,clTarget,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce,PostgreSqlAdapter.ClusterPreferenceOutcome.RolledBack)&&
+    !PostgreSqlAdapter.CheckClusterResult(clTarget,clAfterRewrite,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce,PostgreSqlAdapter.ClusterPreferenceOutcome.RolledBack),"PG CLUSTER intended rollback exact selected physical and catalog snapshot");
+foreach(var bad in new[]{clAfterRewrite with{Rows=[10]},clAfterRewrite with{Rows=[1,2]},clAfterRewrite with{Physical=clAfterRewrite.Physical with{IndexOid=999}},
+    clAfterRewrite with{Physical=clAfterRewrite.Physical with{IndexFile=clTargetPhysical.IndexFile}},
+    clAfterRewrite with{Catalog=CatalogSnapshot.Create(Engine.PostgreSql,[..clReport.Source.Objects,Obj(new(ObjectKind.Other,"vtest","unexpected"),new{Changed=true})],clReport.Source.CoverageLimits)}})
+    Check(!PostgreSqlAdapter.CheckClusterResult(clTarget,bad,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce,PostgreSqlAdapter.ClusterPreferenceOutcome.Committed),"PG CLUSTER draft postcondition refuses data copy/change, identity, missing rewrite or unselected catalog delta");
+// A UNIQUE constraint's backing btree is distinct from a PK or arbitrary
+// standalone index. No native parity claim; both research gates stay closed.
+var cuBase=puS.Where(o=>o.Id!=pvCode.Id).ToArray();
+var cuReport=PvReport(cuBase,cuBase,puContext,[..puContext,puEvidence!]);
+var cuSource=clSource with {Constraint=puKey,ConstraintSql="UNIQUE (id)",IndexSql="CREATE UNIQUE INDEX uq_id ON vtest.heap USING btree (id)",Catalog=cuReport.Source,KeyKind=PostgreSqlAdapter.ClusterKeyKind.UniqueConstraint};
+var cuTarget=cuSource with {Clustered=false,Catalog=cuReport.Target,Physical=clTargetPhysical,Rows=[11,21]};
+var cuMark=PostgreSqlAdapter.PrepareClusterPreferenceDraft(cuReport,cuSource,cuTarget,PostgreSqlAdapter.ClusterPreferenceAction.MarkPreference);
+var cuRewrite=PostgreSqlAdapter.PrepareClusterPreferenceDraft(cuReport,cuSource,cuTarget,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce);
+Check(cuMark is not null&&cuMark.KeyKind==PostgreSqlAdapter.ClusterKeyKind.UniqueConstraint&&cuMark.Command=="ALTER TABLE \"vtest\".\"heap\" CLUSTER ON \"uq_id\";"&&!cuMark.CanApply&&cuMark.Warnings.Any(x=>x.Contains("DEFAULT replica identity remains without a primary key")),
+    "PG UNIQUE CLUSTER preference is typed and distinct from PK, never executable");
+Check(cuRewrite is not null&&cuRewrite.Command=="CLUSTER \"vtest\".\"heap\" USING \"uq_id\";"&&!cuRewrite.CanApply&&cuRewrite.Warnings.Any(x=>x.Contains("Future writes do not preserve"))&&cuRewrite.Warnings.Any(x=>x.Contains("CTIDs"))&&cuRewrite.ReviewSha256!=cuMark!.ReviewSha256,
+    "PG UNIQUE one-off rewrite binds explicit physical rewrite risk and separate action");
+foreach(var bad in new[]{cuTarget with{KeyKind=PostgreSqlAdapter.ClusterKeyKind.PrimaryKey},cuTarget with{Constraint=new(ObjectKind.Index,"vtest","uq_id","heap")},
+    cuTarget with{ConstraintSql="UNIQUE (id) DEFERRABLE"},cuTarget with{ConstraintSql="UNIQUE NULLS NOT DISTINCT (id)"},cuTarget with{IndexSql=cuTarget.IndexSql+" INCLUDE (code)"},
+    cuTarget with{Catalog=CatalogSnapshot.Create(Engine.PostgreSql,cuReport.Target.Objects,puContext)},cuTarget with{Rows=[11,11]}})
+    Check(PostgreSqlAdapter.PrepareClusterPreferenceDraft(cuReport,cuSource,bad,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce) is null,
+        "PG UNIQUE CLUSTER refuses mixed kind, standalone index, unsupported definition, proof or row state");
+var cuAfterMark=cuTarget with{Clustered=true,Catalog=cuReport.Source};
+var cuAfterRewrite=cuAfterMark with{Physical=clTargetPhysical with{TableFile=33001,IndexFile=33003}};
+Check(PostgreSqlAdapter.CheckClusterResult(cuTarget,cuAfterMark,PostgreSqlAdapter.ClusterPreferenceAction.MarkPreference,PostgreSqlAdapter.ClusterPreferenceOutcome.Committed)&&
+    PostgreSqlAdapter.CheckClusterResult(cuTarget,cuAfterRewrite,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce,PostgreSqlAdapter.ClusterPreferenceOutcome.Committed)&&
+    PostgreSqlAdapter.CheckClusterResult(cuTarget,cuTarget,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce,PostgreSqlAdapter.ClusterPreferenceOutcome.RolledBack),
+    "PG UNIQUE CLUSTER intended metadata, rewrite and rollback postconditions are distinct");
+Check(!PostgreSqlAdapter.CheckClusterResult(cuTarget,cuAfterRewrite with{Rows=cuSource.Rows},PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce,PostgreSqlAdapter.ClusterPreferenceOutcome.Committed)&&
+    !PostgreSqlAdapter.CheckClusterResult(cuTarget,cuAfterRewrite with{KeyKind=PostgreSqlAdapter.ClusterKeyKind.PrimaryKey},PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce,PostgreSqlAdapter.ClusterPreferenceOutcome.Committed)&&
+    !PostgreSqlAdapter.CheckClusterResult(cuTarget,cuAfterRewrite,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce,PostgreSqlAdapter.ClusterPreferenceOutcome.RolledBack),
+    "PG UNIQUE CLUSTER refuses copied rows, kind change and false rollback");
+
+// Product contract stays deliberately separate from normal DDL/export.
+var clusterCapability=PostgreSqlAdapter.ClusterCapability();
+Check(clusterCapability.Mode=="postgresql_cluster"&&clusterCapability.NativeValidated&&clusterCapability.CanPreview&&!clusterCapability.CanApply&&!clusterCapability.CanExport&&
+    clusterCapability.MaxRowsPerEndpoint==4096&&clusterCapability.Actions.Length==2&&clusterCapability.Warnings.Any(x=>x.Contains("ACCESS EXCLUSIVE")),
+    "PG native CLUSTER product capability admits bounded reader only, exposes explicit rewrite risk, disables apply/export");
+Check(PostgreSqlAdapter.ClusterCatalogSelection(cuReport,puKey.Id)==puKey&&PostgreSqlAdapter.ClusterCatalogSelection(clReport,pcKey.Id)==pcKey&&
+    PostgreSqlAdapter.ClusterCatalogSelection(cuReport,pvTable.Id) is null&&PostgreSqlAdapter.ClusterCatalogSelection(cuReport,pcKey.Id) is null&&
+    PostgreSqlAdapter.ClusterCatalogSelection(cuReport,"CLUSTER vtest.heap") is null,
+    "PG native CLUSTER product selection resolves identical typed PK or UNIQUE constraint IDs only");
+var clusterProduct=PostgreSqlAdapter.ClusterProductReview(cuReport,cuSource,cuTarget,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce);
+Check(clusterProduct is not null&&!clusterProduct.CanApply&&!clusterProduct.CanExport&&clusterProduct.ReviewSha256==cuRewrite!.ReviewSha256&&
+    clusterProduct.SourceRows==2&&clusterProduct.TargetRows==2&&clusterProduct.KeyKind==PostgreSqlAdapter.ClusterKeyKind.UniqueConstraint,
+    "PG native CLUSTER preview exposes only bounded row counts and bound typed review, never raw data or executable route");
+Check(PostgreSqlAdapter.ClusterProductReview(cuReport,cuSource,cuTarget with{Rows=Enumerable.Range(0,4097).ToImmutableArray()},PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce) is null,
+    "PG native CLUSTER product refuses exceeded row bound");
+try
+{
+    // Intentionally null endpoints prove invalid typed selection is refused
+    // before inspecting credentials or connecting.
+    await PostgreSqlAdapter.PrepareClusterProductPreviewAsync(null!,null!,cuReport,"CLUSTER arbitrary",PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce,CancellationToken.None);
+    Check(false,"PG native CLUSTER invalid selection blocked before connection");
+}
+catch(PlanBlockedException e){Check(e.Code=="cluster_selection","PG native CLUSTER invalid selection blocked before connection");}
+
+// Internal closed writer protocol: no native connection or SQL dispatch.
+var clusterWriterReport=cuReport with{SourceEndpoint=new("source.example:5432","source"),TargetEndpoint=new("target.example:5432","target")};
+var writerMark=PostgreSqlAdapter.PrepareClusterWriterDraft(clusterWriterReport,cuSource,cuTarget,PostgreSqlAdapter.ClusterPreferenceAction.MarkPreference);
+var writerRewrite=PostgreSqlAdapter.PrepareClusterWriterDraft(clusterWriterReport,cuSource,cuTarget,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce);
+Check(writerMark is not null&&writerRewrite is not null&&!writerMark.CanApply&&!writerRewrite.CanApply&&
+    writerMark.LockCommand=="LOCK TABLE ONLY \"vtest\".\"heap\" IN ACCESS EXCLUSIVE MODE;"&&
+    writerRewrite.LockCommand==writerMark.LockCommand&&writerMark.ApprovalHash!=writerRewrite.ApprovalHash&&
+    !writerMark.RequiresSpaceConfirmation&&writerRewrite.RequiresSpaceConfirmation&&
+    !writerMark.RequiresPhysicalRewriteConfirmation&&writerRewrite.RequiresPhysicalRewriteConfirmation,
+    "PG CLUSTER writer binds distinct mode, exact lock and space risk without enabling write");
+if(writerMark is null||writerRewrite is null)throw new InvalidOperationException("cluster writer fixture");
+var writerApproval=new PostgreSqlAdapter.ClusterWriterApproval(writerRewrite.ApprovalHash,true,true,true,true,true);
+var markApproval=writerApproval with{ReviewSha256=writerMark.ApprovalHash,SpaceConfirmed=false,PhysicalRewriteConfirmed=false};
+Check(PostgreSqlAdapter.ClusterWriterApprovalMatches(writerMark,markApproval)&&
+    PostgreSqlAdapter.ClusterWriterApprovalMatches(writerRewrite,writerApproval),
+    "PG CLUSTER writer requires specific reviewed operation and backup/maintenance, physical rewrite acknowledgement and space for rewrite");
+foreach(var approval in new[]{writerApproval with{ReviewSha256=writerMark.ApprovalHash},writerApproval with{ReviewSha256=cuRewrite!.ReviewSha256},
+    writerApproval with{Reviewed=false},writerApproval with{BackupConfirmed=false},writerApproval with{MaintenanceConfirmed=false},writerApproval with{SpaceConfirmed=false},writerApproval with{PhysicalRewriteConfirmed=false}})
+    Check(!PostgreSqlAdapter.ClusterWriterApprovalMatches(writerRewrite,approval),"PG CLUSTER writer refuses missing or another mode's approval");
+Check(PostgreSqlAdapter.PrepareClusterWriterDraft(cuReport,cuSource,cuTarget,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce) is null&&
+    PostgreSqlAdapter.PrepareClusterWriterDraft(clusterWriterReport with{TargetEndpoint=clusterWriterReport.SourceEndpoint},cuSource,cuTarget,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce) is null,
+    "PG CLUSTER writer requires two distinct configured endpoint identities");
+Check(PostgreSqlAdapter.PrepareClusterWriterDraft(clusterWriterReport with{TargetEndpoint=new("other.example:5432","target")},cuSource,cuTarget,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce)?.ApprovalHash!=writerRewrite.ApprovalHash,
+    "PG CLUSTER writer approval binds configured endpoint identities");
+Check(PostgreSqlAdapter.PrepareClusterWriterDraft(clusterWriterReport,cuSource,cuTarget with{Rows=[11,22]},PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce)?.ApprovalHash!=writerRewrite.ApprovalHash,
+    "PG CLUSTER writer approval binds exact original destination rows");
+var tamperedWriter=new PostgreSqlAdapter.ClusterWriterDraft(clusterWriterReport,cuSource,cuTarget,writerRewrite.Operation,writerMark.LockCommand+" SELECT 1;",writerRewrite.ApprovalHash);
+Check(!PostgreSqlAdapter.ClusterWriterApprovalMatches(tamperedWriter,writerApproval),"PG CLUSTER writer rejects changed lock text even with approved review hash");
+var tamperedWarning=new PostgreSqlAdapter.ClusterWriterDraft(clusterWriterReport,cuSource,cuTarget,writerRewrite.Operation with{Warnings=[]},writerRewrite.LockCommand,writerRewrite.ApprovalHash);
+Check(!PostgreSqlAdapter.ClusterWriterApprovalMatches(tamperedWarning,writerApproval),"PG CLUSTER writer rejects missing reviewed warnings");
+var writerWitness=new PostgreSqlAdapter.ClusterWriterObservation(cuSource,cuTarget,"dbcmp_reader","dbcmp_reader","dbcmp_writer","dbcmp_writer",
+    "target.example:5432","target",true,true,true,4321,"synthetic-txn");
+Check(PostgreSqlAdapter.CheckClusterWriterBefore(writerRewrite,writerApproval,writerWitness),"PG CLUSTER writer intended fresh locked owner and complete independent endpoint observations");
+foreach(var bad in new[]{
+    writerWitness with{TargetReader="dbcmp_writer"},writerWitness with{SourceReader="dbcmp_writer"},writerWitness with{CurrentUser="other"},
+    writerWitness with{SessionUser="other"},writerWitness with{WriterOrdinaryOwner=false},writerWitness with{OwnExclusiveTableLock=false},
+    writerWitness with{FreshUnderLock=false},writerWitness with{BackendPid=0},writerWitness with{TransactionWitness=""},
+    writerWitness with{TargetServer="other.example:5432"},writerWitness with{TargetDatabase="another"},
+    writerWitness with{Source=cuSource with{Rows=[2,3]}},writerWitness with{Source=cuSource with{Physical=cuSource.Physical with{TableFile=90000}}},
+    writerWitness with{Target=cuTarget with{Rows=[11,22]}},writerWitness with{Target=cuTarget with{Physical=cuTarget.Physical with{ConstraintOid=90000}}},
+    writerWitness with{Target=cuTarget with{Catalog=cuReport.Source}}})
+    Check(!PostgreSqlAdapter.CheckClusterWriterBefore(writerRewrite,writerApproval,bad),"PG CLUSTER writer refuses stale, wrong writer, endpoint, lock or incomplete transaction witness");
+var writerAfter=writerWitness with{Target=cuAfterRewrite};
+var markAfter=writerWitness with{Target=cuAfterMark};
+Check(PostgreSqlAdapter.CheckClusterWriterBeforeCommit(writerRewrite,writerApproval,writerWitness,writerAfter)&&
+    PostgreSqlAdapter.CheckClusterWriterBeforeCommit(writerMark,markApproval,writerWitness,markAfter),
+    "PG CLUSTER writer intended per-mode in-transaction postconditions with same lock witness");
+foreach(var bad in new[]{markAfter,writerAfter with{BackendPid=4322},writerAfter with{TransactionWitness="other"},writerAfter with{OwnExclusiveTableLock=false},
+    writerAfter with{Source=cuSource with{Rows=[2,3]}},
+    writerAfter with{Target=cuAfterRewrite with{Rows=cuSource.Rows}},writerAfter with{Target=cuAfterRewrite with{Physical=cuAfterRewrite.Physical with{IndexOid=999}}},
+    writerAfter with{Target=cuAfterRewrite with{Catalog=CatalogSnapshot.Create(Engine.PostgreSql,[..cuReport.Source.Objects,Obj(new(ObjectKind.Other,"vtest","unexpected_writer"),new{Changed=true})],cuReport.Source.CoverageLimits)}}})
+    Check(!PostgreSqlAdapter.CheckClusterWriterBeforeCommit(writerRewrite,writerApproval,writerWitness,bad),"PG CLUSTER writer refuses different transaction, source drift, copy/identity or catalog changes, and mark-only rewrite");
+Check(!PostgreSqlAdapter.CheckClusterWriterBeforeCommit(writerMark,markApproval,writerWitness,writerAfter),"PG CLUSTER writer rejects physical rewrite for mark-only review");
+Check(PostgreSqlAdapter.ClassifyClusterWriterResult(writerRewrite,writerApproval,writerWitness,writerAfter,true,false,cuSource,cuAfterRewrite)==PostgreSqlAdapter.ClusterWriterResult.Committed&&
+    PostgreSqlAdapter.ClassifyClusterWriterResult(writerRewrite,writerApproval,writerWitness,null,false,true,cuSource,cuTarget)==PostgreSqlAdapter.ClusterWriterResult.RolledBack,
+    "PG CLUSTER writer intended confirmed commit or rollback plus independent observations");
+Check(PostgreSqlAdapter.ClassifyClusterWriterResult(writerRewrite,writerApproval,writerWitness,writerAfter,false,false,cuSource,cuAfterRewrite)==PostgreSqlAdapter.ClusterWriterResult.Unknown&&
+    PostgreSqlAdapter.ClassifyClusterWriterResult(writerRewrite,writerApproval,writerWitness,writerAfter,true,true,cuSource,cuAfterRewrite)==PostgreSqlAdapter.ClusterWriterResult.Unknown&&
+    PostgreSqlAdapter.ClassifyClusterWriterResult(writerRewrite,writerApproval,writerWitness,null,true,false,cuSource,cuAfterRewrite)==PostgreSqlAdapter.ClusterWriterResult.Unknown&&
+    PostgreSqlAdapter.ClassifyClusterWriterResult(writerRewrite,writerApproval,writerWitness,writerAfter,true,false,null,cuAfterRewrite)==PostgreSqlAdapter.ClusterWriterResult.Unknown&&
+    PostgreSqlAdapter.ClassifyClusterWriterResult(writerRewrite,writerApproval,writerWitness,writerAfter,false,true,cuSource,cuAfterRewrite)==PostgreSqlAdapter.ClusterWriterResult.Unknown,
+    "PG CLUSTER writer never infers outcome from snapshot, conflicting/missing receipt, or missing in-transaction postcondition");
+Check(PostgreSqlAdapter.ClassifyClusterWriterResult(writerRewrite,writerApproval,writerWitness,writerAfter,true,false,cuSource,cuAfterRewrite with{Physical=cuAfterRewrite.Physical with{TableFile=39001}})==PostgreSqlAdapter.ClusterWriterResult.Unknown,
+    "PG CLUSTER writer cannot classify changed post-commit physical identity as exact observed commit");
+Check(!PostgreSqlAdapter.ClusterPreferenceNativeGatePassed&&!PostgreSqlAdapter.ClusterPreferenceWriterNativeGatePassed,"PG CLUSTER native and independent writer gates stay closed");
+Block(PostgreSqlAdapter.RequireClusterWriterNativeQualification,"cluster_writer_validation_pending","PG CLUSTER writer permit hard block before any transaction");

@@ -47,6 +47,7 @@
     <div id="dataGridOptions" class="controls data-grid-options" hidden><label><input id="onlyChangedColumns" type="checkbox"> Só colunas diferentes nesta página</label><small id="dataGridHint" class="muted"></small></div>
     <p id="fillSummary" class="coverage-notice" role="status" hidden></p>
     <p id="catalogScope" class="coverage-notice" hidden></p>
+    <p id="clusterAvailability" class="coverage-notice" role="status" hidden></p>
     <details class="coverage-notice"><summary id="coverageTitle">Limites da comparação e informação de cobertura</summary><p id="coverage" class="muted"></p></details>
     <div class="comparison-scroll" tabindex="0" aria-label="Resultados de comparação, deslocação interna">
       <div class="panel-head" id="panelHead"><span class="object-heading">Objeto / estado</span><div class="source-heading"><strong>ORIGEM</strong><small id="leftId"></small></div><div class="target-heading"><strong>DESTINO</strong><small id="rightId"></small></div><span class="action-heading">Ação</span></div>
@@ -58,6 +59,12 @@
       <nav id="detailTabs" class="detail-tabs" aria-label="Detalhe da diferença"><button id="detailDiff" data-detail-tab="diff" aria-pressed="true">Diferenças</button><button id="detailDeps" data-detail-tab="deps" aria-pressed="false">Dependências</button><button id="detailRisks" data-detail-tab="risks" aria-pressed="false">Riscos</button><button id="detailJson" data-detail-tab="json" aria-pressed="false">Diagnóstico JSON</button></nav>
       <div id="detailBody" class="detail-body" tabindex="0"></div>
     </section>
+  </section>
+  <section class="card" id="clusterReview" aria-labelledby="clusterReviewTitle" hidden>
+    <div class="toolbar"><h2 id="clusterReviewTitle" tabindex="-1">Revisão PostgreSQL CLUSTER</h2><button id="clusterReviewClose" type="button">Fechar revisão</button></div>
+    <p id="clusterReviewSummary"></p><pre id="clusterCommand" tabindex="0"></pre>
+    <ul id="clusterWarnings"></ul><p class="warning">Apenas revisão independente. Não é uma autorização de execução nem um equivalente de ordenação física mantida.</p>
+    <p id="clusterExpiry" class="muted"></p>
   </section>
   <section class="card review-card" id="review" hidden>
     <div class="toolbar"><div><h2>Revisão da seleção</h2><small id="selected">0 selecionadas</small></div><button id="clear">Limpar seleção</button></div>
