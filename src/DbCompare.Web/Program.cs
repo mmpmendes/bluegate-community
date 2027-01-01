@@ -195,6 +195,15 @@ sealed class Workspace
     void Idle() { if (closed) throw new PlanBlockedException("closed", "Session closed"); if (connecting || active is { IsCompleted: false }) throw new PlanBlockedException("busy", "Wait or cancel current operation"); }
     void Connected() { if(source is null || target is null || adapter is null) throw new PlanBlockedException("connect", "Configure connections first"); }
     void ClearPreview() { preview = null; script = null; plan = null; previewHash=null; review=null; clusterPreview=null; clusterLogicalPreview=null; clusterExecution=null; clusterLogicalExecution=null; clusterRestored=null; clusterRevisionId=clusterConfirmation=null; clusterPreviewExpires=default; schemaGroupPreview=null; schemaGroupExpires=default; schemaGroupExecution=null; schemaGroupRestored=null; schemaGroupRevisionId=schemaGroupExecutionHash=schemaGroupConfirmation=null; }
+    // Called only while holding gate; release the schema review and restored
+    // endpoint as soon as an entry point observes expiry.
+    bool ExpireOrdinarySchemaReview()
+    {
+        if(schemaGroupExpires>DateTimeOffset.UtcNow||schemaGroupExpires==default&&schemaGroupPreview is null&&schemaGroupExecution is null&&schemaGroupRestored is null)return false;
+        schemaGroupPreview=null;schemaGroupExpires=default;schemaGroupExecution=null;schemaGroupRestored=null;
+        schemaGroupRevisionId=schemaGroupExecutionHash=schemaGroupConfirmation=null;
+        return true;
+    }
     void ClearData() { var oldJob=job;job=null;manifest=null; if(oldJob is not null && Directory.Exists(oldJob)) Directory.Delete(oldJob,true); }
     Endpoint SafeEndpoint(Engine engine,string raw,bool insecureLab)
     {
@@ -370,8 +379,8 @@ sealed class Workspace
     {
         lock(gate)
         {
+            if(ExpireOrdinarySchemaReview())throw new PlanBlockedException("schema_group_expired","Recompare before reviewing another schema group.");
             if(schemaGroupPreview is null)return Results.NotFound();
-            if(schemaGroupExpires<=DateTimeOffset.UtcNow)throw new PlanBlockedException("schema_group_expired","Recompare before reviewing another schema group.");
             if(schemaGroupExecution is not null)
                 return Results.Json(new{preview=schemaGroupPreview,expiresUtc=schemaGroupExpires,canApply=true,revisionId=schemaGroupRevisionId,
                     executionReviewSha256=schemaGroupExecutionHash,confirmation=schemaGroupConfirmation,
@@ -385,6 +394,7 @@ sealed class Workspace
     {
         lock(gate)
         {
+            ExpireOrdinarySchemaReview();
             Idle();Connected();
             if(adapter is not IOrdinarySchemaExecutionProvider {OrdinarySchemaPreviewQualified:true,OrdinarySchemaExecutionQualified:true} provider)
                 throw new PlanBlockedException("schema_group_writer_pending","Native ordinary schema writer qualification is pending.");
@@ -414,6 +424,7 @@ sealed class Workspace
     {
         lock(gate)
         {
+            ExpireOrdinarySchemaReview();
             Idle();Connected();
             if(adapter is not IOrdinarySchemaExecutionProvider {OrdinarySchemaPreviewQualified:true,OrdinarySchemaExecutionQualified:true} provider)
                 throw new PlanBlockedException("schema_group_writer_pending","Native ordinary schema writer qualification is pending.");
@@ -424,6 +435,7 @@ sealed class Workspace
                 throw new PlanBlockedException("schema_group_execution_confirmation","Exact fresh complete group revision and all schema execution confirmations required.");
             var writer=SafeEndpoint(group.Engine,r.Writer,target!.AllowInsecureLocalLab);var originalSource=source!;var originalTarget=target!;
             var approval=new OrdinarySchemaExecutionApproval(current.ExecutionSha256,r.Reviewed,r.BackupConfirmed,r.MaintenanceConfirmed,r.WholeGroupConfirmed);
+            AddHistory("Native ordinary schema started — reconcile if no terminal result",group.Source,group.Target,0,group.ReviewSha256);
             // Start clears workspace review, backup and revision before dispatch;
             // the native provider consumes its handle and verifies the transaction.
             return Start("apply",async token=>{
