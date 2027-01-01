@@ -63,7 +63,7 @@ internal static class PgNativeScalarLinkOffline
             [A(N.AclScope.Database,20,0),A(N.AclScope.Schema,30,0),A(N.AclScope.Table,40,0),A(N.AclScope.Column,40,1)],true,true,true,true,true,true,
             H("roles"),H("defaults"),H("acl"));
         N.Observation No(N.NativeType t,bool source,bool nullable)=>new(k,t,1,1,nullable,t.Storage,"",-1,null,true,0,false,"",false,false,false,null,true,true,false,false,false,false,
-            H("table"),H("column"),H("raw"),source?H("source permissions"):N.PermissionDigest(p,1)!,170012,source?101UL:102UL,20,30,40,50,60,H(source?"source":"target"));
+            H("table"),H("column"),H("raw"),source?H("source permissions"):N.PermissionDigest(p,1)!,170012,source?101UL:102UL,20,30,40,50,60,H(source?"source":"target"),new DbCompare.PostgreSql.PostgreSqlCatalogTupleRevision(100,1,2));
         N.Rows R(long count,long nulls)=>new(40,60,count,nulls,H("rows"),true,H("native row observation"));
         var target=No(Bool(),false,true);var desired=No(Bool(),true,false);
         var tight=B.Describe(desired,target,p,R(2,0));

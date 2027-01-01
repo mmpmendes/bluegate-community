@@ -10,7 +10,7 @@ namespace DbCompare.PostgreSql;
 public sealed partial class PostgreSqlAdapter
 {
     internal static bool NativeDirectNullabilityGatePassed=>false;
-    internal sealed record NullNativeColumn(NativeScalarColumn Scalar,N.NativeType Native,ulong Version,string RawAttribute);
+    internal sealed record NullNativeColumn(NativeScalarColumn Scalar,N.NativeType Native,ulong Version,string RawAttribute,PostgreSqlCatalogTupleRevision? TupleRevision=null);
     internal sealed record NullNativeScope(IdentityEnvironment Environment,EndpointIdentity Endpoint,ObjectKey Table,ObjectKey Selected,
         uint RelationOid,uint FileNode,uint RowTypeOid,uint ArrayTypeOid,uint ToastOid,ImmutableArray<NullNativeColumn> Columns,
         string LogicalShape,string SelectedShape,string OtherRaw,string PermissionRaw);
@@ -212,7 +212,7 @@ SELECT a.attname,a.attnum::int,a.attnotnull,p.oid::bigint,n.nspname,p.typname,a.
  p.typlen,p.typbyval,p.typstorage::text,p.typcollation::bigint,a.attcollation::bigint,a.attoptions,
  co.oid::bigint,cn.nspname,co.collname,co.collprovider::text,co.collencoding,co.collisdeterministic,
  pg_encoding_to_char(d.encoding),d.datlocprovider::text,d.datcollate,d.datctype,to_jsonb(d)->>'datlocale',to_jsonb(d)->>'daticurules',
- d.datcollversion,pg_database_collation_actual_version(d.oid),to_jsonb(a)::text,to_jsonb(co)::text,to_jsonb(p)::text
+ d.datcollversion,pg_database_collation_actual_version(d.oid),to_jsonb(a)::text,to_jsonb(co)::text,to_jsonb(p)::text,a.xmin::text,a.ctid::text
 FROM pg_attribute a JOIN pg_type p ON p.oid=a.atttypid JOIN pg_namespace n ON n.oid=p.typnamespace
 LEFT JOIN pg_collation co ON co.oid=a.attcollation LEFT JOIN pg_namespace cn ON cn.oid=co.collnamespace
 JOIN pg_database d ON d.datname=current_database()
@@ -224,7 +224,8 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
             {
                 var name=r.GetString(0);var pos=r.GetInt32(1);var key=new ObjectKey(ObjectKind.Column,table.Schema,name,table.Name);
                 var version=NativeIdentityAttributeVersion(170012,r.IsDBNull(13)?null:r.GetFieldValue<string[]>(13));
-                if(version is null||pos!=cols.Count+1||!objects.TryGetValue(key.Id,out var obj)||!obj.Supported||!obj.Dependencies.SequenceEqual([table.Id]))return null;
+                var revision=key==selected?PostgreSqlCatalogTupleRevision.Parse(r.GetString(31),r.GetString(32)):null;
+                if(version is null||key==selected&&revision is null||pos!=cols.Count+1||!objects.TryGetValue(key.Id,out var obj)||!obj.Supported||!obj.Dependencies.SequenceEqual([table.Id]))return null;
                 N.Collation? coll=null;
                 if(r.GetInt64(12)!=0)
                 {
@@ -244,7 +245,7 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
                 var colLogical=key==selected?ModelJson.Hash(ModelJson.Serialize(def with{NotNull=false})):ModelJson.Hash(obj.Definition);
                 if(key==selected)selectedShape=colLogical;
                 cols.Add(new(NativeScalarContract.ValidateColumn(new(key,pos,type,!def.NotNull,colLogical)),native,version.Value,
-                    NullHash(new{Attribute=r.GetString(28),Type=r.GetString(30),native})));
+                    NullHash(new{Attribute=r.GetString(28),Type=r.GetString(30),native,revision}),revision));
             }
         }
         if(cols.Count!=count||selectedShape is null)return null;
@@ -266,7 +267,7 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
         return new(scalar.Key,c.Native,scalar.Ordinal,scope.Columns.Length,scalar.Nullable,c.Native.Storage,"",-1,null,true,0,false,"",false,false,false,
             null,true,true,false,false,false,false,scope.LogicalShape,scope.SelectedShape,scope.OtherRaw,permissionDigest,170012,
             ulong.Parse(scope.Environment.Database.Cluster,CultureInfo.InvariantCulture),checked((uint)scope.Environment.Database.Oid),checked((uint)scope.Environment.NamespaceOid),
-            scope.RelationOid,scope.FileNode,c.Version,c.RawAttribute);
+            scope.RelationOid,scope.FileNode,c.Version,c.RawAttribute,c.TupleRevision);
     }
 
     internal static async Task<NullNativeRows?> ReadNullNativeRows(NpgsqlConnection db,NpgsqlTransaction tx,NullNativeScope scope,CancellationToken ct)
@@ -294,7 +295,7 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
         try
         {
             var witness=NativeScalarWitness.Capture(columns,rows);
-            return new(witness,nulls,NullHash(new{witness,nulls,scope.RelationOid,SelectedVersion=scope.Columns[ordinal].Version}));
+            return new(witness,nulls,NullHash(new{witness,nulls,scope.RelationOid,SelectedVersion=scope.Columns[ordinal].Version,SelectedTuple=scope.Columns[ordinal].TupleRevision}));
         }
         catch(PlanBlockedException){return null;}
     }

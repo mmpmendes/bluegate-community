@@ -13,7 +13,18 @@ public sealed partial class PostgreSqlAdapter
     private static readonly ConditionalWeakTable<ExportPlan,DirectNullProductWebExecution> DirectNullProductPlans=new();
     public static bool DirectNullProductWebQualified=>false;
     public static bool BroadDirectNullProductWebQualified=>false;
-    private static bool NullProductQualified(bool broad)=>broad?BroadDirectNullProductWebQualified:DirectNullProductWebQualified;
+    // The first typed basic observer proves only these native declaration
+    // shapes. Other recognized families must use the broad native observer,
+    // never be promoted by the basic route's gate.
+    private static bool DirectNullObservedBasicType(string type)=>type is "smallint" or "integer" or "bigint" or "boolean" or "text";
+    internal static bool BasicDirectNullAdmittedFamily(string type)=>type is "integer" or "bigint" or "boolean" or "text";
+    private static bool NullProductQualified(bool broad,ComparisonReport report,ObjectKey selected)
+    {
+        if(broad)return BroadDirectNullProductWebQualified;
+        if(!DirectNullProductWebQualified)return false;
+        var obj=report.Source.Objects.SingleOrDefault(o=>o.Key==selected);
+        return obj is not null&&BasicDirectNullAdmittedFamily(Parse<ColumnDef>(obj.Definition).Type);
+    }
     private static bool NullProductBasicType(string type)=>
         type is "smallint" or "integer" or "bigint" or "boolean" or "uuid" or "text" or "character varying"||
         ScalarWidenVarcharLength(type,out _)||type.StartsWith("character(",StringComparison.Ordinal)&&type.EndsWith(')')&&
@@ -45,7 +56,7 @@ public sealed partial class PostgreSqlAdapter
             // missing-evidence explanation. Explicit native ACL scope is new.
             if(cols.All(c=>c.Type=="integer")&&!report.Source.Objects.Any(o=>o.Key.Schema==table.Schema&&o.Key.Parent==table.Name&&o.Key.Kind==ObjectKind.Permission)&&
                 !report.Target.Objects.Any(o=>o.Key.Schema==table.Schema&&o.Key.Parent==table.Name&&o.Key.Kind==ObjectKind.Permission))return null;
-            var broad=cols.Any(c=>!NullProductBasicType(c.Type));
+            var broad=cols.Any(c=>!DirectNullObservedBasicType(c.Type));
             return !broad&&cols.Length>32?null:broad;
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return null;}
@@ -53,7 +64,7 @@ public sealed partial class PostgreSqlAdapter
     private static ComparisonReport PromoteDirectNullProductCandidates(ComparisonReport report)
     {
         if(!DirectNullProductWebQualified&&!BroadDirectNullProductWebQualified)return report;
-        return report with{Differences=report.Differences.Select(d=>DirectNullProductCandidate(report,d) is {} broad&&NullProductQualified(broad)?
+        return report with{Differences=report.Differences.Select(d=>DirectNullProductCandidate(report,d) is {} broad&&NullProductQualified(broad,report,d.Key)?
             d with{ExportSupported=true,UnsupportedReason=null,SelectionGranularity=DirectNullProductGranularity,Risks=d.Risks.Where(r=>r!=Risk.Unsupported).Append(Risk.Unknown).Distinct().ToImmutableArray()}:d).ToImmutableArray()};
     }
     public static bool IsDirectNullProductReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.SelectionGranularity==DirectNullProductGranularity);
@@ -75,7 +86,7 @@ public sealed partial class PostgreSqlAdapter
         if(selection.ObjectIds.Length!=1||selection.AllowDestructive||selection.IncludeDependencies)
             throw new PlanBlockedException("pg_direct_null_product_selection","Select one direct nullability change.");
         var d=report.Differences.SingleOrDefault(d=>d.Id==selection.ObjectIds[0]);
-        if(d is null||DirectNullProductCandidate(report,d) is not {} broad||!NullProductQualified(broad)||d.SelectionGranularity!=DirectNullProductGranularity)
+        if(d is null||DirectNullProductCandidate(report,d) is not {} broad||!NullProductQualified(broad,report,d.Key)||d.SelectionGranularity!=DirectNullProductGranularity)
             throw new PlanBlockedException("pg_direct_null_product_gate","Exact native direct nullability family is not admitted.");
         var included=Planning.CloseSelection(report,selection);var key=d.Key;var table=new ObjectKey(ObjectKind.Table,key.Schema,key.Parent!);
         var s=ClusterConnection(source);var t=ClusterConnection(target);
@@ -100,7 +111,10 @@ public sealed partial class PostgreSqlAdapter
             RequireNativeNull(a.Catalog.Fingerprint==report.SourceFingerprint&&b.Catalog.Fingerprint==report.TargetFingerprint&&
                 a.Principal!=a.Scope.Environment.Owner&&b.Principal!=b.Scope.Environment.Owner&&a.Scope.LogicalShape==b.Scope.LogicalShape&&
                 a.Scope.Environment.Owner==b.Scope.Environment.Owner&&DistinctIdentityDatabases(a.Scope.Environment.Database,b.Scope.Environment.Database)&&
-                a.Scope.Columns.Single(x=>x.Scalar.Key==key).Scalar.Nullable!=b.Scope.Columns.Single(x=>x.Scalar.Key==key).Scalar.Nullable,"pg_direct_null_product_metadata");
+                a.Scope.Columns.Single(x=>x.Scalar.Key==key).Scalar.Nullable!=b.Scope.Columns.Single(x=>x.Scalar.Key==key).Scalar.Nullable&&
+                a.Scope.Columns.Single(x=>x.Scalar.Key==key).TupleRevision is {Valid:true}&&b.Scope.Columns.Single(x=>x.Scalar.Key==key).TupleRevision is {Valid:true}&&
+                BasicDirectNullAdmittedFamily(a.Scope.Columns.Single(x=>x.Scalar.Key==key).Native.FormatType)&&
+                BasicDirectNullAdmittedFamily(b.Scope.Columns.Single(x=>x.Scalar.Key==key).Native.FormatType),"pg_direct_null_product_metadata");
             proof=DirectNullMetadata(a,b,expected,sql);
         }
         var plan=Planning.CreatePlan(report,selection,included,DirectNullProductScript(sql),
@@ -120,7 +134,7 @@ public sealed partial class PostgreSqlAdapter
         private DateProtectionIdentity? sourcePhysical,targetPhysical;private int consumed;
         internal DirectNullProductWebExecution(ExportPlan plan,ComparisonReport report,ObjectKey key,ObjectKey table,CatalogSnapshot expected,string sql,bool broad,string proof,bool tightens,DirectNullRead? source,DirectNullRead? target,BroadDirectNullRead? broadSource,BroadDirectNullRead? broadTarget)
         {this.plan=plan;this.report=report;this.key=key;Table=table;this.expected=expected;Sql=sql;this.broad=broad;EvidenceSha256=proof;Tightens=tightens;this.source=source;this.target=target;this.broadSource=broadSource;this.broadTarget=broadTarget;planHash=plan.PlanSha256;}
-        internal bool Qualified=>NullProductQualified(broad);
+        internal bool Qualified=>NullProductQualified(broad,report,key);
         public string EvidenceSha256{get;}
         public string Sql{get;}
         public ObjectKey Table{get;}

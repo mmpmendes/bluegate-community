@@ -103,18 +103,24 @@ public sealed partial class PostgreSqlAdapter
         return new(report,selection,link!,DirectNullSql(d.Scope,link!.Native.Operation),expected!,a,d,o,r,ro);
     }
 
-    private static bool NullAfter(DirectNullReview review,CatalogSnapshot catalog,NullNativeScope after,N.Privileges p,NullNativeRows rows)
+    private static bool NullAfter(DirectNullReview review,CatalogSnapshot catalog,NullNativeScope after,N.Privileges p,NullNativeRows rows)=>
+        NullAfterFailure(review,catalog,after,p,rows) is null;
+
+    private static string? NullAfterFailure(DirectNullReview review,CatalogSnapshot catalog,NullNativeScope after,N.Privileges p,NullNativeRows rows)
     {
-        if(catalog.Fingerprint!=review.Expected.Fingerprint||N.PermissionDigest(p,after.Columns.Length) is not {} permission||
-            !N.MatchesDirectAfter(review.Link.Native,NullObservation(review.Source.Scope,review.Source.Scope.PermissionRaw),
-                NullObservation(after,permission),p,NullRows(after,rows))||!NativeScalarWitness.SameValues(review.Owner.Rows!.All,rows.All))return false;
+        if(catalog.Fingerprint!=review.Expected.Fingerprint)return "catalog";
+        if(N.PermissionDigest(p,after.Columns.Length) is not {} permission)return "permission_observation";
+        if(N.DirectAfterFailure(review.Link.Native,NullObservation(review.Source.Scope,review.Source.Scope.PermissionRaw),
+                NullObservation(after,permission),p,NullRows(after,rows)) is {} reason)return reason;
+        if(!NativeScalarWitness.SameValues(review.Owner.Rows!.All,rows.All))return "whole_rows";
         // Physical/metadata columns retain exact raw versions except for the
         // independently verified selected attnotnull generation.
         var before=review.Target.Scope;
-        return before.Table==after.Table&&before.Selected==after.Selected&&before.Environment==after.Environment&&before.Endpoint==after.Endpoint&&
-            before.RelationOid==after.RelationOid&&before.FileNode==after.FileNode&&before.RowTypeOid==after.RowTypeOid&&before.ArrayTypeOid==after.ArrayTypeOid&&
-            before.ToastOid==after.ToastOid&&before.OtherRaw==after.OtherRaw&&before.PermissionRaw==after.PermissionRaw&&
-            before.Columns.Where(c=>c.Scalar.Key!=before.Selected).SequenceEqual(after.Columns.Where(c=>c.Scalar.Key!=after.Selected));
+        if(before.Table!=after.Table||before.Selected!=after.Selected||before.Environment!=after.Environment||before.Endpoint!=after.Endpoint||
+            before.RelationOid!=after.RelationOid||before.FileNode!=after.FileNode||before.RowTypeOid!=after.RowTypeOid||before.ArrayTypeOid!=after.ArrayTypeOid||
+            before.ToastOid!=after.ToastOid)return "physical_scope";
+        if(before.OtherRaw!=after.OtherRaw||before.PermissionRaw!=after.PermissionRaw)return "raw_scope";
+        return before.Columns.Where(c=>c.Scalar.Key!=before.Selected).SequenceEqual(after.Columns.Where(c=>c.Scalar.Key!=after.Selected))?null:"unselected_columns";
     }
 
     internal static async Task<DirectNullResult> ExecuteDirectNullNativeAsync(DirectNullReview review,DirectNullApproval approval,
@@ -160,9 +166,19 @@ public sealed partial class PostgreSqlAdapter
                 stage="postcondition";
                 var afterCatalog=await CatalogInTransaction(db,tx,ct);var after=await ReadNullNativeScope(db,tx,key,afterCatalog,ct);
                 var afterP=after is null?null:await ReadNullPrivileges(db,tx,after,ct);var afterRows=after is null?null:await ReadNullNativeRows(db,tx,after,ct);
-                RequireNativeNull(after is not null&&afterP is not null&&afterRows is not null&&NullAfter(review,afterCatalog,after,afterP,afterRows)&&
-                    await ParameterizedCompoundWriterPrincipal(db,tx,review.Target.Scope.Environment,table.Schema,ct)==review.Owner.Principal&&
-                    await MissingKeyTransaction(db,tx,ct)==transaction&&await SourceUnchanged(ct)&&await RestoreUnchanged(ct),"pg_direct_null_postcondition");
+                stage="postcondition_observation";
+                RequireNativeNull(after is not null&&afterP is not null&&afterRows is not null,"pg_direct_null_postcondition");
+                var failure=NullAfterFailure(review,afterCatalog,after!,afterP!,afterRows!);
+                stage="postcondition_"+(failure??"verified");
+                RequireNativeNull(failure is null,"pg_direct_null_postcondition");
+                stage="postcondition_owner";
+                RequireNativeNull(await ParameterizedCompoundWriterPrincipal(db,tx,review.Target.Scope.Environment,table.Schema,ct)==review.Owner.Principal,"pg_direct_null_postcondition");
+                stage="postcondition_transaction";
+                RequireNativeNull(await MissingKeyTransaction(db,tx,ct)==transaction,"pg_direct_null_postcondition");
+                stage="postcondition_source";
+                RequireNativeNull(await SourceUnchanged(ct),"pg_direct_null_postcondition");
+                stage="postcondition_restore";
+                RequireNativeNull(await RestoreUnchanged(ct),"pg_direct_null_postcondition");
                 ct.ThrowIfCancellationRequested();
                 if(rollbackForQualification){stage="qualification_rollback";RequireNativeNull(await completion.OnFailure(tx.RollbackAsync)==FailedTransactionDisposition.RollbackConfirmed,"pg_direct_null_rollback_unconfirmed");}
                 else{stage="commit";await completion.Commit(tx.CommitAsync);}

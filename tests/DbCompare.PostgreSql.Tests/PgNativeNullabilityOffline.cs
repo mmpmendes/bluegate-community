@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using DbCompare.Core;
+using R=DbCompare.PostgreSql.PostgreSqlCatalogTupleRevision;
 using N=DbCompare.PostgreSql.PostgreSqlNativeNullability;
 
 internal static class PgNativeNullabilityOffline
@@ -28,7 +29,7 @@ internal static class PgNativeNullabilityOffline
         var perm=N.PermissionDigest(p,2);Check(perm is not null,"direct ordinary owner with legitimate explicit schema/table/column/PUBLIC grants");
         N.Observation Obs(N.NativeType t,bool src,bool nullable)=>new(k,t,1,2,nullable,t.Storage,"",-1,null,true,0,false,"",false,false,false,
             H("unchanged default"),true,true,false,false,false,false,H("shape"),H("columnshape"),H("other raw"),
-            src?H("source permission"):perm!,170012,src?101UL:102UL,10,20,30,40,50,H(src?"source raw":"target raw"));
+            src?H("source permission"):perm!,170012,src?101UL:102UL,10,20,30,40,50,H(src?"source raw":"target raw"),new R(100,1,2));
         N.Rows Rows(long nulls=0)=>new(30,50,7,nulls,H("all rows"),true,H("row evidence"));
         foreach(var type in new[]{Small(),Int(),Big(),Bool(),Uuid(),Text(),Var(40),Var(null),Char(10)})
         {
@@ -69,9 +70,18 @@ internal static class PgNativeNullabilityOffline
             "unresolved ACL grantee blocked");
         Check(N.PermissionDigest(p with{Roles=p.Roles.Reverse().ToImmutableArray(),Acls=p.Acls.Reverse().ToImmutableArray()},2)==perm,"canonical role and ACL enumeration order");
         Check(N.Describe(s,t,p with{NativeEvidenceSha256=H("changed")},Rows()) is null,"ACL observation must bind to target snapshot");
-        var after=t with{Nullable=false,AttributeVersion=51,NativeEvidenceSha256=H("new target raw")};
-        var afterRows=Rows() with{AttributeVersion=51,NativeEvidenceSha256=H("new row observation")};
+        var after=t with{Nullable=false,TupleRevision=new R(101,1,3),NativeEvidenceSha256=H("new target raw")};
+        var afterRows=Rows() with{NativeEvidenceSha256=H("new row observation")};
         Check(N.MatchesDirectAfter(r,s,after,p,afterRows),"direct postcondition preserves exact other data/catalog/ACL/physical relation");
+        Check(N.DirectAfterFailure(r,s,after with{OtherRawMetadataSha256=H("changed")},p,afterRows)=="raw_ledger","direct diagnostic classifies raw drift");
+        Check(N.DirectAfterFailure(r,s,after,p with{DefaultAclNativeSha256=H("changed")},afterRows)=="permissions","direct diagnostic classifies ACL drift");
+        Check(N.DirectAfterFailure(r,s,after,p,afterRows with{CompleteValuesSha256=H("changed rows")})=="rows","direct diagnostic classifies row drift");
+        Check(N.DirectAfterFailure(r,s,after with{AttributeVersion=51},p,afterRows with{AttributeVersion=51})=="attribute_token","unexpected attver change rejected");
+        Check(N.DirectAfterFailure(r,s,after with{TupleRevision=t.TupleRevision},p,afterRows)=="attribute_tuple_revision"&&
+            N.DirectAfterFailure(r,s,after with{TupleRevision=new R(101,1,2)},p,afterRows)=="attribute_tuple_revision"&&
+            N.DirectAfterFailure(r,s,after with{TupleRevision=new R(100,1,3)},p,afterRows)=="attribute_tuple_revision","both actual xmin and ctid must change");
+        Check(N.Describe(s,t with{TupleRevision=null},p,Rows()) is null&&N.Describe(s with{TupleRevision=new R(0,1,1)},t,p,Rows()) is null,"missing or malformed actual tuple revision refused before direct write");
+        Check(R.Parse("100","(1,2)")==new R(100,1,2)&&R.Parse("0","(1,2)") is null&&R.Parse("100","(1,0)") is null&&R.Parse("0100","(1,2)") is null,"exact native xid and tid canonical parse");
         Check(!N.MatchesDirectAfter(r,s,after with{RelationFileNode=41},p,afterRows)&&
             !N.MatchesDirectAfter(r,s,after with{OtherRawMetadataSha256=H("changed")},p,afterRows)&&
             !N.MatchesDirectAfter(r,s,after,p,afterRows with{CompleteValuesSha256=H("changed rows")}),"unexpected rewrite/raw drift/row change detected");

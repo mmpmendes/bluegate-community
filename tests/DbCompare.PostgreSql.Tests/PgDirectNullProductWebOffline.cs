@@ -13,8 +13,8 @@ internal static class PgDirectNullProductWebOffline
                 Collation=(string?)null,OwnedSequence=false,Storage=storage,TypeStorage=storage,Compression="",StatisticsTarget=-1,Options=(string?)null,IsLocal=true,InheritanceCount=0}),
             true,null,[table.Id]);
         var se=new EndpointIdentity("source","dbcmp");var te=new EndpointIdentity("target","dbcmp");
-        foreach(var (type,storage,broad) in new[]{("smallint","p",false),("integer","p",false),("bigint","p",false),("boolean","p",false),("uuid","p",false),
-            ("text","x",false),("character varying(12)","x",false),("character(12)","x",false),("numeric(12,4)","m",true),("bytea","x",true),
+        foreach(var (type,storage,broad) in new[]{("smallint","p",false),("integer","p",false),("bigint","p",false),("boolean","p",false),("uuid","p",true),
+            ("text","x",false),("character varying(12)","x",true),("character(12)","x",true),("numeric(12,4)","m",true),("bytea","x",true),
             ("date","p",true),("time(3) without time zone","p",true),("timestamp(3) with time zone","p",true)})
         foreach(var tightening in new[]{true,false})
         {
@@ -25,6 +25,7 @@ internal static class PgDirectNullProductWebOffline
             var report=new ComparisonReport(Engine.PostgreSql,left,right,[diff],[],SourceEndpoint:se,TargetEndpoint:te);
             var req=new SelectionRequest(left.Fingerprint,right.Fingerprint,[a.Id],false,false,se,te);
             Check(A.DirectNullProductCandidate(report,diff)==broad,"direct native family "+type+" tighten="+tightening);
+            Check(A.BasicDirectNullAdmittedFamily(type)==(type is "integer" or "bigint" or "boolean" or "text"),"logical selected family admission independently bounded "+type);
             var generic=Planning.CreatePlan(report,req,[a.Id],"-- generic",[]);
             var forged=generic with{Changes=generic.Changes.Select(c=>c with{SelectionGranularity="Independent PostgreSQL direct nullability (typed review)"}).ToImmutableArray()};
             Check(A.RecognizedDirectNullProductSelection(generic,report)&&A.IsDirectNullProductReview(forged)&&A.PrepareDirectNullProductWebExecution(forged,report) is null,"detached direct NULL proof refused "+type);

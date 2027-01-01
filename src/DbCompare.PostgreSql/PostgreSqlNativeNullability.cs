@@ -37,7 +37,7 @@ internal static class PostgreSqlNativeNullability
         string? DefaultDefinitionSha256,bool OrdinaryHeap,bool CompleteDependencies,bool ActiveEventTriggers,bool TableTriggers,
         bool RowSecurity,bool InheritedOrPartitioned,string TableShapeExceptNullabilitySha256,string ColumnShapeExceptNullabilitySha256,
         string OtherRawMetadataSha256,string PermissionStateSha256,int ServerVersionNumber,ulong SystemIdentifier,uint DatabaseOid,
-        uint NamespaceOid,uint RelationOid,uint RelationFileNode,ulong AttributeVersion,string NativeEvidenceSha256);
+        uint NamespaceOid,uint RelationOid,uint RelationFileNode,ulong AttributeVersion,string NativeEvidenceSha256,PostgreSqlCatalogTupleRevision? TupleRevision=null);
     internal sealed record Rows(uint RelationOid,ulong AttributeVersion,long Count,long NullCount,string CompleteValuesSha256,bool Complete,
         string NativeEvidenceSha256);
     internal sealed record Rule(Operation Operation,TypeShape Type,Observation Source,Observation Target,Privileges TargetPrivileges,
@@ -163,6 +163,7 @@ internal static class PostgreSqlNativeNullability
             !ValidRows(rows,target)||permissions is null||permissions.DatabaseOid!=target.DatabaseOid||permissions.NamespaceOid!=target.NamespaceOid||
             permissions.RelationOid!=target.RelationOid||PermissionDigest(permissions,target.TableColumnCount)!=target.PermissionStateSha256)return null;
         var operation=source.Nullable?Operation.RelaxDirect:rows.NullCount==0?Operation.TightenDirect:Operation.RequiresSeparateFill;
+        if(operation!=Operation.RequiresSeparateFill&&(source.TupleRevision is not {Valid:true}||target.TupleRevision is not {Valid:true}))return null;
         // RequiresSeparateFill only explains why direct SET NOT NULL is not
         // eligible. It never supplies a default/value or authorizes mutation.
         return new(operation,type,source,target,permissions,rows,
@@ -173,16 +174,27 @@ internal static class PostgreSqlNativeNullability
     // row and every existing value, including duplicates/NULLs. The old raw
     // attributes and new attnotnull/xmin have distinct native evidence hashes.
     // No fill operation may use this direct verification path.
-    internal static bool MatchesDirectAfter(Rule rule,Observation observedSource,Observation after,Privileges afterPermissions,Rows rows)
+    internal static bool MatchesDirectAfter(Rule rule,Observation observedSource,Observation after,Privileges afterPermissions,Rows rows)=>
+        DirectAfterFailure(rule,observedSource,after,afterPermissions,rows) is null;
+
+    // Fixed diagnostic categories only, preserving every original condition.
+    internal static string? DirectAfterFailure(Rule rule,Observation observedSource,Observation after,Privileges afterPermissions,Rows rows)
     {
-        if(rule is null||rule.Operation==Operation.RequiresSeparateFill||rule.Source!=observedSource||!Valid(after)||!ValidRows(rows,after)||
-            Describe(rule.Source,rule.Target,rule.TargetPrivileges,rule.BeforeRows) is not {} fresh||fresh.Digest!=rule.Digest||
-            after.Nullable!=rule.Source.Nullable||after.AttributeVersion==rule.Target.AttributeVersion||
-            after.NativeEvidenceSha256==rule.Target.NativeEvidenceSha256||
-            after!=(rule.Target with{Nullable=rule.Source.Nullable,AttributeVersion=after.AttributeVersion,NativeEvidenceSha256=after.NativeEvidenceSha256})||
-            PermissionDigest(afterPermissions,after.TableColumnCount)!=rule.Target.PermissionStateSha256||
-            rows.Count!=rule.BeforeRows.Count||rows.NullCount!=rule.BeforeRows.NullCount||
-            rows.CompleteValuesSha256!=rule.BeforeRows.CompleteValuesSha256)return false;
-        return true;
+        if(rule is null||rule.Operation==Operation.RequiresSeparateFill||rule.Source!=observedSource)return "source_rule";
+        if(!Valid(after)||!ValidRows(rows,after))return "observation";
+        if(Describe(rule.Source,rule.Target,rule.TargetPrivileges,rule.BeforeRows) is not {} fresh||fresh.Digest!=rule.Digest)return "canonical";
+        if(after.Nullable!=rule.Source.Nullable)return "nullability";
+        // Native PG17.12 reference proves SET/DROP NOT NULL leave the
+        // attoptions pg_attver token unchanged while the actual attribute
+        // tuple xmin and ctid are revised. Require both independent facts.
+        if(after.AttributeVersion!=rule.Target.AttributeVersion)return "attribute_token";
+        if(after.TupleRevision is not {Valid:true} revision||!revision.ChangedFrom(rule.Target.TupleRevision))return "attribute_tuple_revision";
+        if(after.NativeEvidenceSha256==rule.Target.NativeEvidenceSha256)return "attribute_evidence";
+        if(after.OtherRawMetadataSha256!=rule.Target.OtherRawMetadataSha256)return "raw_ledger";
+        if(after.PermissionStateSha256!=rule.Target.PermissionStateSha256||PermissionDigest(afterPermissions,after.TableColumnCount)!=rule.Target.PermissionStateSha256)return "permissions";
+        if(after.TableShapeExceptNullabilitySha256!=rule.Target.TableShapeExceptNullabilitySha256||after.ColumnShapeExceptNullabilitySha256!=rule.Target.ColumnShapeExceptNullabilitySha256)return "logical_shape";
+        if(after!=(rule.Target with{Nullable=rule.Source.Nullable,TupleRevision=after.TupleRevision,NativeEvidenceSha256=after.NativeEvidenceSha256}))return "scope";
+        if(rows.Count!=rule.BeforeRows.Count||rows.NullCount!=rule.BeforeRows.NullCount||rows.CompleteValuesSha256!=rule.BeforeRows.CompleteValuesSha256)return "rows";
+        return null;
     }
 }
