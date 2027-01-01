@@ -2,11 +2,15 @@ using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using DbCompare.Core;
 using DbCompare.SqlServer;
+if(args is ["--ordinary-table-commands-offline"])return SqlServerOrdinaryTableCommandsTests.Run();
+if(args is ["--new-table-components-offline"])return SqlServerNewTableComponentContractTests.Run();
 if(args is ["--schema-composition-observation-readonly"])return await SchemaCompositionReadOnlyLab.Run();
 if(args is ["--schema-composition-writer-rollback-lab"])return await SchemaCompositionWriterRollbackLab.Run();
 if(args is ["--schema-composition-observation-offline"])return SchemaCompositionObservationOffline.Run();
 if(args is ["--schema-composition-graph-offline"])return SchemaCompositionGraphOffline.Run();
 if(args is ["--abs-default-closed-offline"])return AbsDefaultClosedLab.Offline();
+if (args is ["--variable-table-native-lab"])return await VariableTableNativeLab.Run();
+if (args is ["--compound-identity-native-lab"])return await CompoundIdentityNativeLab.Run();
 if (args is ["--ordinary-schema-composition-native-lab"])return await OrdinarySchemaCompositionNativeLab.Run();
 if (args is ["--ordinary-schema-composition-offline"])return OrdinarySchemaCompositionOffline.Run();
 if (args is ["--reorder-draft"])
@@ -1908,9 +1912,12 @@ Check(SqlServerCompoundTableCreate.NativeGatePassed&&SqlServerCompoundTableCreat
     "Ordinary compound planner does not imply live review or automatic execution");
 // Bounded compound parameters: exercise only the pure ordinary catalog/AST
 // planner. No live or fabricated native review is used in these unit checks.
-SqlServerCompoundTableCreate.Scope? OrdinaryParameterizedCompound(int seed,int step,int literal,int minimum)
+SqlServerCompoundTableCreate.Scope? OrdinaryParameterizedCompound(long seed,long step,int literal,int minimum,string type="int")
 {
-    var changed=ChangeExtended(ordinaryCompound,"columns","id",c=>{c["identitySeed"]=seed.ToString(System.Globalization.CultureInfo.InvariantCulture);c["identityIncrement"]=step.ToString(System.Globalization.CultureInfo.InvariantCulture);});
+    var changed=ChangeExtended(ordinaryCompound,"columns","id",c=>{
+        c["identitySeed"]=seed.ToString(System.Globalization.CultureInfo.InvariantCulture);c["identityIncrement"]=step.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var shape=SqlServerCompoundIdentity.Shape(type);c["typeName"]=type;c["max_length"]=shape?.Length??4;c["precision"]=shape?.Precision??10;
+    });
     var rawDefault=FormattableString.Invariant($"(({literal}))");
     changed=ChangeExtended(changed,"columns","n",c=>c["defaultDefinition"]=rawDefault);
     changed=ChangeExtended(changed,"children","DF_one",c=>c["definition"]=rawDefault);
@@ -1932,6 +1939,131 @@ foreach(var sample in new[]{new SqlServerCompoundTableCreate.ParameterValues(0,1
     new SqlServerCompoundTableCreate.ParameterValues(1,1,1_000_001,0),new SqlServerCompoundTableCreate.ParameterValues(1,1,0,-1_000_001),new SqlServerCompoundTableCreate.ParameterValues(2,3,4,5)})
     Check(!sample.Valid,"Compound outside ordinary numeric bounds or incompatible DEFAULT remains unsupported");
 Check(OrdinaryParameterizedCompound(2,3,4,5) is null,"Compound ordinary planner requires DEFAULT compatible with the selected CHECK");
+CatalogObject[] VariableFixture(int count)
+{
+    var items=ExtendedFixture("bg_variable_scope");
+    items=ChangeExtended(items,"columns","id",c=>{c["typeName"]="bigint";c["max_length"]=8;c["precision"]=19;c["identitySeed"]="-3";c["identityIncrement"]="2";});
+    items=ChangeExtended(items,"columns","n",c=>{c["is_nullable"]=false;c["defaultDefinition"]="((-3))";});
+    items=ChangeExtended(items,"children","DF_one",c=>c["definition"]="((-3))");
+    items=ChangeExtended(items,"children","CK_one",c=>c["definition"]="([n]>=(-7))");
+    var root=JsonNode.Parse(items[0].Definition)!.AsObject();
+    var extra=new List<CatalogObject>();
+    var table=items[0].Key;
+    void AddCol(string name,int ordinal,bool nullable)
+    {
+        var c=TypedColumn(name,ordinal,nullable);
+        foreach(var flag in new[]{"is_ansi_padded","has_legacy_default","has_bound_rule"})c[flag]=false;
+        foreach(var field in new[]{"computedDefinition","is_persisted","identitySeed","identityIncrement","identityNotForReplication"})c[field]=null;
+        root["columns"]!.AsArray().Add(c.DeepClone());
+        extra.Add(new(new(ObjectKind.Column,"dbo",name,table.Name),c.ToJsonString(),true,null,[table.Id]));
+    }
+    AddCol("code",3,false);
+    if(count==5){AddCol("aux",4,true);AddCol("extra",5,false);}
+    var uq=KeyP1("UQ_code",false);root["children"]!.AsArray().Add(uq.DeepClone());
+    extra.Add(new(new(ObjectKind.Constraint,"dbo","UQ_code",table.Name),uq.ToJsonString(),true,null,[table.Id]));
+    var uqIndex=KeyIndexP1("UQ_code","code",uniqueConstraint:true);root["indexes"]!.AsArray().Add(uqIndex.DeepClone());
+    extra.Add(new(new(ObjectKind.Index,"dbo","UQ_code",table.Name),uqIndex.ToJsonString(),true,null,[table.Id]));
+    var ix=KeyIndexP1("IX_n","n",unique:false);root["indexes"]!.AsArray().Add(ix.DeepClone());
+    extra.Add(new(new(ObjectKind.Index,"dbo","IX_n",table.Name),ix.ToJsonString(),true,null,[table.Id]));
+    items[0]=items[0] with{Definition=root.ToJsonString()};return [..items,..extra];
+}
+CatalogSnapshot VariableSnap(CatalogObject[] objects,bool present,string permissions="[]")
+{
+    var snap=ExtendedSnapshot(objects,permissions:permissions);var coverage=snap.CoverageLimits.Append(SqlServerEmptySchemaApply.DboPrincipalEvidence);
+    if(present)coverage=coverage.Append(SqlServerSimpleIndexApply.UniqueTableEvidence(objects[0].Key));
+    return CatalogSnapshot.Create(snap.Engine,snap.Objects,coverage);
+}
+SqlServerAdapter.State VariableState(CatalogObject[] objects,bool sourceEvidence=true,string permissions="[]",bool physical=true)
+{
+    var a=VariableSnap(objects,sourceEvidence);var b=VariableSnap([],false,permissions);
+    return DropState(a,b,physical?DropObs("variable-source","10.0.0.2",a):null,physical?DropObs("variable-target","10.0.0.3",b):null);
+}
+foreach(var count in new[]{3,5})
+{
+    var fixture=VariableFixture(count);var state=VariableState(fixture);var id=fixture[0].Id;
+    var diff=state.Report.Differences.Single(o=>o.Id==id);
+    Check(diff.ExportSupported&&diff.SelectionGranularity==SqlServerVariableTableCreate.DraftLabel&&diff.Components?.Length==fixture.Length-1&&
+        state.Report.Rows.Where(r=>r.Key.Parent==fixture[0].Key.Name).All(r=>!r.Selectable),"Variable ordinary table atomic selectable draft with every child closed");
+    var plan=SqlServerAdapter.PlanCatalog(state,Selection(state.Report,id));var scope=SqlServerVariableTableCreate.For(plan);
+    Check(scope is not null&&scope.Spec.Columns.Length==count&&scope.Expected.Length==fixture.Length&&scope.Commands.Commands.Length==2&&
+        scope.Sql.Contains("IDENTITY(-3, 2)")&&scope.Sql.Contains("PRIMARY KEY NONCLUSTERED")&&scope.Sql.Contains("UNIQUE NONCLUSTERED")&&
+        scope.Sql.Contains("CREATE NONCLUSTERED INDEX")&&plan.Script.Contains("Application-only review")&&
+        SqlServerVariableTableCreate.NativeGatePassed&&SqlServerVariableTableCreate.Prepare(plan,state.Report) is null,
+        "Variable exact structural/command closure does not imply fresh native execution review after independent admission");
+    var forgedVariable=plan with{Changes=[plan.Changes.Single() with{SelectionGranularity=SqlServerVariableTableCreate.ApplyLabel}]};
+    Check(SqlServerVariableTableCreate.IsScope(forgedVariable)&&SqlServerVariableTableCreate.Prepare(forgedVariable,state.Report) is null,
+        "Variable forged admitted label cannot fabricate server-held native execution review");
+    Check(scope!.After.Fingerprint==state.Report.Source.Fingerprint,"Variable expected native coverage adds only selected independent table marker");
+}
+var variableFixture=VariableFixture(5);
+foreach(var bad in new[]{ChangeExtended(variableFixture,"indexes","IX_n",c=>c["columns"]![0]!["is_descending_key"]=true),
+    ChangeExtended(variableFixture,"columns","id",c=>c["identityNotForReplication"]=true),
+    ChangeExtended(variableFixture,"children","CK_one",c=>c["definition"]="([n]+(1)>=(0))"),
+    ChangeExtended(variableFixture,"",null,c=>c["is_replicated"]=true)})
+    Check(VariableState(bad).Report.Differences.Single(d=>d.Id==bad[0].Id).SelectionGranularity!=SqlServerVariableTableCreate.DraftLabel,
+        "Variable unsafe index, identity, arithmetic predicate or replication metadata remains outside native candidate");
+Check(VariableState(variableFixture,false).Report.Differences.Single(d=>d.Id==variableFixture[0].Id).SelectionGranularity!=SqlServerVariableTableCreate.DraftLabel&&
+    VariableState(variableFixture,permissions:"[{\"class_desc\":\"SCHEMA\",\"objectName\":\"dbo\"}]").Report.Differences.Single(d=>d.Id==variableFixture[0].Id).SelectionGranularity!=SqlServerVariableTableCreate.DraftLabel&&
+    VariableState(variableFixture,physical:false).Report.Differences.Single(d=>d.Id==variableFixture[0].Id).SelectionGranularity!=SqlServerVariableTableCreate.DraftLabel,
+    "Variable requires exact native physical/independence evidence and schema ACL absence");
+
+foreach(var sample in new[]{
+    new SqlServerCompoundTableCreate.ParameterValues(0,1,7,0,"tinyint"),
+    new SqlServerCompoundTableCreate.ParameterValues(255,1,7,0,"tinyint"),
+    new SqlServerCompoundTableCreate.ParameterValues(-7,-2,7,0,"smallint"),
+    new SqlServerCompoundTableCreate.ParameterValues(short.MinValue,-1,7,0,"smallint"),
+    new SqlServerCompoundTableCreate.ParameterValues(0,-1,7,0),
+    new SqlServerCompoundTableCreate.ParameterValues(int.MaxValue,1,7,0),
+    new SqlServerCompoundTableCreate.ParameterValues(long.MinValue,1,7,0,"bigint"),
+    new SqlServerCompoundTableCreate.ParameterValues(long.MaxValue,-1,7,0,"bigint"),
+    new SqlServerCompoundTableCreate.ParameterValues(0,2147483648L,7,0,"bigint"),
+    new SqlServerCompoundTableCreate.ParameterValues(0,long.MinValue,7,0,"bigint")})
+{
+    var scope=OrdinaryParameterizedCompound(sample.Seed,sample.Increment,sample.Default,sample.Minimum,sample.Type);
+    Check(sample.ExtendedValid&&!sample.Valid&&scope?.Parameters==sample&&scope.Expected.Length==5&&scope.ExtendedSpecSha256 is {Length:64}&&
+        SqlServerCompoundTableCreate.IsScope(scope.Plan)&&SqlServerCompoundTableCreate.IsAdmitted(scope)==SqlServerCompoundTableCreate.ExtendedIdentityGatePassed&&
+        SqlServerCompoundTableCreate.NativeGatePassed,
+        "Expanded integral identity exact typed catalog/AST projection uses separate admission: "+sample);
+}
+foreach(var sample in new[]{new SqlServerCompoundTableCreate.ParameterValues(-1,1,7,0,"tinyint"),
+    new SqlServerCompoundTableCreate.ParameterValues(256,1,7,0,"tinyint"),
+    new SqlServerCompoundTableCreate.ParameterValues(0,-1,7,0,"tinyint"),
+    new SqlServerCompoundTableCreate.ParameterValues(32768,1,7,0,"smallint"),
+    new SqlServerCompoundTableCreate.ParameterValues(1,-32769,7,0,"smallint"),
+    new SqlServerCompoundTableCreate.ParameterValues(2147483648,1,7,0),
+    new SqlServerCompoundTableCreate.ParameterValues(1,0,7,0,"bigint"),
+    new SqlServerCompoundTableCreate.ParameterValues(1,1,0,1,"bigint"),
+    new SqlServerCompoundTableCreate.ParameterValues(1,1,7,0,"decimal")})
+{
+    Check(!sample.ExtendedValid&&OrdinaryParameterizedCompound(sample.Seed,sample.Increment,sample.Default,sample.Minimum,sample.Type) is null,
+        "Invalid type/range/zero step/default never enters expanded identity review: "+sample);
+}
+Check(SqlServerCompoundIdentity.Canonical("-9223372036854775808")==long.MinValue&&SqlServerCompoundIdentity.Canonical("9223372036854775807")==long.MaxValue&&
+    SqlServerCompoundIdentity.Canonical("9223372036854775808") is null&&SqlServerCompoundIdentity.Canonical("-9223372036854775809") is null&&
+    SqlServerCompoundIdentity.Canonical("+1") is null&&SqlServerCompoundIdentity.Canonical("01") is null&&SqlServerCompoundIdentity.Canonical("-0") is null&&
+    SqlServerCompoundIdentity.Canonical(" 1") is null,"Canonical signed allocator parameters never truncate, wrap, evaluate or normalize numeric text");
+SqlServerCompoundIdentity? IdentityAst(string type,string arguments,string suffix="")
+{
+    using var sql=new StringReader($"CREATE TABLE dbo.bg_identity_ast(id {type} IDENTITY({arguments}){suffix} NOT NULL);");
+    var ast=new Microsoft.SqlServer.TransactSql.ScriptDom.TSql160Parser(true).Parse(sql,out var errors);
+    return errors.Count==0&&ast is Microsoft.SqlServer.TransactSql.ScriptDom.TSqlScript{Batches:[var batch]}&&
+        batch.Statements is [Microsoft.SqlServer.TransactSql.ScriptDom.CreateTableStatement create]&&
+        create.Definition.ColumnDefinitions is [var c]?SqlServerCompoundIdentity.FromAst(c):null;
+}
+Check(IdentityAst("bigint","-9223372036854775808,-1")==new SqlServerCompoundIdentity("bigint",long.MinValue,-1),
+    "Typed parser exactly accepts signed bigint minimum without overflow");
+foreach(var bad in new[]{("bigint","9223372036854775808,1",""),("bigint","-9223372036854775809,1",""),
+    ("bigint","0,-9223372036854775809",""),("int","1.0,1",""),("int","+1,1",""),("int","-0,1",""),
+    ("int","1,0",""),("int","1,1"," NOT FOR REPLICATION"),("tinyint","0,-1",""),("smallint","-32769,1",""),("decimal(19,0)","1,1","")})
+    Check(IdentityAst(bad.Item1,bad.Item2,bad.Item3) is null,"Typed identity parser rejects noncanonical, range, replication or unsupported type");
+var extendedSpecScope=OrdinaryParameterizedCompound(0,-1,7,0)!;
+Check(SqlServerCompoundTableCreate.MatchesExtendedSpec(extendedSpecScope)&&
+    !SqlServerCompoundTableCreate.MatchesExtendedSpec(extendedSpecScope with{ExtendedSpecSha256=new string('0',64)})&&
+    !SqlServerCompoundTableCreate.MatchesExtendedSpec(extendedSpecScope with{Parameters=extendedSpecScope.Parameters with{Increment=-2}})&&
+    !SqlServerCompoundTableCreate.MatchesExtendedSpec(extendedSpecScope with{Expected=extendedSpecScope.Expected.RemoveAt(0)}),
+    "Expanded common contract digest binds exact type/configuration and selected catalog closure");
+
+
 // New bigint required DEFAULT draft is deliberately catalog-only and does not
 // enter the existing int required writer. Positive native proof is pending.
 static CatalogObject[] BigIntRequiredDraftFixture(bool source,string expression="((2147483648.))")

@@ -15,6 +15,8 @@ sealed record ExistingRowsDefaultEffect(TableRef Table,string Column,int Literal
 sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,string? RequiredDatabasePrincipal=null,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedRemovedCoverage=default,[property:System.Text.Json.Serialization.JsonIgnore] bool UniqueConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireCoverageUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] bool ForeignKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool StandaloneUniqueIndex=false,[property:System.Text.Json.Serialization.JsonIgnore] bool NullabilityChange=false,[property:System.Text.Json.Serialization.JsonIgnore] bool PrimaryKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool SqlServerNullabilityTightening=false,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerExistingDefaultExecution? ExistingDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerFiniteWideningExecution? Widening=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? WideningEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerAddNullableDefaultExecution? AddDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerClusteredPrimaryKeyExecution? ClusteredPrimaryKey=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ClusteredEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerRemoveDefaultExecution? RemoveDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlIdentityCreateExecution? IdentityCreate=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerTableCreateExecution? TableCreate=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? TableCreateEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerDateDefaultExecution? DateDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerAbsDefaultExecution? AbsDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ExistingRowsDefaultEffect? ExistingRowsDefaultEffect=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlAddDefaultHistoryProof? AddDefaultHistory=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] AddDefaultRelationProof? AddDefaultRelations=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlExistingDefaultReplacementExecution? PgExistingDefaultReplacement=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerNamedCheckTableExecution? NamedCheckTable=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? NamedCheckTableEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerModuloCheckExecution? ModuloCheck=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerAddRequiredDefaultExecution? RequiredDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RequiredDefaultEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RequiredDefaultEffectSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlRemoveDefaultExecution? PgRemoveDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlSingleTableSchemaExecution? PgSingleTableSchema=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgSingleTableSchemaEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlLiteralTableExecution? PgLiteralTable=null,[property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.DateCreateExecution? PgDateCreate=null,
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.NullFillReview? Fill=null,
     [property:System.Text.Json.Serialization.JsonIgnore] SqlServerNullFillExecution? SqlFill=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerExplicitAclNullability? ExplicitAcl=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] SqlServerVariableTableExecution? SqlVariableTable=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlVariableTableEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore] SqlServerCompoundTableExecution? CompoundTable=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? CompoundTableEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgDateProtectionSha256=null,
@@ -145,6 +147,13 @@ static class DdlApply
         // A schema-plus-table group cannot fall through to a generic writer.
         // Its native metadata and concurrency gate are not yet established.
         if(SqlServerSchemaTableApply.IsGroupScope(plan))return null;
+        if(SqlServerVariableTableCreate.IsScope(plan))
+        {
+            var variable=SqlServerVariableTableCreate.Prepare(plan,report);
+            if(variable is null)return null;
+            return new(variable.Sql,[],variable.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+                RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:variable.ExpectedCoverage,SqlVariableTable:variable,SqlVariableTableEvidenceSha256:variable.EvidenceSha256);
+        }
         if(SqlServerCompoundTableCreate.IsScope(plan))
         {
             var compound=SqlServerCompoundTableCreate.Prepare(plan,report);
@@ -952,6 +961,14 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
              !spec.ExpectedDefinitions.SequenceEqual(spec.NamedCheckTable.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)))||
              !spec.ExpectedAddedCoverage.SequenceEqual(spec.NamedCheckTable.ExpectedCoverage)))
             throw new PlanBlockedException("create_check_review_evidence","Named CHECK table review does not bind exact execution and namespace evidence");
+        if(SqlServerVariableTableCreate.IsScope(plan)!=(spec.SqlVariableTable is not null)||
+            (spec.SqlVariableTable is null)!=(spec.SqlVariableTableEvidenceSha256 is null)||spec.SqlVariableTable is { } variable&&
+            (!SqlServerVariableTableCreate.NativeGatePassed||plan.Engine!=Engine.SqlServer||spec.Sql!=variable.Sql||spec.SqlVariableTableEvidenceSha256!=variable.EvidenceSha256||
+             spec.Tables.Length!=0||plan.Changes.Length!=1||plan.Changes[0].Key!=variable.Table||!variable.MatchesFreshPlan(plan)||
+             !spec.RequireUnselectedCatalogUnchanged||spec.RequireCoverageUnchanged||!spec.ExpectedRemovedCoverage.IsDefaultOrEmpty||
+             !spec.ExpectedDefinitions.SequenceEqual(variable.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)))||
+             !spec.ExpectedAddedCoverage.SequenceEqual(variable.ExpectedCoverage)))
+            throw new PlanBlockedException("variable_table_review_evidence","Variable CREATE requires exact scoped native evidence.");
         if(SqlServerCompoundTableCreate.IsScope(plan)!=(spec.CompoundTable is not null)||
             (spec.CompoundTable is null)!=(spec.CompoundTableEvidenceSha256 is null)||spec.CompoundTable is { } compound&&
             (!SqlServerCompoundTableCreate.NativeGatePassed||plan.Engine!=Engine.SqlServer||spec.Sql!=compound.Sql||spec.CompoundTableEvidenceSha256!=compound.EvidenceSha256||
@@ -996,6 +1013,8 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         if(spec.Widening is not null&&!spec.Widening.MatchesFreshPlan(fresh))throw new PlanBlockedException("widening_review_evidence","Fresh widening evidence differs from the reviewed scope");
         if(spec.ClusteredPrimaryKey is not null&&!spec.ClusteredPrimaryKey.MatchesFreshPlan(fresh))throw new PlanBlockedException("clustered_review_evidence","Fresh clustered key evidence differs from review");
         if(spec.NamedCheckTable is not null&&!spec.NamedCheckTable.MatchesFreshPlan(fresh))throw new PlanBlockedException("create_check_review_evidence","Fresh CHECK table evidence differs from review");
+        if(SqlServerVariableTableCreate.IsScope(fresh)!=(spec.SqlVariableTable is not null)||spec.SqlVariableTable is { } freshVariable&&!freshVariable.MatchesFreshPlan(fresh))
+            throw new PlanBlockedException("variable_table_stale_review","Fresh variable table evidence differs from reviewed scope.");
         if(SqlServerCompoundTableCreate.IsScope(fresh)!=(spec.CompoundTable is not null)||spec.CompoundTable is { } freshCompound&&!freshCompound.MatchesFreshPlan(fresh))
             throw new PlanBlockedException("compound_create_review_evidence","Fresh compound table evidence differs from review");
         var sa=await ApplyPreflight.Read(()=>DatabaseGuard.Read(source,token));var tb=await ApplyPreflight.Read(()=>DatabaseGuard.Read(target,token));if(sa!=reviewedSource||tb!=reviewedTarget)throw new PlanBlockedException("endpoint_changed","Actual source/destination changed since review");
@@ -1003,6 +1022,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         if(session.Identity!=plan.TargetEndpoint)throw new PlanBlockedException("destination_identity","Writer endpoint must match reviewed destination");
         SqlServerTableCreateExecution.Witness? tableCreateWitness=null;
         SqlServerNamedCheckTableExecution.Witness? namedCheckWitness=null;
+        SqlServerVariableTableCreate.Witness? variableWitness=null;
         SqlServerCompoundTableCreate.Witness? compoundWitness=null;
         SqlServerSchemaCompositionClosedReview.Witness? compositionWitness=null;
         SqlServerSchemaCompositionClosedReview.Ledger? compositionLedger=null;
@@ -1128,6 +1148,11 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     stage="pg_identity_create_pre";
                     await idCreate.VerifyBefore((NpgsqlConnection)read.Connection,(NpgsqlTransaction)read.Transaction,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,token);
                 }
+                if(spec.SqlVariableTable is { } variableCreate)
+                {
+                    stage="variable_table_pre";
+                    variableWitness=await variableCreate.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                }
                 if(spec.CompoundTable is { } compoundCreate)
                 {
                     stage="compound_create_pre";
@@ -1235,6 +1260,22 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     compositionLedger.Confirm(command);
                 }
                 compositionLedger.RequireComplete(typedComposition,compositionWitness);
+            }
+            else if(spec.SqlVariableTable is { } variableCommands)
+            {
+                if(variableWitness is null||variableCommands.Commands.IsDefaultOrEmpty||
+                    string.Join("\n",variableCommands.Commands.Select(c=>c.Sql))!=spec.Sql)
+                    throw new PlanBlockedException("variable_table_commands","Exact ordered variable-table commands missing.");
+                foreach(var command in variableCommands.Commands)
+                {
+                    stage="variable_table_boundary";
+                    await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token,false);
+                    DatabaseGuard.Check(sa,tb,await session.ActualIdentity(token));
+                    if(await session.ActualPrincipal(token)!=principal||await session.ActualDatabasePrincipal(token)!=effectivePrincipal)
+                        throw new PlanBlockedException("principal_changed","Writer principal changed between variable table commands.");
+                    stage="variable_table_command";token.ThrowIfCancellationRequested();sent=true;
+                    await session.ExecuteApproved(command.Sql,[],token);
+                }
             }
             else
             {
@@ -1375,6 +1416,14 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("stale_source","Source identity changed before identity CREATE commit");
                 await appliedIdentity.VerifyAfter((NpgsqlConnection)read.Connection,(NpgsqlTransaction)read.Transaction,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,after,token);
             }
+            if(spec.SqlVariableTable is { } variableCreated)
+            {
+                stage="variable_table_post";
+                if(variableWitness is null)throw new PlanBlockedException("variable_table_precondition","Variable table witness missing.");
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)throw new PlanBlockedException("stale_source","Source catalog changed before variable CREATE commit");
+                await variableCreated.VerifyAfter(variableWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+            }
             if(spec.CompoundTable is { } compoundCreated)
             {
                 stage="compound_create_post";
@@ -1462,7 +1511,17 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             {
                 stage="pg_compound_create_committed";
                 using var verifyTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
-                await committedPgCompound.VerifyCommitted(source,target,verifyTimeout.Token);
+                await committedPgCompound.VerifyCommitted(source,target,writer,verifyTimeout.Token);
+            }
+            if(spec.SqlVariableTable is { } committedVariable)
+            {
+                stage="variable_table_committed";
+                if(variableWitness is null)throw new PlanBlockedException("variable_table_precondition","Variable table witness missing.");
+                using var verifyTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));var verifyToken=verifyTimeout.Token;
+                await using var read=await DataSession.Open(target,true,verifyToken);
+                if(await read.ActualIdentity(verifyToken)!=tb)throw new PlanBlockedException("destination_identity","Destination identity changed during independent variable-table verification");
+                await read.CheckDdlTriggerSafety(verifyToken);
+                await committedVariable.VerifyCommitted(variableWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
             }
             if(spec.CompoundTable is { } committedCompound)
             {

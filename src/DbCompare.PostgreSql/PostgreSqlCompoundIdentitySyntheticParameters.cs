@@ -7,7 +7,7 @@ public sealed partial class PostgreSqlAdapter
 {
     // Pure synthetic model. It is not a native observation, a product review,
     // a plan, or an execution capability. In particular the real catalog query
-    // remains restricted to its previously proven constants.
+    // historical route remains restricted to its previously proven constants. The independently parameterized native path uses its own typed observer and gates.
     internal sealed record SyntheticCompoundParameters(string IdentityMode,long Start,long Increment,long Min,long Max,long Cache,bool Cycle,
         int DefaultValue,int CheckMinimum);
     internal sealed record SyntheticCompoundParameterReview(SyntheticCompoundParameters Parameters,string CommentedSql,string Digest,

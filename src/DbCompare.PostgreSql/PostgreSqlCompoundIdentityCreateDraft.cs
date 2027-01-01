@@ -11,13 +11,13 @@ public sealed partial class PostgreSqlAdapter
     public static bool CompoundIdentityCreateNativeGatePassed => false;
     internal sealed record CompoundIdentityScope(IdentityEnvironment Environment, IdentityObservation Identity,
         ObjectKey Value, ObjectKey Check, long DefaultOid,long CheckOid,long RowTypeOid,long ArrayTypeOid,
-        string ArrayName,ulong ValueVersion,string Graph,int DefaultLiteral=7,int CheckMinimum=0);
+        string ArrayName,ulong ValueVersion,string Graph,int DefaultLiteral=7,int CheckMinimum=0,string IdentityType="integer",bool Parameterized=false);
     internal sealed record CompoundIdentityDraft(string Sql,ObjectKey Table,ObjectKey Identity,ObjectKey Value,
-        ObjectKey Sequence,ObjectKey Check,string Owner,string Graph);
+        ObjectKey Sequence,ObjectKey Check,string Owner,string Graph,string? ContractDigest=null);
 
     internal static CompoundIdentityDraft? PrepareCompoundIdentityDraft(CompoundIdentityScope scope,IdentityAbsent target)
     {
-        if(scope.Environment.Owner!=target.Environment.Owner||!DistinctIdentityDatabases(scope.Environment.Database,target.Environment.Database)||
+        if(scope.Parameterized||scope.IdentityType!="integer"||scope.Environment.Owner!=target.Environment.Owner||!DistinctIdentityDatabases(scope.Environment.Database,target.Environment.Database)||
            scope.Identity.Table!=target.Table||scope.Identity.Sequence!=target.Sequence||scope.ArrayName!=target.ArrayName||
            scope.Value.Kind!=ObjectKind.Column||scope.Value.Parent!=scope.Identity.Table.Name||scope.Value.Schema!=scope.Identity.Table.Schema||
            scope.Check.Kind!=ObjectKind.Constraint||scope.Check.Parent!=scope.Identity.Table.Name||scope.Check.Schema!=scope.Identity.Table.Schema||
@@ -55,7 +55,11 @@ public sealed partial class PostgreSqlAdapter
     // Every incident pg_depend edge is normalized and retained for later
     // equality against a separately observed fresh destination. A strict
     // allow-list excludes edges out of this fixed native graph.
-    internal static async Task<CompoundIdentityScope?> ReadCompoundIdentityScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey table,CancellationToken token)
+    internal static Task<CompoundIdentityScope?> ReadCompoundIdentityScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey table,CancellationToken token)
+        =>ReadCompoundIdentityScopeCore(db,tx,table,token,false);
+    internal static Task<CompoundIdentityScope?> ReadParameterizedCompoundIdentityScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey table,CancellationToken token)
+        =>ReadCompoundIdentityScopeCore(db,tx,table,token,true);
+    private static async Task<CompoundIdentityScope?> ReadCompoundIdentityScopeCore(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey table,CancellationToken token,bool parameterized)
     {
         if(table.Kind!=ObjectKind.Table||table.Parent is not null||!ValidIdentityName(table.Name)||!ValidIdentityName("_"+table.Name))return null;
         var env=await ReadIdentityEnvironment(db,tx,table.Schema,token);if(env is null)return null;
@@ -71,7 +75,7 @@ WITH shape AS (
  ar.typname AS array_name,a.attoptions AS identity_options,v.attoptions AS value_options,
  p.seqstart,p.seqincrement,p.seqmin,p.seqmax,p.seqcache,p.seqcycle,a.attidentity::text AS identity_mode,
  pg_get_expr(ad.adbin,ad.adrelid) AS default_literal,
- CASE WHEN a.attidentity='d' THEN 2 ELSE 0 END AS check_minimum
+ CASE WHEN a.attidentity='d' THEN 2 ELSE 0 END AS check_minimum,pg_catalog.format_type(a.atttypid,NULL) AS identity_type
  FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
  JOIN pg_catalog.pg_am am ON am.oid=t.relam
  JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid AND a.attnum=1
@@ -93,11 +97,16 @@ WITH shape AS (
  AND t.relowner=n.nspowner AND t.relacl IS NULL
  AND s.relowner=t.relowner AND s.relkind='S' AND s.relpersistence='p' AND s.reloptions IS NULL AND s.reltablespace=0
  AND s.reltype=0 AND s.reltoastrelid=0 AND s.relacl IS NULL AND NOT s.relhasindex AND NOT s.relhastriggers AND NOT s.relhasrules
- AND p.seqtypid='pg_catalog.int4'::regtype AND p.seqcache=1 AND NOT p.seqcycle
+ AND ((NOT @parameterized AND p.seqtypid='pg_catalog.int4'::regtype AND p.seqcache=1 AND NOT p.seqcycle
  AND ((a.attidentity='a' AND p.seqstart=1 AND p.seqincrement=1 AND p.seqmin=1 AND p.seqmax=2147483647) OR
       (a.attidentity='a' AND p.seqstart=10 AND p.seqincrement=2 AND p.seqmin=1 AND p.seqmax=100) OR
-      (a.attidentity='d' AND p.seqstart=9 AND p.seqincrement=-2 AND p.seqmin=1 AND p.seqmax=99))
- AND a.atttypid='pg_catalog.int4'::regtype AND a.atttypmod=-1 AND a.attnotnull AND a.attidentity IN ('a','d') AND a.attgenerated=''
+      (a.attidentity='d' AND p.seqstart=9 AND p.seqincrement=-2 AND p.seqmin=1 AND p.seqmax=99)))
+   OR (@parameterized AND p.seqtypid IN('pg_catalog.int2'::regtype,'pg_catalog.int4'::regtype,'pg_catalog.int8'::regtype)
+      AND a.atttypid=p.seqtypid AND p.seqmin<p.seqmax AND p.seqstart BETWEEN p.seqmin AND p.seqmax
+      AND p.seqincrement<>0 AND p.seqcache>0
+      AND p.seqmin>=CASE p.seqtypid WHEN 'pg_catalog.int2'::regtype THEN '-32768'::bigint WHEN 'pg_catalog.int4'::regtype THEN '-2147483648'::bigint ELSE '-9223372036854775808'::bigint END
+      AND p.seqmax<=CASE p.seqtypid WHEN 'pg_catalog.int2'::regtype THEN '32767'::bigint WHEN 'pg_catalog.int4'::regtype THEN '2147483647'::bigint ELSE '9223372036854775807'::bigint END))
+ AND a.atttypid=p.seqtypid AND a.atttypmod=-1 AND a.attnotnull AND a.attidentity IN ('a','d') AND a.attgenerated=''
  AND NOT a.atthasdef AND NOT a.atthasmissing AND NOT a.attisdropped AND a.attacl IS NULL AND a.attstattarget IS NULL
  AND a.attislocal AND a.attinhcount=0 AND a.attstorage='p' AND a.attcompression='' AND a.attcollation=0
  AND array_ndims(a.attoptions)=1 AND array_lower(a.attoptions,1)=1 AND cardinality(a.attoptions)=1
@@ -148,7 +157,7 @@ WITH shape AS (
 SELECT t::bigint,s::bigint,rt::bigint,ar::bigint,ad::bigint,k::bigint,
  identity_name,value_name,sequence_name,check_name,array_name,identity_options,value_options,
  seqstart,seqincrement,seqmin,seqmax,seqcache,seqcycle,
- (SELECT string_agg(a||':'||an||':'||b||':'||bn||':'||kind,';' ORDER BY a,an,b,bn,kind) FROM edges),identity_mode,default_literal,check_minimum
+ (SELECT string_agg(a||':'||an||':'||b||':'||bn||':'||kind,';' ORDER BY a,an,b,bn,kind) FROM edges),identity_mode,default_literal,check_minimum,identity_type
 FROM shape
 WHERE (SELECT count(*) FROM shape)=1
  AND NOT EXISTS(SELECT 1 FROM edges WHERE a IS NULL OR b IS NULL OR an<>0 OR NOT (
@@ -171,7 +180,7 @@ WHERE (SELECT count(*) FROM shape)=1
  AND NOT (x.name IN ('table','sequence','row','array') AND d.objsubid=0 AND d.refclassid='pg_catalog.pg_authid'::regclass AND d.refobjid=shape.relowner AND d.deptype='o'))
 """,db,tx){CommandTimeout=45};
         q.Parameters.AddWithValue("schema",table.Schema);q.Parameters.AddWithValue("table",table.Name);
-        q.Parameters.AddWithValue("namespace",env.NamespaceOid);q.Parameters.AddWithValue("array","_"+table.Name);
+        q.Parameters.AddWithValue("namespace",env.NamespaceOid);q.Parameters.AddWithValue("array","_"+table.Name);q.Parameters.AddWithValue("parameterized",parameterized);
         await using var r=await q.ExecuteReaderAsync(token);
         if(!await r.ReadAsync(token)||r.IsDBNull(19))return null;
         var identityName=r.GetString(6);var valueName=r.GetString(7);var sequenceName=r.GetString(8);var checkName=r.GetString(9);var arrayName=r.GetString(10);
@@ -182,7 +191,7 @@ WHERE (SELECT count(*) FROM shape)=1
         var identity=new IdentityObservation(table,new(ObjectKind.Column,table.Schema,identityName,table.Name),new(ObjectKind.Sequence,table.Schema,sequenceName),
             r.GetInt64(0),1,r.GetInt64(1),env.Owner,env.Owner,r.GetString(20),r.GetInt64(13),r.GetInt64(14),r.GetInt64(15),r.GetInt64(16),r.GetInt64(17),r.GetBoolean(18),true,170012,iv.Value);
         var scope=new CompoundIdentityScope(env,identity,new(ObjectKind.Column,table.Schema,valueName,table.Name),new(ObjectKind.Constraint,table.Schema,checkName,table.Name),
-            r.GetInt64(4),r.GetInt64(5),r.GetInt64(2),r.GetInt64(3),arrayName,vv.Value,r.GetString(19),literal,r.GetInt32(22));
-        return await r.ReadAsync(token)||!ValidCompoundGraph(scope.Graph)?null:scope;
+            r.GetInt64(4),r.GetInt64(5),r.GetInt64(2),r.GetInt64(3),arrayName,vv.Value,r.GetString(19),literal,r.GetInt32(22),r.GetString(23),parameterized);
+        return await r.ReadAsync(token)||!ValidCompoundGraph(scope.Graph)||(parameterized&&!ValidParameterizedCompoundIdentityScope(scope))?null:scope;
     }
 }
