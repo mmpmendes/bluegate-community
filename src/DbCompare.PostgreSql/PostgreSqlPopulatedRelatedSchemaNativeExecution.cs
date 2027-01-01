@@ -16,10 +16,10 @@ public sealed partial class PostgreSqlAdapter
     internal sealed class PopulatedRelatedSchemaExecutionReview
     {
         private int consumed;
-        internal PopulatedRelatedSchemaExecutionReview(ComparisonReport report,RelatedSchemaClosedDraft draft,RelatedSchemaRead source,RelatedSchemaRead target,RelatedSchemaRead restore,EndpointIdentity restoreEndpoint)
+        internal PopulatedRelatedSchemaExecutionReview(ComparisonReport report,RelatedSchemaClosedDraft draft,RelatedSchemaRead source,RelatedSchemaRead target,RelatedSchemaRead restore,EndpointIdentity restoreEndpoint,ExistingParentWitness parentRows)
         {
-            Report=report;Draft=draft;Source=source;Target=target;Restore=restore;RestoreEndpoint=restoreEndpoint;
-            Hash=ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_populated_related_schema_native_v1",draft.Digest,Source=source.Reader,Target=target.Reader,Restore=restore.Reader,SourceRaw=source.RawDigest,TargetRaw=target.RawDigest,RestoreRaw=restore.RawDigest,TargetScope=target.Scope,RestoreScope=restore.Scope,restoreEndpoint}));
+            Report=report;Draft=draft;Source=source;Target=target;Restore=restore;RestoreEndpoint=restoreEndpoint;ParentRows=parentRows;
+            Hash=ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_populated_related_schema_native_v1",draft.Digest,Source=source.Reader,Target=target.Reader,Restore=restore.Reader,SourceRaw=source.RawDigest,TargetRaw=target.RawDigest,RestoreRaw=restore.RawDigest,TargetScope=target.Scope,RestoreScope=restore.Scope,restoreEndpoint,ParentRows=parentRows}));
         }
         internal ComparisonReport Report{get;}
         internal RelatedSchemaClosedDraft Draft{get;}
@@ -27,6 +27,7 @@ public sealed partial class PostgreSqlAdapter
         internal RelatedSchemaRead Target{get;}
         internal RelatedSchemaRead Restore{get;}
         internal EndpointIdentity RestoreEndpoint{get;}
+        internal ExistingParentWitness ParentRows{get;}
         internal string Hash{get;}
         internal bool Consume()=>Interlocked.Exchange(ref consumed,1)==0;
         public override string ToString()=>"PostgreSQL existing parent group review (redacted)";
@@ -100,7 +101,8 @@ WHERE r.rolname=current_user AND current_user=session_user AND r.rolcanlogin AND
     // Stream all original parent rows in native unique-key order; no row
     // content leaves the transaction, the bound aggregate is length framed.
     // Fixed resource cap is explicit; larger tables require another recorte.
-    private static async Task<string> ExistingParentRows(NpgsqlConnection db,NpgsqlTransaction tx,RelatedSchemaScope parent,string schema,CancellationToken ct)
+    internal sealed record ExistingParentWitness(int Count,string Digest);
+    private static async Task<ExistingParentWitness> ExistingParentRows(NpgsqlConnection db,NpgsqlTransaction tx,RelatedSchemaScope parent,string schema,CancellationToken ct)
     {
         var table=parent.Tables.Single();var key=parent.Constraints.OrderBy(c=>c.Kind,StringComparer.Ordinal).ThenBy(c=>c.Name,StringComparer.Ordinal).First();
         var tk=new ObjectKey(ObjectKind.Table,schema,table.Name);
@@ -108,10 +110,36 @@ WHERE r.rolname=current_user AND current_user=session_user AND r.rolcanlogin AND
         using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);var length=new byte[4];int rows=0;long bytes=0;
         await using var r=await q.ExecuteReaderAsync(ct);while(await r.ReadAsync(ct))
         {var value=Encoding.UTF8.GetBytes(r.GetString(0));bytes+=value.Length;RequireRelated(++rows<=1000000&&bytes<=128L*1024*1024,"pg_populated_related_parent_rows_bound");BinaryPrimitives.WriteInt32BigEndian(length,value.Length);hash.AppendData(length);hash.AppendData(value);}
-        return rows+":"+Convert.ToHexString(hash.GetHashAndReset());
+        return new(rows,Convert.ToHexString(hash.GetHashAndReset()));
     }
+    // Owner reads only the existing parent, inside a read-only transaction. Bind
+    // the same physical/catalog snapshot as the independent metadata reader.
+    private static async Task<ExistingParentWitness> ReadParentOwnerWitness(NpgsqlConnectionStringBuilder owner,RelatedSchemaRead expected,string schema,CancellationToken ct)
+    {
+        var parent=expected.Scope!;
+        await using var db=new NpgsqlConnection(owner.ConnectionString);await db.OpenAsync(ct);
+        await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);await ClusterExecSetup(db,tx,true,ct);
+        RequireRelated(await RelatedSchemaPrincipal(db,tx,false,ct)==parent.Environment.Owner&&owner.Username==parent.Environment.Owner&&
+            (await CatalogInTransaction(db,tx,ct)).Fingerprint==expected.Catalog.Fingerprint&&
+            SameRelatedScope(parent,await ObserveRelatedSchema(db,tx,schema,ct,existingParent:true))&&
+            await NativeParentTriggerFlag(db,tx,parent,false,ct)&&await PopulatedRelatedRawDigest(db,tx,parent,null,ct)==expected.RawDigest,
+            "pg_populated_related_owner_witness_scope");
+        var witness=await ExistingParentRows(db,tx,parent,schema,ct);await tx.CommitAsync(ct);return witness;
+    }
+    internal static bool SameParentWitness(ExistingParentWitness? a,ExistingParentWitness? b)=>
+        a is {Count:>=0 and <=1000000,Digest.Length:64}&&b is {Count:>=0 and <=1000000,Digest.Length:64}&&
+        a.Digest.All(c=>c is >= '0' and <= '9' or >= 'A' and <= 'F')&&a==b;
+    // Owner names can coincide only because the restore has a separately
+    // observed physical cluster identity; source and target metadata readers
+    // remain distinct from the ordinary owner.
+    internal static bool PopulatedOwnerBoundary(string? owner,string? sourceReader,string? targetReader,string? destinationOwner,string? restoreOwner,
+        string? sourceCluster,string? targetCluster,string? restoreCluster)=>
+        !string.IsNullOrWhiteSpace(owner)&&!string.IsNullOrWhiteSpace(sourceReader)&&!string.IsNullOrWhiteSpace(targetReader)&&
+        !string.IsNullOrWhiteSpace(sourceCluster)&&!string.IsNullOrWhiteSpace(targetCluster)&&!string.IsNullOrWhiteSpace(restoreCluster)&&
+        destinationOwner==owner&&restoreOwner==owner&&destinationOwner!=sourceReader&&destinationOwner!=targetReader&&
+        restoreCluster!=sourceCluster&&restoreCluster!=targetCluster;
     internal static async Task<PopulatedRelatedSchemaExecutionReview> PreparePopulatedRelatedSchemaExecutionReviewAsync(Endpoint source,Endpoint target,Endpoint restored,
-        ComparisonReport report,string schemaId,CancellationToken ct)
+        Endpoint targetOwnerRead,ComparisonReport report,string schemaId,CancellationToken ct)
     {
         var s=ClusterConnection(source);var t=ClusterConnection(target);var r=ClusterConnection(restored);var se=ClusterEndpoint(s);var te=ClusterEndpoint(t);var re=ClusterEndpoint(r);
         RequireRelated(se==report.SourceEndpoint&&te==report.TargetEndpoint&&se!=te&&re!=se&&re!=te&&schemaId.Length<=128,"pg_populated_related_endpoint");
@@ -122,7 +150,16 @@ WHERE r.rolname=current_user AND current_user=session_user AND r.rolcanlogin AND
             RelatedShape(b.Scope!)==RelatedShape(backup.Scope!)&&
             (b.Scope!.Environment.Database.Cluster!=backup.Scope!.Environment.Database.Cluster||b.Scope.Environment.Database.Oid!=backup.Scope.Environment.Database.Oid)&&
             (a.Scope!.Environment.Database.Cluster!=backup.Scope.Environment.Database.Cluster||a.Scope.Environment.Database.Oid!=backup.Scope.Environment.Database.Oid),"pg_populated_related_review_or_restore");
-        return new(report,draft!,a,b,backup,re);
+        // Restore owner also performs the read-only metadata observation; the
+        // target owner is supplied only for this review and is never retained.
+        var ow=ClusterConnection(targetOwnerRead);
+        RequireRelated(ClusterEndpoint(ow)==te&&PopulatedOwnerBoundary(draft!.Owner,s.Username,t.Username,ow.Username,r.Username,
+            a.Scope!.Environment.Database.Cluster,b.Scope!.Environment.Database.Cluster,backup.Scope!.Environment.Database.Cluster),
+            "pg_populated_related_owner_witness_endpoint");
+        var targetRows=await ReadParentOwnerWitness(ow,b,key.Name,ct);
+        var restoredRows=await ReadParentOwnerWitness(r,backup,key.Name,ct);
+        RequireRelated(SameParentWitness(targetRows,restoredRows),"pg_populated_related_restored_rows");
+        return new(report,draft!,a,b,backup,re,targetRows);
     }
     internal static async Task<RelatedSchemaResult> ExecutePopulatedRelatedSchemaNativeAsync(PopulatedRelatedSchemaExecutionReview review,RelatedSchemaApproval approval,
         Endpoint source,Endpoint target,Endpoint restored,Endpoint writer,bool rollbackForQualification,CancellationToken ct)
@@ -133,13 +170,15 @@ WHERE r.rolname=current_user AND current_user=session_user AND r.rolcanlogin AND
         {
             var s=ClusterConnection(source);var t=ClusterConnection(target);var r=ClusterConnection(restored);var w=ClusterConnection(writer);
             RequireRelated(ClusterEndpoint(s)==review.Report.SourceEndpoint&&ClusterEndpoint(t)==review.Report.TargetEndpoint&&ClusterEndpoint(r)==review.RestoreEndpoint&&
-                ClusterEndpoint(w)==ClusterEndpoint(t)&&w.Username==d.Owner&&w.Username!=s.Username&&w.Username!=t.Username&&w.Username!=r.Username,"pg_populated_related_writer_endpoint");
+                ClusterEndpoint(w)==ClusterEndpoint(t)&&PopulatedOwnerBoundary(d.Owner,s.Username,t.Username,w.Username,r.Username,
+                    review.Source.Scope!.Environment.Database.Cluster,parent.Environment.Database.Cluster,review.Restore.Scope!.Environment.Database.Cluster),
+                "pg_populated_related_writer_endpoint");
             var schema=d.Schema.Name;var parentKey=new ObjectKey(ObjectKind.Table,schema,parent.Tables.Single().Name);
             async Task<bool> OtherEndpoints(CancellationToken token)=>SameRelatedRead(review.Source,await ReadRelatedSchema(s,schema,true,false,token))&&SameRelatedRead(review.Restore,await ReadPopulatedRelated(r,schema,token));
             async Task<bool> OriginalTarget(CancellationToken token)=>SameRelatedRead(review.Target,await ReadPopulatedRelated(t,schema,token));
             if(!await OtherEndpoints(ct)||!await OriginalTarget(ct))return new("rejected","pg_populated_related_stale_review");
             await using var db=new NpgsqlConnection(w.ConnectionString);await db.OpenAsync(ct);await using var tx=await db.BeginTransactionAsync(IsolationLevel.Serializable,ct);
-            var completion=new TransactionCompletion();string stage="setup";string? rowHash=null;
+            var completion=new TransactionCompletion();string stage="setup";ExistingParentWitness? rowHash=null;
             async Task<bool> OwnerRows(CancellationToken token)
             {
                 if(rowHash is null)return true;
@@ -156,6 +195,8 @@ WHERE r.rolname=current_user AND current_user=session_user AND r.rolcanlogin AND
                     SameRelatedScope(parent,await ObserveRelatedSchema(db,tx,schema,ct,existingParent:true))&&await NativeParentTriggerFlag(db,tx,parent,false,ct)&&
                     await PopulatedRelatedRawDigest(db,tx,parent,null,ct)==review.Target.RawDigest,"pg_populated_related_writer_before");
                 rowHash=await ExistingParentRows(db,tx,parent,schema,ct);
+                RequireRelated(SameParentWitness(rowHash,review.ParentRows)&&
+                    SameParentWitness(await ReadParentOwnerWitness(r,review.Restore,schema,ct),review.ParentRows),"pg_populated_related_restored_rows");
                 var canonical=BindExistingRelatedSchemaClosedDraft(review.Report,d.Schema,review.Source.Scope,parent,ClusterEndpoint(s),ClusterEndpoint(t));
                 RequireRelated(canonical is not null&&canonical.Digest==d.Digest&&canonical.Commands.SequenceEqual(d.Commands)&&
                     !canonical.Commands.Any(q=>q.StartsWith("CREATE SCHEMA ",StringComparison.Ordinal))&&await OtherEndpoints(ct)&&await OriginalTarget(ct),"pg_populated_related_final_preflight");

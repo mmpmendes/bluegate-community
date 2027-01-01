@@ -54,6 +54,6 @@ public sealed partial class PostgreSqlAdapter
         return new(d.Graph,steps.ToImmutable(),ModelJson.Hash(ModelJson.Serialize(new{d.Digest,SourceRaw=a.RawDigest,TargetRaw=b.RawDigest,a.Reader,TargetReader=b.Reader,ExistingParent=b.Scope})),
             ["Retains existing ordinary schema and parent table, its data, columns, index/PK/UNIQUE identity and owner/ACL. Creates only new child graph.",
             "New native RI triggers on the existing parent are a proven consequence of the reviewed NO ACTION FK. No existing rows copied or modified.",
-            "Requires the ordinary schema/table owner, independently restored target backup, exclusive maintenance and parent lock. Restored catalog and physical identity are checked; confirm backup contents. Database CREATE not required. Parent rows are streamed and verified up to 1,000,000 rows and 128 MiB."],CanReviewExecution:PopulatedRelatedSchemaWriterQualified);
+            "Requires the ordinary schema/table owner, independently restored target backup, exclusive maintenance and parent lock. Restored catalog, native identity and bounded parent row witness are checked; confirm the entire backup separately. Database CREATE not required. Parent rows are streamed and verified up to 1,000,000 rows and 128 MiB."],CanReviewExecution:PopulatedRelatedSchemaWriterQualified,RequiresTargetOwnerRead:true);
     }
 }

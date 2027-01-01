@@ -70,7 +70,14 @@ GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO dbcmp_reader,dbcmp_w
             h.dbcmd('PostgreSql',backup,dump+'\n');h.check(len({sql(n,'SELECT system_identifier::text FROM pg_control_system();',True) for n in names})==3 and sentinel(dst,False)==sentinel(backup,False) and json.loads(parent(dst))['rows']==json.loads(parent(backup))['rows'],'actual backup restored to third independent cluster with exact parent rows')
             base=(source_rows(src),snapshot(src),raw_public(dst),sentinel(dst),snapshot(backup),sentinel(backup),parent(dst),parent(backup))
             with h.relay_endpoint('PostgreSql',src,h.NETS[0]) as sp,h.relay_endpoint('PostgreSql',dst,h.NETS[0]) as tp,h.relay_endpoint('PostgreSql',backup,h.NETS[0]) as bp:
-                request={'source':h.connection('PostgreSql',sp,'dbcmp_reader',h.READ),'target':h.connection('PostgreSql',tp,'dbcmp_reader',h.READ),'restore':h.connection('PostgreSql',bp,'dbcmp_reader',h.READ),'owner':h.connection('PostgreSql',tp,'dbcmp_writer',h.WRITE),'nonce':nonce,'schema':SCHEMA,'count':count}
+                request={'source':h.connection('PostgreSql',sp,'dbcmp_reader',h.READ),'target':h.connection('PostgreSql',tp,'dbcmp_reader',h.READ),'restore':h.connection('PostgreSql',bp,'dbcmp_writer',h.WRITE),'owner':h.connection('PostgreSql',tp,'dbcmp_writer',h.WRITE),'nonce':nonce,'schema':SCHEMA,'count':count}
+                # Deliberately change only one owned disposable restore value.
+                # The driver must refuse during review, before any writer dispatch.
+                writer(backup,f'UPDATE {SCHEMA}.table_00 SET code=303 WHERE id=37;')
+                negative=subprocess.run([str(h.DOTNET),str(driver),'--populated-related-schema-native-lab'],env=os.environ,input=json.dumps({**request,'expectMismatch':True})+'\n',cwd=ROOT,capture_output=True,text=True,timeout=250)
+                if negative.returncode!=0 or negative.stdout.splitlines()!=['PASS structurally matching restore with divergent parent rows rejected before dispatch']:raise RuntimeError('divergent restore control did not reject safely')
+                h.check(True,'structurally matching restore with divergent parent rows rejected before dispatch')
+                writer(backup,f'UPDATE {SCHEMA}.table_00 SET code=101 WHERE id=37;')
                 result=subprocess.run([str(h.DOTNET),str(driver),'--populated-related-schema-native-lab'],env=os.environ,input=json.dumps(request)+'\n',cwd=ROOT,capture_output=True,text=True,timeout=250)
                 if result.returncode!=0:raise RuntimeError('typed composed schema lab stopped: '+('\n'.join(x for x in result.stdout.splitlines() if x.startswith('FAIL')) or 'driver error'))
                 lines=result.stdout.splitlines();assert len(lines)==8 and all(x.startswith('PASS ') for x in lines)

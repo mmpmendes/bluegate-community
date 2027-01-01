@@ -49,8 +49,12 @@ class ProductLab(Lab):
         return node,db,self.snapshot(node,db=db)
 
     def seed_existing_parent(self,node,case):
-        assert case in EXISTING_CASES and not self.pg
-        schema=case[0];self.tx(node,f'CREATE SCHEMA {schema} AUTHORIZATION {OWNER};\nGO\nCREATE TABLE {schema}.parent (id int NOT NULL, code int NOT NULL);\nALTER TABLE {schema}.parent ADD CONSTRAINT pk_parent PRIMARY KEY NONCLUSTERED (id);\nALTER TABLE {schema}.parent ADD CONSTRAINT uq_parent UNIQUE NONCLUSTERED (code);\nGO\nINSERT {schema}.parent VALUES(3,30),(4,40);\nGO\n','COMMIT')
+        assert case in EXISTING_CASES
+        schema=case[0]
+        if self.pg:
+            self.tx(node,f'CREATE SCHEMA {schema} AUTHORIZATION {OWNER};\nCREATE TABLE {schema}.parent (id int NOT NULL, code int NOT NULL);\nALTER TABLE {schema}.parent ADD CONSTRAINT pk_parent PRIMARY KEY (id);\nALTER TABLE {schema}.parent ADD CONSTRAINT uq_parent UNIQUE (code);\nINSERT INTO {schema}.parent VALUES(3,30),(4,40);\n','COMMIT')
+        else:
+            self.tx(node,f'CREATE SCHEMA {schema} AUTHORIZATION {OWNER};\nGO\nCREATE TABLE {schema}.parent (id int NOT NULL, code int NOT NULL);\nALTER TABLE {schema}.parent ADD CONSTRAINT pk_parent PRIMARY KEY NONCLUSTERED (id);\nALTER TABLE {schema}.parent ADD CONSTRAINT uq_parent UNIQUE NONCLUSTERED (code);\nGO\nINSERT {schema}.parent VALUES(3,30),(4,40);\nGO\n','COMMIT')
 
     def seed_source(self,node,cases):
         for case in cases:
@@ -72,6 +76,7 @@ def validate_preview(envelope,engine,case,root_id,rows):
     p=envelope['preview'];s,n,chain=case
     assert p['mode']=='ordinary_schema_group' and p['engine']==engine and p['catalogId']==root_id
     assert p['canApply'] is False and p['canExport'] is False and p['schema']['name']==s and p['schema']['kind']=='Schema'
+    assert p['requiresTargetOwnerRead'] is (engine=='PostgreSql' and case in EXISTING_CASES and chain)
     for k in ('sourceFingerprint','targetFingerprint','graphSha256','nativeEvidenceSha256','reviewSha256'):
         assert re.fullmatch('[0-9a-f]{64}',p[k]),k+' missing typed digest'
     ids={r['id'] for r in rows};ordered=p['ordered'];actual={x['id'] for x in ordered}

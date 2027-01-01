@@ -22,13 +22,19 @@ from sql_schema_variable_writer_native import existing_parent_raw, native_parent
 SELECTOR='BLUEGATE_SCHEMA_VARIABLE_NORMAL_APPLY_ONLY'
 
 
-def execution_review(api,lab,case,backup_conn,backup_db):
+def execution_review(api,lab,case,backup_conn,backup_db,target_owner=None):
     h=lab.h;api.compare('ddl');root_id,read=review(api,lab,case)
     wrong_hash='0'*64 if read['reviewSha256']!='0'*64 else '1'*64
     code,error=api.req(ROUTE+'review-execution',{'catalogId':root_id,'readReviewSha256':wrong_hash,'restoredBackup':backup_conn})
     h.check(code==409 and error.get('code')=='schema_group_execution_review','mismatching read-only review hash refused')
     code,still=api.req(ROUTE+'preview');h.check(code==200 and still['preview']['reviewSha256']==read['reviewSha256'],'pre-dispatch hash refusal preserves exact read-only review')
-    code,_=api.req(ROUTE+'review-execution',{'catalogId':root_id,'readReviewSha256':read['reviewSha256'],'restoredBackup':backup_conn})
+    needs=read.get('requiresTargetOwnerRead') is True
+    assert needs==(lab.pg and case in EXISTING_CASES)
+    payload={'catalogId':root_id,'readReviewSha256':read['reviewSha256'],'restoredBackup':backup_conn}
+    if needs:
+        code,error=api.req(ROUTE+'review-execution',payload);h.check(code==409 and error.get('code')=='schema_group_owner_read_scope','populated review refuses missing owner input')
+        assert target_owner;payload['targetOwnerRead']=target_owner
+    code,_=api.req(ROUTE+'review-execution',payload)
     h.check(code==202,'dedicated opaque execution review accepted with actual restored backup')
     h.check(api.wait()['state']=='complete','native execution review completed')
     code,envelope=api.req(ROUTE+'preview');h.check(code==200 and envelope['canApply'] is True,'separate one-use execution envelope returned')
@@ -60,7 +66,7 @@ def assert_capability(api):
 
 def native_codes(engine,case):
     if engine=='SqlServer':return ('ordinary_schema_commit_verified',),('ordinary_schema_preflight',),('ordinary_schema_stale','ordinary_schema_preflight')
-    prefix='pg_related_schema' if case[2] else 'pg_composed_schema'
+    prefix='pg_populated_related' if case in EXISTING_CASES else 'pg_related_schema' if case[2] else 'pg_composed_schema'
     # A newly occupied namespace can make the native absence observer throw
     # before it returns an observation. The executor rejects pre-dispatch with
     # its generic preflight classification; the independent exact collision,
@@ -68,23 +74,42 @@ def native_codes(engine,case):
     return (prefix+'_commit_verified',),(prefix+'_preflight',),(prefix+'_stale_review',prefix+'_preflight:setup',prefix+'_preflight')
 
 
+def pg_parent_raw(lab,node,schema):
+    return lab.admin(node,f"""SELECT jsonb_build_object('namespace',(SELECT to_jsonb(n) FROM pg_namespace n WHERE n.nspname='{schema}'),
+'parent',(SELECT to_jsonb(c)-'relhastriggers' FROM pg_class c WHERE c.oid='{schema}.parent'::regclass),
+'columns',(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid='{schema}.parent'::regclass),
+'keys',(SELECT jsonb_agg(to_jsonb(k) ORDER BY k.oid) FROM pg_constraint k WHERE k.conrelid='{schema}.parent'::regclass),
+'indexes',(SELECT jsonb_agg(to_jsonb(i) ORDER BY i.indexrelid) FROM pg_index i WHERE i.indrelid='{schema}.parent'::regclass),
+'rows',(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM {schema}.parent p))::text;""",True)
+
 def run_case(api,lab,case,backup,backup_db,backup_before,backup_conn,tp,negative,first):
     h=lab.h;src,dst=lab.names;schema,n,_=case;existing=case in EXISTING_CASES
     committed,wrong,stale=native_codes(lab.engine,case)
     partial=[(schema,1,True)] if existing else []
     source=lab.snapshot(src,[case]);target=lab.snapshot(dst,partial)
-    if existing:parent_before=existing_parent_raw(lab,dst,schema);parent_rows=lab.rows(dst,partial[0]);assert parent_rows[0]
+    if existing:
+        parent_before=pg_parent_raw(lab,dst,schema) if lab.pg else existing_parent_raw(lab,dst,schema)
+        parent_rows=lab.rows(dst,partial[0]);assert parent_rows[0]
     writer=h.connection(lab.engine,tp,OWNER,h.WRITE);reader=h.connection(lab.engine,tp,'dbcmp_reader',h.READ)
     assert_capability(api)
     def unchanged():return lab.snapshot(src,[case])==source and lab.snapshot(dst,partial)==target and lab.snapshot(backup,partial,db=backup_db)==backup_before
-    r=execution_review(api,lab,case,backup_conn,backup_db)
+    if lab.pg and existing and first and not negative:
+        # Only the disposable restored copy is changed; no target mutation.
+        lab.login(backup,f'UPDATE {schema}.parent SET code=31 WHERE id=3;')
+        api.compare('ddl');root_id,read=review(api,lab,case)
+        code,_=api.req(ROUTE+'review-execution',{'catalogId':root_id,'readReviewSha256':read['reviewSha256'],'restoredBackup':backup_conn,'targetOwnerRead':writer})
+        h.check(code==202,'divergent restore review accepted for safe observation')
+        denied=api.wait();h.check(denied['state']=='blocked' and 'pg_populated_related_restored_rows' in denied.get('message',''),'divergent restored parent rejected before Apply')
+        lab.login(backup,f'UPDATE {schema}.parent SET code=30 WHERE id=3;')
+        h.check(unchanged(),'negative restored-row control leaves target, source and restored values unchanged')
+    r=execution_review(api,lab,case,backup_conn,backup_db,writer if lab.pg and existing else None)
     h.check(unchanged(),'source, target and actual restore unchanged by reviewed selection')
     if first and not negative:
         body=payload(r,writer);body['wholeGroupConfirmed']=False
         code,error=api.req(ROUTE+'apply',body);h.check(code==409 and error.get('code')=='schema_group_execution_confirmation','incomplete explicit group consent refused without dispatch')
         code,current=api.req(ROUTE+'preview');h.check(code==200 and current['revisionId']==r['revisionId'] and unchanged(),'non-dispatched consent rejection preserves exact current revision and native state')
         apply(api,h,payload(r,reader),'rejected',wrong);h.check(unchanged(),'authenticated insufficient reader cannot create graph; no native mutation')
-        r=execution_review(api,lab,case,backup_conn,backup_db)
+        r=execution_review(api,lab,case,backup_conn,backup_db,writer if lab.pg and existing else None)
     if negative:
         # Legitimate independent actor changes only this freshly provisioned
         # target after exact approval; never alter an existing user endpoint.
@@ -102,7 +127,7 @@ def run_case(api,lab,case,backup,backup_db,backup_before,backup_conn,tp,negative
     h.check(lab.logical(src,schema)==lab.logical(dst,schema),'fresh independent native catalogue equals selected source graph')
     expected_rows=parent_rows+('',)*(n-1) if existing else ('',)*n
     h.check(lab.rows(dst,case)==expected_rows,'new destination tables empty; prior destination data retained, no source rows copied')
-    if existing:h.check(parent_fk_commit_matches(lab,dst,schema,parent_before),'trusted selected FK only advances existing parent modify_date; physical identity, key/index/columns, ACL and values retained')
+    if existing:h.check(pg_parent_raw(lab,dst,schema)==parent_before if lab.pg else parent_fk_commit_matches(lab,dst,schema,parent_before),'existing parent physical identity, key/index/columns, ACL and values retained')
     h.check(after[0][:idx]+after[0][idx+1:]==target[0][:idx]+target[0][idx+1:] and after[1:3]==target[1:3],'all unrelated raw catalogue/ACL/roles/sentinel data unchanged')
     h.check(lab.snapshot(src,[case])==source and lab.snapshot(backup,partial,db=backup_db)==backup_before,'exact source and restored backup remain unchanged')
     api.compare('ddl');code,page=api.req(f'ddl/page?filter=All&offset=0&limit=100&search={schema}')
@@ -120,13 +145,13 @@ def one(h,engine,case,root,app,out,negative,first):
         lab.seed_source(src,[case]);partial=[(case[0],1,True)] if case in EXISTING_CASES else []
         if partial:
             lab.seed_existing_parent(dst,case)
-            native_parent_fk_reference(lab,case,out)
+            if not lab.pg:native_parent_fk_reference(lab,case,out)
         backup,backup_db,_=lab.backup(dst);backup_before=lab.snapshot(backup,partial,db=backup_db)
         if partial:h.check(lab.logical(dst,case[0])==lab.logical(backup,case[0],backup_db) and lab.rows(dst,partial[0])==lab.rows(backup,partial[0],backup_db),'restored existing schema and distinct target rows match before approval')
         with ExitStack() as stack:
             sp=stack.enter_context(h.relay_endpoint(engine,src,h.NETS[0]));tp=stack.enter_context(h.relay_endpoint(engine,dst,h.NETS[0]))
             bp=stack.enter_context(h.relay_endpoint(engine,backup,h.NETS[0]))
-            backup_conn=h.connection(engine,bp,'dbcmp_reader',h.READ)
+            backup_conn=h.connection(engine,bp,OWNER if lab.pg and partial else 'dbcmp_reader',h.WRITE if lab.pg and partial else h.READ)
             assert len({sp,tp,bp})==3 and backup_db=='dbcmp'
             work=stack.enter_context(tempfile.TemporaryDirectory(prefix='web-',dir=out));port=h.freeport()
             env={**os.environ,'DBCOMPARE_WEB_PORT':str(port),'DBCOMPARE_WEB_CONTAINER':'0','DBCOMPARE_WEB_LOCAL_LAB':'1','DBCOMPARE_REVIEW_SECONDS':'120','DBCOMPARE_WEB_WORK':work}
@@ -161,7 +186,7 @@ def main():
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip()
     import run as h
     h.cmd(['docker','image','inspect',h.PG_IMAGE if a.engine=='PostgreSql' else h.SQL_IMAGE]);before=inventory(h)
-    default=tuple(x[0] for x in CASES if a.engine=='SqlServer' or (not x[2] and x[1]>=2));selected=a.schema or default;assert len(selected)==len(set(selected));cases=tuple(x for x in (*CASES,*EXISTING_CASES) if x[0] in selected);assert cases and (a.engine=='SqlServer' or not any(x in EXISTING_CASES for x in cases))
+    default=tuple(x[0] for x in CASES if a.engine=='SqlServer' or (not x[2] and x[1]>=2));selected=a.schema or default;assert len(selected)==len(set(selected));cases=tuple(x for x in (*CASES,*EXISTING_CASES) if x[0] in selected);assert cases
     out=Path(tempfile.mkdtemp(prefix='schema-variable-normal-apply-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[];failure=None
     try:
         if not a.collision_only:

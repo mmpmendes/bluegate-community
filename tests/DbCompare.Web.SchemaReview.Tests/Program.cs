@@ -28,7 +28,7 @@ void Seed(DateTimeOffset expiry)
     Set("schemaGroupRevisionId","revision");Set("schemaGroupExecutionHash","execution-hash");Set("schemaGroupConfirmation","confirm");Set("schemaGroupExpires",expiry);
 }
 bool Cleared()=>new[]{"schemaGroupPreview","schemaGroupExecution","schemaGroupRestored","schemaGroupRevisionId","schemaGroupExecutionHash","schemaGroupConfirmation"}.All(n=>Get(n) is null)&&(DateTimeOffset)Get("schemaGroupExpires")! == default;
-var execution=Request("OrdinarySchemaExecutionRequest",key.Id,"read-hash","unused");
+var execution=Request("OrdinarySchemaExecutionRequest",key.Id,"read-hash","unused",null);
 var apply=Request("OrdinarySchemaApplyRequest","revision","read-hash","execution-hash","confirm",true,true,true,true,"Server=127.0.0.1,1433;Database=dbcmp;User Id=writer;Password=secret-writer;TrustServerCertificate=True");
 foreach(var (route,arg) in new[]{("OrdinarySchemaPreview",(object?)null),("StartOrdinarySchemaExecutionReview",execution),("StartOrdinarySchemaApply",apply)})
 {
@@ -43,6 +43,13 @@ Seed(DateTimeOffset.UtcNow.AddMinutes(2));
 Set("schemaGroupExecution",null);Set("schemaGroupRestored",null);Set("schemaGroupPreview",group with{CanReviewExecution=false});
 Refused(()=>Call("StartOrdinarySchemaExecutionReview",execution));
 Check(provider.ReviewCalls==0,"closed reviewed scope blocks execution review despite global capability");
+Set("schemaGroupPreview",group);
+var extra=Request("OrdinarySchemaExecutionRequest",key.Id,"read-hash","unused","unwanted");
+Refused(()=>Call("StartOrdinarySchemaExecutionReview",extra));
+Check(provider.ReviewCalls==0,"extra owner credential rejected for non-populated scope");
+Set("schemaGroupPreview",group with{RequiresTargetOwnerRead=true});
+Refused(()=>Call("StartOrdinarySchemaExecutionReview",execution));
+Check(provider.ReviewCalls==0,"required owner credential cannot be omitted");
 Set("schemaGroupPreview",group);provider.ScopeQualified=false;
 Refused(()=>Call("StartOrdinarySchemaExecutionReview",execution));
 Check(provider.ReviewCalls==0,"provider current scope gate blocks execution review");
@@ -50,6 +57,18 @@ Seed(DateTimeOffset.UtcNow.AddMinutes(2));
 Refused(()=>Call("StartOrdinarySchemaApply",apply));
 Check(provider.Calls==0,"provider current scope gate blocks Apply");
 provider.ScopeQualified=true;
+var pgSrc=new Endpoint(Engine.PostgreSql,"Host=127.0.0.1;Database=dbcmp;Username=reader;Password=secret-source",true);
+var pgDst=new Endpoint(Engine.PostgreSql,"Host=127.0.0.1;Database=dbcmp;Username=reader2;Password=secret-target",true);
+var pgSnap=CatalogSnapshot.Create(Engine.PostgreSql,[],[]);
+Set("source",pgSrc);Set("target",pgDst);Set("ddl",new ComparisonReport(Engine.PostgreSql,pgSnap,pgSnap,[],[],SourceEndpoint:new("source","db"),TargetEndpoint:new("target","dbcmp")));
+Seed(DateTimeOffset.UtcNow.AddMinutes(2));Set("schemaGroupExecution",null);Set("schemaGroupRestored",null);Set("schemaGroupPreview",group with{Engine=Engine.PostgreSql,RequiresTargetOwnerRead=true});
+var pgRestore="Host=127.0.0.1;Database=dbcmp;Username=owner;Password=secret-restored";
+var pgOwner="Host=127.0.0.1;Database=dbcmp;Username=owner;Password=secret-owner";
+Call("StartOrdinarySchemaExecutionReview",Request("OrdinarySchemaExecutionRequest",key.Id,"read-hash",pgRestore,pgOwner));
+await (Task)Get("active")!;
+Check(provider.OwnerReviews==1&&provider.ReviewCalls==0,"only owner scoped provider receives extra endpoint");
+Check(Get("schemaGroupExecution") is null&&Get("schemaGroupRestored") is null,"failed owner review retains no handle or restore endpoint");
+Set("source",src);Set("target",dst);Set("ddl",new ComparisonReport(Engine.SqlServer,snap,snap,[],[],SourceEndpoint:new("source","db"),TargetEndpoint:new("target","dbcmp")));
 Seed(DateTimeOffset.UtcNow.AddMinutes(2));
 var invalid=Request("OrdinarySchemaApplyRequest","revision","read-hash","execution-hash","wrong",true,true,true,true,"unused");
 Refused(()=>Call("StartOrdinarySchemaApply",invalid));
@@ -73,10 +92,11 @@ var active=(Task)Get("active")!;await active;
 Check(provider.Calls==1,"only in-memory fake provider was invoked");
 
 sealed class FakeHandle():OrdinarySchemaExecutionHandle(null!,"native-execution-hash","dbcmp","backup");
-sealed class FakeProvider:IDdlAdapter,IOrdinarySchemaExecutionProvider
+sealed class FakeProvider:IDdlAdapter,IOrdinarySchemaExecutionProvider,IOrdinarySchemaOwnerReadReviewProvider
 {
     public int Calls;
     public int ReviewCalls;
+    public int OwnerReviews;
     public bool ScopeQualified=true;
     public readonly TaskCompletionSource<OrdinarySchemaExecutionResult> Done=new(TaskCreationOptions.RunContinuationsAsynchronously);
     public Engine Engine=>Engine.SqlServer;
@@ -87,5 +107,6 @@ sealed class FakeProvider:IDdlAdapter,IOrdinarySchemaExecutionProvider
     public Task<ExportPlan> ExportAsync(Endpoint s,Endpoint t,SelectionRequest r,CancellationToken ct)=>throw new NotSupportedException();
     public Task<OrdinarySchemaProviderPreview> PrepareOrdinarySchemaPreviewAsync(Endpoint s,Endpoint t,ComparisonReport r,string id,CancellationToken ct)=>throw new NotSupportedException();
     public Task<OrdinarySchemaExecutionHandle> PrepareOrdinarySchemaExecutionReviewAsync(Endpoint s,Endpoint t,Endpoint b,ComparisonReport r,OrdinarySchemaReviewedGroup g,CancellationToken ct){ReviewCalls++;throw new NotSupportedException();}
+    public Task<OrdinarySchemaExecutionHandle> PrepareOrdinarySchemaOwnerReadReviewAsync(Endpoint s,Endpoint t,Endpoint b,Endpoint owner,ComparisonReport r,OrdinarySchemaReviewedGroup g,CancellationToken ct){OwnerReviews++;if(owner.Engine!=Engine.PostgreSql)throw new Exception("invalid owner endpoint");throw new NotSupportedException();}
     public Task<OrdinarySchemaExecutionResult> ExecuteOrdinarySchemaAsync(OrdinarySchemaExecutionHandle h,OrdinarySchemaExecutionApproval a,Endpoint s,Endpoint t,Endpoint b,Endpoint w,CancellationToken ct){Interlocked.Increment(ref Calls);return Done.Task;}
 }

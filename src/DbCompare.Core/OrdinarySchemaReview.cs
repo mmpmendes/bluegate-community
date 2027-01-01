@@ -6,7 +6,7 @@ namespace DbCompare.Core;
 // HTTP clients never supply graph nodes, SQL, fingerprints or native evidence.
 public sealed record OrdinarySchemaCommandStep(ImmutableArray<string> NodeIds,string Sql);
 public sealed record OrdinarySchemaProviderPreview(OrdinarySchemaGraphPlan Graph,
-    ImmutableArray<OrdinarySchemaCommandStep> Commands,string NativeEvidenceSha256,ImmutableArray<string> Warnings,bool CanReviewExecution=false);
+    ImmutableArray<OrdinarySchemaCommandStep> Commands,string NativeEvidenceSha256,ImmutableArray<string> Warnings,bool CanReviewExecution=false,bool RequiresTargetOwnerRead=false);
 
 // Preview admission is independent of writer admission. A provider cannot gain
 // generic Apply or executable export by implementing this read-only interface.
@@ -24,7 +24,7 @@ public sealed record OrdinarySchemaReviewedGroup(string CatalogId,ObjectKey Sche
     EndpointIdentity Source,EndpointIdentity Target,string SourceFingerprint,string TargetFingerprint,
     string GraphSha256,string NativeEvidenceSha256,string ReviewSha256,ImmutableArray<string> Requested,
     ImmutableArray<string> AddedDependencies,ImmutableArray<OrdinarySchemaReviewedNode> Ordered,
-    ImmutableArray<OrdinarySchemaReviewedCommand> Commands,ImmutableArray<string> Warnings,bool CanReviewExecution=false)
+    ImmutableArray<OrdinarySchemaReviewedCommand> Commands,ImmutableArray<string> Warnings,bool CanReviewExecution=false,bool RequiresTargetOwnerRead=false)
 {
     public string Mode=>"ordinary_schema_group";
     public bool CanApply=>false;
@@ -49,7 +49,7 @@ public static class OrdinarySchemaReview
             g.Ordered.IsDefaultOrEmpty||g.Ordered.Length!=g.Closure.Length||
             !Digest(g.ReviewSha256)||!Digest(candidate.NativeEvidenceSha256)||g.CanApply||
             candidate.Commands.IsDefaultOrEmpty||candidate.Commands.Length>4096||candidate.Warnings.IsDefault||
-            candidate.Warnings.Length>128||candidate.Warnings.Any(w=>w is null||w.Length>4096))
+            candidate.RequiresTargetOwnerRead&&g.Engine!=Engine.PostgreSql||candidate.Warnings.Length>128||candidate.Warnings.Any(w=>w is null||w.Length>4096))
             throw Block("Recompare and select one complete qualified ordinary schema group.");
         // Rebuild the neutral graph from the exact selected report and the typed
         // member edges. Mismatched projections, stale comparison metadata and
@@ -96,8 +96,8 @@ public static class OrdinarySchemaReview
         var rows=ordered.ToImmutable();var steps=commands.ToImmutable();
         var digest=ModelJson.Hash(ModelJson.Serialize(new {Scope="ordinary_schema_group_review_v1",catalogId,g.Engine,g.Schema,
             g.SourceEndpoint,g.TargetEndpoint,g.SourceFingerprint,g.TargetFingerprint,g.ReviewSha256,candidate.NativeEvidenceSha256,
-            g.Requested,g.AddedDependencies,Ordered=rows,Commands=steps,candidate.Warnings,candidate.CanReviewExecution}));
+            g.Requested,g.AddedDependencies,Ordered=rows,Commands=steps,candidate.Warnings,candidate.CanReviewExecution,candidate.RequiresTargetOwnerRead}));
         return new(catalogId,g.Schema,g.Engine,report.SourceEndpoint,report.TargetEndpoint,report.SourceFingerprint,report.TargetFingerprint,
-            g.ReviewSha256,candidate.NativeEvidenceSha256,digest,g.Requested,g.AddedDependencies,rows,steps,candidate.Warnings,candidate.CanReviewExecution);
+            g.ReviewSha256,candidate.NativeEvidenceSha256,digest,g.Requested,g.AddedDependencies,rows,steps,candidate.Warnings,candidate.CanReviewExecution,candidate.RequiresTargetOwnerRead);
     }
 }

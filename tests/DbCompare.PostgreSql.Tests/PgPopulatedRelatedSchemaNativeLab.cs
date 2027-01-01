@@ -8,7 +8,7 @@ using static DbCompare.PostgreSql.PostgreSqlAdapter;
 
 internal static class PgPopulatedRelatedSchemaNativeLab
 {
-    private sealed record Request(string Source,string Target,string Restore,string Owner,string Nonce,string Schema,int Count);
+    private sealed record Request(string Source,string Target,string Restore,string Owner,string Nonce,string Schema,int Count,bool ExpectMismatch=false);
     private sealed class Failure(string reason):Exception(reason);
     private static void Require(bool condition,string reason){if(!condition)throw new Failure(reason);}
     private static int Port(string connection)=>new NpgsqlConnectionStringBuilder(connection).Port;
@@ -32,10 +32,17 @@ internal static class PgPopulatedRelatedSchemaNativeLab
             Require(r is not null&&Regex.IsMatch(r.Nonce,"^[a-f0-9]{48}$")&&r.Schema=="bg_compose_populated"&&r.Count is >=2 and <=32,"explicit fixed fixture request");
             Require(new[]{Port(r!.Source),Port(r.Target),Port(r.Restore)}.Distinct().Count()==3&&Port(r.Owner)==Port(r.Target),"three distinct disposable endpoints and direct owner");
             using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(4));var ct=timeout.Token;
-            await Verify(r.Source,"dbcmp_reader",r.Nonce+":source",ct);await Verify(r.Target,"dbcmp_reader",r.Nonce+":target",ct);await Verify(r.Restore,"dbcmp_reader",r.Nonce+":target",ct);await Verify(r.Owner,"dbcmp_writer",r.Nonce+":target",ct);
+            await Verify(r.Source,"dbcmp_reader",r.Nonce+":source",ct);await Verify(r.Target,"dbcmp_reader",r.Nonce+":target",ct);await Verify(r.Restore,"dbcmp_writer",r.Nonce+":target",ct);await Verify(r.Owner,"dbcmp_writer",r.Nonce+":target",ct);
             var source=new Endpoint(Engine.PostgreSql,r.Source,true);var target=new Endpoint(Engine.PostgreSql,r.Target,true);var restore=new Endpoint(Engine.PostgreSql,r.Restore,true);var owner=new Endpoint(Engine.PostgreSql,r.Owner,true);
             var key=new ObjectKey(ObjectKind.Schema,r.Schema,r.Schema);var adapter=new PostgreSqlAdapter();var report=await adapter.CompareAsync(source,target,ct);
-            async Task<PopulatedRelatedSchemaExecutionReview> Review()=>await PreparePopulatedRelatedSchemaExecutionReviewAsync(source,target,restore,report,key.Id,ct);
+            async Task<PopulatedRelatedSchemaExecutionReview> Review()=>await PreparePopulatedRelatedSchemaExecutionReviewAsync(source,target,restore,owner,report,key.Id,ct);
+            if(r.ExpectMismatch)
+            {
+                try { await Review(); }
+                catch(PlanBlockedException e) when(e.Code=="pg_populated_related_restored_rows")
+                { Console.WriteLine("PASS structurally matching restore with divergent parent rows rejected before dispatch");return 0; }
+                throw new Failure("divergent restore was not rejected by parent witness");
+            }
             RelatedSchemaApproval Approval(PopulatedRelatedSchemaExecutionReview review)=>new(review.Hash,true,true,true);
             async Task<RelatedSchemaResult> Execute(PopulatedRelatedSchemaExecutionReview review,RelatedSchemaApproval approved,Endpoint writer,bool rollback)=>await ExecutePopulatedRelatedSchemaNativeAsync(review,approved,source,target,restore,writer,rollback,ct);
             var rejected=await Review();Require(rejected.Draft.Graph.Ordered.Single(n=>n.Id==key.Id).State==OrdinarySchemaState.Equivalent&&

@@ -11,7 +11,7 @@ public sealed partial class PostgreSqlAdapter
     internal static bool SchemaScopeWriterQualified(bool existing,bool related,bool newIndependent,bool newRelated,bool existingIndependent,bool existingRelated)
         =>existing?(related?existingRelated:existingIndependent):(related?newRelated:newIndependent);
     public bool CanReviewExecution(ComparisonReport report,OrdinarySchemaReviewedGroup review)=>
-        review.CanReviewExecution&&report.Engine==Engine.PostgreSql&&review.Engine==report.Engine&&
+        review.CanReviewExecution&&review.RequiresTargetOwnerRead==(ExistingSchemaSelection(report,review.CatalogId)&&RelatedSelection(report,review.CatalogId))&&report.Engine==Engine.PostgreSql&&review.Engine==report.Engine&&
         review.SourceFingerprint==report.SourceFingerprint&&review.TargetFingerprint==report.TargetFingerprint&&
         report.Source.Objects.Any(o=>o.Id==review.CatalogId&&o.Key.Kind==ObjectKind.Schema)&&
         SchemaScopeWriterQualified(ExistingSchemaSelection(report,review.CatalogId),RelatedSelection(report,review.CatalogId),
@@ -43,14 +43,7 @@ public sealed partial class PostgreSqlAdapter
         if(ExistingSchemaSelection(report,readReview.CatalogId))
         {
             if(RelatedSelection(report,readReview.CatalogId))
-            {
-                if(!PopulatedRelatedSchemaWriterQualified)throw new PlanBlockedException("pg_populated_related_writer_pending","Native populated schema writer qualification pending.");
-                var native=await PreparePopulatedRelatedSchemaExecutionReviewAsync(source,target,restored,report,readReview.CatalogId,ct);
-                var preview=BuildPopulatedRelatedSchemaPreview(native.Draft,native.Source,native.Target);
-                if(OrdinarySchemaReview.Bind(report,readReview.CatalogId,preview).ReviewSha256!=readReview.ReviewSha256)
-                    throw new PlanBlockedException("pg_populated_related_stale_review","Recompare and review the exact current schema group.");
-                return new PopulatedRelatedSchemaProductHandle(native,preview);
-            }
+                throw new PlanBlockedException("pg_populated_related_owner_read_required","This scope requires a separate target owner read connection during review.");
             if(!ExistingComposedSchemaWriterQualified)throw new PlanBlockedException("pg_existing_composed_schema_writer_pending","Native existing empty schema writer qualification pending.");
             var existing=await PrepareExistingComposedSchemaExecutionReviewAsync(source,target,restored,report,readReview.CatalogId,ct);
             var current=BuildExistingComposedSchemaPreview(existing.Draft,existing.Source,existing.Target);
@@ -73,6 +66,17 @@ public sealed partial class PostgreSqlAdapter
         var fresh=OrdinarySchemaReview.Bind(report,readReview.CatalogId,reviewed);
         if(fresh.ReviewSha256!=readReview.ReviewSha256)throw new PlanBlockedException("pg_composed_schema_stale_review","Recompare and review the exact current schema group.");
         return new ComposedSchemaProductHandle(actual,reviewed);
+    }
+    public async Task<OrdinarySchemaExecutionHandle> PrepareOrdinarySchemaOwnerReadReviewAsync(Endpoint source,Endpoint target,Endpoint restored,Endpoint targetOwnerRead,
+        ComparisonReport report,OrdinarySchemaReviewedGroup readReview,CancellationToken ct)
+    {
+        if(!readReview.RequiresTargetOwnerRead||!ExistingSchemaSelection(report,readReview.CatalogId)||!RelatedSelection(report,readReview.CatalogId)||!CanReviewExecution(report,readReview))
+            throw new PlanBlockedException("pg_populated_related_owner_read_scope","Target owner read is only admitted for the exact qualified populated scope.");
+        var native=await PreparePopulatedRelatedSchemaExecutionReviewAsync(source,target,restored,targetOwnerRead,report,readReview.CatalogId,ct);
+        var preview=BuildPopulatedRelatedSchemaPreview(native.Draft,native.Source,native.Target);
+        if(OrdinarySchemaReview.Bind(report,readReview.CatalogId,preview).ReviewSha256!=readReview.ReviewSha256)
+            throw new PlanBlockedException("pg_populated_related_stale_review","Recompare and review the exact current schema group.");
+        return new PopulatedRelatedSchemaProductHandle(native,preview);
     }
     public async Task<OrdinarySchemaExecutionResult> ExecuteOrdinarySchemaAsync(OrdinarySchemaExecutionHandle handle,OrdinarySchemaExecutionApproval approval,
         Endpoint source,Endpoint target,Endpoint restored,Endpoint writer,CancellationToken ct)

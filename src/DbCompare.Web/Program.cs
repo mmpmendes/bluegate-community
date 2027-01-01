@@ -157,7 +157,7 @@ record ClusterLogicalNativeApplyRequest(string RevisionId,string ReviewSha256,st
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 record OrdinarySchemaGroupRequest(string CatalogId,bool WholeSchema);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
-record OrdinarySchemaExecutionRequest(string CatalogId,string ReadReviewSha256,string RestoredBackup);
+record OrdinarySchemaExecutionRequest(string CatalogId,string ReadReviewSha256,string RestoredBackup,string? TargetOwnerRead=null);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 record OrdinarySchemaApplyRequest(string RevisionId,string ReviewSha256,string ExecutionReviewSha256,string Confirmation,
     bool Reviewed,bool BackupConfirmed,bool MaintenanceConfirmed,bool WholeGroupConfirmed,string Writer);
@@ -403,12 +403,21 @@ sealed class Workspace
                 throw new PlanBlockedException("schema_group_execution_review","Select one freshly reviewed complete schema group and an independent restored backup.");
             if(!previous.CanReviewExecution||!provider.CanReviewExecution(report,previous))
                 throw new PlanBlockedException("schema_group_writer_pending","This reviewed schema scope is not qualified for execution review.");
-            var backup=SafeEndpoint(report.Engine,r.RestoredBackup,target!.AllowInsecureLocalLab);var originalSource=source!;var originalTarget=target!;
+            if(previous.RequiresTargetOwnerRead?(string.IsNullOrWhiteSpace(r.TargetOwnerRead)||r.TargetOwnerRead.Length>8192||provider is not IOrdinarySchemaOwnerReadReviewProvider):r.TargetOwnerRead is not null)
+                throw new PlanBlockedException("schema_group_owner_read_scope","A target owner read connection is required only for the reviewed populated scope.");
+            var backup=SafeEndpoint(report.Engine,r.RestoredBackup,target!.AllowInsecureLocalLab);
+            Endpoint? ownerRead=previous.RequiresTargetOwnerRead?SafeEndpoint(report.Engine,r.TargetOwnerRead!,target.AllowInsecureLocalLab):null;
+            var originalSource=source!;var originalTarget=target!;
             return Start("ordinary-schema-preview",async token=>{
                 // A new provider read must reproduce the exact previous graph and
                 // reviewed commands; the opaque native handle additionally binds
                 // the legitimate writer prerequisites and actual restored backup.
-                var candidate=await provider.PrepareOrdinarySchemaExecutionReviewAsync(originalSource,originalTarget,backup,report,previous,token);
+                OrdinarySchemaExecutionHandle candidate;
+                try {
+                    candidate=ownerRead is null
+                        ?await provider.PrepareOrdinarySchemaExecutionReviewAsync(originalSource,originalTarget,backup,report,previous,token)
+                        :await ((IOrdinarySchemaOwnerReadReviewProvider)provider).PrepareOrdinarySchemaOwnerReadReviewAsync(originalSource,originalTarget,backup,ownerRead,report,previous,token);
+                } finally { ownerRead=null; }
                 var fresh=OrdinarySchemaReview.Bind(report,previous.CatalogId,candidate.ProviderPreview);
                 if(!fresh.CanReviewExecution||!provider.CanReviewExecution(report,fresh)||fresh.ReviewSha256!=previous.ReviewSha256||!SchemaReviewDigest(candidate.ExecutionSha256)||
                     !SchemaReviewDatabase(candidate.TargetDatabase)||!SchemaReviewDatabase(candidate.RestoredDatabase)||candidate.TargetDatabase!=fresh.Target.Database)

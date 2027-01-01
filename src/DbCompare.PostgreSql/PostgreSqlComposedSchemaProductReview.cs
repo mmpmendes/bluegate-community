@@ -3,7 +3,7 @@ using DbCompare.Core;
 
 namespace DbCompare.PostgreSql;
 
-public sealed partial class PostgreSqlAdapter:IOrdinarySchemaExecutionProvider
+public sealed partial class PostgreSqlAdapter:IOrdinarySchemaExecutionProvider,IOrdinarySchemaOwnerReadReviewProvider
 {
     // Independent bounded native read-only preview admission. Historical
     // single-table and empty schema paths are not changed. No generic Apply.

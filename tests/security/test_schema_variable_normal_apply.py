@@ -1,7 +1,7 @@
 """Offline controls for dedicated schema Apply adapter, no actual database access."""
 import unittest
 from schema_variable_normal_apply import ROUTE, apply, assert_capability, payload, native_codes
-from schema_composition_variable_native import CASES
+from schema_composition_variable_native import CASES, EXISTING_CASES
 
 
 class FakeApi:
@@ -38,4 +38,5 @@ class ApplyAdapter(unittest.TestCase):
     def test_engine_specific_receipt_codes(self):
         self.assertEqual(native_codes('PostgreSql',CASES[1])[0],('pg_composed_schema_commit_verified',))
         self.assertEqual(native_codes('PostgreSql',CASES[-1])[0],('pg_related_schema_commit_verified',))
+        self.assertEqual(native_codes('PostgreSql',EXISTING_CASES[0])[0],('pg_populated_related_commit_verified',))
     def test_wrong_change_count(self):self.assertRaises(AssertionError,apply,FakeApi(changes=2),Check(),{},'committed',self.committed,1)

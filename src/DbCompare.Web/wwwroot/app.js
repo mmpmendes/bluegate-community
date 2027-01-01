@@ -210,9 +210,9 @@ async function showClusterReview(){
 }
 $('clusterReviewClose').onclick=()=>guard(invalidate);
 function clearSchemaGroupReview(){
- clearTimeout(schemaGroupTimer);schemaGroupTimer=null;schemaGroupReview=null;schemaGroupPendingId=schemaGroupPendingReadHash=null;$('schemaGroupReview').hidden=$('schemaGroupExecutionFields').hidden=$('schemaGroupApplyFields').hidden=true;
+ clearTimeout(schemaGroupTimer);schemaGroupTimer=null;schemaGroupReview=null;schemaGroupPendingId=schemaGroupPendingReadHash=null;$('schemaGroupReview').hidden=$('schemaGroupExecutionFields').hidden=$('schemaGroupApplyFields').hidden=$('schemaGroupOwnerReadLabel').hidden=true;
  for(const id of ['schemaGroupSummary','schemaGroupNodes','schemaGroupCommands','schemaGroupWarnings','schemaGroupExpiry','schemaGroupHashes','schemaGroupNotice','schemaGroupExecutionContext','schemaGroupConfirmationText'])$(id).replaceChildren();
- for(const id of ['schemaGroupRestore','schemaGroupWriter','schemaGroupConfirmation'])$(id).value='';for(const id of ['schemaGroupReviewed','schemaGroupBackup','schemaGroupMaintenance','schemaGroupWhole'])$(id).checked=false;updateSchemaGroupApply();
+ for(const id of ['schemaGroupRestore','schemaGroupOwnerRead','schemaGroupWriter','schemaGroupConfirmation'])$(id).value='';for(const id of ['schemaGroupReviewed','schemaGroupBackup','schemaGroupMaintenance','schemaGroupWhole'])$(id).checked=false;updateSchemaGroupApply();
 }
 async function refreshSchemaGroupCapability(){
  schemaGroupCapability=null;$('schemaGroupAvailability').hidden=true;if(mode!=='ddl')return;const epoch=planEpoch,session=token;
@@ -228,7 +228,7 @@ async function startSchemaGroupReview(catalogId){
 function validSchemaGroup(p,catalogId){
  const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x), validKey=k=>k&&typeof k.schema==='string'&&typeof k.name==='string';
  if(!p||p.mode!=='ordinary_schema_group'||p.catalogId!==catalogId||p.engine!==configuredEngine||!validKey(p.schema)||p.schema.kind!=='Schema'||
-    p.canApply!==false||p.canExport!==false||typeof p.canReviewExecution!=='boolean'||!validKey({schema:p.source?.server,name:p.source?.database})||!validKey({schema:p.target?.server,name:p.target?.database})||
+    p.canApply!==false||p.canExport!==false||typeof p.canReviewExecution!=='boolean'||typeof p.requiresTargetOwnerRead!=='boolean'||(p.requiresTargetOwnerRead&&p.engine!=='PostgreSql')||!validKey({schema:p.source?.server,name:p.source?.database})||!validKey({schema:p.target?.server,name:p.target?.database})||
     ![p.reviewSha256,p.graphSha256,p.nativeEvidenceSha256,p.sourceFingerprint,p.targetFingerprint].every(digest)||
     !Array.isArray(p.requested)||p.requested.length!==1||p.requested[0]!==catalogId||!Array.isArray(p.addedDependencies)||!Array.isArray(p.ordered)||!p.ordered.length||p.ordered.length>4096||!Array.isArray(p.commands)||!p.commands.length||p.commands.length>4096||!Array.isArray(p.warnings)||p.warnings.some(x=>typeof x!=='string'))return false;
  const known=new Map();for(const n of p.ordered){if(!n||typeof n.id!=='string'||known.has(n.id)||!validKey(n.key)||n.key.schema!==p.schema.schema||!['Absent','Equivalent'].includes(n.state)||!digest(n.definitionSha256)||!Array.isArray(n.dependencies)||n.dependencies.some(d=>!known.has(d)))return false;known.set(n.id,n);}
@@ -240,17 +240,17 @@ function validSchemaGroup(p,catalogId){
 }
 function updateSchemaGroupApply(){
  const r=schemaGroupReview,locked=busy||invalidating||applyPending,fresh=Number.isFinite(Date.parse(r?.expiresUtc))&&Date.parse(r.expiresUtc)>Date.now();
- $('schemaGroupRestore').disabled=locked;$('schemaGroupWriter').disabled=$('schemaGroupConfirmation').disabled=locked;
+ $('schemaGroupRestore').disabled=$('schemaGroupOwnerRead').disabled=locked;$('schemaGroupWriter').disabled=$('schemaGroupConfirmation').disabled=locked;
  for(const id of ['schemaGroupReviewed','schemaGroupBackup','schemaGroupMaintenance','schemaGroupWhole'])$(id).disabled=locked;
- $('schemaGroupReviewExecution').disabled=locked||!fresh||!r||r.canApply!==false||r.preview?.canReviewExecution!==true||schemaGroupCapability?.canPreviewExecution!==true||!$('schemaGroupRestore').value.trim();
+ $('schemaGroupReviewExecution').disabled=locked||!fresh||!r||r.canApply!==false||r.preview?.canReviewExecution!==true||schemaGroupCapability?.canPreviewExecution!==true||!$('schemaGroupRestore').value.trim()||(r.preview.requiresTargetOwnerRead&&!$('schemaGroupOwnerRead').value.trim());
  $('schemaGroupApply').disabled=locked||!fresh||!r||r.canApply!==true||r.preview?.canReviewExecution!==true||schemaGroupCapability?.canApply!==true||!$('schemaGroupReviewed').checked||!$('schemaGroupBackup').checked||!$('schemaGroupMaintenance').checked||!$('schemaGroupWhole').checked||!$('schemaGroupWriter').value.trim()||$('schemaGroupConfirmation').value!==r.confirmation;
 }
-for(const id of ['schemaGroupRestore','schemaGroupWriter','schemaGroupConfirmation','schemaGroupReviewed','schemaGroupBackup','schemaGroupMaintenance','schemaGroupWhole'])$(id).addEventListener('input',updateSchemaGroupApply);
+for(const id of ['schemaGroupRestore','schemaGroupOwnerRead','schemaGroupWriter','schemaGroupConfirmation','schemaGroupReviewed','schemaGroupBackup','schemaGroupMaintenance','schemaGroupWhole'])$(id).addEventListener('input',updateSchemaGroupApply);
 $('schemaGroupReviewExecution').onclick=()=>guard(async()=>{
  updateSchemaGroupApply();if($('schemaGroupReviewExecution').disabled)return;
- const p=schemaGroupReview.preview,body={catalogId:p.catalogId,readReviewSha256:p.reviewSha256,restoredBackup:$('schemaGroupRestore').value};
+ const p=schemaGroupReview.preview,body={catalogId:p.catalogId,readReviewSha256:p.reviewSha256,restoredBackup:$('schemaGroupRestore').value};if(p.requiresTargetOwnerRead)body.targetOwnerRead=$('schemaGroupOwnerRead').value;
  clearSchemaGroupReview();schemaGroupPendingId=p.catalogId;schemaGroupPendingReadHash=p.reviewSha256;busy=true;updateButtons();
- try{await api('ddl/ordinary-schema/review-execution',body);await poll();}catch(e){clearSchemaGroupReview();throw e;}finally{delete body.restoredBackup;}
+ try{await api('ddl/ordinary-schema/review-execution',body);await poll();}catch(e){clearSchemaGroupReview();throw e;}finally{delete body.restoredBackup;delete body.targetOwnerRead;}
 });
 $('schemaGroupApply').onclick=()=>guard(async()=>{
  updateSchemaGroupApply();if($('schemaGroupApply').disabled)return;
@@ -274,7 +274,7 @@ async function showSchemaGroupReview(){
  $('schemaGroupHashes').textContent='Revisão: '+p.reviewSha256+'\nGrafo: '+p.graphSha256+'\nEvidência nativa: '+p.nativeEvidenceSha256+'\nOrigem: '+p.sourceFingerprint+'\nDestino: '+p.targetFingerprint;
  $('schemaGroupNotice').textContent=review.canApply?'Esta revisão de execução é de uso único; o grupo só pode aplicar-se com todas as confirmações e a credencial legítima. Um resultado desconhecido não permite repetir a escrita.':'Revisão de leitura independente. Objetos equivalentes não são recriados; esta revisão não autoriza Apply ou exportação executável.';
  if(review.canApply){$('schemaGroupApplyFields').hidden=false;$('schemaGroupConfirmationText').textContent=review.confirmation;$('schemaGroupExecutionContext').textContent='Destino: '+review.targetDatabase+' · Cópia restaurada: '+review.restoredDatabase;$('schemaGroupHashes').textContent+='\nRevisão de execução: '+review.executionReviewSha256;}
- else $('schemaGroupExecutionFields').hidden=p.canReviewExecution!==true||schemaGroupCapability?.canPreviewExecution!==true;
+ else { $('schemaGroupExecutionFields').hidden=p.canReviewExecution!==true||schemaGroupCapability?.canPreviewExecution!==true; $('schemaGroupOwnerReadLabel').hidden=!p.requiresTargetOwnerRead; $('schemaGroupRestoreLabel').textContent=p.requiresTargetOwnerRead?'Cópia restaurada independente (leitura com o owner)':'Cópia restaurada independente (ligação de leitura)'; }
  updateSchemaGroupApply();$('schemaGroupExpiry').textContent='Expira às '+new Date(expiry).toLocaleTimeString();$('schemaGroupReview').hidden=false;$('schemaGroupTitle').focus({preventScroll:true});$('schemaGroupReview').scrollIntoView({block:'start'});
  schemaGroupTimer=setTimeout(()=>{clearSchemaGroupReview();info('Revisão de schema expirada. Volta a comparar.',true);},Math.max(0,expiry-Date.now()));
 }

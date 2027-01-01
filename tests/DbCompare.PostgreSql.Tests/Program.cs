@@ -136,6 +136,27 @@ if(args is ["--related-schema-projection-offline"]){
     }
     return;
 }
+if(args is ["--populated-parent-witness-offline"]){
+    var a=new PostgreSqlAdapter.ExistingParentWitness(2,new string('A',64));
+    Check(PostgreSqlAdapter.SameParentWitness(a,a with{}),"identical bounded canonical parent witnesses accepted");
+    Check(!PostgreSqlAdapter.SameParentWitness(a,a with{Count=3}),"different row count rejected");
+    Check(!PostgreSqlAdapter.SameParentWitness(a,a with{Digest=new string('B',64)}),"different row content rejected");
+    Check(!PostgreSqlAdapter.SameParentWitness(a,null),"missing restored witness rejected");
+    Check(!PostgreSqlAdapter.SameParentWitness(a,a with{Digest="secret"}),"malformed witness rejected");
+    Check(!PostgreSqlAdapter.SameParentWitness(a,a with{Count=1000001}),"excessive row count rejected");
+    Check(!PostgreSqlAdapter.SameParentWitness(a with{Digest=new string('z',64)},a with{Digest=new string('z',64)}),"noncanonical digest rejected");
+    bool Boundary(string? owner="owner",string? source="source-reader",string? target="target-reader",string? writer="owner",string? restore="owner",string? sc="source-cluster",string? tc="target-cluster",string? rc="restore-cluster")=>
+        PostgreSqlAdapter.PopulatedOwnerBoundary(owner,source,target,writer,restore,sc,tc,rc);
+    Check(Boundary(),"same owner name accepted only with independent restore cluster");
+    Check(!Boundary(rc:"target-cluster"),"restore on target cluster rejected");
+    Check(!Boundary(rc:"source-cluster"),"restore on source cluster rejected");
+    Check(!Boundary(source:"owner"),"owner cannot be source metadata reader");
+    Check(!Boundary(target:"owner"),"owner cannot be destination metadata reader");
+    Check(!Boundary(restore:"other"),"restore must authenticate as owner");
+    Check(!Boundary(writer:"other"),"target witness must authenticate as owner");
+    Check(!Boundary(rc:null),"missing physical identity rejected");
+    return;
+}
 if(args is ["--related-schema-native-lab"]){Environment.ExitCode=await PgRelatedSchemaNativeLab.Run();return;}
 if(args is ["--composed-schema-native-lab"]){Environment.ExitCode=await PgComposedSchemaNativeLab.Run();return;}
 if(args is ["--composed-schema-offline"]){

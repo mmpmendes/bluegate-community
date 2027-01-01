@@ -33,3 +33,11 @@ public interface IOrdinarySchemaExecutionProvider : IOrdinarySchemaReviewProvide
     Task<OrdinarySchemaExecutionResult> ExecuteOrdinarySchemaAsync(OrdinarySchemaExecutionHandle handle,OrdinarySchemaExecutionApproval approval,
         Endpoint source,Endpoint target,Endpoint restored,Endpoint writer,CancellationToken ct);
 }
+
+// Optional additional read-only owner input for one provider-scoped review.
+// The endpoint must not be stored in a handle or used for dispatch.
+public interface IOrdinarySchemaOwnerReadReviewProvider
+{
+    Task<OrdinarySchemaExecutionHandle> PrepareOrdinarySchemaOwnerReadReviewAsync(Endpoint source,Endpoint target,Endpoint restored,Endpoint targetOwnerRead,
+        ComparisonReport report,OrdinarySchemaReviewedGroup readReview,CancellationToken ct);
+}
