@@ -187,6 +187,18 @@ public sealed partial class SqlServerAdapter : IDdlAdapter
         var result=await ObserveCatalogInTransaction(db,(SqlTransaction)transaction,token,reviewDefault);
         await transaction.CommitAsync(token);return result;
     }
+    // Include principal zero: the actual built-in database role public is a
+    // legitimate grant recipient. Excluding it makes the logical principal
+    // inventory incomplete while sys.database_permissions still contains
+    // its raw grants (including negative system object IDs). No ACL row is
+    // synthesized, skipped or normalized; the native observer still
+    // independently binds exact IDs, grantees, grantors and role inventory.
+    internal const string DatabasePrincipalInventorySql="""
+SELECT 'Principal','dbo','database_principals',NULL,
+ (SELECT p.name,p.type_desc,p.authentication_type_desc,p.default_schema_name,p.is_fixed_role,
+ JSON_QUERY((SELECT USER_NAME(r.role_principal_id) AS roleName FROM sys.database_role_members r WHERE r.member_principal_id=p.principal_id ORDER BY roleName FOR JSON PATH,INCLUDE_NULL_VALUES)) AS roles
+ FROM sys.database_principals p WHERE p.principal_id>=0 ORDER BY p.name FOR JSON PATH,INCLUDE_NULL_VALUES),CAST(0 AS bit);
+""";
     public static async Task<CatalogSnapshot> CatalogInTransaction(SqlConnection db,SqlTransaction transaction,CancellationToken token)
     {
         var objects = new List<CatalogObject>();
@@ -390,12 +402,7 @@ SELECT 'Permission','dbo','database_permissions',NULL,
  USER_NAME(dp.grantee_principal_id) AS grantee,USER_NAME(dp.grantor_principal_id) AS grantor,dp.permission_name,dp.state_desc
  FROM sys.database_permissions dp ORDER BY dp.class_desc,objectSchema,objectName,columnName,grantee,grantor,dp.permission_name,dp.state_desc FOR JSON PATH,INCLUDE_NULL_VALUES),CAST(0 AS bit);
 """);
-        await Read("""
-SELECT 'Principal','dbo','database_principals',NULL,
- (SELECT p.name,p.type_desc,p.authentication_type_desc,p.default_schema_name,p.is_fixed_role,
- JSON_QUERY((SELECT USER_NAME(r.role_principal_id) AS roleName FROM sys.database_role_members r WHERE r.member_principal_id=p.principal_id ORDER BY roleName FOR JSON PATH,INCLUDE_NULL_VALUES)) AS roles
- FROM sys.database_principals p WHERE p.principal_id>0 ORDER BY p.name FOR JSON PATH,INCLUDE_NULL_VALUES),CAST(0 AS bit);
-""");
+        await Read(DatabasePrincipalInventorySql);
         // Child inventory provides aligned column/constraint/index panels even when
         // the typed table creator groups new table columns and constraints atomically.
         var parents=objects.Where(o=>o.Key.Kind is ObjectKind.Table or ObjectKind.View).ToArray();

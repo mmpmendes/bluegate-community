@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Collections.Immutable;
 using DbCompare.Core;
@@ -51,6 +52,34 @@ internal static class NativeDirectNullabilityLab
         await using var b=await DataSession.Open(owner,true,token);await Marker(b,i.TargetMarker,token);await b.CheckDdlTriggerSafety(token);
         var review=await SqlServerNativeDirectNullability.Capture(report,request,column,(SqlConnection)a.Connection,(SqlTransaction)a.Transaction,
             (SqlConnection)b.Connection,(SqlTransaction)b.Transaction,token);
+        if(review is null)
+        {
+            // Test-only, read-only feedback for a rejected disposable lab.
+            // No catalog definitions, identities, credentials or values sent
+            // to the log, only aggregate completeness and phase flags.
+            static void Inventory(string side,CatalogSnapshot c)
+            {
+                var principals=c.Objects.SingleOrDefault(o=>o.Key.Kind==ObjectKind.Principal&&o.Key.Name=="database_principals");
+                var permissions=c.Objects.SingleOrDefault(o=>o.Key.Kind==ObjectKind.Permission&&o.Key.Name=="database_permissions");
+                var names=principals is null?null:JsonNode.Parse(principals.Definition) as JsonArray;
+                var rows=permissions is null?null:JsonNode.Parse(permissions.Definition) as JsonArray;
+                var seen=(names??new JsonArray()).Select(n=>n?["name"]?.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
+                var missing=(rows??new JsonArray()).Count(n=>!seen.Contains(n?["grantee"]?.GetValue<string>())||!seen.Contains(n?["grantor"]?.GetValue<string>()));
+                var publicGrants=(rows??new JsonArray()).Count(n=>n?["grantee"]?.GetValue<string>()=="public");
+                Console.WriteLine("DIAG "+side+" principals="+(names?.Count??-1)+" permissions="+(rows?.Count??-1)+" public="+seen.Contains("public")+" publicGrants="+publicGrants+" missingPrincipals="+missing);
+            }
+            Inventory("source",report.Source);Inventory("target",report.Target);
+            var proposal=SqlServerDirectNullabilityContract.Analyze(report.Source,report.Target,column);
+            Console.WriteLine("DIAG logicalProposal="+(proposal is not null));
+            if(proposal is not null)
+            {
+                var left=await SqlServerNativeDirectNullability.Read((SqlConnection)a.Connection,(SqlTransaction)a.Transaction,proposal,report.Source,proposal.After,token);
+                var right=await SqlServerNativeDirectNullability.Read((SqlConnection)b.Connection,(SqlTransaction)b.Transaction,proposal,report.Target,proposal.Before,token);
+                Console.WriteLine("DIAG nativeSource="+(left is not null)+" nativeTarget="+(right is not null));
+                var bound=SqlServerDirectNullabilityContract.Bind(report,request,column,left?.Acl,right?.Acl);
+                Console.WriteLine("DIAG bound="+(bound is not null)+" targetOwner="+(right?.Acl.ActualOwnerReference==true));
+            }
+        }
         Need(!SqlServerNativeDirectNullability.NativeGatePassed&&review is not null&&review.Contract.CanApply==false,"closed_native_nullability_review_required");
         const string prefix="bg_sql_null_";
         var family=i.Table[prefix.Length..];var relax=family.EndsWith("_relax",StringComparison.Ordinal);

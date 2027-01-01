@@ -333,6 +333,48 @@ internal static class SqlServerDirectNullabilityContractTests
         Check(SqlServerNullabilityExport.Build(legacyS,legacyT,_=>"-- legacy logical recognition").ContainsKey(selected.Id)&&
             SqlServerNativeNullabilityReview.Candidate(legacyS,legacyT,selected)is null,
             "previously admitted ordinary bigint direct route remains unchanged");
+        // SQL Server's actual built-in public database role has ID zero;
+        // default system object grants may target that principal. The former
+        // catalogue predicate >0 omitted its name, defeating otherwise exact
+        // ACL recognition. The actual inventory query must retain its row.
+        Check(SqlServerAdapter.DatabasePrincipalInventorySql.Contains("p.principal_id>=0",StringComparison.Ordinal)&&
+            !SqlServerAdapter.DatabasePrincipalInventorySql.Contains("p.principal_id>0",StringComparison.Ordinal),
+            "actual SQL principal inventory includes native public ID zero");
+        CatalogSnapshot Public(CatalogSnapshot snap,bool includePrincipal)
+        {
+            return CatalogSnapshot.Create(Engine.SqlServer,snap.Objects.Select(o=>
+            {
+                if(o.Key==pkey)
+                {
+                    var arr=JsonNode.Parse(o.Definition)!.AsArray();
+                    arr.Add(new JsonObject{["class_desc"]="OBJECT_OR_COLUMN",["objectSchema"]="sys",["objectName"]="database_principals",
+                        ["columnName"]=null,["permission_name"]="SELECT",["state_desc"]="GRANT",["grantee"]="public",["grantor"]="dbo"});
+                    return o with{Definition=arr.ToJsonString()};
+                }
+                if(o.Key==users&&includePrincipal)
+                {
+                    var arr=JsonNode.Parse(o.Definition)!.AsArray();arr.Add(new JsonObject{["name"]="public",["type_desc"]="DATABASE_ROLE",["roles"]=null});
+                    return o with{Definition=arr.ToJsonString()};
+                }
+                return o;
+            }),snap.CoverageLimits);
+        }
+        var publicSource=Public(source,true);var publicTarget=Public(target,true);
+        Check(Analyze(Public(source,false),publicTarget,selected)is null&&Analyze(publicSource,Public(target,false),selected)is null,
+            "missing named grant recipient remains rejected rather than inferred");
+        Check(Analyze(publicSource,publicTarget,selected)is {CanApply:false,TargetAcl.Profile:AclProfile.ExplicitAssignments},
+            "complete observed native public role resolves legitimate existing system ACL");
+        var publicReport=report with{Source=publicSource,Target=publicTarget};
+        var publicRequest=req with{SourceFingerprint=publicReport.SourceFingerprint,TargetFingerprint=publicReport.TargetFingerprint};
+        var nativePublic=new SqlServerAdapter.PermissionRow(new SqlServerAdapter.PermissionTarget(1,-101,0),0,1,"SL","SELECT","G");
+        var pa=a with{CatalogFingerprint=publicSource.Fingerprint,Rows=a.Rows.Add(nativePublic)};
+        var pb=b with{CatalogFingerprint=publicTarget.Fingerprint,Rows=b.Rows.Add(nativePublic)};
+        var publicReview=Bind(publicReport,publicRequest,selected,pa,pb);
+        Check(nativePublic.Known&&publicReview is not null&&Bind(publicReport,publicRequest,selected,pa,pb with{Rows=b.Rows})is null,
+            "actual numeric ID-zero/native negative system object grant remains counted and bound");
+        var publicWriter=pb with{ActualOwnerReference=false,PrincipalIdentitySha256=ModelJson.Hash("writer"),Access=access};
+        Check(WriterMatches(publicReview!,publicWriter)&&!WriterMatches(publicReview!,publicWriter with{Rows=publicWriter.Rows.SetItem(publicWriter.Rows.Length-1,nativePublic with{GrantorId=8})}),
+            "raw public assignment/grantor still immutable with actual writer authorization");
         Console.WriteLine("Total: "+n);return 0;
     }
 }
