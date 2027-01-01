@@ -5,6 +5,8 @@ if(args is ["--nullable-append-web-policy"]){PgNullableAppendWebPolicyTests.Run(
 
 if(args is ["--scalar-widen-web-policy"]){PgScalarWidenWebPolicyTests.Run();return;}
 
+if(args is ["--direct-null-web-policy"]){PgDirectNullProductWebPolicyTests.Run();return;}
+
 if(args is ["--signed-default-web-policy"]){PgRequiredDefaultProductPolicyTests.Run();return;}
 
 // Exercises the actual workspace with an in-memory provider. It does not open a database.
@@ -15,6 +17,7 @@ IntegerDefaultClosedWebTests.Run(assembly);
 PgNullableAppendWebPolicyTests.Run();
 PgScalarWidenWebPolicyTests.Run();
 PgRequiredDefaultProductPolicyTests.Run();
+PgDirectNullProductWebPolicyTests.Run();
 var workspaceType=assembly.GetType("Workspace",true)!;
 const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
 var runDir=Path.Combine(Path.GetTempPath(),"bluegate-schema-review-"+Guid.NewGuid().ToString("N"));

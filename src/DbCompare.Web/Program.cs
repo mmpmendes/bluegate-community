@@ -676,6 +676,8 @@ sealed class Workspace
                     !DdlApply.MatchesIntegerDefaultPhysical((ExportPlan)planValue,integerDefault,a,b,ddlSpec.SqlIntegerDefaultEvidenceSha256))
                     throw new PlanBlockedException("integer_default_physical","Exact native integer DEFAULT review not bound to physical endpoints.");
                 if(ddlSpec?.ExistingRowsDefaultEffect is not null)ddlSpec=await DdlApply.BindAddDefaultHistory(ddlSpec,(ExportPlan)planValue,source!,read,a,b,token);
+                if(ddlSpec?.PgDirectNullProduct is {} pgDirectNull&&!pgDirectNull.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgDirectNullProductEvidenceSha256))
+                    throw new PlanBlockedException("pg_direct_null_product_review","Exact reviewed direct nullability metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgRequiredDefaultProduct is {} pgRequired&&!pgRequired.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgRequiredDefaultProductEvidenceSha256))
                     throw new PlanBlockedException("pg_required_default_product_review","Exact reviewed required DEFAULT metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgScalarWiden is {} pgWiden&&!pgWiden.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgScalarWidenEvidenceSha256))

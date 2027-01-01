@@ -1209,7 +1209,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             differences[removed.Id]=removed with {Dependencies=deps.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray(),ExportSupported=removed.ExportSupported&&!blocked,
                 UnsupportedReason=blocked?"An unchanged/unsupported dependent object prevents removal":removed.UnsupportedReason};
         }
-        return PromoteRequiredDefaultProductCandidates(PromoteScalarWidenCandidates(new(Engine.PostgreSql,a,b,differences.Values.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),Limits.ToImmutableArray())));
+        return PromoteDirectNullProductCandidates(PromoteRequiredDefaultProductCandidates(PromoteScalarWidenCandidates(new(Engine.PostgreSql,a,b,differences.Values.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),Limits.ToImmutableArray()))));
     }
     public async Task<ComparisonReport> CompareAsync(Endpoint source,Endpoint target,CancellationToken cancellationToken)
     {
@@ -1254,6 +1254,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         var report=await CompareAsync(source,target,cancellationToken);
         if(report.Differences.Any(d=>selection.ObjectIds.Contains(d.Id)&&d.SelectionGranularity==OrdinalReviewLabel))
             return await ReviewOrdinalPlan(report,source,target,selection,cancellationToken);
+        if(await TryDirectNullProductPlan(report,selection,source,target,cancellationToken) is {} directNullPlan)return directNullPlan;
         if(await TryRequiredDefaultProductPlan(report,selection,source,target,cancellationToken) is {} requiredDefaultPlan)return requiredDefaultPlan;
         if(await TryNullableAppendWebPlan(report,selection,source,target,cancellationToken) is {} appendPlan)return appendPlan;
         if(await TryScalarWidenWebPlan(report,selection,source,target,cancellationToken) is {} widenPlan)return widenPlan;
@@ -1272,6 +1273,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         var included=Planning.CloseSelection(report,selection);
         if(report.Differences.Any(d=>included.Contains(d.Id)&&d.SelectionGranularity==OrdinalReviewLabel))
             throw new PlanBlockedException("pg_ordinal_review","A dedicated fresh ordinal reconstruction review is required.");
+        if(RequestsDirectNullProduct(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_direct_null_product_review","Exact direct nullability review required; no generic fallback.");
         if(RequestsScalarWiden(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_scalar_widen_review","Exact native scalar widening review required; no generic fallback.");
         if(VarcharWideningValidated&&RequestsVarchar(report,selection with {ObjectIds=included}))
             throw new PlanBlockedException("pg_varchar_review","Native VARCHAR review required.");

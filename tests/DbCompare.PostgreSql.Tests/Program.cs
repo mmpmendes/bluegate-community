@@ -217,6 +217,7 @@ if (args is ["--ordinary-table-components-offline"]){Environment.ExitCode=PgOrdi
 if (args is ["--ordinary-table-commands-offline"]){Environment.ExitCode=PgOrdinaryTableCommandsOffline.Run();return;}
 if (args is ["--native-widening-offline"]){Environment.ExitCode=PgNativeWideningOffline.Run();return;}
 if (args is ["--native-nullability-offline"]){Environment.ExitCode=PgNativeNullabilityOffline.Run();return;}
+if (args is ["--direct-null-product-web-offline"]){PgDirectNullProductWebOffline.Run();return;}
 if (args is ["--broad-direct-null-offline"]){Environment.ExitCode=PgBroadDirectNullOffline.Run();return;}
 if (args is ["--broad-direct-null-native-lab"]){Environment.ExitCode=await PgBroadDirectNullNativeLab.Run();return;}
 if (args is ["--native-null-fill-effect-offline"]){Environment.ExitCode=PgNativeNullFillEffectOffline.Run();return;}

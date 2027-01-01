@@ -597,6 +597,10 @@ function showExecution(r){clearPreparation();if(r.reconstruction){$('reconstruct
  ' Confirmo o efeito SQL Server acima em todas as linhas existentes do destino.';
 $('existingRowsEffect').textContent=r.existingRowsEffect||'';$('existingRowsEffect').hidden=!r.existingRowsEffect;$('existingRowsLabel').hidden=!r.existingRowsEffect;$('executionReview').hidden=false;$('approvalFields').hidden=!r.eligible;$('planEligibility').className='plan-badge '+(r.eligible?'eligible':'export');$('planEligibility').textContent=r.eligible?'✓ Elegível para aplicação transacional':r.reconstruction?'⚠ Reconstrução: confirmação própria':planText.startsWith('-- Bluegate ordinal rebuild review only;')?'⚠ Apenas revisão não executável':'⚠ Apenas exportação (revisão manual)';
  $('executionInfo').replaceChildren(el('p',r.eligible?'Transação serializável; bloqueios, revalidação e rollback quando confirmado.':'Sem execução automática: '+(safetyTranslation(r.reason)||r.reason)),el('p','Válida até '+new Date(r.expiresUtc).toLocaleString('pt-PT')));
+ if(r.eligible&&r.ddl?.pgDirectNullProductEvidenceSha256){
+  const tighten=r.ddl.pgDirectNullProductTightens===true;
+  $('executionInfo').append(el('p','Aviso · '+(tighten?'NULL → NOT NULL: a aplicação é recusada se existir algum NULL no destino; nenhum valor será preenchido.':'NOT NULL → NULL: a coluna passará a aceitar valores nulos; verifica a compatibilidade das aplicações.')+' O PostgreSQL exige bloqueio exclusivo e a autoridade do proprietário. Confirma um backup restaurável e revê o SQL antes de aplicar.','warning'));
+ }
  if(r.eligible&&r.ddl&&['tighten','relax'].includes(r.sqlServerNullability)){
   const tighten=r.sqlServerNullability==='tighten';
   const impact=tighten
