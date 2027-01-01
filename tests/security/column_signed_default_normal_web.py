@@ -18,6 +18,10 @@ from schema_composition_variable_native import OWNER,inventory
 
 SELECTOR='BLUEGATE_F1_COLUMN_SIGNED_DEFAULT_WEB_ONLY'
 PG_COLUMNS=('tail_zero','tail_neg','tail_min')
+SQL_LABEL='Independently reviewed SQL Server signed integer DEFAULT'
+SQL_EVIDENCE='sqlIntegerDefaultEvidenceSha256'
+SQL_EFFECT='sqlIntegerDefaultEffectSha256'
+SQL_ROWS='sqlIntegerDefaultHistoricalRows'
 
 @dataclass(frozen=True)
 class Bridge:
@@ -73,8 +77,21 @@ def review(api,lab,bridge,requested,included,expected,required,admitted):
         if required:h.check(isinstance(r.get(bridge.effect),str) and bool(r[bridge.effect].strip()),'separately displayed historical row effect')
     return r,len(p['included'])
 
+def check_sql_effect(r,c,row_count):
+    d=r.get('ddl') or {}
+    operation={'required':'AppendRequired','nullable':'AppendNullable','existing':'ExistingAdd','replace':'ExistingReplace'}[c.kind]
+    assert d.get('sqlIntegerDefaultOperation')==operation and d.get('sqlIntegerDefaultLiteral')==str(c.literal)
+    if c.kind=='required':
+        assert re.fullmatch('[0-9a-f]{64}',d.get(SQL_EFFECT,'')) and type(d.get(SQL_ROWS)) is int and d[SQL_ROWS]==row_count
+    else:
+        assert SQL_EFFECT not in d and SQL_ROWS not in d
+    return True
+
 def approved(r,writer,b,required,confirm=True,**extra):
-    return body(r,writer,**{b.confirmation:bool(required and confirm),**extra})
+    payload={b.confirmation:bool(required and confirm)}
+    if required and b.evidence==SQL_EVIDENCE:
+        d=r['ddl'];payload.update({SQL_EFFECT:d[SQL_EFFECT],SQL_ROWS:d[SQL_ROWS]})
+    return body(r,writer,**{**payload,**extra})
 
 def consume(api,h,r,writer,b,required):
     code,e=api.req('apply',approved(r,writer,b,required))
@@ -89,6 +106,13 @@ def auth(api,lab,names,r,writer,reader,b,required):
     if required:
         code,e=api.req('apply',approved(r,writer,b,required,False))
         h.check(code==409 and isinstance(e.get('code'),str),'separate historical row-effect confirmation required')
+        if b.evidence==SQL_EVIDENCE:
+            for key in (SQL_EFFECT,SQL_ROWS):
+                omitted=approved(r,writer,b,True);del omitted[key]
+                code,e=api.req('apply',omitted)
+                h.check(code==409 and isinstance(e.get('code'),str),'missing exact historical '+key+' refused before dispatch')
+            code,e=api.req('apply',approved(r,writer,b,True,**{SQL_EFFECT:'0'*64,SQL_ROWS:r['ddl'][SQL_ROWS]+1}))
+            h.check(code==409 and isinstance(e.get('code'),str),'mismatched historical effect digest/count refused before dispatch')
     status,current=api.req('review')
     h.check(status==200 and current['revisionId']==r['revisionId'] and lab.state_columns(dst,names)==before,'pre-dispatch rejection preserves revision/native state')
 
@@ -117,6 +141,9 @@ def sql_exercise(api,lab,cases,names,mode,b,writer,reader,source,restored,backup
             api.apply(r,writer,'export-only')
             h.check(lab.state_columns(dst,names)==initial,'closed native target exact')
             results.append({'case':c.name,'state':'closed','checks':h.N-start});continue
+        if b.evidence==SQL_EVIDENCE:
+            n=int(lab.admin(dst,f'SELECT COUNT(*) FROM {lab.qname(c.name)};'))
+            h.check(check_sql_effect(r,c,n),'exact signed DEFAULT operation/literal and required-only historical count/digest')
         if required and not auth_done:
             auth(api,lab,names,r,writer,reader,b,required);auth_done=True
         old=lab.all_rows(dst,c.name);identity=lab.table_identity(dst,c.name)
@@ -165,6 +192,8 @@ def main():
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated synthetic signed DEFAULT Web selector required')
     b=None
     if a.mode=='admitted':
+        if a.engine=='SqlServer' and not any((a.label,a.evidence_key,a.terminal_code)):
+            a.label=SQL_LABEL;a.evidence_key=SQL_EVIDENCE;a.terminal_code='ok'
         if not all((a.label,a.evidence_key,a.terminal_code)):p.error('admitted requires the separately confirmed exact bridge API contract')
         b=Bridge(a.label,a.evidence_key,a.terminal_code,a.confirmation_key,a.effect_key,a.sql_include_constraint)
     root=a.candidate.resolve();frozen=exact_build(root,a.src)

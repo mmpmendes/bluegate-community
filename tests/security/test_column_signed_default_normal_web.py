@@ -1,5 +1,5 @@
 import unittest
-from column_signed_default_normal_web import Bridge,sql_commands,pg_commands,exact_commands,approved
+from column_signed_default_normal_web import Bridge,sql_commands,pg_commands,exact_commands,approved,check_sql_effect,SQL_EVIDENCE,SQL_EFFECT,SQL_ROWS
 from sql_integer_default_typed_native import CASES
 
 class SignedDefaultWebTests(unittest.TestCase):
@@ -24,6 +24,21 @@ class SignedDefaultWebTests(unittest.TestCase):
         self.assertFalse(exact_commands(c[0].replace('DEFAULT (0)','DEFAULT (1+2)'),c))
         self.assertFalse(exact_commands(c[0].replace('NOT NULL','NULL'),c))
         self.assertTrue(exact_commands('THROW 50000;\n'+c[0],c,True))
+    def test_sql_required_echo_and_future_only_no_history(self):
+        b=Bridge('label',SQL_EVIDENCE,'ok')
+        required=CASES[0]
+        r={'revisionId':'r','reviewHash':'h','planHash':'p','confirmation':'c','ddl':{'sqlIntegerDefaultOperation':'AppendRequired','sqlIntegerDefaultLiteral':'0',SQL_EFFECT:'a'*64,SQL_ROWS:3}}
+        self.assertTrue(check_sql_effect(r,required,3))
+        with self.assertRaises(AssertionError):check_sql_effect(r,required,4)
+        payload=approved(r,'w',b,True)
+        self.assertEqual(payload[SQL_EFFECT],'a'*64);self.assertEqual(payload[SQL_ROWS],3)
+        c=next(x for x in CASES if x.kind=='nullable')
+        r['ddl']={'sqlIntegerDefaultOperation':'AppendNullable','sqlIntegerDefaultLiteral':str(c.literal)}
+        self.assertTrue(check_sql_effect(r,c,3))
+        payload=approved(r,'w',b,False)
+        self.assertNotIn(SQL_EFFECT,payload);self.assertNotIn(SQL_ROWS,payload)
+        r['ddl'][SQL_ROWS]=3
+        with self.assertRaises(AssertionError):check_sql_effect(r,c,3)
     def test_separate_required_effect_consent(self):
         b=Bridge('label','evidenceSha','ok')
         r={'revisionId':'r','reviewHash':'h','planHash':'p','confirmation':'c'}

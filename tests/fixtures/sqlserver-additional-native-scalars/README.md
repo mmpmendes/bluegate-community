@@ -95,3 +95,25 @@ backup unchanged. Prove each operation independently (creation, append,
 nullability, defaults, exact native widening if any), including rollback,
 native postcondition and normal Web review/confirmation; this scalar
 descriptor and same-shape witness do not activate those operations.
+
+## Isolated executable native reference (not yet executed)
+
+After Release build and reservation of exclusive disposable Docker resources:
+
+```sh
+BLUEGATE_SQL_ADDITIONAL_SCALAR_NATIVE_ONLY=1 BLUEGATE_LAB_TERMS_ACCEPTED=1 \
+  python3 -u tests/security/sql_additional_scalar_typed_native.py --candidate "$PWD" --src "$(git rev-parse HEAD:src)"
+```
+
+The wrapper provisions fresh source/target and physically independent
+backup restore, with the same ordinary explicit object owner and distinct
+read-only login. The test driver binds actual provider catalog and independent
+sys.columns/codepage metadata, records typed IEEE, money and legacy temporal
+observations separately from complete raw binary projections, and compares
+all projections across three endpoints. SQL independently hashes each full
+cell and its DATALENGTH and then each ordered tuple; the driver reproduces
+the independent oracle from received bytes. Duplicate rows, NULL, empty MAX,
+and payloads >8000 bytes are included, with explicit truncation/count controls.
+No product gate or mutation path is enabled. The fixture is pinned to SQL
+Server 2022; the native test must pass on a reserved bench before any
+qualification statement.
