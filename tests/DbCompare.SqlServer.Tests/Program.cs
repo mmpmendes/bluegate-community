@@ -3,6 +3,8 @@ using System.Text.Json.Nodes;
 using DbCompare.Core;
 using DbCompare.SqlServer;
 if(args is ["--integer-default-native-lab"])return await IntegerDefaultNativeLab.Run();
+if(args is ["--typed-default-native-offline"])return TypedDefaultNativeOffline.Run();
+if(args is ["--typed-default-native-lab"])return await TypedDefaultNativeLab.Run();
 if(args is ["--integer-default-contract-offline"])return SqlServerIntegerDefaultContractTests.Run();
 if(args is ["--typed-literal-default-offline"])return SqlServerTypedLiteralDefaultTests.Run();
 if(args is ["--append-nullable-native-lab"])return await AppendNullableNativeLab.Run();

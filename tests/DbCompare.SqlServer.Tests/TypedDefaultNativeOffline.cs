@@ -1,0 +1,106 @@
+using System.Collections.Immutable;
+using System.Text.Json.Nodes;
+using DbCompare.Core;
+using DbCompare.SqlServer;
+using static DbCompare.SqlServer.SqlServerTypedDefaultNative;
+
+internal static class TypedDefaultNativeOffline
+{
+    internal static int Run()
+    {
+        int n=0;
+        void Check(bool ok,string name){if(!ok)throw new Exception(name);Console.WriteLine("PASS "+name);n++;}
+        var table=new ObjectKey(ObjectKind.Table,"dbo","items");var schema=new ObjectKey(ObjectKind.Schema,"dbo","dbo");
+        var seed=new ObjectKey(ObjectKind.Column,"dbo","seed",table.Name);var column=new ObjectKey(ObjectKind.Column,"dbo","n",table.Name);
+        var constraint=new ObjectKey(ObjectKind.Constraint,"dbo","DF_items",table.Name);
+        var other=new ObjectKey(ObjectKind.Table,"dbo","other");
+        const string coll="Latin1_General_100_CI_AS_SC";
+        CatalogObject Obj(ObjectKey key,string def,params string[] deps)=>new(key,def,true,null,deps.ToImmutableArray());
+        CatalogSnapshot Snap(params CatalogObject[] objects)=>CatalogSnapshot.Create(Engine.SqlServer,objects,["SQL Server catalog major version: 16","coverage limited"]);
+        JsonObject Column(ObjectKey k,int ordinal,string type,int bytes,int precision,int scale,bool nullable,string? collation=null,string? def=null)
+        {
+            var j=new JsonObject{["name"]=k.Name,["ordinal"]=ordinal,["typeSchema"]="sys",["typeName"]=type,["max_length"]=bytes,["precision"]=precision,
+                ["scale"]=scale,["is_nullable"]=nullable,["is_ansi_padded"]=true,["collation_name"]=collation,["defaultDefinition"]=def,["generated_always_type"]=0,["xml_collection_id"]=0};
+            foreach(var f in new[]{"is_identity","is_computed","is_sparse","is_hidden","is_rowguidcol","is_filestream","is_column_set","is_masked","is_sensitive","has_user_statistics","has_legacy_default","has_bound_rule"})j[f]=false;
+            foreach(var f in new[]{"encryption_type","computedDefinition","identitySeed","identityIncrement","identityNotForReplication"})j[f]=null;
+            return j;
+        }
+        JsonObject Parent(JsonObject[] cols,JsonObject? def)
+        {
+            var j=new JsonObject{["objectType"]="USER_TABLE",["temporal_type"]=0,["ledger_type"]=0,["text_in_row_limit"]=0,["durability"]=0,
+                ["uses_ansi_nulls"]=true,["lock_escalation_desc"]="TABLE",["databaseCollation"]=coll,["defaultTableFilegroup"]="PRIMARY",
+                ["columns"]=new JsonArray(cols.Select(c=>c.DeepClone()).ToArray()),["children"]=def is null?null:new JsonArray(def.DeepClone()),["indexes"]=null};
+            foreach(var f in new[]{"has_explicit_owner","has_security_policy","is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table","has_change_tracking","has_fulltext_index",
+                "has_extended_properties","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled"})j[f]=false;
+            return j;
+        }
+        var ns=Obj(schema,"{\"owner\":\"dbo\"}");var old=Column(seed,1,"bigint",8,19,0,false);var oldObject=Obj(seed,old.ToJsonString(),table.Id);
+        var unrelated=Obj(other,"target-only");
+        CatalogSnapshot target=Snap(ns,oldObject,Obj(table,Parent([old],null).ToJsonString()),unrelated);
+        CatalogSnapshot Source(string type,int bytes,int precision,int scale,bool required,string expression,string? collation=null)
+        {
+            var c=Column(column,2,type,bytes,precision,scale,!required,collation,expression);
+            var d=new JsonObject{["name"]=constraint.Name,["type_desc"]="DEFAULT_CONSTRAINT",["constraintColumn"]=column.Name,["definition"]=expression};
+            return Snap(ns,oldObject,Obj(table,Parent([old,c],d).ToJsonString()),Obj(column,c.ToJsonString(),table.Id),Obj(constraint,d.ToJsonString(),table.Id));
+        }
+        var cases=new (string Type,int Bytes,int Precision,int Scale,string Literal,string? Collation,NativeScalarKind Kind)[]
+        {
+            ("bit",1,1,0,"((1))",null,NativeScalarKind.Bit),
+            ("uniqueidentifier",16,0,0,"('ffffffff-ffff-ffff-ffff-ffffffffffff')",null,NativeScalarKind.UniqueIdentifier),
+            ("nvarchar",16,0,0,"(N'Å漢𝄞 ')",coll,NativeScalarKind.NVarChar),
+            ("varbinary",8,0,0,"(0x00AF)",null,NativeScalarKind.VarBinary),
+            ("decimal",17,38,4,"((-9999999999999999999999999999999999.9999))",null,NativeScalarKind.Decimal),
+            ("date",3,10,0,"('20240229')",null,NativeScalarKind.Date),
+            ("time",5,16,7,"('23:59:59.9999999')",null,NativeScalarKind.Time),
+            ("datetime2",7,23,3,"('2024-02-29T12:30:41.123')",null,NativeScalarKind.DateTime2),
+            ("datetimeoffset",10,33,6,"('2024-02-29T12:30:41.123456+05:30')",null,NativeScalarKind.DateTimeOffset)
+        };
+        foreach(var c in cases)foreach(bool required in new[]{true,false})
+        {
+            var source=Source(c.Type,c.Bytes,c.Precision,c.Scale,required,c.Literal,c.Collation);
+            var p=Describe(source,target,column,constraint,required);
+            Check(p is {CanApply:false}&&p.Effect.Column.Type.Kind==c.Kind&&p.Effect.RequiresHistoricalConfirmation==required&&p.Effect.Commands.Length==1&&
+                p.ExpectedTarget.Objects.Single(o=>o.Key==other).Definition==unrelated.Definition,
+                "exact native shape and typed append descriptor "+c.Type+"/required="+required);
+        }
+        Check(Describe(Source("nvarchar",15,0,0,true,"(N'x')",coll),target,column,constraint,true)is null,"malformed Unicode native byte length refused");
+        Check(Describe(Source("bit",1,1,0,true,"(ABS(-1))"),target,column,constraint,true)is null,"function expression cannot become typed literal");
+        var unicode=Source("nvarchar",16,0,0,true,"(N'Å漢𝄞 ')",coll);
+        var p0=Describe(unicode,target,column,constraint,true)!;
+        Check(Describe(unicode,Snap(target.Objects.Append(Obj(new(ObjectKind.Constraint,"dbo","df_ITEMS","other"),"collision",other.Id)).ToArray()),column,constraint,true)is null,"case-folded namespace collision refused");
+        Check(Describe(Snap(unicode.Objects.Select(o=>o.Key==constraint?o with{Definition="{}"}:o).ToArray()),target,column,constraint,true)is null,"independently observed nested/standalone constraint mismatch refused");
+        Observation Observe(CatalogSnapshot catalog,bool source,bool present,int codePage=1252)
+        {
+            int tid=source?101:202;var phys=new DropObservation(new(source?"src":"dst","dbcmp",5,source?"172.18.0.2":"172.18.0.3",1433),true,
+                ImmutableDictionary<string,DropPhysicalObject>.Empty.Add(table.Id,new(table,1,tid,"U","2027-01-01T00:00:00")));
+            var stats=new SqlServerWideningStatistics.Observation(tid,"dbo",table.Name,[new(null,null,null,null,null,null,null)]);
+            var shape=new SqlServerAddNullableDefaultEvidence.Shape(tid,1,"2027-01-01T00:00:00",1,present?2:null,present?303:null,
+                present?"2027-01-01T00:00:00":null,present?"(N'Å漢𝄞 ')":null);
+            var bound=new SqlServerAddNullableDefaultEvidence.Bound(catalog,phys,stats,shape);
+            var baseColumn=new NativeColumn(1,"seed",127,127,8,19,0,false,null,null,0);
+            ImmutableArray<NativeColumn> cols=present?[baseColumn,new(2,"n",231,231,16,0,0,false,coll,codePage,303)]:[baseColumn];
+            ImmutableArray<ImmutableArray<NativeScalarValue>> rows=present?
+                [[NativeScalarValue.Integer(-7),p0.Effect.Literal.Value],[NativeScalarValue.Integer(-7),p0.Effect.Literal.Value],[NativeScalarValue.Integer(9),p0.Effect.Literal.Value]]:
+                [[NativeScalarValue.Integer(-7)],[NativeScalarValue.Integer(-7)],[NativeScalarValue.Integer(9)]];
+            var witness=NativeScalarWitness.Capture(present?p0.Effect.After:p0.Effect.Before,rows,new(10000,8L*1024*1024),projection:"sql_broad_default_native_rows_v1");
+            return new(bound,present?2:1,cols,ModelJson.Hash("security"),ModelJson.Hash("counter"),witness,rows);
+        }
+        var report=new ComparisonReport(Engine.SqlServer,unicode,target,[new(column.Id,column,ChangeAction.Add,"raw",null,false,null,[],[])],[],
+            SourceEndpoint:new("src","dbcmp"),TargetEndpoint:new("dst","dbcmp"));
+        var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[column.Id],SourceEndpoint:report.SourceEndpoint,TargetEndpoint:report.TargetEndpoint);
+        var a=Observe(unicode,true,true);var b=Observe(target,false,false);var review=Bind(report,request,p0,a,b);
+        Check(review is {CanApply:false,Historical.ConfirmationSha256:not null}&&SqlServerTypedLiteralDefault.Consent(review.Historical,review.Historical.ConfirmationSha256,true)&&
+            !SqlServerTypedLiteralDefault.Consent(review.Historical,null,false),"native reviewed exact required historical consent");
+        Check(Bind(report,request,p0,a with{Columns=a.Columns.SetItem(1,a.Columns[1] with{UserType=167})},b)is null&&
+            Bind(report,request,p0,a,b with{HighWater=2})is null,"native user type and high-water mismatch refused");
+        var committed=Observe(p0.ExpectedTarget,false,true);
+        Check(After(review!,committed)&&!After(review!,committed with{Columns=committed.Columns.SetItem(1,committed.Columns[1] with{CodePage=65001})}),
+            "native codepage exact source/destination projected metadata required");
+        Check(!After(review!,committed with{SecuritySha256=ModelJson.Hash("changed ACL")})&&
+            !After(review!,committed with{CountersSha256=ModelJson.Hash("changed counter")}),"unrelated ACL/counter drift refused");
+        Check(!After(review!,committed with{Rows=committed.Rows.SetItem(0,[NativeScalarValue.Integer(-7),NativeScalarValue.Null])}),
+            "required Unicode historical value cannot turn NULL");
+        Check(Same(b,b,table)&&!Same(b,b with{HighWater=2},table),"rollback requires exact native high-water");
+        Console.WriteLine("Total: "+n);return 0;
+    }
+}
