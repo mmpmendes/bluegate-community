@@ -27,3 +27,40 @@ exists; use a separate plain target for insert probes. Compare source and
 independent restored target unchanged; prove stale/collision, reordered
 metadata and insufficient writer refusal. The read-only additional-type
 native reference is not evidence of successful ADD or normal Web Apply.
+
+## Closed executable native candidate (not run)
+
+With an exclusive disposable SQL Server 2022 Docker slot and a Release
+build from the intended frozen checkout:
+
+```sh
+BLUEGATE_SQL_ADDITIONAL_NULLABLE_APPEND_ONLY=1 BLUEGATE_LAB_TERMS_ACCEPTED=1 \
+  python3 -u tests/security/sql_additional_nullable_append_native.py --candidate "$PWD" --src "$(git rev-parse HEAD:src)"
+```
+
+The native executor uses the separately closed proposal and immutable review:
+complete source rows and target historical rows, actual ordered native
+shape/codepages, independent before/after physical table/index/partition
+and constraint IDs, allocator and catalogue/ACL equivalence. Existing
+ordinary table rights (ALTER plus SELECT and metadata) are required; no
+rights are added by the executor. It acquires the target exclusive table
+lock before revalidating the review, dispatches the exact bound SQL once,
+then verifies source and target full tuples, all new historical NULL,
+unchanged old graph, and the expected catalogue. The test driver additionally
+uses existing database identity/principal, trigger and transaction guard
+facilities, actual rollback, fresh review, commit, independent readback and
+normal comparison. No public path is linked.
+
+Select individual `--case bg_additional_append` (old identity + PK/index)
+or `--case bg_additional_append_plain` (duplicate old data), or the negative
+`bg_extra_append_middle` and `bg_extra_append_highwater`; omit for all four.
+Positives expect seven driver PASS lines, negatives three. A separate
+ordinary reader without ALTER must be rejected before dispatch. The wrapper
+checks actual independent restored target and source unchanged (including
+full SQL-side SHA2-256 native bytes, lengths, ordinals and duplicate rows),
+unselected metadata and ACLs, selected live identity allocator and table/
+index physical IDs. Only the plain positive also performs an independent
+typed post-ADD insert/rollback probe (native finite limits and full MAX
+payloads >8000 bytes) against the source oracle, avoiding nontransactional
+identity side effects. This is callable native qualification only, not
+evidence that it has passed or that normal Web Apply is supported.
