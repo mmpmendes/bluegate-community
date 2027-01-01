@@ -3,6 +3,7 @@ using DbCompare.Core;
 static void Check(bool success,string label){if(!success)throw new Exception(label);Console.WriteLine("PASS "+label);}
 static void Block(string code,Action action){try{action();}catch(PlanBlockedException e)when(e.Code==code){Check(true,code);return;}throw new Exception("Expected block "+code);}
 await TransactionCompletionTests.Run(Check);
+OrdinarySchemaGraphTests.Run(Check);
 foreach(var consent in Enumerable.Range(0,8))
 {
     bool approvedReview=(consent&1)!=0,approvedBackup=(consent&2)!=0,approvedMaintenance=(consent&4)!=0;
