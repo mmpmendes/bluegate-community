@@ -49,6 +49,7 @@ if(args is ["--related-schema-projection-offline"]){
     }
     return;
 }
+if(args is ["--related-schema-native-lab"]){Environment.ExitCode=await PgRelatedSchemaNativeLab.Run();return;}
 if(args is ["--composed-schema-native-lab"]){Environment.ExitCode=await PgComposedSchemaNativeLab.Run();return;}
 if(args is ["--composed-schema-offline"]){
     const string sc="bg_schema_many";var sk=Schema(sc);var owner="dbcmp_writer";
