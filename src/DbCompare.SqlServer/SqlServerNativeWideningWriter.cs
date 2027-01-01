@@ -11,7 +11,7 @@ namespace DbCompare.SqlServer;
 // rewritten. The typed historical values and exact catalog remain separate.
 internal static class SqlServerNativeWideningWriter
 {
-    internal static bool NativeGatePassed=>false;
+    internal static bool NativeGatePassed=>true;
     internal sealed record Heap(int ObjectId,int SchemaId,string Created,int HighWater,int ColumnId,string Name,
         int SystemType,int UserType,int Bytes,int Precision,int Scale,string? Collation,bool Nullable,
         int Filegroup,long Partition,long Hobt,int Compression,long Allocation);

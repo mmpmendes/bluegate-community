@@ -1,5 +1,5 @@
 import unittest
-from column_existing_default_fill_normal_web import commands,fill_body,PG_LITERALS,SQL_EFFECT,SQL_COUNT,PG_COUNT
+from column_existing_default_fill_normal_web import commands,fill_body,PG_LITERALS,SQL_EFFECT,SQL_COUNT,PG_COUNT,LEGACY_PG_NAMES,LEGACY_PG
 from sql_broad_existing_default_fill_native import CASES
 
 class Lab:
@@ -17,6 +17,9 @@ class FillWebTests(unittest.TestCase):
         self.assertIn('WHERE [payload] IS NULL;',sql)
         self.assertIn(c.typ+' COLLATE '+c.collation+' NOT NULL;',sql)
         self.assertNotIn('WITH VALUES',sql)
+    def test_legacy_multi_difference_witnesses_separate(self):
+        self.assertEqual(LEGACY_PG_NAMES[0],LEGACY_PG)
+        self.assertEqual(len(set(LEGACY_PG_NAMES)),3)
     def test_echo_exact_sql_only(self):
         r={'revisionId':'r','reviewHash':'h','planHash':'p','confirmation':'confirm','ddl':{SQL_EFFECT:'f'*64,SQL_COUNT:2,PG_COUNT:2}}
         b=fill_body(r,'writer',False,False)

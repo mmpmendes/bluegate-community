@@ -278,6 +278,42 @@ if (args is ["--null-fill-pipeline"] or ["--null-fill-observe"] or ["--null-fill
             var classified = PostgreSqlAdapter.NullFillReview.Classify(pair, selection, "physical", proof!);
             Check(classified.Rows.Single(r=>r.Id==field.Id).Selectable, "Qualified difference selected");
             Check(!pair.Rows.Single(r=>r.Id==field.Id).Selectable, "Raw comparison unchanged");
+            Check(PostgreSqlAdapter.NullFillReview.CandidateRequests(pair).SelectMany(r=>r.ObjectIds).SequenceEqual([field.Id]),"Legacy fill singleton selected by its own proof");
+            var unrelatedTable=new ObjectKey(ObjectKind.Table,"lab","unrelated");
+            var unrelatedSource=PgIndexColumn(unrelatedTable,"value",1,"integer");
+            var unrelatedTarget=PgIndexColumn(unrelatedTable,"value",1,"bigint");
+            CatalogSnapshot Unrelated(CatalogSnapshot snap,CatalogObject column)=>CatalogSnapshot.Create(Engine.PostgreSql,
+                snap.Objects.Concat([PgIndexTable(unrelatedTable),PgIndexPermission(unrelatedTable),column]),snap.CoverageLimits);
+            var legacyMixed=Pair(Unrelated(Side(true),unrelatedSource),Unrelated(Side(false),unrelatedTarget));
+            Check(legacyMixed.Differences.Count(d=>!d.ExportSupported&&d.Key.Kind==ObjectKind.Column&&d.Action==ChangeAction.Change)>=2,
+                "Legacy fixture has unrelated unsupported changed column");
+            Check(PostgreSqlAdapter.NullFillReview.CandidateRequests(legacyMixed).SelectMany(r=>r.ObjectIds).SequenceEqual([field.Id]),
+                "Unrelated unsupported change cannot hide exact legacy fill candidate");
+            var mixedSelection=Request(legacyMixed);var mixedProof=PostgreSqlAdapter.MatchFillDefaults(legacyMixed,mixedSelection,left,right);
+            var mixedClassified=PostgreSqlAdapter.NullFillReview.Classify(legacyMixed,mixedSelection,"physical",mixedProof!);
+            Check(mixedClassified.Rows.Single(r=>r.Id==field.Id).Selectable&&!mixedClassified.Rows.Single(r=>r.Id==unrelatedSource.Id).Selectable,
+                "Legacy native evidence promotes only the selected column in mixed comparison");
+            Check(Planning.CloseSelection(mixedClassified,mixedSelection).SequenceEqual([field.Id])&&
+                PostgreSqlAdapter.NullFillReview.CandidateRequests(mixedClassified).IsEmpty,
+                "Legacy mixed review remains one exact operation and does not reclassify promoted deltas");
+            var secondTable=new ObjectKey(ObjectKind.Table,"lab","scores_second");
+            var secondField=PgIndexColumn(secondTable,"score");
+            CatalogSnapshot Second(CatalogSnapshot snap,bool required)
+            {
+                var column=WithDefault(secondField,"7",!required);
+                return CatalogSnapshot.Create(Engine.PostgreSql,snap.Objects.Concat([PgIndexTable(secondTable),PgIndexPermission(secondTable),column]),
+                    snap.CoverageLimits.Concat(["PostgreSQL independent CHECK table: "+secondTable.Id,"PostgreSQL independent DEFAULT column: "+secondField.Id,
+                        "PostgreSQL direct view base type context: "+secondTable.Id,"PostgreSQL UNIQUE table outbound context: "+secondTable.Id,PdEvidence(secondField)]));
+            }
+            var two=Pair(Second(Side(true),true),Second(Side(false),false));
+            var requests=PostgreSqlAdapter.NullFillReview.CandidateRequests(two);
+            Check(requests.Length==2&&requests.All(r=>r.ObjectIds.Length==1)&&requests.SelectMany(r=>r.ObjectIds).ToHashSet(StringComparer.Ordinal).SetEquals([field.Id,secondField.Id]),
+                "Two valid independent legacy fills each receive their own single-column request");
+            var firstRequest=Request(two);var firstProof=PostgreSqlAdapter.MatchFillDefaults(two,firstRequest,left,right);
+            var firstPromoted=PostgreSqlAdapter.NullFillReview.Classify(two,firstRequest,"physical",firstProof!);
+            Check(firstPromoted.Rows.Single(r=>r.Id==field.Id).Selectable&&!firstPromoted.Rows.Single(r=>r.Id==secondField.Id).Selectable&&
+                PostgreSqlAdapter.NullFillReview.CandidateRequests(firstPromoted).SelectMany(r=>r.ObjectIds).SequenceEqual([secondField.Id]),
+                "Qualifying first fill cannot consume or fabricate independent proof for second");
             Check(Planning.CloseSelection(classified, selection).SequenceEqual([field.Id]), "Normal exact selection");
             var refusedGeneric = false;
             try { PostgreSqlAdapter.Plan(classified, selection); }

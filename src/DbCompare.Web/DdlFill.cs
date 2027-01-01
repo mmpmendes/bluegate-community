@@ -11,30 +11,35 @@ static class DdlFill
         Endpoint target, CancellationToken token)
     {
         if (report.Engine != Engine.PostgreSql) return report;
-        var candidates = report.Differences.Where(d => !d.ExportSupported && d.Key.Kind == ObjectKind.Column &&
-            d.Action == ChangeAction.Change && d.SelectionGranularity is null).Take(2).ToArray();
-        if (candidates is not [var delta]) return report;
-        var request = new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[delta.Id],
-            false,false,report.SourceEndpoint,report.TargetEndpoint);
-        if (Fill.Candidate(report,request) is not { } key) return report;
-        try
+        var promoted=report;
+        foreach(var request in Fill.CandidateRequests(report))
         {
-            await using var a = await DataSession.Open(source,true,token);
-            await using var b = await DataSession.Open(target,true,token);
-            var sa = await a.ActualIdentity(token);
-            var tb = await b.ActualIdentity(token);
-            DatabaseGuard.Check(sa,tb,tb);
-            if (a.Identity != report.SourceEndpoint || b.Identity != report.TargetEndpoint) return report;
-            var table = new TableRef(key.Schema,key.Parent!);
-            var ar = await DdlAddDefaultPreview.ObserveRelation(a,table,token);
-            var br = await DdlAddDefaultPreview.ObserveRelation(b,table,token);
-            if (ar is null || br is null) return report;
-            return await Fill.Qualify(report,request,DdlAddDefaultPreview.PhysicalIdentityHash(sa,tb,new(ar,br)),
-                (NpgsqlTransaction)a.Transaction,(NpgsqlTransaction)b.Transaction,token);
+            token.ThrowIfCancellationRequested();
+            // Each candidate retains its own exact selected key, same
+            // fingerprints and fresh independent reader transactions. A
+            // refusal on one cannot erase other validated observations.
+            var key=Fill.Candidate(promoted,request);
+            if(key is null)continue;
+            try
+            {
+                await using var a = await DataSession.Open(source,true,token);
+                await using var b = await DataSession.Open(target,true,token);
+                var sa = await a.ActualIdentity(token);
+                var tb = await b.ActualIdentity(token);
+                DatabaseGuard.Check(sa,tb,tb);
+                if (a.Identity != report.SourceEndpoint || b.Identity != report.TargetEndpoint) continue;
+                var table = new TableRef(key.Schema,key.Parent!);
+                var ar = await DdlAddDefaultPreview.ObserveRelation(a,table,token);
+                var br = await DdlAddDefaultPreview.ObserveRelation(b,table,token);
+                if (ar is null || br is null) continue;
+                promoted=await Fill.Qualify(promoted,request,DdlAddDefaultPreview.PhysicalIdentityHash(sa,tb,new(ar,br)),
+                    (NpgsqlTransaction)a.Transaction,(NpgsqlTransaction)b.Transaction,token);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) when (ex is PlanBlockedException or NpgsqlException or InvalidOperationException or
+                ArgumentException or IOException or TimeoutException or System.Text.Json.JsonException) { /* Candidate stays blocked. */ }
         }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex) when (ex is PlanBlockedException or NpgsqlException or InvalidOperationException or
-            ArgumentException or IOException or TimeoutException or System.Text.Json.JsonException) { return report; }
+        return promoted;
     }
 
     internal static async Task<Fill?> Review(ComparisonReport report, Endpoint source, Endpoint target,

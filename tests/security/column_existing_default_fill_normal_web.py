@@ -25,6 +25,9 @@ PG_EVIDENCE='pgFillProductEvidenceSha256'
 PG_COUNT='pgFillProductAffected'
 LOW='dbcmp_fill_low'
 LEGACY_PG='bg_col_fill_legacy'
+LEGACY_PG_SECOND='bg_col_fill_legacy_two'
+LEGACY_PG_UNSUPPORTED='bg_col_fill_legacy_unrelated'
+LEGACY_PG_NAMES=(LEGACY_PG,LEGACY_PG_SECOND,LEGACY_PG_UNSUPPORTED)
 LEGACY_SQL='bg_sql_fill_legacy'
 PG_LITERALS={
  'bg_broad_fill_bool':'true::pg_catalog.bool',
@@ -90,11 +93,14 @@ class BroadLab(SB.FillLab):
     def seed(self,node,c,source):sql_seed(self,node,c,source,True)
 
 class LegacyPgLab(P.FillLab):
-    def qname(self,name):assert name==LEGACY_PG;return self.schema+'.'+name
+    def qname(self,name):assert name in LEGACY_PG_NAMES;return self.schema+'.'+name
     def seed(self):
-        n=self.qname(LEGACY_PG)
         for node,source in ((self.names[0],True),(self.names[1],False)):
-            self.tx(node,f"CREATE TABLE {n}(n integer DEFAULT 7 "+('NOT NULL' if source else 'NULL')+f"); INSERT INTO {n} VALUES "+('(99);' if source else '(NULL),(NULL),(-7),(8),(8);')+f" GRANT SELECT ON {n} TO dbcmp_reader;",'COMMIT')
+            for name,value in ((LEGACY_PG,7),(LEGACY_PG_SECOND,11)):
+                n=self.qname(name)
+                self.tx(node,f"CREATE TABLE {n}(n integer DEFAULT {value} "+('NOT NULL' if source else 'NULL')+f"); INSERT INTO {n} VALUES "+('(99);' if source else '(NULL),(NULL),(-7),(8),(8);')+f" GRANT SELECT ON {n} TO dbcmp_reader;",'COMMIT')
+            n=self.qname(LEGACY_PG_UNSUPPORTED)
+            self.tx(node,f"CREATE TABLE {n}(n "+("text NOT NULL); INSERT INTO "+n+" VALUES('unrelated');" if source else "integer NULL); INSERT INTO "+n+" VALUES(NULL),(13);")+f" GRANT SELECT ON {n} TO dbcmp_reader;",'COMMIT')
 def seed_pg(lab,module,cases):
     module.seed(lab,cases[0])
     # Reuse one native lab across selected positive scopes and create shared
@@ -169,6 +175,9 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
             guard_negative(api,lab,name,writer,lambda:state(dst),mode,c);kind='blocked'
         else:
             api.compare('ddl');rr=find(api,lab,name);assert rr['state']=='Different';identifier=rr['differenceId'] or rr['id'];admitted=mode=='admitted' or legacy
+            if lab.pg and legacy:
+                second=find(api,lab,LEGACY_PG_SECOND);unsupported=find(api,lab,LEGACY_PG_UNSUPPORTED)
+                h.check(rr['selectable'] and second['state']=='Different' and second['selectable'] and unsupported['state']=='Different' and not unsupported['selectable'],'two independent eligible legacy fills coexist with unrelated unsupported difference')
             if not admitted and not rr['selectable']:
                 refused(api,h,[identifier],writer,name);kind='closed'
             else:
@@ -208,6 +217,9 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                     outcome=api.wait()['applyOutcome'];h.check(outcome['state']=='committed' and outcome['code']==terminal and outcome['changes']==1,'exact historical fill committed terminal, one selected column')
                     code,e=api.req('apply',fill_body(r,writer,lab.pg,legacy));h.check(code==409 and e.get('code')=='approval_invalid','consumed historical effect cannot replay')
                     api.compare('ddl');h.check(find(api,lab,name)['state']=='Equal','fresh normal selected NOT NULL equal')
+                    if lab.pg and legacy:
+                        second=find(api,lab,LEGACY_PG_SECOND);unsupported=find(api,lab,LEGACY_PG_UNSUPPORTED)
+                        h.check(second['state']=='Different' and second['selectable'] and unsupported['state']=='Different' and not unsupported['selectable'],'only chosen legacy fill applied; other eligible and unsupported changes remain independent')
                     if lab.pg:
                         now=lab.history(dst,name)
                         h.check(P.canonical(lab.rows(dst,name))==P.canonical(expected) and now['notnull'] and (legacy or now['version']!=hist['version']),'exact all historical tuples, only selected NULLs changed and native NOT NULL')
@@ -243,7 +255,7 @@ def main():
     if pg:
         lab=LegacyPgLab(h) if a.scope=='legacy' else module.FillLab(h)
         candidates=(LEGACY_PG,) if a.scope=='legacy' else tuple(module.CASES)
-        cases=tuple(c for c in candidates if not a.case or c in a.case);names=cases+(() if a.scope=='legacy' else module.NEG)
+        cases=tuple(c for c in candidates if not a.case or c in a.case);names=LEGACY_PG_NAMES if a.scope=='legacy' else cases+module.NEG
     else:
         lab=BroadLab(h) if a.scope=='broad' else SignedLab(h,a.scope=='legacy')
         cases=tuple(c for c in lab.cases if not a.case or c.name in a.case);names=tuple(c.name for c in cases)+((SB.GUARD,) if a.scope=='broad' else ())

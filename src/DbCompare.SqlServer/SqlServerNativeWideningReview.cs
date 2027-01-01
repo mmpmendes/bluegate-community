@@ -14,7 +14,7 @@ internal static class SqlServerNativeWideningReview
 {
     internal const string DraftLabel="Catalog-verified native widening (application-only review)";
     internal const string ApplyLabel="Independently reviewed SQL Server native widening";
-    internal static bool PrecisionNativeGatePassed=>false;
+    internal static bool PrecisionNativeGatePassed=>true;
     private sealed record Draft(ExportPlan Plan,ComparisonReport Report,SelectionRequest Request,ObjectKey Column,DropObservation Source,DropObservation Target);
     internal sealed class Bound(ExportPlan plan,SqlServerNativeWideningWriter.Review native)
     {

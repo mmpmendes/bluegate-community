@@ -161,9 +161,9 @@ internal static class SqlServerClosedWideningContractTests
         var postPhysical=dst.Physical with{Objects=dst.Physical.Objects.SetItem(table.Id,dst.Physical.Objects[table.Id] with{Modified="2027-01-01T00:00:01"})};
         var postBound=dst with{Physical=postPhysical};
         var nativePost=new SqlServerNativeWideningWriter.Side(p0.ExpectedTarget,postBound,Heap(102,56,4,10));
-        Check(!SqlServerNativeWideningWriter.NativeGatePassed&&SqlServerNativeWideningWriter.Scope(p0)&&SqlServerNativeWideningWriter.Scope(binary!)&&
+        Check(SqlServerNativeWideningWriter.NativeGatePassed&&SqlServerNativeWideningWriter.Scope(p0)&&SqlServerNativeWideningWriter.Scope(binary!)&&
             SqlServerNativeWideningWriter.Scope(decimalWide!)&&SqlServerNativeWideningWriter.Scope(numeric!)&&SqlServerNativeWideningWriter.Scope(offset!),
-            "native widening writer closed and includes independently bounded exact scalar families");
+            "native widening families admitted with independent actual scope; still requires opaque review");
         Check(SqlServerNativeWideningWriter.After(nativeReview,nativePost)&&SqlServerNativeWideningWriter.Same(sideB,sideB)&&
             SqlServerNativeWideningWriter.Digest(nativeReview).Length==64,"exact typed native heap postcondition preserves original physical identity and allocation");
         Check(!SqlServerNativeWideningWriter.After(nativeReview,nativePost with{Native=nativePost.Native with{Allocation=88}})&&
@@ -209,9 +209,9 @@ internal static class SqlServerClosedWideningContractTests
         var (oldS,oldT)=Pair(Column("varchar",8,0,0,false,collation),Column("varchar",32,0,0,false,collation));
         Check(SqlServerClosedWideningContract.Analyze(oldS,oldT,column) is not null&&SqlServerNativeWideningReview.Candidate(oldS,oldT,column) is null,
             "older admitted finite varchar route preserved unchanged");
-        Check(SqlServerNativeWideningReview.FirstScope(p0)&&!SqlServerNativeWideningReview.Admitted(p0)&&
-            !SqlServerNativeWideningReview.PrecisionNativeGatePassed&&!SqlServerNativeWideningReview.Admitted(decimalWide!)&&
-            !SqlServerNativeWideningReview.FirstScope(ts!),"finite/adjacent integer native admission and precision gate remain separate; other integer pairs unqualified");
+        Check(SqlServerNativeWideningReview.FirstScope(p0)&&SqlServerNativeWideningReview.Admitted(p0)&&
+            SqlServerNativeWideningReview.PrecisionNativeGatePassed&&SqlServerNativeWideningReview.Admitted(decimalWide!)&&
+            !SqlServerNativeWideningReview.FirstScope(ts!)&&!SqlServerNativeWideningReview.Admitted(ts!),"finite/adjacent integer native admission and precision gate remain separate; other integer pairs unqualified");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

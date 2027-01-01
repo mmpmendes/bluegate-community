@@ -18,6 +18,40 @@ public sealed partial class PostgreSqlAdapter
         public string Digest { get; }
         public static ObjectKey? Candidate(ComparisonReport report, SelectionRequest request) =>
             FillScope(report, request)?.Context.Source.Key;
+        // The whole comparison can contain unrelated unsupported changes.
+        // Choose bounded actual legacy fill candidates, not a singleton of
+        // all unsupported column deltas. Every candidate still requires its
+        // exact original FillScope and independent native qualification.
+        public static ImmutableArray<SelectionRequest> CandidateRequests(ComparisonReport report)
+        {
+            if(report.Engine!=Engine.PostgreSql)return [];
+            // Preserve existing comparison-keyed native observations. Their
+            // report identity cannot safely be replaced by a presentation
+            // copy, so independently resolve that already-captured operation
+            // first, just as the existing compound review pipeline does.
+            if(IdentityReviews.TryGetValue(report,out _)||ManualCompoundReviews.TryGetValue(report,out _)||
+                VariableManualReviews.TryGetValue(report,out _)||SingleTableSchemaReviews.TryGetValue(report,out _)||
+                ExistingDefaultDraftReviews.TryGetValue(report,out _)||RemoveDefaultDraftReviews.TryGetValue(report,out _)||
+                RemoveDefaultProtections.TryGetValue(report,out _))return [];
+            var requests=ImmutableArray.CreateBuilder<SelectionRequest>();
+            foreach(var d in report.Differences.Where(d=>!d.ExportSupported&&d.Key.Kind==ObjectKind.Column&&
+                d.Action==ChangeAction.Change&&d.SelectionGranularity is null).OrderBy(d=>d.Id,StringComparer.Ordinal))
+            {
+                // Cheap typed shape filter avoids repeated structural
+                // comparison for unrelated unsupported changes.
+                try
+                {
+                    if(!ChangesNullability(d)||Parse<ColumnDef>(d.SourceDefinition!) is not {Type:"integer",NotNull:true,Default:not null} col||
+                        !int.TryParse(col.Default,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out _))continue;
+                }
+                catch(Exception e) when(e is System.Text.Json.JsonException or InvalidOperationException or ArgumentException){continue;}
+                var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[d.Id],false,false,report.SourceEndpoint,report.TargetEndpoint);
+                if(Candidate(report,request)!=d.Key)continue;
+                requests.Add(request);
+                if(requests.Count==32)break;
+            }
+            return requests.ToImmutable();
+        }
 
         public int Affected => draft.EstimatedRows;
 
