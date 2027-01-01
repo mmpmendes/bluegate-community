@@ -8,6 +8,7 @@ OrdinarySchemaGraphTests.Run(Check);
 OrdinarySchemaGraphPermutationTests.Run(Check);
 OrdinaryTableContractTests.Run(Check);
 OrdinaryTableScopeReviewTests.Run(Check);
+NativeScalarContractTests.Run(Check);
 foreach(var consent in Enumerable.Range(0,8))
 {
     bool approvedReview=(consent&1)!=0,approvedBackup=(consent&2)!=0,approvedMaintenance=(consent&4)!=0;
