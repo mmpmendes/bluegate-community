@@ -26,7 +26,7 @@ if(args is ["--existing-composed-schema-offline"]){
         var existing=new PostgreSqlAdapter.IdentityEnvironment(new("dbcmp",1,"5678","127.0.0.1",5433),10,owner);
         var endpoint=manyReport.TargetEndpoint!;
         var draft=PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport,scope,existing,endpoint);
-        Check(!PostgreSqlAdapter.ExistingComposedSchemaWriterQualified&&draft is not null&&draft.ExpectedTarget.Fingerprint==source.Fingerprint&&draft.Tables.SequenceEqual(tables),"PG existing exact projected namespace "+count);
+        Check(draft is not null&&!draft.CanApply&&!draft.Graph.CanApply&&draft.ExpectedTarget.Fingerprint==source.Fingerprint&&draft.Tables.SequenceEqual(tables),"PG existing exact projected namespace "+count);
         Check(draft!.Commands.Length==count&&draft.Commands.All(c=>c.StartsWith("CREATE TABLE ",StringComparison.Ordinal))&&draft.Graph.Ordered.Length==1+2*count&&draft.Graph.Ordered.Single(n=>n.Id==sk.Id).State==OrdinarySchemaState.Equivalent&&draft.Graph.Ordered.Where(n=>n.Id!=sk.Id).All(n=>n.State==OrdinarySchemaState.Absent),"PG existing graph equivalent root and exact new table batches "+count);
         Check(PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport,scope with{Heaps=heaps.RemoveAt(0)},existing,endpoint) is null,"PG existing partial scope rejected "+count);
         Check(PostgreSqlAdapter.BindExistingEmptyComposedSchemaDraft(manyReport,scope,existing with{Database=native.Database},endpoint) is null,"PG existing same physical endpoint rejected "+count);

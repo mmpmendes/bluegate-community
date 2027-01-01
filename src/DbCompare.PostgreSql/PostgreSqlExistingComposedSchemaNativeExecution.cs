@@ -9,8 +9,8 @@ public sealed partial class PostgreSqlAdapter
 {
     // Existing ordinary empty namespace is a distinct proof. Its native
     // namespace OID and owner/ACL are retained; CREATE SCHEMA is never sent.
-    public static bool ExistingComposedSchemaReaderQualified=>false;
-    public static bool ExistingComposedSchemaWriterQualified=>false;
+    public static bool ExistingComposedSchemaReaderQualified=>true;
+    public static bool ExistingComposedSchemaWriterQualified=>true;
     internal sealed record ExistingComposedSchemaState(CatalogSnapshot Catalog,IdentityEnvironment Namespace,string Reader,string RawDigest);
     internal sealed record ExistingComposedSchemaApproval(string Hash,bool Reviewed,bool BackupConfirmed,bool MaintenanceConfirmed);
     internal sealed record ExistingComposedSchemaResult(string State,string Code);
