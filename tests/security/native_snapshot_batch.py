@@ -1,6 +1,6 @@
 """Opt-in test-only batching of exact fixed fixture read snapshots.
 
-Not wired into existing fixtures or any product. A plan is acquired from the
+Test-only; optional fixture integration, never used by the product. A plan is acquired from the
 original read-only oracle, then replayed only if every query/endpoint/database
 and call order is exactly the same. A changed shape demands a new proof.
 """
@@ -11,6 +11,7 @@ import secrets
 import time
 
 class BatchPlanChanged(RuntimeError):pass
+class UnsafeSnapshotQuery(BatchPlanChanged):pass
 
 @dataclass(frozen=True)
 class Query:
@@ -108,7 +109,7 @@ def capture_sequential(lab,callback):
     """Record exact existing oracle query strings and outputs once."""
     original=lab.admin;queries=[];values=[]
     def observe(node,statement,query=True,db='dbcmp'):
-        assert query and readonly(statement),'only original fixed read-only fixture queries'
+        if not query or not readonly(statement):raise UnsafeSnapshotQuery('only original fixed read-only fixture queries')
         result=original(node,statement,query=query,db=db)
         assert isinstance(result,str)
         queries.append(Query(node,db,statement));values.append(result)
@@ -150,3 +151,107 @@ def prove(lab,callback):
         return h.hexdigest()
     return plan,{'queryCount':len(plan.queries),'sequentialCalls':len(plan.queries),'batchedCalls':len({(q.node,q.db) for q in plan.queries}),
                  'sequentialSeconds':sequential,'batchedSeconds':batched,'exactOutputSha256':digest(values),'byteAndOracleEqual':True}
+
+
+class SnapshotBatcher:
+    """Optional exact state_columns accelerator for a *quiescent owned lab*.
+
+    Every endpoint+table-shape gets a real sequential sample and a fresh
+    batched sample, with exact raw outputs and reconstructed oracle equal.
+    Only the static query plan survives between calls, never data. An observed
+    dynamic query change triggers new proof. If framing/byte proof fails,
+    disable batching for that endpoint/key; keep the exact sequential oracle.
+    The callback must have no external mutations or concurrent callers.
+    """
+    def __init__(self,lab,callback=None):
+        self.lab=lab;self.original=callback or lab.state_columns
+        self.plans={};self.disabled=set();self.active=False
+        self.stats={'enabled':True,'snapshots':0,'proofs':0,'provedQueries':0,'replays':0,'shapeChanges':0,'fallbacks':0,
+                    'unsupportedPlans':0,'exactSequentialEquivalentCalls':0,'actualAdminCalls':0,
+                    'sequentialAdminCalls':0,'batchedAdminCalls':0,'sequentialAdminSeconds':0.0,'batchedAdminSeconds':0.0,
+                    'proofReceipts':[]}
+    def receipt(self):
+        # No query text, result data, endpoint names or credentials. Hashes
+        # of exact proof outputs are retained as receipts, not cached bytes.
+        return {**self.stats,'enabled':True,'disabledKeys':len(self.disabled),
+                'observedSavedAdminCalls':self.stats['exactSequentialEquivalentCalls']-self.stats['actualAdminCalls']}
+    def __call__(self,node,names):
+        key=(node,tuple(names));lab=self.lab
+        if self.active:raise AssertionError('snapshot batching requires a single quiescent caller')
+        if hasattr(lab,'names') and hasattr(lab,'restore_name'):
+            assert node in (*lab.names,lab.restore_name),'only fixture-owned endpoints'
+        self.active=True;self.stats['snapshots']+=1
+        actual=lab.admin;phase='sequential'
+        def counted(n,sql,query=True,db='dbcmp'):
+            if n!=node or not query:raise UnsafeSnapshotQuery('snapshot must use one read-only owned endpoint')
+            t=time.monotonic();self.stats['actualAdminCalls']+=1;self.stats[phase+'AdminCalls']+=1
+            try:return actual(n,sql,query=query,db=db)
+            finally:self.stats[phase+'AdminSeconds']+=time.monotonic()-t
+        lab.admin=counted
+        callback=lambda:self.original(node,key[1])
+        def original_fallback():
+            nonlocal phase
+            phase='sequential';before=self.stats['actualAdminCalls'];result=callback()
+            self.stats['exactSequentialEquivalentCalls']+=self.stats['actualAdminCalls']-before
+            return result
+        try:
+            if key in self.disabled:
+                self.stats['fallbacks']+=1
+                return original_fallback()
+            previous=self.plans.get(key)
+            if previous is not None:
+                phase='batched'
+                try:
+                    values=read_batch(lab,previous)
+                    result=replay(lab,callback,previous,values)
+                    self.stats['replays']+=1
+                    self.stats['exactSequentialEquivalentCalls']+=len(previous.queries)
+                    return result
+                except BatchPlanChanged:
+                    # Fresh catalog observations can change the downstream
+                    # SELECT column list. Do not trust the obsolete oracle.
+                    self.stats['shapeChanges']+=1;self.plans.pop(key)
+                except RuntimeError:
+                    # The former read-only SELECT may no longer exist after
+                    # the intended DDL. A fresh exact sequential proof decides
+                    # eligibility; never reuse failed/partial batch values.
+                    self.stats['shapeChanges']+=1;self.plans.pop(key)
+            phase='sequential';start=time.monotonic()
+            try:plan,original,result=capture_sequential(lab,callback)
+            except UnsafeSnapshotQuery:
+                self.disabled.add(key);self.stats['unsupportedPlans']+=1;self.stats['fallbacks']+=1
+                return original_fallback()
+            elapsed=time.monotonic()-start
+            self.stats['exactSequentialEquivalentCalls']+=len(plan.queries)
+            # If the previously qualified SQL shape itself failed without a
+            # changed query, don't keep retrying the same broken frame.
+            if previous is not None and plan==previous:
+                self.disabled.add(key);self.stats['fallbacks']+=1
+                return result
+            phase='batched';start=time.monotonic()
+            try:
+                values=read_batch(lab,plan)
+                if values!=original or replay(lab,callback,plan,values)!=result:
+                    raise BatchPlanChanged('batch bytes or original oracle differ')
+            except (BatchPlanChanged,RuntimeError):
+                # Sequential result was read in the same quiescent interval.
+                # Proven original is retained; no unverified batch data used.
+                self.disabled.add(key);self.stats['fallbacks']+=1
+                return result
+            self.plans[key]=plan;self.stats['proofs']+=1;self.stats['provedQueries']+=len(plan.queries)
+            digest=hashlib.sha256()
+            for value in values:
+                raw=value.encode('utf-8');digest.update(len(raw).to_bytes(8,'big'));digest.update(raw)
+            role='owned'
+            if hasattr(lab,'names') and hasattr(lab,'restore_name'):
+                role='source' if node==lab.names[0] else 'target' if node==lab.names[1] else 'restore'
+            shape=hashlib.sha256()
+            for q in plan.queries:
+                for field in (q.db,q.sql):
+                    raw=field.encode('utf-8');shape.update(len(raw).to_bytes(8,'big'));shape.update(raw)
+            self.stats['proofReceipts'].append({'endpointRole':role,'tableCount':len(key[1]),'queryPlanSha256':shape.hexdigest(),'queryCount':len(plan.queries),
+                'batchCalls':len({(q.node,q.db) for q in plan.queries}),'sequentialSeconds':elapsed,
+                'batchedSeconds':time.monotonic()-start,'exactOutputSha256':digest.hexdigest(),'byteAndOracleEqual':True})
+            return result
+        finally:
+            lab.admin=actual;self.active=False

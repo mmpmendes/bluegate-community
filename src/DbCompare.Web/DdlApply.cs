@@ -70,6 +70,8 @@ sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,Immuta
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.DirectNullProductWebExecution? PgDirectNullProduct=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgDirectNullProductEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? PgDirectNullProductTightens=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.AdditionalAppendWebExecution? PgAdditionalAppend=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgAdditionalAppendEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.BroadAppendWebExecution? PgBroadAppend=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgBroadAppendEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.FillProductWebExecution? PgFillProduct=null,
@@ -88,6 +90,11 @@ static class DdlApply
             ExistingRowsDefaultEffect:new(new TableRef(a.Table.Schema,a.Table.Name),a.Expected.Key.Name,a.Literal),
             PgAddDefaultJournalWriter:protection,PgAddDefaultJournalWriterSha256:protection.Digest);
     }
+
+    internal static DdlExecutionSpec AdditionalAppendSpec(PostgreSqlAdapter.AdditionalAppendWebExecution value)=>
+        new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
+            RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:value.AddedCoverage,RequiredDatabasePrincipal:value.Owner,ExpectedRemovedCoverage:value.RemovedCoverage,
+            PgAdditionalAppend:value,PgAdditionalAppendEvidenceSha256:value.EvidenceSha256);
 
     internal static DdlExecutionSpec BroadAppendSpec(PostgreSqlAdapter.BroadAppendWebExecution value)=>
         new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
@@ -237,6 +244,9 @@ static class DdlApply
         if(PostgreSqlAdapter.IsScalarWidenWebReview(plan))
             return fill is null&&sqlFill is null&&explicitAcl is null&&PostgreSqlAdapter.PrepareScalarWidenWebExecution(plan,report) is {} pgWiden?ScalarWidenSpec(pgWiden):null;
         if(PostgreSqlAdapter.RecognizedScalarWidenSelection(plan,report))return null;
+        if(PostgreSqlAdapter.IsAdditionalAppendWebReview(plan))
+            return fill is null&&sqlFill is null&&explicitAcl is null&&PostgreSqlAdapter.PrepareAdditionalAppendWebExecution(plan,report) is {} pgAdditionalAppend?AdditionalAppendSpec(pgAdditionalAppend):null;
+        if(PostgreSqlAdapter.RecognizedAdditionalAppendSelection(plan,report))return null;
         if(PostgreSqlAdapter.IsBroadAppendWebReview(plan))
             return fill is null&&sqlFill is null&&explicitAcl is null&&PostgreSqlAdapter.PrepareBroadAppendWebExecution(plan,report) is {} pgBroadAppend?BroadAppendSpec(pgBroadAppend):null;
         if(PostgreSqlAdapter.RecognizedBroadAppendSelection(plan,report))return null;
@@ -1215,6 +1225,46 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             // revision and verifies the same raw catalog/data before and after.
             var result=await pgRequired.ExecuteApproved(plan,requiredFresh,source,target,writer,DatePhysical(actualSource),DatePhysical(actualTarget),
                 spec.PgRequiredDefaultProductEvidenceSha256!,requiredReviewed,requiredBackupConfirmed,requiredMaintenanceConfirmed,approvedRequiredEffect,requiredEffectConfirmed,token);
+            return new(result.State,result.State=="committed"?plan.Included.Length:0,result.Code,
+                result.State=="committed"?"Committed and independently verified.":result.State=="unknown"?"Completion unavailable. Inspect destination; do not retry.":"Not committed. Recompare before any new review.");
+        }
+        if(PostgreSqlAdapter.IsAdditionalAppendWebReview(plan)!=(spec.PgAdditionalAppend is not null)||
+            (spec.PgAdditionalAppend is null)!=(spec.PgAdditionalAppendEvidenceSha256 is null))
+            throw new PlanBlockedException("pg_additional_nullable_append_review","Additional ordered nullable append requires its exact independent native review.");
+        if(spec.PgAdditionalAppend is {} pgAdditionalAppend)
+        {
+            var expected=AdditionalAppendSpec(pgAdditionalAppend);
+            if(!PostgreSqlAdapter.AdditionalAppendWebQualified||!pgAdditionalAppend.MatchesPlan(plan)||
+                !pgAdditionalAppend.Bind(plan,DatePhysical(reviewedSource),DatePhysical(reviewedTarget),spec.PgAdditionalAppendEvidenceSha256)||
+                spec with{Tables=expected.Tables,ExpectedDefinitions=expected.ExpectedDefinitions,ExpectedAddedCoverage=expected.ExpectedAddedCoverage,ExpectedRemovedCoverage=expected.ExpectedRemovedCoverage}!=expected||
+                !spec.Tables.SequenceEqual(expected.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions)||
+                !spec.ExpectedAddedCoverage.SequenceEqual(expected.ExpectedAddedCoverage)||!spec.ExpectedRemovedCoverage.SequenceEqual(expected.ExpectedRemovedCoverage))
+                throw new PlanBlockedException("pg_additional_nullable_append_review","Exact approved append specification or physical evidence unavailable.");
+            var appendRequest=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
+            var appendFresh=await ApplyPreflight.Read(()=>adapter.ExportAsync(source,target,appendRequest,token));
+            if(!pgAdditionalAppend.MatchesFreshPlan(appendFresh))throw new PlanBlockedException("pg_additional_nullable_append_stale_review","Fresh native append plan differs. Recompare.");
+            var actualSource=await ApplyPreflight.Read(()=>DatabaseGuard.Read(source,token));
+            var actualTarget=await ApplyPreflight.Read(()=>DatabaseGuard.Read(target,token));
+            if(actualSource!=reviewedSource||actualTarget!=reviewedTarget)throw new PlanBlockedException("endpoint_changed","Actual source/destination changed since review.");
+            DatabaseGuard.Check(actualSource,actualTarget,await ApplyPreflight.Read(()=>DatabaseGuard.Read(writer,token)));
+            var appendPrincipal=await ApplyPreflight.Read(()=>DatabaseGuard.CheckWriterPrincipal(source,target,writer,token));
+            if(appendPrincipal!=pgAdditionalAppend.Owner)throw new PlanBlockedException("pg_additional_nullable_append_owner","The distinct writer must be the reviewed table owner.");
+            await using(var readable=await ApplyPreflight.Read(()=>DataSession.Open(target,true,token)))
+            {
+                if(await readable.ActualIdentity(token)!=actualTarget)throw new PlanBlockedException("endpoint_changed","Actual destination changed since review.");
+                await readable.CheckDdlTriggerSafety(token);
+            }
+            await using(var ownerRead=await ApplyPreflight.Read(()=>DataSession.Open(writer,true,token)))
+            {
+                if(await ownerRead.ActualIdentity(token)!=actualTarget||await ownerRead.ActualPrincipal(token)!=appendPrincipal||await ownerRead.ActualDatabasePrincipal(token)!=pgAdditionalAppend.Owner)
+                    throw new PlanBlockedException("pg_additional_nullable_append_owner","Actual destination writer changed since review.");
+                await ownerRead.CheckDdlTriggerSafety(token);
+            }
+            // Native executor obtains a new owner-read witness, then acquires
+            // ACCESS EXCLUSIVE before the writer snapshot; it consumes its own
+            // revision and verifies the same raw catalog/data before and after.
+            var result=await pgAdditionalAppend.ExecuteApproved(plan,appendFresh,source,target,writer,DatePhysical(actualSource),DatePhysical(actualTarget),
+                spec.PgAdditionalAppendEvidenceSha256!,requiredReviewed,requiredBackupConfirmed,requiredMaintenanceConfirmed,token);
             return new(result.State,result.State=="committed"?plan.Included.Length:0,result.Code,
                 result.State=="committed"?"Committed and independently verified.":result.State=="unknown"?"Completion unavailable. Inspect destination; do not retry.":"Not committed. Recompare before any new review.");
         }

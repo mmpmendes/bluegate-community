@@ -704,6 +704,8 @@ sealed class Workspace
                     throw new PlanBlockedException("pg_required_default_product_review","Exact reviewed required DEFAULT metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgScalarWiden is {} pgWiden&&!pgWiden.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgScalarWidenEvidenceSha256))
                     throw new PlanBlockedException("pg_scalar_widen_review","Exact reviewed scalar widening metadata is not bound to physical endpoints.");
+                if(ddlSpec?.PgAdditionalAppend is {} pgExtraAppend&&!pgExtraAppend.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgAdditionalAppendEvidenceSha256))
+                    throw new PlanBlockedException("pg_additional_nullable_append_review","Exact reviewed additional append metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgBroadAppend is {} broadAppend&&!broadAppend.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgBroadAppendEvidenceSha256))
                     throw new PlanBlockedException("pg_broad_nullable_append_review","Exact reviewed broad append metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgNullableAppend is {} append&&!append.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgNullableAppendEvidenceSha256))

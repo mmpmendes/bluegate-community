@@ -15,6 +15,7 @@ from pg_required_default_typed_native import RequiredLab,seed as seed_pg,TABLE,F
 from table_compound_variable_normal_web import exact_build
 from table_compound_variable_writer_native import sha
 from schema_composition_variable_native import OWNER,inventory
+from native_snapshot_batch import SnapshotBatcher
 
 SELECTOR='BLUEGATE_F1_COLUMN_SIGNED_DEFAULT_WEB_ONLY'
 PG_COLUMNS=('tail_zero','tail_neg','tail_min')
@@ -222,7 +223,7 @@ def pg_exercise(api,lab,mode,b,writer,reader,source,restored,backup):
     return [{'case':TABLE,'state':'committed','checks':h.N-start}]
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append')
+    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--batch-snapshots',action='store_true',help='Proof-gated test-only native state_columns batching')
     p.add_argument('--label');p.add_argument('--evidence-key');p.add_argument('--terminal-code');p.add_argument('--confirmation-key',default='existingRowsConfirmed');p.add_argument('--effect-key',default='existingRowsEffect');p.add_argument('--sql-include-constraint',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated synthetic signed DEFAULT Web selector required')
@@ -240,6 +241,7 @@ def main():
     import run as h
     pg=a.engine=='PostgreSql';h.cmd(['docker','image','inspect',h.PG_IMAGE if pg else h.SQL_IMAGE]);before=inventory(h)
     lab=RequiredLab(h) if pg else DefaultLab(h);src,dst=lab.names
+    batcher=SnapshotBatcher(lab) if a.batch_snapshots else None
     if pg:assert not a.case or a.case==[TABLE];cases=();names=NAMES
     else:
         cases=tuple(c for c in SQL_CASES if c.name in a.case) if a.case else tuple(c for c in SQL_CASES if c.append or c.reject)
@@ -256,6 +258,7 @@ def main():
                     lab.tx(node,lab.create_case(c,source),'COMMIT');lab.insert_case(node,c,source)
                 if c.reject=='collision':lab.tx(dst,lab.batch(f'ALTER TABLE dbo.{GUARD} ADD x int NULL CONSTRAINT DF_{c.name} DEFAULT(17);'),'COMMIT')
         backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
+        if batcher is not None:lab.state_columns=batcher
         if pg:
             source=(lab.state_columns(src,names),lab.history(src,TABLE),lab.history(src,FUTURE))
             restored=(lab.state_columns(backup,names),lab.history(backup,TABLE),lab.history(backup,FUTURE))
@@ -291,7 +294,7 @@ def main():
             assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB
             h.cmd(['docker','network','rm',h.NETS[0]])
         clean=inventory(h)==before;h.check(clean,'exact owned Docker inventory restored')
-        receipt={'engine':a.engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
+        receipt={'engine':a.engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'snapshotBatching':batcher.receipt() if batcher else {'enabled':False},'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==(1 if pg else len(cases)) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()

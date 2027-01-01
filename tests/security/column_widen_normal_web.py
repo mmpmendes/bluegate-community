@@ -157,8 +157,35 @@ def safe_review_diagnostic(case,expected,plan,review):
             'pgNativeEvidencePresent':bool(re.fullmatch('[0-9a-f]{64}',d.get('pgScalarWidenEvidenceSha256') or '')),
             'sourcePhysicalPresent':review.get('source') is not None,'targetPhysicalPresent':review.get('target') is not None}
 
+def preview_failure(case,stage,http,payload):
+    # Bounded static status fields only. Provider messages can contain raw
+    # connection strings or native server metadata; never print them.
+    x=payload if isinstance(payload,dict) else {}
+    known={'complete','blocked','failed','running','idle','error','cancelled'}
+    code=x.get('code');message=x.get('message') or x.get('reason')
+    message=str(message) if message is not None else ''
+    lower=message.lower()
+    classification='permission_denied' if ('permission denied' in lower or '42501' in lower) else 'varchar_review_required' if 'native varchar review required' in lower else 'scalar_widen_review_required' if 'scalar widening review' in lower else 'other' if message else None
+    return {'case':case.name,'stage':stage,'http':http if isinstance(http,int) else None,
+            'state':x.get('state') if x.get('state') in known else None,'hasPreview':x.get('hasPreview') if isinstance(x.get('hasPreview'),bool) else None,
+            'code':code if isinstance(code,str) and re.fullmatch('[A-Za-z0-9_:]{1,100}',code) else None,
+            'messageClass':classification,'messageSha256':hashlib.sha256(message.encode('utf-8')).hexdigest() if message else None}
+def checked_preview(api,case,identifier):
+    status,result=api.req('preview',{'mode':'ddl','selected':[identifier],'includeDependencies':False,'allowDestructive':False})
+    if status!=202:
+        print('DIAGNOSTIC widening preview '+json.dumps(preview_failure(case,'start',status,result)),flush=True);return status,result,None,None
+    result=api.wait()
+    if result.get('state')!='complete':
+        print('DIAGNOSTIC widening preview '+json.dumps(preview_failure(case,'terminal',status,result)),flush=True);return status,result,None,None
+    ps,p=api.req('preview');rs,r=api.req('review')
+    if ps!=200 or rs!=200:
+        if ps!=200:print('DIAGNOSTIC widening preview '+json.dumps(preview_failure(case,'get-plan',ps,p)),flush=True)
+        if rs!=200:print('DIAGNOSTIC widening preview '+json.dumps(preview_failure(case,'get-review',rs,r)),flush=True)
+        return status,result,None,None
+    return status,result,p,r
+
 def exact_review(api,lab,c,identifier,admitted,bridge,legacy=False):
-    h=lab.h;status,result,p,r=preview(api,[identifier])
+    h=lab.h;status,result,p,r=checked_preview(api,c,identifier)
     h.check(status==202 and result['state']=='complete' and p is not None and r is not None,'selected scalar widening normal preview complete')
     h.check(p['requested']==p['included']==[identifier] and len(p['changes'])==1 and not p['addedDependencies'] and p['destructiveAllowed'] is False and p['dependenciesAllowed'] is False and p['planSha256']==r['planHash'] and hashlib.sha256(p['script'].encode()).hexdigest()==p['scriptSha256'],'exact one selected widening review, no added dependencies or destructive mode, bound hashes')
     expected=lab.expected_sql(c)
@@ -226,8 +253,8 @@ def observe_post(lab,c,count,expected,physical,initial,unselected,names,source,r
     h.check(lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored,'source and actual physically independent restored backup exact')
     return {'rowCount':count,'desiredValueSha256':digest(expected),'observedStorageIdentifierChanged':storage_changed}
 
-def exercise(api,lab,mode,bridge,writer,reader,cases,counts,names,source,restored,backup):
-    h=lab.h;src,dst=lab.names;results=[]
+def exercise(api,lab,mode,bridge,writer,reader,cases,counts,names,source,restored,backup,results):
+    h=lab.h;src,dst=lab.names;assert isinstance(results,list)
     # reverse/narrow true source different, never generic Apply even if
     # export is possible; native source itself is deliberately valid.
     c=lab.reverse;api.compare('ddl');rr=row(api,lab,c);assert rr['state']=='Different'
@@ -290,19 +317,23 @@ def matrix_cases(lab,mode,scope,requested):
     # multi-difference matrix available to prove the eventual product fix;
     # separate qualification runs must explicitly select that older scope.
     eligible=tuple(c for c in lab.cases if c.name!=REVERSE and (mode=='admitted' or c.name!=STALE))
-    if scope!='multi' and lab.pg:raise ValueError('SQL-specific matrix scope')
+    isolated_legacy={LEGACY} if lab.pg else SQL_LEGACY_CASES
     if scope=='native':
-        eligible=tuple(c for c in eligible if c.name not in SQL_LEGACY_CASES)
+        excluded={LEGACY,STALE} if lab.pg else SQL_LEGACY_CASES
+        eligible=tuple(c for c in eligible if c.name not in excluded)
     elif scope=='legacy-single':
-        if requested is None or len(requested)!=1 or requested[0] not in SQL_LEGACY_CASES:
-            raise ValueError('Choose one SQL legacy case using --case per isolated lab')
-        eligible=tuple(c for c in eligible if c.name in SQL_LEGACY_CASES)
+        if requested is None or len(requested)!=1 or requested[0] not in isolated_legacy:
+            raise ValueError('Choose one known legacy case using --case per isolated lab')
+        eligible=tuple(c for c in eligible if c.name in isolated_legacy)
+    elif scope=='stale-single':
+        if requested!=[STALE]:raise ValueError('Choose exactly --case bg_col_widen_stale')
+        eligible=tuple(c for c in eligible if c.name==STALE)
     selected=tuple(c for c in eligible if not requested or c.name in requested)
     if not selected or requested and len(selected)!=len(requested):raise ValueError('Unknown or mixed matrix scope')
     return selected+(lab.reverse,)
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--scope',choices=('multi','native','legacy-single'),default='multi')
+    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--scope',choices=('multi','native','legacy-single','stale-single'),default='multi')
     p.add_argument('--evidence-key');p.add_argument('--label');p.add_argument('--terminal-code');p.add_argument('--rewrite-confirm-key');p.add_argument('--rewrite-effect-path');p.add_argument('--rewrite-required-value',default='true');p.add_argument('--rewrite-not-required-value',default='false');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated synthetic normal widening Web selector required')
@@ -322,7 +353,8 @@ def main():
     h.cmd(['docker','image','inspect',h.PG_IMAGE if a.engine=='PostgreSql' else h.SQL_IMAGE]);before=inventory(h)
     lab=WebWidenLab(h,a.engine);src,dst=lab.names
     cases=matrix_cases(lab,a.mode,a.scope,a.case);names=tuple(c.name for c in cases)
-    out=Path(tempfile.mkdtemp(prefix='f1-column-widen-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);made=False;results=[];log=out/'web.log'
+    out=Path(tempfile.mkdtemp(prefix='f1-column-widen-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);made=False;results=[];failure=None;log=out/'web.log'
+    legacy_pg_reader=lab.pg and set(names)=={LEGACY,REVERSE}
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
         for i,node in enumerate(lab.names):
@@ -332,6 +364,15 @@ def main():
             for node,source in ((src,True),(dst,False)):
                 lab.tx(node,lab.create_widen(c,source),'COMMIT');statement,count=lab.seed_rows(c,source);lab.tx(node,statement,'COMMIT')
                 if not source:counts[c.name]=count
+        if legacy_pg_reader:
+            # The legacy observer reads exact target VARCHAR data through
+            # the distinct comparison reader. New scalar writer metadata
+            # requires schema ACL NULL, so that path stays in its own lab.
+            # This is initial synthetic provisioning only, equal on the
+            # independently created source and target, before any review.
+            for node in (src,dst):
+                lab.admin(node,f'GRANT USAGE ON SCHEMA {lab.schema} TO dbcmp_reader; GRANT SELECT ON {lab.qname(LEGACY)} TO dbcmp_reader;',False)
+                h.check(lab.login(node,f"SELECT has_schema_privilege(current_user,'{lab.schema}','USAGE') AND has_table_privilege(current_user,'{lab.qname(LEGACY)}','SELECT') AND NOT has_table_privilege(current_user,'{lab.qname(LEGACY)}','UPDATE');",'dbcmp_reader')=='t','legitimate separate legacy reader can observe rows but not update')
         backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
         restored=lab.state_columns(backup,names);source=lab.state_columns(src,names)
         h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and all(lab.catalog(dst,c.name)==lab.catalog(backup,c.name) and lab.all_rows(dst,c.name)==lab.all_rows(backup,c.name) for c in cases),'actual independent restored target logical shape and complete rows, distinct source')
@@ -345,12 +386,14 @@ def main():
                     url=f'http://127.0.0.1:{port}';h.waitfor(lambda:urllib.request.urlopen(url,timeout=2).status==200,30);api=h.Api(url)
                     try:
                         reader=h.connection(a.engine,tp,'dbcmp_reader',h.READ);api.connect(a.engine,h.connection(a.engine,sp,'dbcmp_reader',h.READ),reader)
-                        results=exercise(api,lab,a.mode,bridge,h.connection(a.engine,tp,OWNER,h.WRITE),reader,cases,counts,names,source,restored,backup)
+                        exercise(api,lab,a.mode,bridge,h.connection(a.engine,tp,OWNER,h.WRITE),reader,cases,counts,names,source,restored,backup,results)
                     finally:api.close()
                 finally:
                     if server.poll() is None:server.terminate()
                     try:server.wait(timeout=10)
                     except subprocess.TimeoutExpired:server.kill();server.wait(timeout=5)
+    except Exception as e:
+        failure=type(e).__name__;raise
     finally:
         if log.exists():log.write_text(log.read_text(errors='replace').replace(h.READ,'[redacted]').replace(h.WRITE,'[redacted]').replace(h.PASSWORD,'[redacted]'))
         for node in (*lab.names,lab.restore_name):h.cleanup_container(node)
@@ -358,7 +401,7 @@ def main():
             assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB
             h.cmd(['docker','network','rm',h.NETS[0]])
         clean=inventory(h)==before;h.check(clean,'exact owned Docker inventory restored')
-        receipt={'engine':a.engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'matrixScope':a.scope,'matrixCases':names,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
+        receipt={'engine':a.engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'matrixScope':a.scope,'matrixCases':names,'legacyPgReaderProvisioned':legacy_pg_reader,'completedMatrix':failure is None and len(results)==len(cases),'failureType':failure,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==len(cases) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()

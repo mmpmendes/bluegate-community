@@ -1,6 +1,6 @@
 import unittest
 import json
-from column_widen_normal_web import Bridge, WebWidenLab, command_matches, safe_review_diagnostic, matrix_cases, SQL_LEGACY_CASES, apply_body, rewrite, LEGACY, REVERSE, STALE
+from column_widen_normal_web import Bridge, WebWidenLab, command_matches, safe_review_diagnostic, preview_failure, checked_preview, matrix_cases, SQL_LEGACY_CASES, apply_body, rewrite, LEGACY, REVERSE, STALE
 from column_widen_native_reference import SQL_CASES, PG_CASES
 
 class H:LAB='offline'
@@ -73,6 +73,22 @@ class WidenWebTests(unittest.TestCase):
         for requests in (None,['bg_sql_widen_varchar','bg_sql_widen_nvarchar'],['bg_sql_widen_varbinary']):
             with self.assertRaises(ValueError):matrix_cases(lab,'admitted','legacy-single',requests)
         with self.assertRaises(ValueError):matrix_cases(lab,'admitted','native',['bg_sql_widen_varchar'])
+    def test_pg_legacy_and_stale_are_isolated(self):
+        lab=WebWidenLab(H(),'PostgreSql')
+        self.assertEqual([x.name for x in matrix_cases(lab,'admitted','legacy-single',[LEGACY])],[LEGACY,REVERSE])
+        self.assertEqual([x.name for x in matrix_cases(lab,'admitted','stale-single',[STALE])],[STALE,REVERSE])
+        self.assertEqual(len(matrix_cases(lab,'admitted','native',None)),9)
+        for wrong in ([STALE],[LEGACY,STALE],None):
+            with self.assertRaises(ValueError):matrix_cases(lab,'admitted','legacy-single',wrong)
+        self.assertEqual(lab.legacy.old_type,'character varying(12)')
+        self.assertEqual(lab.legacy.new_type,'character varying(48)')
+    def test_preview_failure_redacts_native_messages(self):
+        c=PG_CASES[0]
+        diag=preview_failure(c,'terminal',202,{'state':'blocked','hasPreview':False,'code':'pg_varchar_review','message':'42501: permission denied on SECRET-CONNECTION'})
+        self.assertEqual(diag['messageClass'],'permission_denied')
+        self.assertEqual(diag['code'],'pg_varchar_review')
+        self.assertNotIn('SECRET-CONNECTION',json.dumps(diag))
+        self.assertIn('messageSha256',diag)
     def test_cases_match_native_reference(self):
         a=WebWidenLab(H(),'SqlServer');b=WebWidenLab(H(),'PostgreSql')
         self.assertEqual(a.cases[:-3],SQL_CASES)
