@@ -1052,6 +1052,19 @@ var ordTarget=CatalogSnapshot.Create(Engine.PostgreSql,OrdObjects(true),ordCover
 var ordSe=new EndpointIdentity("source","dbcmp");var ordTe=new EndpointIdentity("target","dbcmp");
 var ordNativeS=new PostgreSqlAdapter.OrdinalReorderNative(ordSe,ordTable,"dbcmp_writer",1,100,200,300,400,500,600,700,["a","b"],ordSource.Fingerprint,true,true,170012,new string('a',64),AttributeVersions:[]);
 var ordNativeT=new PostgreSqlAdapter.OrdinalReorderNative(ordTe,ordTable,"dbcmp_writer",2,100,200,300,400,500,600,700,["b","a"],ordTarget.Fingerprint,true,true,170012,new string('a',64),AttributeVersions:[]);
+var ordinalTriggerTarget=ordNativeT with{ReaderAcl=new("review_reader","table-acl","schema-acl",true)};
+var ordinalTriggerEvidence=new PostgreSqlAdapter.OrdinalEventTriggerEvidence(2,100,"dbcmp","review_reader","review_reader",true,true,true,0);
+bool OrdinalTriggerSafe(PostgreSqlAdapter.OrdinalEventTriggerEvidence? evidence)=>PostgreSqlAdapter.MatchesOrdinalEventTriggerEvidence(ordinalTriggerTarget,evidence);
+Check(OrdinalTriggerSafe(ordinalTriggerEvidence),"PG ordinal current zero-trigger proof bound to exact reviewed independent reader");
+Check(!OrdinalTriggerSafe(null),"PG ordinal absent observation denied");
+foreach(var evidence in new[]{ordinalTriggerEvidence with{SystemIdentifier=0},ordinalTriggerEvidence with{SystemIdentifier=3},
+    ordinalTriggerEvidence with{DatabaseOid=0},ordinalTriggerEvidence with{DatabaseOid=101},ordinalTriggerEvidence with{Database="other"},
+    ordinalTriggerEvidence with{Login="other_reader"},ordinalTriggerEvidence with{EffectiveUser="other_reader"},
+    ordinalTriggerEvidence with{ReadOnly=false},ordinalTriggerEvidence with{ReadCommitted=false},ordinalTriggerEvidence with{CatalogReadable=false},
+    ordinalTriggerEvidence with{EnabledCount=-1},ordinalTriggerEvidence with{EnabledCount=1}})
+    Check(!OrdinalTriggerSafe(evidence),"PG ordinal incomplete or mismatching zero-trigger evidence denied");
+Check(!PostgreSqlAdapter.MatchesOrdinalEventTriggerEvidence(ordNativeT,ordinalTriggerEvidence),"PG ordinal missing reviewed reader denied");
+Check(!PostgreSqlAdapter.MatchesOrdinalEventTriggerEvidence(ordinalTriggerTarget with{ReaderAcl=ordinalTriggerTarget.ReaderAcl! with{ExactOrdinaryReadOnlyAssignment=false}},ordinalTriggerEvidence),"PG ordinal unqualified reviewed reader denied");
 var ordRequest=new SelectionRequest(ordSource.Fingerprint,ordTarget.Fingerprint,[ordTable.Id],false,false,ordSe,ordTe);
 ImmutableArray<PostgreSqlAdapter.OrdinalIntRow> ordRows=[new(int.MaxValue,int.MinValue),new(8,2),new(8,2),new(int.MinValue,int.MaxValue)];
 var ordDraft=PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordTarget,ordRequest,ordTable,ordNativeS,ordNativeT,ordRows);

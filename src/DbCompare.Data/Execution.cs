@@ -109,7 +109,7 @@ public sealed class DataApply
     }
     public static string? BlockReason(DataExportPlan plan,DataManifest manifest)
     {
-        if(manifest.SourceRelation is null||manifest.TargetRelation is null)return "Table identity unavailable; automatic application blocked. Recompare with sufficient metadata visibility.";
+        if(!RelationIdentityGuard.ManifestIdentitiesComplete(manifest))return "Table identity unavailable; automatic application blocked. Recompare with sufficient metadata visibility.";
         if(!manifest.Source.CompleteDependencyMetadata||!manifest.Target.CompleteDependencyMetadata)
             return "Incomplete dependency metadata: automatic application requires full catalog visibility (SQL Server VIEW DEFINITION). Export-only.";
         if((manifest.Source.HasSequenceDefault||manifest.Target.HasSequenceDefault)&&plan.Operations.Any(o=>o.Action==ChangeAction.Add))return "Sequence-backed defaults/serial inserts are export-only: future allocation must be reviewed, no automatic reseed.";
@@ -118,9 +118,23 @@ public sealed class DataApply
         if(manifest.Source.HasTriggers||manifest.Target.HasTriggers||manifest.Source.SpecialTable||manifest.Target.SpecialTable)return "Trigger/special-table writes are export-only.";
         return CascadeBlockReason(manifest.Target,plan.Operations);
     }
+    // The execution context and the independently regenerated plan must
+    // refer to the same exact immutable manifest. Compare explicit fields too
+    // so the context cannot accidentally carry an inconsistent plan scope.
+    public static void CheckReviewedManifest(DataExportPlan approved,DataManifest manifest)
+    {
+        if(approved.ManifestId!=manifest.Id||approved.Engine!=manifest.Engine||
+            approved.SourceEndpoint!=manifest.SourceEndpoint||approved.TargetEndpoint!=manifest.TargetEndpoint||
+            approved.Table!=manifest.Source.Table||approved.Table!=manifest.Target.Table||
+            approved.SourceFingerprint!=manifest.SourceDataFingerprint||approved.TargetFingerprint!=manifest.TargetDataFingerprint||
+            approved.SourceSchemaFingerprint!=manifest.Source.Fingerprint||approved.TargetSchemaFingerprint!=manifest.Target.Fingerprint||
+            approved.SpoolSha256!=manifest.SpoolSha256)
+            throw new PlanBlockedException("stale_manifest","The execution manifest differs from the reviewed comparison; recompare before applying.");
+    }
     public async Task<ApplyOutcome> ExecuteAsync(Endpoint source,Endpoint target,Endpoint writer,DataExportPlan approved,string job,bool allowLockingRead,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token)
     {
-        var manifest=DataComparison.Manifest(job);var block=BlockReason(approved,manifest);if(block is not null)throw new PlanBlockedException("export_only",block);
+        var manifest=DataComparison.Manifest(job);CheckReviewedManifest(approved,manifest);
+        var block=BlockReason(approved,manifest);if(block is not null)throw new PlanBlockedException("export_only",block);
         var fresh=await ApplyPreflight.Read(()=>new DataPlanning().ExportAsync(source,target,job,approved.Selected,approved.DestructiveAllowed,approved.IdentityAllowed,allowLockingRead,token));
         if(fresh.PlanSha256!=approved.PlanSha256)throw new PlanBlockedException("stale_plan","Revalidated plan differs from approved plan");
         var sa=await ApplyPreflight.Read(()=>DatabaseGuard.Read(source,token));var tb=await ApplyPreflight.Read(()=>DatabaseGuard.Read(target,token));

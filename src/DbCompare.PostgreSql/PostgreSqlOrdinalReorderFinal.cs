@@ -52,14 +52,7 @@ public sealed partial class PostgreSqlAdapter
         await using var tx=await w.BeginTransactionAsync(IsolationLevel.Serializable,token);
         bool sent=false,commitStarted=false;string stage="lock";OrdinalReorderNative? replacementNative=null;
         async Task Exec(string sql,CancellationToken ct){await using var q=new NpgsqlCommand(sql,w,tx){CommandTimeout=20};await q.ExecuteNonQueryAsync(ct);}
-        async Task<bool> NoEventTriggers()
-        {
-            // Fresh independent catalog read, no access to the locked table.
-            await using var db=new NpgsqlConnection(tb.ConnectionString);await db.OpenAsync(token);
-            await using var t=await db.BeginTransactionAsync(IsolationLevel.ReadCommitted,token);
-            await using(var setup=new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL search_path TO pg_catalog;",db,t))await setup.ExecuteNonQueryAsync(token);
-            await using var q=new NpgsqlCommand("SELECT NOT EXISTS(SELECT FROM pg_event_trigger WHERE evtenabled<>'D') AND (SELECT system_identifier::text FROM pg_control_system())=@system AND (SELECT oid FROM pg_database WHERE datname=current_database())=@database",db,t){CommandTimeout=10};q.Parameters.AddWithValue("system",draft.Target.SystemIdentifier.ToString(System.Globalization.CultureInfo.InvariantCulture));q.Parameters.AddWithValue("database",NpgsqlTypes.NpgsqlDbType.Oid,draft.Target.DatabaseOid);return await q.ExecuteScalarAsync(token) is true;
-        }
+        async Task<bool> NoEventTriggers()=>await ObserveOrdinalEventTriggerSafety(tb,draft.Target,token);
         async Task<bool> OtherEndpointsUnchanged(CancellationToken ct)=>OrdinalSameState(sourceBefore,await ObserveOrdinalReaderState(a,plan,ct))&&OrdinalSameState(recoveryBefore,await ObserveOrdinalReaderState(c,plan,ct));
         try
         {

@@ -15,12 +15,19 @@ public sealed record TableRef(string Schema,string Table);
 public sealed record RelationIdentity(Engine Engine,string ObjectId,string Incarnation,string CatalogVersion);
 public static class RelationIdentityGuard
 {
+    public static bool IsComplete(Engine engine,RelationIdentity? identity)=>
+        identity is not null&&identity.Engine==engine&&Enum.IsDefined(engine)&&
+        !string.IsNullOrWhiteSpace(identity.ObjectId)&&!string.IsNullOrWhiteSpace(identity.Incarnation)&&
+        !string.IsNullOrWhiteSpace(identity.CatalogVersion)&&
+        (engine!=Engine.PostgreSql||identity.Incarnation is not ("0" or "1" or "2"));
     public static void Check(RelationIdentity? expected,RelationIdentity? actual)
     {
-        if(expected is null||actual is null||string.IsNullOrWhiteSpace(expected.ObjectId)||string.IsNullOrWhiteSpace(expected.Incarnation)||string.IsNullOrWhiteSpace(expected.CatalogVersion))
+        if(expected is null||actual is null||!IsComplete(expected.Engine,expected)||!IsComplete(actual.Engine,actual))
             throw new PlanBlockedException("relation_identity_unavailable","Table identity cannot be established; recompare with sufficient metadata visibility.");
         if(expected!=actual)throw new PlanBlockedException("relation_changed","Reviewed table identity changed; recompare before applying.");
     }
+    public static bool ManifestIdentitiesComplete(DataManifest manifest)=>
+        IsComplete(manifest.Engine,manifest.SourceRelation)&&IsComplete(manifest.Engine,manifest.TargetRelation);
 }
 public sealed record DataColumn(string Name,int Ordinal,DataKind Kind,string NativeType,bool Nullable,bool Identity,bool Generated,
     string? Collation,bool Supported,string? UnsupportedReason);

@@ -149,7 +149,7 @@ sealed class Workspace
     void Idle() { if (closed) throw new PlanBlockedException("closed", "Session closed"); if (connecting || active is { IsCompleted: false }) throw new PlanBlockedException("busy", "Wait or cancel current operation"); }
     void Connected() { if(source is null || target is null || adapter is null) throw new PlanBlockedException("connect", "Configure connections first"); }
     void ClearPreview() { preview = null; script = null; plan = null; previewHash=null; review=null; }
-    void ClearData() { if(job is not null && Directory.Exists(job)) Directory.Delete(job,true); job=null; manifest=null; }
+    void ClearData() { var oldJob=job;job=null;manifest=null; if(oldJob is not null && Directory.Exists(oldJob)) Directory.Delete(oldJob,true); }
     Endpoint SafeEndpoint(Engine engine,string raw,bool insecureLab)
     {
         try {
@@ -185,7 +185,28 @@ sealed class Workspace
         finally{lock(gate){connecting=false;connectCts?.Dispose();connectCts=null;connectFinished?.TrySetResult();connectFinished=null;Touch();}}
     }
     IResult Start(string operation, Func<CancellationToken,Task> run) { Idle(); Connected(); ClearPreview(); cts?.Dispose(); cts=new(); var token=cts.Token; state="running"; kind=operation; message=""; rowsProcessed=0; outcome=null;
-        active=Task.Run(async()=> { try { await run(token); lock(gate) { state="complete"; message=outcome?.Message??"Completed; nothing executed."; } } catch (OperationCanceledException) { lock(gate){state="cancelled";message="Cancelled; nothing executed.";} } catch(PlanBlockedException e) { lock(gate){state="blocked";message=e.Code+": "+e.Message;} } catch(Exception e) { lock(gate){state="failed";if(operation=="apply"){outcome??=new("unknown",0,"execution_unconfirmed","Execution could not be confirmed. Do not retry; recompare and inspect destination.");message=outcome.Message;}else message="Operation failed ("+e.GetType().Name+"); no SQL executed.";} } finally { lock(gate) Touch(); } }); return Results.Accepted(); }
+        active=Task.Run(async()=> {
+            string terminalState="complete",terminalMessage="Completed; nothing executed.";
+            try { await run(token); }
+            catch(OperationCanceledException) { terminalState="cancelled";terminalMessage="Cancelled; nothing executed."; }
+            catch(PlanBlockedException e) { terminalState="blocked";terminalMessage=e.Code+": "+e.Message; }
+            catch(Exception e) { terminalState="failed";terminalMessage="Operation failed ("+e.GetType().Name+"); no SQL executed."; }
+            finally { lock(gate) {
+                if(operation=="apply"){
+                    // The worker's receipt is the only authority for a terminal
+                    // transaction result. Never infer a rollback or rejection
+                    // from an escaped exception (including cancellation).
+                    var observed=outcome;outcome=ApplyTerminalReceipt.Require(observed);
+                    if(!ReferenceEquals(observed,outcome)||terminalState!="complete")terminalState="failed";
+                    terminalMessage=outcome.Message;
+                    // Consume the comparison as well as its review on every
+                    // terminal path. Clear references before any cleanup I/O.
+                    ClearPreview();ddl=null;ddlRows=[];fillSummary=null;
+                    try{ClearData();}catch{terminalState="failed";}
+                }
+                state=terminalState;message=terminalMessage;Touch();
+            } }
+        });return Results.Accepted(); }
     string? fillSummary;
     public IResult StartDdl(string? nullFillId)
     {
@@ -333,10 +354,10 @@ sealed class Workspace
                     var trial=await sql.PrepareReorderTrialAsync(oldSource,oldTarget,restored,request,planValue,token)??throw new PlanBlockedException("reorder_trial_stale","Fresh recovery and review evidence unavailable.");
                     result=await DdlApply.ExecuteReorderPreparation(oldSource,oldTarget,writer,planValue,trial,approval.Source,approval.Target,trialHash,consent,reviewed,backup,maintenance,confirmed,token);
                 }catch(PlanBlockedException e){result=new("rejected",0,e.Code,e.Message);}
-                catch(OperationCanceledException){result=new("rejected",0,"cancelled","Preparation cancelled before dispatch. Recompare.");}
+                catch(OperationCanceledException){result=ApplyTerminalReceipt.Require(null);}
                 catch(Exception ex){result=new("unknown",0,"trial_unconfirmed:preflight:"+RollbackOnlyTrial.FailureKind(ex),"Preparation could not be confirmed. Inspect destination; do not retry.");}
                 finally {writer=null!;restored=null!;}
-                lock(gate){outcome=result;AddHistory("Preparation "+result.State,planValue.SourceEndpoint,planValue.TargetEndpoint,0,approval.ReviewHash);ddl=null;ddlRows=[];ClearData();}
+                lock(gate){outcome=result;AddHistory("Preparation "+result.State,planValue.SourceEndpoint,planValue.TargetEndpoint,0,approval.ReviewHash);}
             });
         }
     }
@@ -361,7 +382,7 @@ sealed class Workspace
             catch(OperationCanceledException){result=new("unknown",0,"pg_ordinal_cancelled_unconfirmed","Reconstruction result unavailable. Inspect destination; do not retry.");}
             catch(Exception){result=new("unknown",0,"pg_ordinal_unconfirmed","Reconstruction could not be confirmed. Inspect destination; do not retry.");}
             finally{writer=null!;restored=null!;}
-            lock(gate){outcome=result;AddHistory("PostgreSQL reconstruction "+result.State,planValue.SourceEndpoint,planValue.TargetEndpoint,result.Changes,approval.ReviewHash);ddl=null;ddlRows=[];ClearData();}
+            lock(gate){outcome=result;AddHistory("PostgreSQL reconstruction "+result.State,planValue.SourceEndpoint,planValue.TargetEndpoint,result.Changes,approval.ReviewHash);}
         });
     }
     public IResult StartReorderFinal(ReorderFinalRequest r)
@@ -394,10 +415,10 @@ sealed class Workspace
                     var trial=await sql.PrepareReorderTrialAsync(oldSource,oldTarget,restored,request,planValue,token)??throw new PlanBlockedException("reorder_final_stale","Fresh recovery and review evidence unavailable.");
                     result=await DdlApply.ExecuteReorderFinal(oldSource,oldTarget,writer,planValue,trial,approval.Source,approval.Target,finalHash,consent,reviewed,backup,maintenance,confirmed,token);
                 }catch(PlanBlockedException e){result=new("rejected",0,e.Code,e.Message);}
-                catch(OperationCanceledException){result=new("rejected",0,"cancelled","Reconstruction cancelled before dispatch. Recompare.");}
+                catch(OperationCanceledException){result=ApplyTerminalReceipt.Require(null);}
                 catch(Exception ex){result=new("unknown",0,"reorder_final_unconfirmed:preflight:"+RollbackOnlyTrial.FailureKind(ex),"Reconstruction could not be confirmed. Inspect destination; do not retry.");}
                 finally {writer=null!;restored=null!;}
-                lock(gate){outcome=result;AddHistory("Reconstruction "+result.State,planValue.SourceEndpoint,planValue.TargetEndpoint,0,approval.ReviewHash);ddl=null;ddlRows=[];ClearData();}
+                lock(gate){outcome=result;AddHistory("Reconstruction "+result.State,planValue.SourceEndpoint,planValue.TargetEndpoint,0,approval.ReviewHash);}
             });
         }
     }
@@ -433,9 +454,9 @@ sealed class Workspace
                 try{if(p is ExportPlan dd)result=await DdlApply.Execute(oldSource,oldTarget,writer,oldAdapter,dd,approval.Ddl!,approval.Source!,approval.Target!,token,approval.ExistingRowsEffect,r.ExistingRowsConfirmed,r.Reviewed,r.BackupConfirmed,r.MaintenanceConfirmed);
                 else result=await new DataApply().ExecuteAsync(oldSource,oldTarget,writer,(DataExportPlan)p,currentJob!,readLock,approval.Source!,approval.Target!,token);}
                 catch(PlanBlockedException e){result=new("rejected",0,e.Code,e.Message);}
-                catch(OperationCanceledException){result=new("rejected",0,"cancelled","Cancelled before mutation. Recompare.");}
+                catch(OperationCanceledException){result=ApplyTerminalReceipt.Require(null);}
                 catch{result=new("unknown",0,"execution_unconfirmed","Execution could not be confirmed. Do not retry; recompare and inspect destination.");}
-                lock(gate){outcome=result;AddHistory("Apply "+result.State,approval.Mode=="ddl"?((ExportPlan)p).SourceEndpoint:((DataExportPlan)p).SourceEndpoint,approval.Mode=="ddl"?((ExportPlan)p).TargetEndpoint:((DataExportPlan)p).TargetEndpoint,result.Changes,approval.ReviewHash);ddl=null;ddlRows=[];ClearData();}
+                lock(gate){outcome=result;AddHistory("Apply "+result.State,approval.Mode=="ddl"?((ExportPlan)p).SourceEndpoint:((DataExportPlan)p).SourceEndpoint,approval.Mode=="ddl"?((ExportPlan)p).TargetEndpoint:((DataExportPlan)p).TargetEndpoint,result.Changes,approval.ReviewHash);}
             });
         }
     }

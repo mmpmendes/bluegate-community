@@ -682,6 +682,9 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
     }
     public static async Task<ApplyOutcome> Execute(Endpoint source,Endpoint target,Endpoint writer,IDdlAdapter adapter,ExportPlan plan,DdlExecutionSpec spec,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token,string? approvedRequiredEffect=null,bool requiredEffectConfirmed=false,bool requiredReviewed=false,bool requiredBackupConfirmed=false,bool requiredMaintenanceConfirmed=false)
     {
+        // Every DDL execution requires reviewed consent and an exclusive maintenance
+        // window. The HTTP check remains mandatory; do not rely on it alone.
+        DdlMaintenanceConsent.Require(requiredReviewed,requiredBackupConfirmed,requiredMaintenanceConfirmed);
         // Independent fail-closed admission at the executor boundary, not just UI or preparation.
         if(SqlServerAdapter.IsReorderPreview(plan))
             throw new PlanBlockedException("reorder_not_validated","Rebuild review is non-executable.");
