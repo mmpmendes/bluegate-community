@@ -20,6 +20,10 @@ try {
   const check=(condition,message)=>{if(!condition)throw Error(message);};
   const result=document.createElement('output');result.id='ux-test';document.body.append(result);
   try {
+   // The production UI now checks session status before unlocking controls.
+   // Wait for that asynchronous bootstrap rather than racing user events.
+   for(let i=0;i<100&&(token!=='synthetic'||busy||applyPending);i++)await new Promise(resolve=>setTimeout(resolve,1));
+   check(token==='synthetic'&&!busy&&!applyPending,'session bootstrap completed before user interaction');
    const event=(id,type)=>$(id).dispatchEvent(new Event(type,{bubbles:true}));
    const key=(id,name)=>$(id).dispatchEvent(new KeyboardEvent('keydown',{key:name,bubbles:true,cancelable:true}));
    const tableKey=(schema,name)=>JSON.stringify([schema,name]);
