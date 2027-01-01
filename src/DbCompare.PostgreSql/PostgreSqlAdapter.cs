@@ -1254,8 +1254,10 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         var report=await CompareAsync(source,target,cancellationToken);
         if(report.Differences.Any(d=>selection.ObjectIds.Contains(d.Id)&&d.SelectionGranularity==OrdinalReviewLabel))
             return await ReviewOrdinalPlan(report,source,target,selection,cancellationToken);
+        if(await TryNullableAppendWebPlan(report,selection,source,target,cancellationToken) is {} appendPlan)return appendPlan;
         var plan=VarcharWideningValidated&&RequestsVarchar(report,selection)
             ?await ExportVarchar(report,selection,source,target,cancellationToken):Plan(report,selection);
+        await VerifyLegacyAppendHighWater(report,selection with{ObjectIds=plan.Included},source,target,cancellationToken);
         Planning.VerifyUnchanged(report,await Catalog(SecretConnection(source),cancellationToken),await Catalog(SecretConnection(target),cancellationToken));
         await RevalidateCompoundManualReview(report,plan,source,target,cancellationToken);
         await RevalidateExistingDefaultDraft(report,plan,source,target,cancellationToken);
@@ -1276,6 +1278,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         if(PlanCompoundManualReview(report,selection,included) is { } compoundManual)return compoundManual;
         if(PlanIdentityCreate(report,selection,included) is { } identityPlan)return identityPlan;
         if(PlanSingleTableSchemaReview(report,selection,included) is { } schemaTablePlan)return schemaTablePlan;
+        if(RequiresNullableAppendTypedReview(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_nullable_append_review","Native ordered append review required; no generic fallback.");
         var set=included.ToHashSet(StringComparer.Ordinal);
         var changes=report.Differences.Where(x=>set.Contains(x.Id)).ToArray();
         if(changes.Any(IsNewIntegerDefaultPreview))return PlanNewIntegerDefaultPreview(report,selection);

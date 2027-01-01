@@ -64,6 +64,25 @@ internal static void Run(){
     var nullablePrefix=prefix.SetItem(0,prefix[0] with{NotNull=false});
     Check(PostgreSqlAdapter.MakeNullableAppendRows([[null],[null]],nullablePrefix,0)?.Count==2&&
         PostgreSqlAdapter.MakeNullableAppendRows(Enumerable.Repeat(ImmutableArray.Create<long?>(1),10001).ToImmutableArray(),prefix,0) is null,"nullable append bounded complete null/duplicate multiset");
+    // The actual generic planner is the normal legacy export entry; it
+    // cannot claim a multi/partial/middle append as a generic exact plan.
+    var synthetic=Planning.CreatePlan(appendReport,selection,selection.ObjectIds.Order(StringComparer.Ordinal).ToImmutableArray(),"-- unreviewed",[]);
+    Check(!PostgreSqlAdapter.LegacyNullableAppendOrderAllowed(synthetic,appendReport),"nullable append Web generic multi fallback blocked");
+    bool StaticPlanBlocked(ComparisonReport r,SelectionRequest q)
+    {try{_=PostgreSqlAdapter.Plan(r,q);return false;}catch(PlanBlockedException){return true;}}
+    Check(StaticPlanBlocked(appendReport,selection)&&StaticPlanBlocked(appendReport,selection with{ObjectIds=[b.Id]}),"nullable append Web generic planner refuses multi and incomplete suffix");
+    var singleSource=CatalogSnapshot.Create(Engine.PostgreSql,right.Objects.Append(b),right.CoverageLimits.Append(Coverage(b)));
+    var singleReport=PostgreSqlAdapter.Compare(singleSource,right) with{SourceEndpoint=se,TargetEndpoint=te};
+    var singleRequest=selection with{ObjectIds=[b.Id],SourceFingerprint=singleSource.Fingerprint};
+    var singlePlan=PostgreSqlAdapter.Plan(singleReport,singleRequest);
+    Check(PostgreSqlAdapter.LegacyNullableAppendOrderAllowed(singlePlan,singleReport)&&!PostgreSqlAdapter.IsNullableAppendWebReview(singlePlan),"nullable append Web preserves qualified exact legacy single-tail export");
+    var shifted=b with{Definition=b.Definition.Replace("\"position\": 2","\"position\": 3",StringComparison.Ordinal)};
+    var middleSource=CatalogSnapshot.Create(Engine.PostgreSql,right.Objects.Append(shifted),right.CoverageLimits.Append(Coverage(b)));
+    var middleReport=PostgreSqlAdapter.Compare(middleSource,right) with{SourceEndpoint=se,TargetEndpoint=te};
+    Check(StaticPlanBlocked(middleReport,singleRequest with{SourceFingerprint=middleSource.Fingerprint}),"nullable append Web rejects incompatible native visible ordinal");
+    var forged=synthetic with{Changes=synthetic.Changes.Select(c=>c with{SelectionGranularity="Independent ordered PostgreSQL nullable append (typed review)"}).ToImmutableArray()};
+    Check(PostgreSqlAdapter.IsNullableAppendWebReview(forged)&&!PostgreSqlAdapter.NullableAppendWebQualified&&
+        PostgreSqlAdapter.PrepareNullableAppendWebExecution(forged,appendReport) is null,"nullable append Web closed typed gate and detached metadata cannot dispatch");
     return;
 }
 
