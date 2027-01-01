@@ -2,8 +2,8 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 static void Check(bool success,string label){if(!success)throw new Exception(label);Console.WriteLine("PASS "+label);}
 static void Block(string code,Action action){try{action();}catch(PlanBlockedException e)when(e.Code==code){Check(true,code);return;}throw new Exception("Expected block "+code);}
-await OrdinarySchemaReviewTests.Run(Check);
-TransactionCompletionTests.Run(Check);
+OrdinarySchemaReviewTests.Run(Check);
+await TransactionCompletionTests.Run(Check);
 OrdinarySchemaGraphTests.Run(Check);
 foreach(var consent in Enumerable.Range(0,8))
 {
