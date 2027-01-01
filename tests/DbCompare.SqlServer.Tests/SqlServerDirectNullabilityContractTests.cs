@@ -204,6 +204,43 @@ internal static class SqlServerDirectNullabilityContractTests
         Check(SqlServerNativeDirectNullability.SameRows(p.Before,[nr,n2,nr],[nr,nr,n2])&&
             !SqlServerNativeDirectNullability.SameRows(p.Before,[nr,n2],[nr,R(I(2),I(-7),I(8))]),
             "native rollback retains full tuple, duplicates and incompatible NULL exactly");
+        var fill=SqlServerNativeExistingDefaultFill.Analyze(source,target,selected);
+        Check(fill is {CanApply:false}&&!SqlServerNativeExistingDefaultFill.NativeGatePassed&&fill.Literal.Value==-7&&
+            fill.Update.Contains("SET [n]]ame] = DEFAULT WHERE [n]]ame] IS NULL;"),"separate closed existing DEFAULT fill proposal, exact signed literal and typed UPDATE");
+        var input=ImmutableArray.Create(R(I(1),NativeScalarValue.Null,I(9)),R(I(2),I(4),I(8)),R(I(1),NativeScalarValue.Null,I(9)));
+        var effect=SqlServerNativeExistingDefaultFill.DescribeEffect(fill!,input);var filled=SqlServerNativeExistingDefaultFill.Filled(fill!,input);
+        Check(effect is {Rows:3,NullCount:2}&&filled[0][1]==I(-7)&&filled[1].SequenceEqual(input[1])&&filled[2][1]==I(-7)&&
+            SqlServerNativeDirectNullability.SameRows(fill!.Direct.After,filled,[filled[2],filled[0],filled[1]]),"exact reviewed effect fills only NULL, preserves duplicates and whole tuples");
+        Check(SqlServerNativeExistingDefaultFill.DescribeEffect(fill!,[R(I(1),I(7),I(9))]) is null&&
+            SqlServerNativeExistingDefaultFill.DescribeEffect(fill!,[]) is null&&SqlServerNativeExistingDefaultFill.Analyze(relaxSource,relaxTarget,selected) is null,
+            "no NULL/no rows/relaxation are not silently delegated to fill");
+        var aFill=new SqlServerNativeDirectNullability.Side(a,Inventory(false));var bFill=new SqlServerNativeDirectNullability.Side(b,Inventory(true));
+        var boundFill=BindForFill(report,req,selected,a,b)!;
+        var local=new SqlServerNativeDirectNullability.Review(boundFill,aFill,bFill,source,target);
+        var assoc=new SqlServerNativeExistingDefaultFill.Association(5,102,2,"df_n","((-7))","a","b");
+        var prepared=new SqlServerNativeExistingDefaultFill.Review(fill!,local,assoc,assoc,input,effect!,"reviewhash");
+        Check(SqlServerNativeExistingDefaultFill.Accepts(prepared,new("reviewhash",2,true,true,true,true))&&
+            !SqlServerNativeExistingDefaultFill.Accepts(prepared,new("reviewhash",1,true,true,true,true))&&
+            !SqlServerNativeExistingDefaultFill.Accepts(prepared,new("reviewhash",2,true,false,true,true))&&prepared.Consume()&&!prepared.Consume(),
+            "exact affected NULL count, effect approval and one-use review");
+        // Signed bigint default association uses only the separate closed fill
+        // recognizer; it never broadens the previously admitted direct route.
+        CatalogSnapshot Big(CatalogSnapshot snap)
+        {
+            string literal="((-9223372036854775808.))";
+            JsonObject Wide(JsonObject j){j["typeName"]="bigint";j["max_length"]=8;j["precision"]=19;j["defaultDefinition"]=literal;return j;}
+            return CatalogSnapshot.Create(Engine.SqlServer,snap.Objects.Select(o=>
+            {
+                if(o.Key==selected)return o with{Definition=Wide(JsonNode.Parse(o.Definition)!.AsObject()).ToJsonString()};
+                if(o.Key==df){var j=JsonNode.Parse(o.Definition)!.AsObject();j["definition"]=literal;return o with{Definition=j.ToJsonString()};}
+                if(o.Key==table){var j=JsonNode.Parse(o.Definition)!.AsObject();Wide(j["columns"]![1]!.AsObject());
+                    j["children"]!.AsArray().Single(x=>x!["name"]!.GetValue<string>()==df.Name)!["definition"]=literal;return o with{Definition=j.ToJsonString()};}
+                return o;
+            }),snap.CoverageLimits);
+        }
+        Check(Analyze(Big(source),Big(target),selected) is null&&
+            SqlServerNativeExistingDefaultFill.Analyze(Big(source),Big(target),selected)?.Literal.Value==long.MinValue,
+            "full signed bigint literal accepted only in separate closed fill recognition");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

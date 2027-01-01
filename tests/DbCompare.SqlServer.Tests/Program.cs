@@ -9,6 +9,7 @@ if(args is ["--append-nullable-native-lab"])return await AppendNullableNativeLab
 if(args is ["--append-nullable-offline"])return SqlServerAppendNullableColumnsOffline.Run();
 if(args is ["--native-widening-lab"])return await NativeWideningLab.Run();
 if(args is ["--closed-widening-offline"])return SqlServerClosedWideningContractTests.Run();
+if(args is ["--native-existing-default-fill-lab"])return await NativeExistingDefaultFillLab.Run();
 if(args is ["--native-direct-nullability-lab"])return await NativeDirectNullabilityLab.Run();
 if(args is ["--direct-nullability-contract-offline"])return SqlServerDirectNullabilityContractTests.Run();
 if(args is ["--ordinary-table-commands-offline"])return SqlServerOrdinaryTableCommandsTests.Run();
