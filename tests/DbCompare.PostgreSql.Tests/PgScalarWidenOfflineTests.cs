@@ -63,14 +63,13 @@ internal static class PgScalarWidenOfflineTests
             Check(BindScalarWidenDraft(report,request with{ObjectIds=[id.Id,payload.Id]},source,target,witness) is null&&
                 BindScalarWidenDraft(report,request,source with{Columns=source.Columns.SetItem(1,source.Columns[1] with{HasMissingValue=true})},target,witness) is null&&
                 BindScalarWidenDraft(report,request,source,target with{Columns=target.Columns.Reverse().ToImmutableArray()},witness) is null,"scalar widen extra selection historical value and ordinal rejected "+newType.Name);
-            if(newType.Oid is 23 or 1043)
             {
                 var difference=report.Differences.Single(x=>x.Id==payload.Id);
                 Check(ScalarWidenLogicalCandidate(report,difference),"scalar widen normal comparison recognizes dedicated multi-column candidate "+newType.Name);
                 var synthetic=Planning.CreatePlan(report,request,[payload.Id],"-- detached",[]);
                 Check(RecognizedScalarWidenSelection(synthetic,report),"scalar widen generic selection explicitly belongs to typed route "+newType.Name);
                 var forged=synthetic with{Changes=synthetic.Changes.Select(c=>c with{SelectionGranularity="Independent PostgreSQL native scalar widening (typed review)"}).ToImmutableArray()};
-                Check(IsScalarWidenWebReview(forged)&&!ScalarWidenWebQualified&&PrepareScalarWidenWebExecution(forged,report) is null,
+                Check(IsScalarWidenWebReview(forged)&&!ScalarWidenCandidateQualified(report,difference)&&PrepareScalarWidenWebExecution(forged,report) is null,
                     "scalar widen closed normal Web gate and detached proof refused "+newType.Name);
                 var staticBlocked=false;try{_=PostgreSqlAdapter.Plan(report,request);}catch(PlanBlockedException){staticBlocked=true;}
                 Check(staticBlocked,"scalar widen no generic type-change fallback "+newType.Name);
@@ -80,7 +79,7 @@ internal static class PgScalarWidenOfflineTests
                 Check(metadata==ScalarWidenWebExecution.MetadataDigest(draft with{OriginalRows=afterWitness,Digest=ModelJson.Hash("other row proof")},aa,bb)&&
                     metadata!=ScalarWidenWebExecution.MetadataDigest(draft,aa,bb with{RawDigest=ModelJson.Hash("stale raw")}),
                     "scalar widen metadata-only preview excludes placeholder rows and binds actual raw observation "+newType.Name);
-                if(!rewrite)
+                if(newType.Oid==1043)
                 {
                     // Preserve actual legacy source report selectability on the
                     // independently qualified one-column VARCHAR path.
@@ -92,6 +91,25 @@ internal static class PgScalarWidenOfflineTests
                 }
             }
         }
+        Check(ScalarWidenWebTypes("numeric(10,2)","numeric(14,4)")==ScalarWidenWebFamily.NumericScale&&
+            ScalarWidenWebTypes("numeric(4,-2)","numeric(8,1)")==ScalarWidenWebFamily.NumericScale&&
+            ScalarWidenWebTypes("numeric(3,5)","numeric(5,6)")==ScalarWidenWebFamily.NumericScale,
+            "numeric Web shape recognition exact signed/over-precision scale containment");
+        Check(ScalarWidenWebTypes("numeric(10,2)","numeric(14,2)")==ScalarWidenWebFamily.NumericSameScale&&
+            !ScalarWidenFamilyQualified(ScalarWidenWebFamily.NumericSameScale),
+            "numeric same-scale widening remains separately unqualified");
+        Check(ScalarWidenWebTypes("numeric(10,2)","numeric(10,4)") is null&&ScalarWidenWebTypes("numeric(10,2)","numeric(20,1)") is null&&
+            ScalarWidenWebTypes("numeric(10,2)","numeric(1001,4)") is null&&ScalarWidenWebTypes("numeric(10,2)","numeric") is null&&
+            ScalarWidenWebTypes("numeric(10,2)","numeric(14,+4)") is null,
+            "numeric Web rejects narrowing integer digits/scale, noncanonical and unbounded");
+        Check(ScalarWidenWebTypes("time(3) without time zone","time(6) without time zone")==ScalarWidenWebFamily.TemporalPrecision&&
+            ScalarWidenWebTypes("timestamp(3) with time zone","timestamp(6) with time zone")==ScalarWidenWebFamily.TemporalPrecision&&
+            ScalarWidenWebTypes("timestamp(3) without time zone","timestamp(6) with time zone") is null&&
+            ScalarWidenWebTypes("time(6) without time zone","time(3) without time zone") is null&&
+            ScalarWidenWebTypes("timestamp(3) without time zone","timestamp(7) without time zone") is null,
+            "temporal Web recognition preserves zone semantics and rejects precision narrowing");
+        Check(!ScalarWidenNumericTemporalWebQualified&&!ScalarWidenNumericSameScaleWebQualified,
+            "numeric/temporal gates independent and closed");
         WireTests();
     }
     private static void WireTests()

@@ -11,7 +11,19 @@ public sealed partial class PostgreSqlAdapter
 {
     private const string ScalarWidenGranularity="Independent PostgreSQL native scalar widening (typed review)";
     private static readonly ConditionalWeakTable<ExportPlan,ScalarWidenWebExecution> ScalarWidenWebPlans=new();
-    public static bool ScalarWidenWebQualified=>ScalarWidenNativeGatePassed;
+    // Separate admissions: qualifying integer/VARCHAR never opens numeric
+    // or temporal precision. Same-scale numeric is a distinct native
+    // physical recorte (no executed evidence yet), not a rewrite trial.
+    public static bool ScalarWidenNumericTemporalWebQualified=>false;
+    internal static bool ScalarWidenNumericSameScaleWebQualified=>false;
+    public static bool ScalarWidenWebQualified=>ScalarWidenNativeGatePassed||ScalarWidenNumericTemporalWebQualified||ScalarWidenNumericSameScaleWebQualified;
+    internal enum ScalarWidenWebFamily { IntegerOrVarchar,NumericScale,NumericSameScale,TemporalPrecision }
+    internal static bool ScalarWidenFamilyQualified(ScalarWidenWebFamily family)=>family switch
+    {
+        ScalarWidenWebFamily.IntegerOrVarchar=>ScalarWidenNativeGatePassed,
+        ScalarWidenWebFamily.NumericScale or ScalarWidenWebFamily.TemporalPrecision=>ScalarWidenNumericTemporalWebQualified,
+        ScalarWidenWebFamily.NumericSameScale=>ScalarWidenNumericSameScaleWebQualified,_=>false
+    };
     public static bool IsScalarWidenWebReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.SelectionGranularity==ScalarWidenGranularity);
 
     private static bool ScalarWidenVarcharLength(string type,out int length)
@@ -22,6 +34,49 @@ public sealed partial class PostgreSqlAdapter
             length is >=1 and <=10485760&&type==prefix+length.ToString(CultureInfo.InvariantCulture)+")";
     }
     private static int IntegerRank(string type)=>type switch{"smallint"=>1,"integer"=>2,"bigint"=>3,_=>0};
+    private static NativeScalarSpec? ScalarWidenNumericDeclaration(string text)
+    {
+        const string prefix="numeric(";
+        if(!text.StartsWith(prefix,StringComparison.Ordinal)||!text.EndsWith(')'))return null;
+        var parts=text[prefix.Length..^1].Split(',');
+        if(parts.Length!=2||!int.TryParse(parts[0],NumberStyles.None,CultureInfo.InvariantCulture,out var p)||
+            !int.TryParse(parts[1],NumberStyles.AllowLeadingSign,CultureInfo.InvariantCulture,out var scale)||
+            p is <1 or >1000||scale is <-1000 or >1000||
+            text!=prefix+p.ToString(CultureInfo.InvariantCulture)+","+scale.ToString(CultureInfo.InvariantCulture)+")")return null;
+        return new(Engine.PostgreSql,NativeScalarKind.Numeric,Precision:p,Scale:scale);
+    }
+    private static NativeScalarSpec? ScalarWidenTemporalDeclaration(string text)
+    {
+        foreach(var (prefix,suffix,kind) in new[]{
+            ("time(",") without time zone",NativeScalarKind.Time),
+            ("timestamp(",") without time zone",NativeScalarKind.Timestamp),
+            ("timestamp(",") with time zone",NativeScalarKind.TimestampTz)})
+        {
+            if(!text.StartsWith(prefix,StringComparison.Ordinal)||!text.EndsWith(suffix,StringComparison.Ordinal))continue;
+            if(text.Length!=prefix.Length+1+suffix.Length||text[prefix.Length] is <'0' or >'6')return null;
+            return new(Engine.PostgreSql,kind,Scale:text[prefix.Length]-'0');
+        }
+        return null;
+    }
+    internal static ScalarWidenWebFamily? ScalarWidenWebTypes(string oldType,string newType)
+    {
+        if(IntegerRank(oldType)>0&&IntegerRank(newType)>IntegerRank(oldType)||
+            ScalarWidenVarcharLength(oldType,out var oldLength)&&ScalarWidenVarcharLength(newType,out var newLength)&&newLength>oldLength)return ScalarWidenWebFamily.IntegerOrVarchar;
+        if(ScalarWidenNumericDeclaration(oldType) is {} a&&ScalarWidenNumericDeclaration(newType) is {} b&&NativeScalarContract.IsWidening(a,b))
+            return a.Scale==b.Scale?ScalarWidenWebFamily.NumericSameScale:ScalarWidenWebFamily.NumericScale;
+        if(ScalarWidenTemporalDeclaration(oldType) is {} from&&ScalarWidenTemporalDeclaration(newType) is {} to&&NativeScalarContract.IsWidening(from,to))
+            return ScalarWidenWebFamily.TemporalPrecision;
+        return null;
+    }
+    private static ScalarWidenWebFamily? ScalarWidenNativeFamily(W.Rule rule)=>rule.NewType.Kind switch
+    {
+        W.Kind.Int or W.Kind.BigInt or W.Kind.VarChar=>ScalarWidenWebFamily.IntegerOrVarchar,
+        W.Kind.Numeric=>rule.OldType.Scale==rule.NewType.Scale?ScalarWidenWebFamily.NumericSameScale:ScalarWidenWebFamily.NumericScale,
+        W.Kind.Time or W.Kind.Timestamp or W.Kind.TimestampTz=>ScalarWidenWebFamily.TemporalPrecision,_=>null
+    };
+    internal static bool ScalarWidenCandidateQualified(ComparisonReport report,Difference d)=>
+        ScalarWidenLogicalCandidate(report,d)&&ScalarWidenWebTypes(Parse<ColumnDef>(d.TargetDefinition!).Type,Parse<ColumnDef>(d.SourceDefinition!).Type) is {} family&&ScalarWidenFamilyQualified(family);
+
     // Pure recognition determines the dedicated preview route *only*. Never
     // grants Apply without actual typed native observations and weak binding.
     internal static bool ScalarWidenLogicalCandidate(ComparisonReport report,Difference d)
@@ -37,9 +92,7 @@ public sealed partial class PostgreSqlAdapter
             var x=Parse<ColumnDef>(a.Definition);var y=Parse<ColumnDef>(b.Definition);
             if(x with{Type=y.Type}!=y||x.TypeSchema!="pg_catalog"||x.Identity!=""||x.Generated!=""||x.Default is not null||x.OwnedSequence||
                x.Collation is not null||x.CollationSchema is not null||x.Compression!=""||x.Storage!=x.TypeStorage||x.Options is not null||x.StatisticsTarget!=-1||!x.IsLocal||x.InheritanceCount!=0)return false;
-            var typeCandidate=IntegerRank(y.Type)>0&&IntegerRank(x.Type)>IntegerRank(y.Type)||
-                ScalarWidenVarcharLength(y.Type,out int oldLength)&&ScalarWidenVarcharLength(x.Type,out int newLength)&&newLength>oldLength;
-            if(!typeCandidate)return false;
+            if(ScalarWidenWebTypes(y.Type,x.Type) is null)return false;
             var colsA=OrderedAppendColumns(report.Source,table);var colsB=OrderedAppendColumns(report.Target,table);
             // The independently qualified legacy single-column VARCHAR
             // scope retains its original planner, gates, review and writer.
@@ -56,7 +109,7 @@ public sealed partial class PostgreSqlAdapter
     private static ComparisonReport PromoteScalarWidenCandidates(ComparisonReport report)
     {
         if(!ScalarWidenWebQualified)return report;
-        return report with{Differences=report.Differences.Select(d=>ScalarWidenLogicalCandidate(report,d)?
+        return report with{Differences=report.Differences.Select(d=>ScalarWidenCandidateQualified(report,d)?
             d with{ExportSupported=true,UnsupportedReason=null,SelectionGranularity=ScalarWidenGranularity,Risks=d.Risks.Where(r=>r!=Risk.Unsupported).Append(Risk.Unknown).Distinct().ToImmutableArray()}:d).ToImmutableArray()};
     }
     public static bool RecognizedScalarWidenSelection(ExportPlan plan,ComparisonReport report)=>
@@ -70,6 +123,8 @@ public sealed partial class PostgreSqlAdapter
     private static async Task<ExportPlan?> TryScalarWidenWebPlan(ComparisonReport report,SelectionRequest selection,Endpoint source,Endpoint target,CancellationToken ct)
     {
         if(!RequestsScalarWiden(report,selection))return null;
+        if(selection.ObjectIds.Length==1&&report.Differences.SingleOrDefault(d=>d.Id==selection.ObjectIds[0]) is {} selected&&
+            !ScalarWidenCandidateQualified(report,selected))throw new PlanBlockedException("pg_scalar_widen_gate","This native widening family is not admitted.");
         if(!ScalarWidenWebQualified)throw new PlanBlockedException("pg_scalar_widen_gate","Exact native scalar widening is not admitted.");
         if(selection.ObjectIds.Length!=1||selection.AllowDestructive||selection.IncludeDependencies)
             throw new PlanBlockedException("pg_scalar_widen_selection","Select one independently reviewed widening without dependency closure.");
@@ -82,8 +137,12 @@ public sealed partial class PostgreSqlAdapter
             throw new PlanBlockedException("pg_scalar_widen_endpoint","Exact independent read endpoints required.");
         var a=await ReadScalarWidenEndpoint(s,table,column,false,false,ct);var initial=await ReadScalarWidenEndpoint(t,table,column,false,false,ct);
         var rule=W.Describe(a.Native.Columns.Single(c=>c.Column==column),initial.Native.Columns.Single(c=>c.Column==column));
-        if(rule is null)throw new PlanBlockedException("pg_scalar_widen_rule","Exact native scalar widening rule unavailable.");
-        var rewrite=rule.Physical==W.PhysicalExpectation.IntegerRewriteRequired;
+        if(rule is null||ScalarWidenNativeFamily(rule) is not {} family||!ScalarWidenFamilyQualified(family))
+            throw new PlanBlockedException("pg_scalar_widen_rule","Exact admitted native scalar widening rule unavailable.");
+        // Use the same physical expectation as the locked native executor.
+        // NUMERIC with changed scale has a rewrite expectation; do not use
+        // the metadata-only VARCHAR/temporal branch for it.
+        var rewrite=ScalarWidenRequiresRewrite(rule);
         var b=rewrite?await ReadScalarWidenEndpoint(t,table,column,true,false,ct):initial;
         if(a.Catalog.Fingerprint!=report.SourceFingerprint||b.Catalog.Fingerprint!=report.TargetFingerprint||
             !SameScalarWidenScope(initial.Native,b.Native)||initial.Catalog.Fingerprint!=b.Catalog.Fingerprint||
@@ -96,8 +155,10 @@ public sealed partial class PostgreSqlAdapter
             ??throw new PlanBlockedException("pg_scalar_widen_scope","Exact independent native widening scope unavailable.");
         var proof=ScalarWidenWebExecution.MetadataDigest(draft,a,b);
         var plan=Planning.CreatePlan(report,selection,included,ScalarWidenWebScript(draft),
-            [draft.ExpectedRewrite?"Native integer widening rewrites the destination heap, retaining relation identity and all values. Verify free space, WAL capacity and exclusive maintenance.":
-               "Native VARCHAR widening requires metadata-only change and unchanged heap file, values and nullability.",
+            [draft.ExpectedRewrite?(draft.Rule.Physical==W.PhysicalExpectation.IntegerRewriteRequired?
+               "Native integer widening requires rewriting the destination heap, retaining relation identity and all values. Verify free space, WAL capacity and exclusive maintenance.":
+               "Native numeric scale widening requires the reviewed physical heap rewrite on this PostgreSQL recorte, retaining relation identity and exact values. Verify free space, WAL capacity and exclusive maintenance."):
+               "Native widening requires unchanged heap file, exact values and nullability (no physical rewrite in this qualified recorte).",
              "The complete existing destination row witness is acquired under the actual legitimate owner's credentials at Apply; metadata preview does not attest row values.",
              "Confirm restorable backup and exclusive maintenance. No source rows are copied; backup content is not attested by this product review.",
              "Scoped native scalar widening metadata SHA-256: "+proof]);
@@ -106,7 +167,7 @@ public sealed partial class PostgreSqlAdapter
     }
 
     public static ScalarWidenWebExecution? PrepareScalarWidenWebExecution(ExportPlan plan,ComparisonReport report)=>
-        ScalarWidenWebQualified&&ScalarWidenWebPlans.TryGetValue(plan,out var actual)&&actual.MatchesPlan(plan)&&actual.MatchesReport(report)?actual:null;
+        ScalarWidenWebQualified&&ScalarWidenWebPlans.TryGetValue(plan,out var actual)&&actual.Qualified&&actual.MatchesPlan(plan)&&actual.MatchesReport(report)?actual:null;
 
     public sealed class ScalarWidenWebExecution
     {
@@ -121,6 +182,7 @@ public sealed partial class PostgreSqlAdapter
         public string Owner=>draft.Owner;
         public CatalogObject Expected=>draft.ExpectedTarget.Objects.Single(o=>o.Id==draft.Column.Id);
         public bool ExpectedRewrite=>draft.ExpectedRewrite;
+        internal bool Qualified=>ScalarWidenNativeFamily(draft.Rule) is {} family&&ScalarWidenFamilyQualified(family);
         public string? RewriteEffect=>ExpectedRewrite?
             "PostgreSQL: o alargamento de "+draft.Rule.OldType.CanonicalType+" para "+draft.Rule.NewType.CanonicalType+
             " exige reescrita física nativa da tabela "+draft.Table.DisplayName+". Os valores e a identidade da relação devem ser preservados. "+
@@ -135,11 +197,11 @@ public sealed partial class PostgreSqlAdapter
         internal bool MatchesReport(ComparisonReport value)=>value.Engine==report.Engine&&value.SourceEndpoint==report.SourceEndpoint&&value.TargetEndpoint==report.TargetEndpoint&&
             value.SourceFingerprint==report.SourceFingerprint&&value.TargetFingerprint==report.TargetFingerprint&&
             ModelJson.Hash(ModelJson.Serialize(value.Differences))==ModelJson.Hash(ModelJson.Serialize(report.Differences));
-        public bool MatchesFreshPlan(ExportPlan fresh)=>ScalarWidenWebQualified&&ScalarWidenWebPlans.TryGetValue(fresh,out var other)&&
+        public bool MatchesFreshPlan(ExportPlan fresh)=>Qualified&&ScalarWidenWebPlans.TryGetValue(fresh,out var other)&&other.Qualified&&
             other.MatchesPlan(fresh)&&other.EvidenceSha256==EvidenceSha256&&fresh.PlanSha256==planHash;
         public bool Bind(ExportPlan approved,DateProtectionIdentity a,DateProtectionIdentity b,string? digest)
         {
-            if(!ScalarWidenWebQualified||Volatile.Read(ref consumed)!=0||!MatchesPlan(approved)||digest!=EvidenceSha256||a==b||
+            if(!Qualified||Volatile.Read(ref consumed)!=0||!MatchesPlan(approved)||digest!=EvidenceSha256||a==b||
                 !a.Matches(draft.Source.Environment.Database)||!b.Matches(draft.Target.Environment.Database))return false;
             if(sourcePhysical is not null||targetPhysical is not null)return sourcePhysical==a&&targetPhysical==b;
             sourcePhysical=a;targetPhysical=b;return true;
