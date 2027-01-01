@@ -27,3 +27,13 @@ As duas últimas provas usaram a mesma árvore produto `2e178d73887fe6f2f2391bfd
 SQL Server: dez variantes representativas (VARCHAR, NVARCHAR, VARBINARY, inteiros, decimal/numeric, time/datetime2/datetimeoffset). As primeiras três passaram na execução inicial; a quarta identificou `error 229` quando o perfil sem UPDATE tentou ampliar `smallint` → `int`. A rejeição é preservada, e só as sete variantes restantes foram ensaiadas num laboratório novo com UPDATE legitimamente atribuído na criação (85/85). Não houve alteração de permissões de utilizadores existentes. Recibos `335d7d5beabf5056ef494b41848854aa0920c7055e443c861051d4574a7a0995` (parcial, inclui rejeição) e `6897f1e50919e214e43cf8d232281d183f9274eb3ec15e17f6bbf82918dcbcb7` (sete restantes). Identidade da tabela e partição/hobt preservadas nos cenários; não certifica ausência de reescrita física.
 
 PostgreSQL: nove variantes nativas, **100/100 verificações**. Inteiros e as três ampliações NUMERIC ensaiadas mudaram o relfilenode; VARCHAR e a precisão de TIME/TIMESTAMP/TIMESTAMPTZ ensaiadas mantiveram-no. Identidades lógicas, valores, NULL, duplicados, rollback, ACL e origem/restore/objetos não selecionados preservados. Recibo `400e6ddc19a05e85468072fe9ba664e663a5157d3a2e39b72876e05ce0976672`. São referências de motor; os executores tipados e a aplicação Web serão qualificados separadamente antes de mudar a matriz.
+
+### Executores tipados fechados (SQL Server e PostgreSQL)
+
+| Candidato congelado | Ensaio | Resultado | Recibo SHA-256 |
+|---|---|---:|---|
+| `67045d252e8b3130ab9b0ce71aaaffccf7547f3e` | SQL Server finite VARCHAR/NVARCHAR/VARBINARY e inteiros | 85/85 | `fe31ae9b33d28a015108e5740157befc9156b553c8761431b03ccc139e8e4373` |
+| `bbec100154260a04f05f68a5a721b1c6160118ae` | SQL Server precisão numérica e temporal | 85/85 | `5be27ff0f3a217ebe691c058752733be6f7eadbfe8a63c44e2667b94eabf7dea` |
+| `629a260bad626e5b91290f1d8aebc7c7a526a32f` | PostgreSQL VARCHAR(8)→VARCHAR(32), smallint→integer | 36/36 | `6b27d3566f7a088504b0f0138ddcbfc314c1d356e9fb13b321248f73e2393e5a` |
+
+Os executores específicos validaram rollback e commit independentes, recomparação e preservação do conjunto integral de dados no recorte, identidades, ACL e objetos não selecionados; inventário Docker, origem, cópia restaurada e build permaneceram intactos. SQL Server preservou as identidades físicas observadas, o que não comprova ausência de reescrita. PostgreSQL observou mudança efetiva do relfilenode no alargamento de inteiro, mediante confirmação explícita, e manutenção do ficheiro no VARCHAR. A execução normal Web dos novos recortes ainda não está qualificada; o percurso anterior não é alterado por esta evidência.
