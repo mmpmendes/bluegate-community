@@ -740,6 +740,7 @@ fillSrc[0]=fillSrc[0] with {Definition=fillSourceTable.ToJsonString()};
 var fillState=State(VersionSnap(16,fillSrc),VersionSnap(16,fillDst));
 var fillReport=fillState.Report;var fillRequest=Selection(fillReport,fillSrc[1].Id);
 var fillCandidate=SqlServerNullFillPreview.Observe(fillReport,fillRequest);
+Check(SqlServerNativeFillReview.Describe(fillReport,fillSrc[1].Key)is null&&SqlServerNativeFillReview.Promote(fillReport)==fillReport,"legacy positive single-column fill remains on existing review path");
 Check(fillCandidate is {Literal:7} && fillCandidate.Column==fillSrc[1].Key && fillCandidate.Constraint==fillSrc[^1].Key,
     "SQL NULL fill identifies same named literal DEFAULT in ordinary int heap");
 Check(!fillReport.Differences.Single(x=>x.Id==fillSrc[1].Id).ExportSupported &&

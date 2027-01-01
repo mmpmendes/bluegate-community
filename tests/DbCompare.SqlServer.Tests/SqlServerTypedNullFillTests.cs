@@ -114,6 +114,32 @@ internal static class SqlServerTypedNullFillTests
             !Accepts(review,ok with{EffectSha256=ModelJson.Hash("other")})&&!Accepts(review,ok with{BackupConfirmed=false})&&!Accepts(review,ok with{MaintenanceConfirmed=false}),
             "exact independent historical effect/count/backup/maintenance acknowledgement");
         Check(review.Consume()&&!review.Consume(),"review consumed once before mutation");
+        ComparisonReport FillReport(CatalogSnapshot a,CatalogSnapshot b)
+        {
+            var l=a.Objects.Single(o=>o.Key==column);var r=b.Objects.Single(o=>o.Key==column);
+            var d=new Difference(column.Id,column,ChangeAction.Change,l.Definition,r.Definition,false,"inventory",[],[Risk.Unknown]);
+            return new(Engine.SqlServer,a,b,[d],[],SourceEndpoint:new("source","dbcmp"),TargetEndpoint:new("target","dbcmp"));
+        }
+        var report=FillReport(src,dst);var typedRoute=SqlServerNativeFillReview.Describe(report,column);
+        Check(typedRoute is {Typed:not null,Signed:null,Admitted:false}&&typedRoute.Update==unicode.Update&&typedRoute.Tighten==unicode.Tighten,
+            "typed existing DEFAULT fill owns separately gated historical effect route");
+        var signedReport=FillReport(Side(false,"bigint",8,19,0,"((-7))"),Side(true,"bigint",8,19,0,"((-7))",source:false));
+        Check(SqlServerNativeFillReview.Describe(signedReport,column)is {Signed:not null,Typed:null,Admitted:false},
+            "signed integer fill uses its independent exact native gate");
+        var promoted=SqlServerNativeFillReview.Promote(report);
+        var rr=new SelectionRequest(promoted.SourceFingerprint,promoted.TargetFingerprint,[column.Id],false,false,promoted.SourceEndpoint,promoted.TargetEndpoint);
+        Check(promoted.Differences.Single() is {ExportSupported:true,SelectionGranularity:SqlServerNativeFillReview.DraftLabel},
+            "actual comparison promotion marks only separately reviewed historical fill");
+        var draftPlan=SqlServerNativeFillReview.Plan(promoted,rr);
+        Check(draftPlan.Script.Contains("-- "+unicode.Update)&&draftPlan.Script.Contains("-- "+unicode.Tighten)&&
+            SqlServerNativeFillReview.Prepare(draftPlan,promoted)is null,"closed preview contains two exact commented statements, no execution");
+        var fake=draftPlan with{Changes=draftPlan.Changes.Select(x=>x with{SelectionGranularity=SqlServerNativeFillReview.ApplyLabel}).ToImmutableArray()};
+        var old=draftPlan with{Changes=draftPlan.Changes.Select(x=>x with{SelectionGranularity="Independent reviewed integer nullability tightening"}).ToImmutableArray()};
+        Check(SqlServerNativeFillReview.Prepare(fake,promoted)is null&&SqlServerNativeFillReview.OwnsSelection(old,promoted)&&SqlServerNativeFillReview.Prepare(old,promoted)is null,
+            "forged admitted or direct operation cannot bypass opaque native fill review");
+        Check(SqlServerNativeFillReview.Describe(FillReport(src,Side(true,"nvarchar",16,0,0,null,coll,false)),column)is null&&
+            SqlServerNativeFillReview.Describe(FillReport(dst,src),column)is null&&
+            SqlServerNativeNullabilityReview.Candidate(src,dst,column)is null,"no missing-default or relaxation fill; direct NULL and historical fill disjoint");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

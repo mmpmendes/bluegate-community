@@ -1,5 +1,6 @@
 import unittest
-from column_widen_normal_web import Bridge, WebWidenLab, command_matches, apply_body, rewrite, LEGACY, REVERSE, STALE
+import json
+from column_widen_normal_web import Bridge, WebWidenLab, command_matches, safe_review_diagnostic, matrix_cases, SQL_LEGACY_CASES, apply_body, rewrite, LEGACY, REVERSE, STALE
 from column_widen_native_reference import SQL_CASES, PG_CASES
 
 class H:LAB='offline'
@@ -21,6 +22,18 @@ class WidenWebTests(unittest.TestCase):
         for mutant in (display+'\n'+wrapper,display+'\nDROP TABLE dbo.u;',display.replace('varchar(32)','varchar(8)'),display.replace("NULL;';","NULL; DROP TABLE u;';"),display.replace("NULL;';","NULL;', @x=1;")):
             self.assertFalse(command_matches(mutant,e,True,True))
         self.assertFalse(command_matches(display,e,True,False))
+    def test_review_diagnostics_no_runtime_guard_or_credentials(self):
+        c=SQL_CASES[0]
+        e='ALTER TABLE dbo.'+c.name+' ALTER COLUMN payload varchar(32) COLLATE C NULL;'
+        p={'changes':[{'selectionGranularity':'Independent reviewed finite widening (fresh physical and statistics evidence required)'}]}
+        r={'eligible':False,'destructive':False,'source':{'password':'SECRETSTRING'},'target':None,'reason':'endpoint SECRETSTRING','ddl':{'sql':"EXEC sys.sp_executesql N'IF SERVERPROPERTY(''ServerName'') = ''SECRETSTRING'' THROW 50000;\n"+e+"';",'wideningEvidenceSha256':'e'*64}}
+        diag=safe_review_diagnostic(c,e,p,r)
+        self.assertEqual(diag['observedAlterCommands'],[e])
+        self.assertEqual(diag['wrapperCount'],1)
+        self.assertTrue(diag['oldEvidencePresent'])
+        self.assertNotIn('SECRETSTRING',json.dumps(diag))
+        self.assertNotIn('e'*64,json.dumps(diag))
+        self.assertIn('sha256',diag['reason'])
     def test_exact_pg_display_and_rewrite(self):
         e='ALTER TABLE s.t ALTER COLUMN payload TYPE pg_catalog.int4;'
         self.assertTrue(command_matches('-- '+e,e,True))
@@ -49,6 +62,17 @@ class WidenWebTests(unittest.TestCase):
         expected={'bg_col_widen_numeric':'pg_catalog.numeric(14,4)','bg_col_widen_numeric_neg':'pg_catalog.numeric(8,1)','bg_col_widen_numeric_pos':'pg_catalog.numeric(5,6)','bg_col_widen_time':'pg_catalog.time(6)','bg_col_widen_timestamp':'pg_catalog.timestamp(6)','bg_col_widen_timestamptz':'pg_catalog.timestamptz(6)'}
         for c in lab.cases:
             if c.name in expected:self.assertTrue(lab.expected_sql(c).endswith('TYPE '+expected[c.name]+';'))
+    def test_explicit_sql_legacy_single_and_multi_scopes(self):
+        lab=WebWidenLab(H(),'SqlServer')
+        native=matrix_cases(lab,'admitted','native',None)
+        self.assertEqual(len(native),9)
+        self.assertFalse(set(x.name for x in native)&SQL_LEGACY_CASES)
+        for name in SQL_LEGACY_CASES:
+            self.assertEqual([x.name for x in matrix_cases(lab,'admitted','legacy-single',[name])],[name,REVERSE])
+        self.assertEqual(set(x.name for x in matrix_cases(lab,'admitted','multi',None)),set(x.name for x in lab.cases))
+        for requests in (None,['bg_sql_widen_varchar','bg_sql_widen_nvarchar'],['bg_sql_widen_varbinary']):
+            with self.assertRaises(ValueError):matrix_cases(lab,'admitted','legacy-single',requests)
+        with self.assertRaises(ValueError):matrix_cases(lab,'admitted','native',['bg_sql_widen_varchar'])
     def test_cases_match_native_reference(self):
         a=WebWidenLab(H(),'SqlServer');b=WebWidenLab(H(),'PostgreSql')
         self.assertEqual(a.cases[:-3],SQL_CASES)

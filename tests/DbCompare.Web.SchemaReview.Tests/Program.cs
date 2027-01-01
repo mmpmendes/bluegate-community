@@ -1,11 +1,15 @@
 using System.Reflection;
 using DbCompare.Core;
 
+if(args is ["--native-existing-fill-web-policy"]){NativeFillClosedWebTests.Run(Assembly.Load("DbCompare.Web"));return;}
+
 if(args is ["--native-direct-nullability-web-policy"]){NativeNullabilityClosedWebTests.Run(Assembly.Load("DbCompare.Web"));return;}
 
 if(args is ["--nullable-append-web-policy"]){PgNullableAppendWebPolicyTests.Run();return;}
 
 if(args is ["--scalar-widen-web-policy"]){PgScalarWidenWebPolicyTests.Run();return;}
+
+if(args is ["--fill-product-web-policy"]){PgFillProductWebPolicyTests.Run();return;}
 
 if(args is ["--broad-append-web-policy"]){PgBroadAppendWebPolicyTests.Run();return;}
 
@@ -19,11 +23,13 @@ AppendNullableClosedWebTests.Run(assembly);
 NativeWideningClosedWebTests.Run(assembly);
 IntegerDefaultClosedWebTests.Run(assembly);
 NativeNullabilityClosedWebTests.Run(assembly);
+NativeFillClosedWebTests.Run(assembly);
 PgNullableAppendWebPolicyTests.Run();
 PgScalarWidenWebPolicyTests.Run();
 PgRequiredDefaultProductPolicyTests.Run();
 PgDirectNullProductWebPolicyTests.Run();
 PgBroadAppendWebPolicyTests.Run();
+PgFillProductWebPolicyTests.Run();
 var workspaceType=assembly.GetType("Workspace",true)!;
 const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
 var runDir=Path.Combine(Path.GetTempPath(),"bluegate-schema-review-"+Guid.NewGuid().ToString("N"));

@@ -1,5 +1,5 @@
 import unittest
-from column_signed_default_normal_web import Bridge,sql_commands,pg_commands,exact_commands,approved,check_sql_effect,SQL_EVIDENCE,SQL_EFFECT,SQL_ROWS
+from column_signed_default_normal_web import Bridge,sql_commands,pg_commands,exact_commands,approved,check_sql_effect,SQL_EVIDENCE,SQL_EFFECT,SQL_ROWS,no_fixture_credentials
 from sql_integer_default_typed_native import CASES
 
 class SignedDefaultWebTests(unittest.TestCase):
@@ -39,6 +39,13 @@ class SignedDefaultWebTests(unittest.TestCase):
         self.assertNotIn(SQL_EFFECT,payload);self.assertNotIn(SQL_ROWS,payload)
         r['ddl'][SQL_ROWS]=3
         with self.assertRaises(AssertionError):check_sql_effect(r,c,3)
+    def test_public_payload_credential_and_private_journal_detection(self):
+        secrets=('synthetic-reader-secret','synthetic-writer-secret')
+        self.assertTrue(no_fixture_credentials({'evidenceSha256':'a'*64,'source':'127.0.0.1'},secrets))
+        self.assertFalse(no_fixture_credentials({'nested':{'code':secrets[1]}},secrets))
+        self.assertFalse(no_fixture_credentials({'message':'Host=local;Password=unexpected'},secrets))
+        self.assertFalse(no_fixture_credentials({'targetJournal':{'digest':'a'*64}},secrets))
+        self.assertFalse(no_fixture_credentials({'connectionString':'Host=local;Database=dbcmp'},secrets))
     def test_separate_required_effect_consent(self):
         b=Bridge('label','evidenceSha','ok')
         r={'revisionId':'r','reviewHash':'h','planHash':'p','confirmation':'c'}

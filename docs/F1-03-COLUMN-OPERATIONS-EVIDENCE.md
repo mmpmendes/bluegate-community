@@ -40,3 +40,16 @@ PostgreSQL: nove variantes nativas, **100/100 verificações**. Inteiros e as tr
 Os executores específicos validaram rollback e commit independentes, recomparação e preservação do conjunto integral de dados no recorte, identidades, ACL e objetos não selecionados; inventário Docker, origem, cópia restaurada e build permaneceram intactos. SQL Server preservou as identidades físicas observadas, o que não comprova ausência de reescrita. PostgreSQL observou mudança efetiva do relfilenode no alargamento de inteiro, mediante confirmação explícita, e manutenção do ficheiro no VARCHAR. A execução normal Web dos novos recortes ainda não está qualificada; o percurso anterior não é alterado por esta evidência.
 
 Total dos executores fechados: 294/294 (SQL Server 170, PostgreSQL 124). No ensaio PostgreSQL alargado, as três variantes numéricas reescreveram o ficheiro da tabela com confirmação prévia; as três temporais preservaram-no. Todos os valores e identidades do catálogo foram reavaliados. A ligação Web está preparada mas as novas admissões continuam fechadas até à prova normal.
+
+## ADD nullable PostgreSQL de famílias nativas adicionais — executor fechado
+
+- Candidato `9887a1c9fbaf1ac2401f8884165617ef6580bc1a`, árvore `56e0c5966d3aa0ea7295f0515dad448cad1885f4`: **28/28** (9 verificações do driver e 19 do laboratório, incluindo limpeza). Recibo SHA-256 `67659fc1559764217359391fa67512282c37e15499a78550a49bd7203595b33f`. Dez colunas novas por ordem ordinal exata, todos os dados históricos novos NULL, valores anteriores e identidade da heap/tipo de linha intactos, nova estrutura TOAST com índice e dependência internos comprovados, extremo de valores e rollback. Referência independente origem/restauro e ACL inalteradas. O primeiro ensaio parou no teste, antes do driver, devido a OIDs JSON representados como texto (recibo `3e646b6cb99321fe5caf6040d957c3a95f15b4d018b0c302a01defa4a0121d0a`); só a fixture foi corrigida. Falta comprovar o percurso Web normal.
+
+## DEFAULT inteiro assinado e zero — executores fechados
+
+| Ensaio | Resultado | Recibo SHA-256 |
+|---|---:|---|
+| SQL Server `f33d7e7`: 12 cenários, limites, criação/substituição, histórico/futuro e negativos | 184/184 (66 driver + 118 laboratório) | `ada15b835d04f6f110ac9178cc240cb03acf392c6c15b4ddcd8d19a98194ae33` |
+| PostgreSQL `4e1e28fcf047d52b8a748e33c9f119b472ccda36`, árvore `9f2431e63fb6a64776060927d3bcd4e8ba438612`: ADD obrigatório assinado/zero, lock, rollback e commit | 36/36 (11 driver + 24 laboratório + limpeza final) | `7c58a09d9c350346f3e164c52a407b24377d0508b56c54adbfe12ccf1a066527` |
+
+O primeiro candidato PostgreSQL rejeitou antes de executar a alteração (`locked_preflight`, recibo `dca9a16bd1d177308503dac1c0db118357d95b75a9d090d49a178bc60ba3a5a5`). O ensaio corrigido reproduziu o timeout nativo de `pg_get_expr` com `ACCESS EXCLUSIVE` na relação e verificou o mesmo inventário de catálogo por jornal de consultas somente de leitura e observação nativa independente de identidade/ACL/dependências sob o lock; não retirou a verificação do escritor ou a observação normal antes/depois. Preservou o valor histórico anterior 8 e o DEFAULT futuro 9 e validou o novo sufixo. A contraparte Web está preparada mas não concluída até à prova real normal.

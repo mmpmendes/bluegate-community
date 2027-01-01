@@ -177,6 +177,20 @@ def sql_exercise(api,lab,cases,names,mode,b,writer,reader,source,restored,backup
         results.append({'case':c.name,'state':'committed','checks':h.N-start})
     return results
 
+def no_fixture_credentials(payload,secrets):
+    # Only inspect fixture-generated credentials and raw connection-string
+    # markers. Never print a response body or its matching secret.
+    text=json.dumps(payload,ensure_ascii=False)
+    return all(secret and secret not in text for secret in secrets) and not re.search(
+        r'(?i)\b(?:Password|Pwd)\s*=|"(?:connectionString|targetJournal|sourceJournal)"\s*:',text)
+
+def pg_public_metadata_safe(api,lab,paths):
+    h=lab.h
+    for path in paths:
+        status,payload=api.req(path)
+        h.check(status==200 and no_fixture_credentials(payload,(h.READ,h.WRITE,h.PASSWORD)),
+                'PG required DEFAULT public '+path+' contains neither fixture credentials nor private journal')
+
 def pg_exercise(api,lab,mode,b,writer,reader,source,restored,backup):
     h=lab.h;src,dst=lab.names;n=lab.qname(TABLE);start=h.N
     api.compare('ddl');page=rows(api,lab,TABLE)
@@ -189,10 +203,12 @@ def pg_exercise(api,lab,mode,b,writer,reader,source,restored,backup):
         refused(api,h,requested,writer,TABLE);h.check(lab.state_columns(dst,NAMES)==initial,'closed actual target exact')
         return [{'case':TABLE,'state':'closed','checks':h.N-start}]
     r,count=review(api,lab,b,requested,requested,pg_commands(),True,mode=='admitted')
+    pg_public_metadata_safe(api,lab,('preview','review','status','history'))
     if mode=='closed':
         api.apply(r,writer,'export-only');h.check(lab.state_columns(dst,NAMES)==initial,'closed target untouched')
         return [{'case':TABLE,'state':'closed','checks':h.N-start}]
     auth(api,lab,NAMES,r,writer,reader,b,True);commit(api,h,r,writer,b,True,count)
+    pg_public_metadata_safe(api,lab,('status','history'))
     api.compare('ddl');page=rows(api,lab,TABLE);h.check(all(page['Column',x]['state']=='Equal' for x in PG_COLUMNS),'normal recompare complete signed/zero suffix equal')
     new=lab.native_history(dst,TABLE)
     h.check(new[:2]==history and lab.raw_history(dst,TABLE)==raw and lab.physical(dst,TABLE)==physical,'native prefix missing-value history and heap identity exact')
@@ -266,7 +282,10 @@ def main():
                     try:server.wait(timeout=10)
                     except subprocess.TimeoutExpired:server.kill();server.wait(timeout=5)
     finally:
-        if log.exists():log.write_text(log.read_text(errors='replace').replace(h.READ,'[redacted]').replace(h.WRITE,'[redacted]').replace(h.PASSWORD,'[redacted]'))
+        if log.exists():
+            safe=log.read_text(errors='replace')
+            for secret in (h.READ,h.WRITE,h.PASSWORD,lab.nonce,*lab.markers):safe=safe.replace(secret,'[redacted]')
+            log.write_text(safe)
         for node in (*lab.names,lab.restore_name):h.cleanup_container(node)
         if made:
             assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB

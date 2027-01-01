@@ -72,6 +72,38 @@ WHERE NOT EXISTS((SELECT * FROM observed EXCEPT ALL SELECT * FROM expected) UNIO
 """;
 
     internal sealed record RequiredDefaultNative(IdentityEnvironment Environment,EndpointIdentity Endpoint,E.Table Table);
+    // This fresh raw physical observation is taken by the separate target
+    // reader after the writer's table lock. No target relation scan, deparse
+    // or name-to-relation lock is performed by this observer.
+    internal sealed record RequiredDefaultLockedRaw(IdentityEnvironment Environment,EndpointIdentity Endpoint,
+        long RelationOid,long FileNode,long RowTypeOid,long ArrayTypeOid,int ColumnCount,string FullRawDigest);
+    internal static bool MatchesRequiredDefaultLockedRaw(RequiredDefaultNative expected,RequiredDefaultLockedRaw actual)=>
+        expected.Environment==actual.Environment&&expected.Endpoint==actual.Endpoint&&
+        expected.Table.RelationOid==actual.RelationOid&&expected.Table.RelationFileNode==actual.FileNode&&
+        expected.Table.RowTypeOid==actual.RowTypeOid&&expected.Table.ArrayTypeOid==actual.ArrayTypeOid&&
+        expected.Table.ColumnCount==actual.ColumnCount&&NativeScalarContract.IsDigest(actual.FullRawDigest)&&
+        expected.Table.OtherRawMetadataSha256==actual.FullRawDigest;
+
+    private static async Task<RequiredDefaultLockedRaw?> ReadRequiredDefaultLockedRaw(NpgsqlConnection db,NpgsqlTransaction tx,
+        ObjectKey table,CancellationToken ct)
+    {
+        if(table.Kind!=ObjectKind.Table||table.Parent is not null||!ValidIdentityName(table.Name)||!ValidIdentityName("_"+table.Name))return null;
+        var env=await ReadIdentityEnvironment(db,tx,table.Schema,ct);if(env is null)return null;
+        long oid,file,row,array;int count;
+        await using(var q=new NpgsqlCommand(RequiredDefaultScopeSql,db,tx){CommandTimeout=45})
+        {
+            q.Parameters.AddWithValue("schema",table.Schema);q.Parameters.AddWithValue("table",table.Name);
+            await using var r=await q.ExecuteReaderAsync(ct);if(!await r.ReadAsync(ct))return null;
+            oid=r.GetInt64(0);file=r.GetInt64(1);row=r.GetInt64(2);array=r.GetInt64(3);count=r.GetInt32(4);
+            if(await r.ReadAsync(ct)||count is <1 or >40)return null;
+        }
+        // Matching count plus this unmodified pre-dispatch ledger includes all
+        // selected attributes, pg_attver, missing values, raw default trees,
+        // owner/ACL, all dependency edges and unselected catalog records.
+        var raw=await RequiredDefaultRawDigest(db,tx,oid,count,Array.Empty<long>(),ct);
+        return new(env,new(db.Host+":"+db.Port,db.Database),oid,file,row,array,count,raw);
+    }
+
     private static string RequiredHash(object o)=>ModelJson.Hash(ModelJson.Serialize(o));
 
     private static async Task<string> RequiredDefaultRawDigest(NpgsqlConnection db,NpgsqlTransaction tx,long relation,int original,

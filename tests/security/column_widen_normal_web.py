@@ -30,6 +30,7 @@ LEGACY='bg_col_widen_legacy'
 REVERSE='bg_col_widen_reverse'
 STALE='bg_col_widen_stale'
 OLD_SQL_LABEL='Independent reviewed finite widening (fresh physical and statistics evidence required)'
+SQL_LEGACY_CASES=frozenset(('bg_sql_widen_varchar','bg_sql_widen_nvarchar',LEGACY,STALE))
 PG_WIDEN_LABEL='Independent PostgreSQL native scalar widening (typed review)'
 SQL_WIDEN_LABEL='Independently reviewed SQL Server native widening'
 
@@ -127,6 +128,35 @@ def command_matches(actual,expected,display=False,legacy_sql_display=False):
     if re.search(r'(?im)^\s*(?:INSERT|UPDATE|DELETE|MERGE|DROP|CREATE|TRUNCATE|ALTER)\s+',remainder):return False
     return True
 
+def safe_review_diagnostic(case,expected,plan,review):
+    # Static fixture names only; do not print full review, physical endpoint
+    # identities, raw runtime guard SQL or any connection/credential text.
+    d=review.get('ddl') or {};sql=d.get('sql') or ''
+    reason=review.get('reason')
+    known_reasons={
+        'This DDL is export-only. Review the generated SQL and its dependencies before manual execution.',
+        'Actual destination identity could not be established; export only.',
+        'Exact native widening review is not bound to physical endpoints.',
+        'Exact reviewed scalar widening metadata is not bound to physical endpoints.',
+    }
+    safe_reason=reason if reason is None or reason in known_reasons else '[redacted reason sha256:'+hashlib.sha256(str(reason).encode()).hexdigest()+']'
+    # Widening of one fixture column only, with a bounded structural grammar.
+    # No quotes/literals, identifiers other than the exact fixture, or
+    # subsequent SQL statements can appear in printed output.
+    n=re.escape(case.name)
+    alter=r'(?im)^[ \t]*(?:-- )?(ALTER TABLE (?:\[dbo\]\.|dbo\.|"bg_id_scope"\.|bg_id_scope\.)(?:\['+n+r'\]|"'+n+r'"|'+n+r') ALTER COLUMN (?:\[payload\]|"payload"|payload) (?:TYPE )?(?:pg_catalog\.)?[A-Za-z0-9]+(?:\([0-9]+(?:,-?[0-9]+)?\))?(?: COLLATE [A-Za-z0-9_]+)?(?: NOT NULL| NULL)?;)'
+    seen=re.findall(alter,sql)
+    allowed_labels={OLD_SQL_LABEL,SQL_WIDEN_LABEL,PG_WIDEN_LABEL,'Catalog-verified native widening (application-only review)'}
+    label=plan['changes'][0].get('selectionGranularity')
+    return {'case':case.name,'eligible':review.get('eligible'),'destructive':review.get('destructive'),'reason':safe_reason,
+            'label':label if label in allowed_labels else '[other label]',
+            'expected':expected,'observedAlterCommands':seen[:3],'sqlPresent':bool(sql),
+            'wrapperCount':len(re.findall(r'(?im)^\s*EXEC sys\.sp_executesql\b',sql)),
+            'oldEvidencePresent':bool(re.fullmatch('[0-9a-f]{64}',d.get('wideningEvidenceSha256') or '')),
+            'sqlNativeEvidencePresent':bool(re.fullmatch('[0-9a-f]{64}',d.get('sqlNativeWideningEvidenceSha256') or '')),
+            'pgNativeEvidencePresent':bool(re.fullmatch('[0-9a-f]{64}',d.get('pgScalarWidenEvidenceSha256') or '')),
+            'sourcePhysicalPresent':review.get('source') is not None,'targetPhysicalPresent':review.get('target') is not None}
+
 def exact_review(api,lab,c,identifier,admitted,bridge,legacy=False):
     h=lab.h;status,result,p,r=preview(api,[identifier])
     h.check(status==202 and result['state']=='complete' and p is not None and r is not None,'selected scalar widening normal preview complete')
@@ -139,7 +169,12 @@ def exact_review(api,lab,c,identifier,admitted,bridge,legacy=False):
         h.check(r['eligible'] is False and r.get('ddl') is None,'gate-closed reviewed new widening cannot dispatch')
         return r,False
     ddl=r.get('ddl') or {};label=p['changes'][0].get('selectionGranularity')
-    h.check(r['eligible'] is True and not r['destructive'] and command_matches(ddl.get('sql',''),expected),'executable exact single typed widening SQL and standard reviewed eligibility')
+    eligible=r['eligible'] is True;safe=not r['destructive'];sql_matches=command_matches(ddl.get('sql',''),expected)
+    if not (eligible and safe and sql_matches):
+        print('DIAGNOSTIC widening review '+json.dumps(safe_review_diagnostic(c,expected,p,r),ensure_ascii=True),flush=True)
+    h.check(eligible,'normal widening review is eligible for Apply')
+    h.check(safe,'review is nondestructive')
+    h.check(sql_matches,'executable exact single typed widening SQL')
     is_new=bridge is not None and label==bridge.label
     if legacy and not is_new:
         if not lab.pg:
@@ -204,7 +239,7 @@ def exercise(api,lab,mode,bridge,writer,reader,cases,counts,names,source,restore
     for c in cases:
         if c.name==REVERSE:continue
         api.compare('ddl');rr=row(api,lab,c);assert rr['state']=='Different'
-        identifier=rr['differenceId'] or rr['id'];legacy=(c.name==LEGACY or not lab.pg and c.name in ('bg_sql_widen_varchar','bg_sql_widen_nvarchar'))
+        identifier=rr['differenceId'] or rr['id'];legacy=(c.name==LEGACY or not lab.pg and c.name in SQL_LEGACY_CASES)
         admitted=mode=='admitted' or legacy
         initial=lab.state_columns(dst,names);n0=h.N
         if not admitted and not rr['selectable']:
@@ -249,8 +284,25 @@ def exercise(api,lab,mode,bridge,writer,reader,cases,counts,names,source,restore
         results.append({'case':c.name,'state':'committed','checks':h.N-n0,**observed})
     return results
 
+def matrix_cases(lab,mode,scope,requested):
+    # Legacy SQL statistics capture currently admits only one eligible
+    # widening candidate across the comparison. Keep the original full
+    # multi-difference matrix available to prove the eventual product fix;
+    # separate qualification runs must explicitly select that older scope.
+    eligible=tuple(c for c in lab.cases if c.name!=REVERSE and (mode=='admitted' or c.name!=STALE))
+    if scope!='multi' and lab.pg:raise ValueError('SQL-specific matrix scope')
+    if scope=='native':
+        eligible=tuple(c for c in eligible if c.name not in SQL_LEGACY_CASES)
+    elif scope=='legacy-single':
+        if requested is None or len(requested)!=1 or requested[0] not in SQL_LEGACY_CASES:
+            raise ValueError('Choose one SQL legacy case using --case per isolated lab')
+        eligible=tuple(c for c in eligible if c.name in SQL_LEGACY_CASES)
+    selected=tuple(c for c in eligible if not requested or c.name in requested)
+    if not selected or requested and len(selected)!=len(requested):raise ValueError('Unknown or mixed matrix scope')
+    return selected+(lab.reverse,)
+
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append')
+    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--scope',choices=('multi','native','legacy-single'),default='multi')
     p.add_argument('--evidence-key');p.add_argument('--label');p.add_argument('--terminal-code');p.add_argument('--rewrite-confirm-key');p.add_argument('--rewrite-effect-path');p.add_argument('--rewrite-required-value',default='true');p.add_argument('--rewrite-not-required-value',default='false');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated synthetic normal widening Web selector required')
@@ -269,9 +321,7 @@ def main():
     import run as h
     h.cmd(['docker','image','inspect',h.PG_IMAGE if a.engine=='PostgreSql' else h.SQL_IMAGE]);before=inventory(h)
     lab=WebWidenLab(h,a.engine);src,dst=lab.names
-    cases=tuple(c for c in lab.cases if c.name!=REVERSE and (a.mode=='admitted' or c.name!=STALE) and (not a.case or c.name in a.case))
-    assert cases and (not a.case or len(cases)==len(a.case))
-    cases=cases+(lab.reverse,);names=tuple(c.name for c in cases)
+    cases=matrix_cases(lab,a.mode,a.scope,a.case);names=tuple(c.name for c in cases)
     out=Path(tempfile.mkdtemp(prefix='f1-column-widen-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);made=False;results=[];log=out/'web.log'
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
@@ -308,7 +358,7 @@ def main():
             assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB
             h.cmd(['docker','network','rm',h.NETS[0]])
         clean=inventory(h)==before;h.check(clean,'exact owned Docker inventory restored')
-        receipt={'engine':a.engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
+        receipt={'engine':a.engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'matrixScope':a.scope,'matrixCases':names,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==len(cases) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()

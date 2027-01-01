@@ -87,7 +87,7 @@ def run(h,root,driver,out):
             for secret in (h.READ,h.WRITE,h.PASSWORD,lab.nonce,*lab.markers):safe=safe.replace(secret,'[redacted]')
             log=out/'required-default-native-driver.log';log.write_text(safe);print(safe,flush=True)
             passed=sum(x.startswith('PASS ') for x in safe.splitlines())
-            h.check(result.returncode==0 and passed==10,'closed actual typed required default driver ten expected PASS lines')
+            h.check(result.returncode==0 and passed==11,'closed actual typed required default driver eleven expected PASS lines')
         new_history=lab.native_history(dst,TABLE)
         h.check(new_history[:2]==target_history and lab.raw_history(dst,TABLE)==raw_prefix and lab.physical(dst,TABLE)==physical,
             'native prefix missing history, physical raw identities and heap file exactly preserved')

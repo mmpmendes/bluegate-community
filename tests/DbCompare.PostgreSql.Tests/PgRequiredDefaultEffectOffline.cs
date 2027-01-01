@@ -32,6 +32,25 @@ internal static class PgRequiredDefaultEffectOffline
         var sourceA=Col("a",1,true,version:11);var sourceB=Col("b",2,false,9,null,301,11);
         var suffix1=Col("c",3,false,0,null,302,11);var suffix2=Col("d",4,false,-7,-3,303,11);var suffix3=Col("e",5,false,int.MinValue,int.MinValue,304,11);
         var source=Table(true,sourceA,sourceB,suffix1,suffix2,suffix3);var target=Table(false,a,b);
+        var env=new IdentityEnvironment(new("dbcmp",20,"102","127.0.0.1",5432),30,"owner");
+        var endpoint=new EndpointIdentity("127.0.0.1:5432","dbcmp");
+        var native=new RequiredDefaultNative(env,endpoint,target);
+        var lockedRaw=new RequiredDefaultLockedRaw(env,endpoint,40,50,60,61,2,target.OtherRawMetadataSha256);
+        Check(ReadOnlyCatalogJournal.KnownQueryDefinitions(),"existing fixed complete catalog replay query identities retained");
+        Check(MatchesRequiredDefaultLockedRaw(native,lockedRaw),"fresh raw reader exact physical native scope and ledger");
+        Check(!MatchesRequiredDefaultLockedRaw(native,lockedRaw with{RelationOid=41})&&
+            !MatchesRequiredDefaultLockedRaw(native,lockedRaw with{FileNode=51})&&
+            !MatchesRequiredDefaultLockedRaw(native,lockedRaw with{RowTypeOid=62})&&
+            !MatchesRequiredDefaultLockedRaw(native,lockedRaw with{ArrayTypeOid=63}),
+            "same-name replacement or changed native identities rejected under lock");
+        Check(!MatchesRequiredDefaultLockedRaw(native,lockedRaw with{ColumnCount=3})&&
+            !MatchesRequiredDefaultLockedRaw(native,lockedRaw with{FullRawDigest=H("changed raw default/ACL/attribute")})&&
+            !MatchesRequiredDefaultLockedRaw(native,lockedRaw with{FullRawDigest="not a digest"})&&
+            !MatchesRequiredDefaultLockedRaw(native,lockedRaw with{Endpoint=new("127.0.0.1:5433","dbcmp")})&&
+            !MatchesRequiredDefaultLockedRaw(native,lockedRaw with{Environment=env with{Owner="different"}}),
+            "changed column count, raw history or permission ledger, endpoint and owner rejected");
+
+
         NativeScalarValue V(int n)=>NativeScalarValue.Integer(n);
         ImmutableArray<ImmutableArray<NativeScalarValue>> values=[[NativeScalarValue.Null,V(8)],[V(1),V(2)],[V(1),V(2)],[V(-1),V(8)]];
         E.RowCapture Capture(E.Table tbl,ImmutableArray<ImmutableArray<NativeScalarValue>> rows)=>new(tbl.RelationOid,tbl.NativeEvidenceSha256,rows,true,H("actual rows"));
@@ -123,6 +142,8 @@ internal static class PgRequiredDefaultEffectOffline
 
         var leftRead=new RequiredDefaultRead(left,new RequiredDefaultNative(new(new("dbcmp",20,"101","127.0.0.1",5432),30,"owner"),se,source),"reader",null);
         var rightRead=new RequiredDefaultRead(right,new RequiredDefaultNative(new(new("dbcmp",20,"102","127.0.0.1",5433),30,"owner"),te,target),"reader",null);
+        Check(!RequiredDefaultProductTargetJournalBound(rightRead)&&!RequiredDefaultProductTargetJournalBound(leftRead),
+            "normal Web metadata review cannot substitute a detached synthetic reader or absent native catalog journal");
         var shapeOnly=E.Describe(source,target,selection,Capture(target,[]))!;
         ImmutableArray<string> commands=["typed ordered command"];
         var metadata=RequiredDefaultProductWebExecution.MetadataDigest(proof!,commands,left,leftRead,rightRead);

@@ -93,7 +93,7 @@ def main():
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip()
     import run as h
     engine='PostgreSql';h.cmd(['docker','image','inspect',h.PG_IMAGE]);before=inventory(h)
-    lab=WebColumnLab(h,engine);src,dst=lab.names;cases=(CASE,lab.legacy);names=tuple(c.name for c in cases)
+    lab=WebColumnLab(h,engine);src,dst=lab.names;cases=(CASE,lab.legacy);lab.cases=cases;names=tuple(c.name for c in cases)
     out=Path(tempfile.mkdtemp(prefix='f103-pg-broad-append-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[];made=False;log=out/'web.log'
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True

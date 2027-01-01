@@ -12,6 +12,13 @@ public sealed partial class PostgreSqlAdapter
     private static readonly ConditionalWeakTable<ExportPlan,RequiredDefaultProductWebExecution> RequiredDefaultProductPlans=new();
     public static bool RequiredDefaultProductWebQualified=>false;
     public static bool IsRequiredDefaultProductReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.SelectionGranularity==RequiredDefaultProductGranularity);
+    // No placeholder or detached caller-supplied digest constitutes native
+    // journal evidence. Capture is internal to the authenticated target
+    // reader snapshot; only its digest, never connections, enters the plan.
+    internal static bool RequiredDefaultProductTargetJournalBound(RequiredDefaultRead target)=>
+        target.Journal is {} journal&&target.Principal!=target.Native.Environment.Owner&&
+        journal.Fingerprint==target.Catalog.Fingerprint&&journal.Endpoint==target.Native.Endpoint&&
+        journal.Physical==target.Native.Environment.Database&&NativeScalarContract.IsDigest(journal.Digest);
     private static int? SignedDefaultLiteral(string? value)
     {
         if(value is null)return null;
@@ -69,8 +76,8 @@ public sealed partial class PostgreSqlAdapter
         var s=ClusterConnection(source);var t=ClusterConnection(target);
         if(ClusterEndpoint(s)!=report.SourceEndpoint||ClusterEndpoint(t)!=report.TargetEndpoint||ClusterEndpoint(s)==ClusterEndpoint(t))
             throw new PlanBlockedException("pg_required_default_product_endpoint","Exact independent read endpoints required.");
-        var a=await ReadRequiredDefaultEndpoint(s,table,null,false,ct);var b=await ReadRequiredDefaultEndpoint(t,table,null,false,ct);
-        RequireRequiredDefault(a.Catalog.Fingerprint==report.SourceFingerprint&&b.Catalog.Fingerprint==report.TargetFingerprint&&
+        var a=await ReadRequiredDefaultEndpoint(s,table,null,false,ct);var b=await ReadRequiredDefaultEndpoint(t,table,null,false,ct,captureJournal:true);
+        RequireRequiredDefault(RequiredDefaultProductTargetJournalBound(b)&&a.Catalog.Fingerprint==report.SourceFingerprint&&b.Catalog.Fingerprint==report.TargetFingerprint&&
             a.Principal!=a.Native.Environment.Owner&&b.Principal!=b.Native.Environment.Owner,"pg_required_default_product_metadata");
         var ordered=a.Native.Table.Columns.Skip(b.Native.Table.ColumnCount).Select(c=>c.Scalar.Key).ToImmutableArray();
         RequireRequiredDefault(ordered.Select(k=>k.Id).ToHashSet(StringComparer.Ordinal).SetEquals(selection.ObjectIds),"pg_required_default_product_suffix");
@@ -112,8 +119,8 @@ public sealed partial class PostgreSqlAdapter
         public ImmutableArray<string> RemovedCoverage=>report.Target.CoverageLimits.Except(expected.CoverageLimits,StringComparer.Ordinal).ToImmutableArray();
         internal static string MetadataDigest(E.Rule e,ImmutableArray<string> sql,CatalogSnapshot expected,RequiredDefaultRead a,RequiredDefaultRead b)=>RequiredHash(new{
             Scope="pg_required_default_product_metadata_v1",SourceTable=e.Source,TargetTable=e.Target,e.AddedColumns,Commands=sql,Expected=expected.Fingerprint,
-            Source=ReadDigest(a),Target=ReadDigest(b),Policy="operator_restorable_backup_confirmation_not_content_attestation"});
-        public bool MatchesPlan(ExportPlan approved)=>ReferenceEquals(approved,plan)&&approved.PlanSha256==planHash&&IsRequiredDefaultProductReview(approved)&&
+            Source=ReadDigest(a),Target=ReadDigest(b),TargetJournal=b.Journal?.Digest,Policy="operator_restorable_backup_confirmation_not_content_attestation"});
+        public bool MatchesPlan(ExportPlan approved)=>ReferenceEquals(approved,plan)&&approved.PlanSha256==planHash&&IsRequiredDefaultProductReview(approved)&&RequiredDefaultProductTargetJournalBound(target)&&
             approved.Requested.ToHashSet(StringComparer.Ordinal).SetEquals(effect.AddedColumns.Select(c=>c.Key.Id))&&approved.Included.SequenceEqual(approved.Requested)&&
             approved.Changes.All(c=>c.SelectionGranularity==RequiredDefaultProductGranularity&&c.Action==ChangeAction.Add)&&
             approved.AddedDependencies.IsEmpty&&!approved.DestructiveAllowed&&!approved.DependenciesAllowed&&approved.Script==RequiredDefaultProductScript(commands);
@@ -137,7 +144,7 @@ public sealed partial class PostgreSqlAdapter
             {
                 var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
                 var actual=await PrepareRequiredDefaultProductReviewAsync(sourceReader,targetReader,writer,report,request,ct);
-                if(MetadataDigest(actual.Effect,actual.Commands,actual.ExpectedTarget,actual.Source,actual.Target)!=EvidenceSha256||
+                if(!RequiredDefaultProductTargetJournalBound(actual.Target)||MetadataDigest(actual.Effect,actual.Commands,actual.ExpectedTarget,actual.Source,actual.Target)!=EvidenceSha256||
                     !SameRequiredRead(source,actual.Source)||!SameRequiredRead(target,actual.Target))return("rejected","pg_required_default_stale_review");
                 var result=await ExecuteRequiredDefaultProductAsync(actual,new(actual.Hash,reviewed,backup,maintenance,historicalConfirmed),sourceReader,targetReader,writer,ct);
                 return(result.State,result.Code);

@@ -115,7 +115,7 @@ try { await app.RunAsync(); } finally { sweepCancel.Cancel(); await sweep; await
 record ConnectRequest(Engine Engine, string Source, string Target, bool LocalLab = false);
 record DataRequest(string Schema, string Table, string[]? Key, bool AllowLockingRead = false, int MaxSpoolMiB = 2048);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
-record ApplyRequest(string RevisionId,string ReviewHash,string PlanHash,string Confirmation,string? DestructiveConfirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,string Writer,bool ExistingRowsDefaultConfirmed=false,bool ExistingRowsConfirmed=false,bool PhysicalRewriteConfirmed=false,string? SqlIntegerDefaultEffectSha256=null,int? SqlIntegerDefaultHistoricalRows=null);
+record ApplyRequest(string RevisionId,string ReviewHash,string PlanHash,string Confirmation,string? DestructiveConfirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,string Writer,bool ExistingRowsDefaultConfirmed=false,bool ExistingRowsConfirmed=false,bool PhysicalRewriteConfirmed=false,string? SqlIntegerDefaultEffectSha256=null,int? SqlIntegerDefaultHistoricalRows=null,string? SqlNativeFillEffectSha256=null,int? SqlNativeFillNullCount=null);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 record ReorderTrialRequest(string RevisionId,string ReviewHash,string PlanHash,string TrialHash,string Confirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,bool PreparationConfirmed,string Writer,string RestoredBackup);
 record ReorderTrialReview(string TrialHash,string Confirmation,int Rows,string Commands);
@@ -136,7 +136,7 @@ record ExecutionReview(string RevisionId,string ReviewHash,string PlanHash,strin
     // Presentation only, derived from the server-held reviewed execution.
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? SqlServerNullability => Eligible && Target?.Engine == Engine.SqlServer &&
-        Ddl is { NullabilityChange: true, SqlFill:null } ? (Ddl.SqlServerNullabilityTightening ? "tighten" : "relax") : null;
+        Ddl is { NullabilityChange: true, SqlFill:null, SqlNativeFill:null } ? (Ddl.SqlServerNullabilityTightening ? "tighten" : "relax") : null;
 }
 record PreviewRequest(string Mode, string[] Selected, bool IncludeDependencies = false, bool AllowDestructive = false, bool AllowIdentity = false, string? RestoredBackup = null);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
@@ -282,6 +282,7 @@ sealed class Workspace
                 var result=await DdlAddDefaultPreview.Promote(await adapter!.CompareAsync(source!,target!,token),source!,target!,token);
                 result=await DdlFill.Promote(result,source!,target!,token);
                 result=await DdlSqlFill.Promote(result,source!,target!,token);
+                result=SqlServerNativeFillReview.Promote(result);
                 result=await DdlExplicitAcl.Promote(result,source!,target!,token);
                 var summary = selection is null ? null :
                     await DdlAddDefaultPreview.NullFill(result, selection, source!, target!, token);
@@ -307,7 +308,7 @@ sealed class Workspace
             if(adapter is PostgreSqlAdapter pg)return StartPgOrdinalRecoveryPreview(pg,report,request,SafeEndpoint(Engine.PostgreSql,r.RestoredBackup,target!.AllowInsecureLocalLab));
             throw new PlanBlockedException("reorder_recovery_scope","Unsupported recovery provider.");
         }
-        if(r.Mode=="ddl"&&ddl is not null){var report=ddl;return Start("preview",async token=>{var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,ids,r.IncludeDependencies,r.AllowDestructive,report.SourceEndpoint,report.TargetEndpoint);var fill=await DdlFill.Review(report,source!,target!,request,token);var sqlFill=await DdlSqlFill.Review(report,source!,target!,request,token);var explicitAcl=await DdlExplicitAcl.Review(report,source!,target!,request,token);var result=explicitAcl?.Plan()??sqlFill?.Plan()??fill?.Plan()??await DdlAddDefaultPreview.Prepare(report,adapter!,source!,target!,request,token)??await adapter!.ExportAsync(source!,target!,request,token);var execution=await BuildReview(result,report,token,fill,sqlFill,explicitAcl);lock(gate){review=execution;preview=result;script=result.Script;plan=ModelJson.Serialize(result);previewHash=result.PlanSha256;AddHistory("DDL preview",result.SourceEndpoint,result.TargetEndpoint,result.Included.Length,result.PlanSha256);} });}if(r.Mode=="data"&&job is not null){var currentJob=job;return Start("preview",async token=>{var result=await new DataPlanning().ExportAsync(source!,target!,currentJob,ids,r.AllowDestructive,r.AllowIdentity,lockingRead,token);var execution=await BuildReview(result,manifest!,token);lock(gate){review=execution;preview=result;script=result.Script;plan=ModelJson.Serialize(result);previewHash=result.PlanSha256;AddHistory("Data preview",result.SourceEndpoint,result.TargetEndpoint,result.Operations.Length,result.PlanSha256);} });}throw new PlanBlockedException("comparison","Compare before preview");}}
+        if(r.Mode=="ddl"&&ddl is not null){var report=ddl;return Start("preview",async token=>{var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,ids,r.IncludeDependencies,r.AllowDestructive,report.SourceEndpoint,report.TargetEndpoint);var fill=await DdlFill.Review(report,source!,target!,request,token);var sqlFill=await DdlSqlFill.Review(report,source!,target!,request,token);var explicitAcl=await DdlExplicitAcl.Review(report,source!,target!,request,token);var result=explicitAcl?.Plan()??sqlFill?.Plan()??fill?.Plan()??await DdlNativeFill.Review(report,source!,target!,request,token)??await DdlAddDefaultPreview.Prepare(report,adapter!,source!,target!,request,token)??await adapter!.ExportAsync(source!,target!,request,token);var execution=await BuildReview(result,report,token,fill,sqlFill,explicitAcl);lock(gate){review=execution;preview=result;script=result.Script;plan=ModelJson.Serialize(result);previewHash=result.PlanSha256;AddHistory("DDL preview",result.SourceEndpoint,result.TargetEndpoint,result.Included.Length,result.PlanSha256);} });}if(r.Mode=="data"&&job is not null){var currentJob=job;return Start("preview",async token=>{var result=await new DataPlanning().ExportAsync(source!,target!,currentJob,ids,r.AllowDestructive,r.AllowIdentity,lockingRead,token);var execution=await BuildReview(result,manifest!,token);lock(gate){review=execution;preview=result;script=result.Script;plan=ModelJson.Serialize(result);previewHash=result.PlanSha256;AddHistory("Data preview",result.SourceEndpoint,result.TargetEndpoint,result.Operations.Length,result.PlanSha256);} });}throw new PlanBlockedException("comparison","Compare before preview");}}
     // No endpoint is assigned to workspace state: only the derived opaque review
     // fingerprint is retained. Release the short-lived reference after the read.
     IResult StartPgOrdinalRecoveryPreview(PostgreSqlAdapter pg,ComparisonReport report,SelectionRequest request,Endpoint? restored)
@@ -632,10 +633,11 @@ sealed class Workspace
             reason=compositionDigest is null?"Revisão comentada de schema composto: leitores independentes não comprovados. Aplicação indisponível.":
                 "Revisão comentada de schema composto vinculada à observação dos leitores. Âmbito e escritor ainda não qualificados para Apply. SHA-256: "+compositionDigest;
         }
-        var existingRowsEffect=ddlSpec?.SqlIntegerDefault?.Effect??(sqlFill is not null?sqlFill.Effect:fill is not null?fill.Effect:planValue is ExportPlan requiredPlan&&report is ComparisonReport requiredReport
+        var existingRowsEffect=ddlSpec?.SqlNativeFill?.Effect??ddlSpec?.SqlIntegerDefault?.Effect??(sqlFill is not null?sqlFill.Effect:fill is not null?fill.Effect:planValue is ExportPlan requiredPlan&&report is ComparisonReport requiredReport
             ?SqlServerAddRequiredDefaultApply.ExistingRowsEffect(requiredPlan,requiredReport):null);
         if(ddlSpec?.PgScalarWiden is {} scalarWiden)existingRowsEffect=scalarWiden.RewriteEffect;
         if(ddlSpec?.PgRequiredDefaultProduct is {} pgRequiredDefault)existingRowsEffect=pgRequiredDefault.ExistingRowsEffect;
+        if(ddlSpec?.PgFillProduct is {} pgFillProduct)existingRowsEffect=pgFillProduct.ExistingRowsEffect;
         if(planValue is ExportPlan requiredScope&&requiredScope.Changes.Any(c=>SqlServerAddRequiredDefaultApply.IsGranularity(c.SelectionGranularity))&&
             (existingRowsEffect is null||ddlSpec is not null&&!DdlApply.MatchesRequiredDefaultExecution(requiredScope,ddlSpec,existingRowsEffect)))
             reason="Required DEFAULT effect is not bound to the exact reviewed operation.";
@@ -669,6 +671,9 @@ sealed class Workspace
                 await read.CheckDdlTriggerSafety(token);
                 if(ddlSpec?.SchemaComposition is { } composed&&!DdlApply.MatchesCompositionPhysical((ExportPlan)planValue,composed,a,b,ddlSpec.SchemaCompositionEvidenceSha256))
                     throw new PlanBlockedException("composition_physical","Exact original composed schema review is not bound to physical endpoints.");
+                if(ddlSpec?.SqlNativeFill is { } nativeFill&&
+                    !DdlApply.MatchesNativeFillPhysical((ExportPlan)planValue,nativeFill,a,b,ddlSpec.SqlNativeFillEvidenceSha256))
+                    throw new PlanBlockedException("native_existing_fill_physical","Exact native existing DEFAULT fill review is not bound to physical endpoints.");
                 if(ddlSpec?.SqlNativeNullability is { } nativeNullability&&
                     !DdlApply.MatchesNativeNullabilityPhysical((ExportPlan)planValue,nativeNullability,a,b,ddlSpec.SqlNativeNullabilityEvidenceSha256))
                     throw new PlanBlockedException("native_direct_nullability_physical","Exact native direct nullability review is not bound to physical endpoints.");
@@ -679,6 +684,8 @@ sealed class Workspace
                     !DdlApply.MatchesIntegerDefaultPhysical((ExportPlan)planValue,integerDefault,a,b,ddlSpec.SqlIntegerDefaultEvidenceSha256))
                     throw new PlanBlockedException("integer_default_physical","Exact native integer DEFAULT review not bound to physical endpoints.");
                 if(ddlSpec?.ExistingRowsDefaultEffect is not null)ddlSpec=await DdlApply.BindAddDefaultHistory(ddlSpec,(ExportPlan)planValue,source!,read,a,b,token);
+                if(ddlSpec?.PgFillProduct is {} pgFill&&!pgFill.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgFillProductEvidenceSha256))
+                    throw new PlanBlockedException("pg_fill_product_review","Exact reviewed NULL fill metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgDirectNullProduct is {} pgDirectNull&&!pgDirectNull.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgDirectNullProductEvidenceSha256))
                     throw new PlanBlockedException("pg_direct_null_product_review","Exact reviewed direct nullability metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgRequiredDefaultProduct is {} pgRequired&&!pgRequired.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgRequiredDefaultProductEvidenceSha256))
@@ -817,6 +824,9 @@ sealed class Workspace
         lock(gate){Idle();Connected();var approval=review;var p=preview;
             if(approval is null||p is null||!approval.Eligible||approval.ExpiresUtc<=DateTimeOffset.UtcNow||approval.RevisionId!=r.RevisionId||approval.ReviewHash!=r.ReviewHash||approval.PlanHash!=r.PlanHash)throw new PlanBlockedException("approval_invalid","Review expired, changed, export-only, or already consumed. Generate a new comparison and preview.");
             if(!r.Reviewed||!r.BackupConfirmed||r.Confirmation!=approval.Confirmation||approval.Destructive&&r.DestructiveConfirmation!=approval.DestructiveConfirmation||approval.Mode=="ddl"&&!r.MaintenanceConfirmed||approval.Ddl?.ExistingRowsDefaultEffect is not null&&!r.ExistingRowsDefaultConfirmed)throw new PlanBlockedException("confirmation_required","Confirm exact plan, destination, verified backup and any explicitly reviewed data effects.");
+            if(p is ExportPlan pgFillPlan&&PostgreSqlAdapter.IsFillProductReview(pgFillPlan)&&
+                (approval.Ddl?.PgFillProduct is not {} pgFill||approval.ExistingRowsEffect!=pgFill.ExistingRowsEffect||!r.ExistingRowsConfirmed))
+                throw new PlanBlockedException("pg_fill_product_confirmation","Confirm exact reviewed NULL replacement and affected row count before dispatch.");
             if(p is ExportPlan pgRequiredPlan&&PostgreSqlAdapter.IsRequiredDefaultProductReview(pgRequiredPlan)&&
                 (approval.Ddl?.PgRequiredDefaultProduct is not {} pgRequired||approval.ExistingRowsEffect!=pgRequired.ExistingRowsEffect||!r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("pg_required_default_product_confirmation","Confirm exact historical row effects before dispatch.");
@@ -826,6 +836,8 @@ sealed class Workspace
                 throw new PlanBlockedException("pg_scalar_widen_confirmation","Confirm the exact reviewed physical rewrite before dispatch.");
             if(!DdlApply.RewriteConsentAccepted(approval.Ddl,r.PhysicalRewriteConfirmed))
                 throw new PlanBlockedException("physical_rewrite_confirmation_required","Confirm the explicitly reviewed potential physical rewrite; unrelated operations do not accept this confirmation.");
+            if(!DdlApply.NativeFillConsentAccepted(approval.Ddl,r.SqlNativeFillEffectSha256,r.SqlNativeFillNullCount,r.ExistingRowsConfirmed))
+                throw new PlanBlockedException("native_existing_fill_confirmation","Confirm the exact historical NULL fill count and effect before dispatch.");
             if(!DdlApply.IntegerDefaultConsentAccepted(approval.Ddl,r.SqlIntegerDefaultEffectSha256,r.SqlIntegerDefaultHistoricalRows,r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("integer_default_effect_confirmation","Confirm the exact reviewed historical row count and DEFAULT effect digest; future-only operations do not confirm historical changes.");
             if(p is ExportPlan width&&PostgreSqlAdapter.IsVarcharReview(width)&&width.PlanSha256!=r.PlanHash)

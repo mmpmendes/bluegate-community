@@ -25,6 +25,50 @@ internal static class PgRequiredDefaultNativeLab
         await using(var reader=await cmd.ExecuteReaderAsync(ct))Require(await reader.ReadAsync(ct)&&reader.GetString(0)==marker&&!await reader.ReadAsync(ct),"exact fixture nonce required");
         await tx.CommitAsync(ct);
     }
+    private static async Task VerifyIndependentLockedRead(Request r,RequiredDefaultReview review,CancellationToken ct)
+    {
+        var owner=new NpgsqlConnectionStringBuilder(r.Owner){Pooling=false,Timeout=5};
+        var reader=new NpgsqlConnectionStringBuilder(r.Target){Pooling=false,Timeout=5};
+        await using var db=new NpgsqlConnection(owner.ConnectionString);await db.OpenAsync(ct);
+        await using var tx=await db.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+        await using(var q=new NpgsqlCommand("SET LOCAL search_path TO pg_catalog; SET LOCAL lock_timeout='3s'; LOCK TABLE ONLY bg_id_scope.bg_col_required_int4 IN ACCESS EXCLUSIVE MODE",db,tx){CommandTimeout=8})
+            await q.ExecuteNonQueryAsync(ct);
+        async Task<bool> Held()
+        {
+            await using var q=new NpgsqlCommand("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_locks WHERE pid=pg_backend_pid() AND locktype='relation' AND relation::bigint=@oid AND mode='AccessExclusiveLock' AND granted)",db,tx);
+            q.Parameters.AddWithValue("oid",(long)review.Target.Native.Table.RelationOid);
+            return await q.ExecuteScalarAsync(ct) is true;
+        }
+        Require(await Held(),"exact reviewed relation lock held");
+        // The failing candidate used pg_get_expr on this same relation in a
+        // separate session. Demonstrate the exact native lock timeout in
+        // isolation, without sending any DDL or modifying the fixture.
+        bool locked=false;
+        await using(var read=new NpgsqlConnection(reader.ConnectionString))
+        {
+            await read.OpenAsync(ct);
+            await using var rt=await read.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);
+            await using(var q=new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL search_path TO pg_catalog; SET LOCAL lock_timeout='1s';",read,rt))
+                await q.ExecuteNonQueryAsync(ct);
+            try
+            {
+                await using var q=new NpgsqlCommand("""
+SELECT pg_catalog.pg_get_expr(d.adbin,d.adrelid,true)
+FROM pg_catalog.pg_attrdef d JOIN pg_catalog.pg_class c ON c.oid=d.adrelid
+JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=d.adnum
+WHERE n.nspname='bg_id_scope' AND c.relname='bg_col_required_int4' AND a.attname='b'
+""",read,rt){CommandTimeout=8};
+                _=await q.ExecuteScalarAsync(ct);
+            }
+            catch(PostgresException ex) when(ex.SqlState==PostgresErrorCodes.LockNotAvailable){locked=true;}
+            await rt.RollbackAsync(ct);
+        }
+        Require(locked,"native deparse lock hypothesis not demonstrated");
+        Require(await MatchesLockedRequiredDefaultTarget(reader,review.Target,ct),"independent full journal and raw native scope must match under actual table lock");
+        Require(await Held(),"exact reviewed relation lock retained throughout raw replay");
+        await tx.RollbackAsync(ct);
+    }
     internal static async Task<int> Run()
     {
         try
@@ -60,6 +104,8 @@ internal static class PgRequiredDefaultNativeLab
             Require(first.RestoreOwner.Native.Environment.Database.Cluster!=first.Target.Native.Environment.Database.Cluster&&
                 first.RestoreOwner.Native.Environment.Database.Cluster!=first.Source.Native.Environment.Database.Cluster,"independent physical restore");
             Console.WriteLine("PASS actual independent restored destination shape and logical rows");
+            await VerifyIndependentLockedRead(r,first,ct);
+            Console.WriteLine("PASS native deparse lock timeout proven; independent full raw catalog and physical identity match under writer lock");
             bool blocked=false;try{_=await PrepareRequiredDefaultReviewAsync(source,target,owner,restore,restoreOwner,report,selection with{ObjectIds=columns.RemoveAt(1)},ct);}catch(PlanBlockedException){blocked=true;}
             Require(blocked,"partial suffix must be rejected");Console.WriteLine("PASS partial required suffix rejected");
             Require((await Execute(first,Approval(first) with{ExistingRowsConfirmed=false},owner,true)).State=="rejected"&&

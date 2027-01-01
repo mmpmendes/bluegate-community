@@ -9,7 +9,8 @@ namespace DbCompare.PostgreSql;
 
 public sealed partial class PostgreSqlAdapter
 {
-    internal sealed record RequiredDefaultRead(CatalogSnapshot Catalog,RequiredDefaultNative Native,string Principal,E.RowCapture? Rows);
+    internal sealed record RequiredDefaultRead(CatalogSnapshot Catalog,RequiredDefaultNative Native,string Principal,E.RowCapture? Rows,
+        ReadOnlyCatalogJournal? Journal=null);
     internal sealed record RequiredDefaultApproval(string Hash,bool Reviewed,bool BackupConfirmed,bool MaintenanceConfirmed,bool ExistingRowsConfirmed);
     internal sealed record RequiredDefaultResult(string State,string Code);
     internal sealed class RequiredDefaultReview
@@ -24,7 +25,7 @@ public sealed partial class PostgreSqlAdapter
             Hash=RequiredHash(new{Scope="pg_required_default_native_v1",Report.SourceFingerprint,Report.TargetFingerprint,
                 Report.SourceEndpoint,Report.TargetEndpoint,selection,effect.Digest,Commands,Expected=expected.Fingerprint,
                 Source=ReadDigest(source),Target=ReadDigest(target),Owner=ReadDigest(owner),
-                Restore=ReadDigest(restore),RestoreOwner=ReadDigest(restoreOwner)});
+                Restore=ReadDigest(restore),RestoreOwner=ReadDigest(restoreOwner),TargetJournal=target.Journal?.Digest});
         }
         internal ComparisonReport Report{get;}
         internal SelectionRequest Selection{get;}
@@ -48,7 +49,7 @@ public sealed partial class PostgreSqlAdapter
     private static bool SameRequiredRead(RequiredDefaultRead a,RequiredDefaultRead b)=>ReadDigest(a)==ReadDigest(b);
     private static NativeScalarRowWitness RowWitness(RequiredDefaultRead r)=>NativeScalarWitness.Capture(r.Native.Table.Columns.Select(c=>c.Scalar).ToImmutableArray(),r.Rows!.Values);
 
-    private static async Task<RequiredDefaultRead> ReadRequiredDefaultEndpoint(NpgsqlConnectionStringBuilder b,ObjectKey table,int? original,bool ownerRows,CancellationToken ct)
+    private static async Task<RequiredDefaultRead> ReadRequiredDefaultEndpoint(NpgsqlConnectionStringBuilder b,ObjectKey table,int? original,bool ownerRows,CancellationToken ct,bool captureJournal=false)
     {
         await using var db=new NpgsqlConnection(b.ConnectionString);await db.OpenAsync(ct);
         await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);await ClusterExecSetup(db,tx,true,ct);
@@ -58,7 +59,34 @@ public sealed partial class PostgreSqlAdapter
         RequireRequiredDefault(native is not null&&native.Endpoint==ClusterEndpoint(b)&&(!ownerRows||principal==native.Environment.Owner),"pg_required_default_native_observation");
         var rows=ownerRows?await ReadRequiredDefaultRows(db,tx,native!,ct):null;
         RequireRequiredDefault(!ownerRows||rows is not null,"pg_required_default_row_witness");
-        await tx.CommitAsync(ct);return new(catalog,native!,principal!,rows);
+        // Capture the exact ordinary catalogue query path in this same
+        // read-only snapshot. This is not a new generic admission gate.
+        var journal=captureJournal?await CaptureReadOnlyCatalogJournal(db,tx,ct):null;
+        RequireRequiredDefault(!captureJournal||journal is not null&&journal.Fingerprint==catalog.Fingerprint&&
+            journal.Endpoint==native!.Endpoint&&journal.Physical==native.Environment.Database&&NativeScalarContract.IsDigest(journal.Digest),
+            "pg_required_default_target_journal");
+        await tx.CommitAsync(ct);return new(catalog,native!,principal!,rows,journal);
+    }
+
+    internal static async Task<bool> MatchesLockedRequiredDefaultTarget(NpgsqlConnectionStringBuilder target,RequiredDefaultRead expected,CancellationToken ct)
+    {
+        var journal=expected.Journal;
+        if(journal is null||expected.Principal!=target.Username||expected.Principal==expected.Native.Environment.Owner||
+           expected.Native.Endpoint!=ClusterEndpoint(target)||journal.Endpoint!=expected.Native.Endpoint||
+           journal.Physical!=expected.Native.Environment.Database||journal.Fingerprint!=expected.Catalog.Fingerprint||
+           !NativeScalarContract.IsDigest(journal.Digest))return false;
+        await using var db=new NpgsqlConnection(target.ConnectionString);await db.OpenAsync(ct);
+        await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);
+        await ClusterExecSetup(db,tx,true,ct);
+        if(await RelatedSchemaPrincipal(db,tx,false,ct)!=expected.Principal)return false;
+        // Replay every captured normal catalog query using the existing
+        // fixed raw DEFAULT projections, with the original physical endpoint,
+        // rows and observation hashes still bound. Direct pg_get_expr would
+        // need the table lock already held by the other session.
+        if(!await journal.Matches(db,tx,ct))return false;
+        var raw=await ReadRequiredDefaultLockedRaw(db,tx,expected.Native.Table.Key,ct);
+        if(raw is null||!MatchesRequiredDefaultLockedRaw(expected.Native,raw))return false;
+        await tx.CommitAsync(ct);return true;
     }
 
     private static bool SameRestoredShape(RequiredDefaultRead target,RequiredDefaultRead restore)
@@ -110,7 +138,7 @@ public sealed partial class PostgreSqlAdapter
         var keys=selection.ObjectIds.Select(id=>report.Source.Objects.SingleOrDefault(o=>o.Id==id)?.Key).ToArray();
         RequireRequiredDefault(keys.All(k=>k is {Kind:ObjectKind.Column,Parent:not null})&&keys.Select(k=>(k!.Schema,k.Parent)).Distinct().Count()==1,"pg_required_default_selection");
         var table=new ObjectKey(ObjectKind.Table,keys[0]!.Schema,keys[0]!.Parent!);
-        var left=await ReadRequiredDefaultEndpoint(s,table,null,false,ct);var right=await ReadRequiredDefaultEndpoint(t,table,null,false,ct);
+        var left=await ReadRequiredDefaultEndpoint(s,table,null,false,ct);var right=await ReadRequiredDefaultEndpoint(t,table,null,false,ct,captureJournal:true);
         var ownerRead=await ReadRequiredDefaultEndpoint(w,table,right.Native.Table.ColumnCount,true,ct);
         var restored=await ReadRequiredDefaultEndpoint(b,table,null,false,ct);var restoredOwner=await ReadRequiredDefaultEndpoint(bw,table,null,true,ct);
         RequireRequiredDefault(SameRequiredMetadata(right,ownerRead)&&SameRequiredMetadata(restored,restoredOwner)&&
@@ -158,17 +186,32 @@ public sealed partial class PostgreSqlAdapter
                 // Lock first, before native row snapshot. A fresh independent
                 // reader after lock detects same-name replacement while waiting.
                 stage="lock";await using(var q=new NpgsqlCommand("LOCK TABLE ONLY "+Name(table)+" IN ACCESS EXCLUSIVE MODE",db,tx){CommandTimeout=12})await q.ExecuteNonQueryAsync(ct);
-                stage="locked_preflight";
+                stage="locked_owner";
                 RequireRequiredDefault(await ParameterizedCompoundWriterPrincipal(db,tx,review.Target.Native.Environment,table.Schema,ct)==effect.Target.Owner,
                     "pg_required_default_owner");
+                stage="locked_catalog";
                 var writerCatalog=await CatalogInTransaction(db,tx,ct);
+                stage="locked_native";
                 var native=await ReadRequiredDefaultNative(db,tx,table,writerCatalog,original,ct);
+                stage="locked_rows";
                 var values=native is null?null:await ReadRequiredDefaultRows(db,tx,native,ct);
+                stage="locked_writer_match";
                 RequireRequiredDefault(native is not null&&values is not null&&writerCatalog.Fingerprint==review.Target.Catalog.Fingerprint&&
-                    RequiredHash(native)==RequiredHash(review.Target.Native)&&await SourceUnchanged(ct)&&await RestoreUnchanged(ct)&&await OriginalTarget(ct,false),
-                    "pg_required_default_locked_before");
+                    RequiredHash(native)==RequiredHash(review.Target.Native),"pg_required_default_locked_before");
+                stage="locked_source";
+                RequireRequiredDefault(await SourceUnchanged(ct),"pg_required_default_locked_source");
+                stage="locked_restore";
+                RequireRequiredDefault(await RestoreUnchanged(ct),"pg_required_default_locked_restore");
+                stage="locked_independent_target";
+                // The writer already matched the full logical and native catalog,
+                // its actual owner and old rows. Independently replay the
+                // previously captured reader query path without deparsing a
+                // DEFAULT under the writer's ACCESS EXCLUSIVE lock.
+                RequireRequiredDefault(await MatchesLockedRequiredDefaultTarget(t,review.Target,ct),"pg_required_default_locked_target");
+                stage="locked_canonical";
                 var canonical=E.Describe(effect.Source,native!.Table,effect.AddedColumns.Select(x=>x.Key).ToImmutableArray(),values!);
                 RequireRequiredDefault(canonical is not null&&canonical.Digest==effect.Digest&&RequiredDefaultCommands(canonical).SequenceEqual(review.Commands),"pg_required_default_canonical");
+                stage="locked_transaction";
                 var transaction=await MissingKeyTransaction(db,tx,ct);
                 stage="native";
                 foreach(var sql in review.Commands)
@@ -194,10 +237,16 @@ public sealed partial class PostgreSqlAdapter
                     E.MatchesAfter(effect,effect.Source,actual.Native.Table,actualOwner.Rows!)
                     ?new("committed","pg_required_default_commit_verified"):new("unknown","pg_required_default_commit_readback");
             }
-            catch
+            catch(Exception error)
             {
                 if(await completion.OnFailure(tx.RollbackAsync)!=FailedTransactionDisposition.RollbackConfirmed)return new("unknown","pg_required_default_completion_unconfirmed:"+stage);
-                if(!sent)return new("rejected","pg_required_default_preflight:"+stage);
+                if(!sent)
+                {
+                    // Fixed server stage and standard five-character SQLSTATE;
+                    // never include native exception message, SQL or credentials.
+                    var sqlstate=error is PostgresException p&&p.SqlState.Length==5&&p.SqlState.All(char.IsAsciiLetterOrDigit)?":"+p.SqlState:"";
+                    return new("rejected","pg_required_default_preflight:"+stage+sqlstate);
+                }
                 try{using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(90));return await SourceUnchanged(deadline.Token)&&await RestoreUnchanged(deadline.Token)&&await OriginalTarget(deadline.Token,true)?
                     new("rolled_back","pg_required_default_rollback_verified:"+stage):new("unknown","pg_required_default_rollback_readback:"+stage);}
                 catch{return new("unknown","pg_required_default_rollback_readback:"+stage);}

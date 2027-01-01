@@ -15,6 +15,10 @@ sealed record ExistingRowsDefaultEffect(TableRef Table,string Column,int Literal
 sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,ImmutableArray<ExpectedDefinition> ExpectedDefinitions,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireUnselectedCatalogUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedAddedCoverage=default,string? RequiredDatabasePrincipal=null,[property:System.Text.Json.Serialization.JsonIgnore] ImmutableArray<string> ExpectedRemovedCoverage=default,[property:System.Text.Json.Serialization.JsonIgnore] bool UniqueConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool RequireCoverageUnchanged=false,[property:System.Text.Json.Serialization.JsonIgnore] bool ForeignKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool StandaloneUniqueIndex=false,[property:System.Text.Json.Serialization.JsonIgnore] bool NullabilityChange=false,[property:System.Text.Json.Serialization.JsonIgnore] bool PrimaryKeyConstraint=false,[property:System.Text.Json.Serialization.JsonIgnore] bool SqlServerNullabilityTightening=false,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerExistingDefaultExecution? ExistingDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerFiniteWideningExecution? Widening=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? WideningEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerAddNullableDefaultExecution? AddDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerClusteredPrimaryKeyExecution? ClusteredPrimaryKey=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ClusteredEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerRemoveDefaultExecution? RemoveDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlIdentityCreateExecution? IdentityCreate=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerTableCreateExecution? TableCreate=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? TableCreateEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerDateDefaultExecution? DateDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerAbsDefaultExecution? AbsDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ExistingRowsDefaultEffect? ExistingRowsDefaultEffect=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlAddDefaultHistoryProof? AddDefaultHistory=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] AddDefaultRelationProof? AddDefaultRelations=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlExistingDefaultReplacementExecution? PgExistingDefaultReplacement=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerNamedCheckTableExecution? NamedCheckTable=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? NamedCheckTableEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerModuloCheckExecution? ModuloCheck=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] SqlServerAddRequiredDefaultExecution? RequiredDefault=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RequiredDefaultEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? RequiredDefaultEffectSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlRemoveDefaultExecution? PgRemoveDefault=null,[property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlSingleTableSchemaExecution? PgSingleTableSchema=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgSingleTableSchemaEvidenceSha256=null,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] PostgreSqlLiteralTableExecution? PgLiteralTable=null,[property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.DateCreateExecution? PgDateCreate=null,
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.NullFillReview? Fill=null,
     [property:System.Text.Json.Serialization.JsonIgnore] SqlServerNullFillExecution? SqlFill=null,[property:System.Text.Json.Serialization.JsonIgnore] SqlServerExplicitAclNullability? ExplicitAcl=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] SqlServerNativeFillExecution? SqlNativeFill=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlNativeFillEvidenceSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlNativeFillEffectSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? SqlNativeFillNullCount=null,
     [property:System.Text.Json.Serialization.JsonIgnore] SqlServerNativeNullabilityExecution? SqlNativeNullability=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlNativeNullabilityEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore] SqlServerNativeWideningExecution? SqlNativeWidening=null,
@@ -52,7 +56,10 @@ sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,Immuta
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgDirectNullProductEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? PgDirectNullProductTightens=null,
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.BroadAppendWebExecution? PgBroadAppend=null,
-    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgBroadAppendEvidenceSha256=null);
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgBroadAppendEvidenceSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.FillProductWebExecution? PgFillProduct=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgFillProductEvidenceSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] long? PgFillProductAffected=null);
 static class DdlApply
 {
     static DdlExecutionSpec AddDefaultJournalSpec(PostgreSqlAdapter.AddDefaultWriterProtection protection)
@@ -73,6 +80,11 @@ static class DdlApply
         new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
             RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:value.AddedCoverage,RequiredDatabasePrincipal:value.Owner,ExpectedRemovedCoverage:value.RemovedCoverage,
             PgNullableAppend:value,PgNullableAppendEvidenceSha256:value.EvidenceSha256);
+
+    internal static DdlExecutionSpec FillProductSpec(PostgreSqlAdapter.FillProductWebExecution value)=>
+        new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],[new ExpectedDefinition(value.Expected.Id,value.Expected.Definition)],
+            RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,RequiredDatabasePrincipal:value.Owner,NullabilityChange:true,
+            PgFillProduct:value,PgFillProductEvidenceSha256:value.EvidenceSha256,PgFillProductAffected:value.Affected);
 
     internal static DdlExecutionSpec DirectNullProductSpec(PostgreSqlAdapter.DirectNullProductWebExecution value)=>
         new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],[new ExpectedDefinition(value.Expected.Id,value.Expected.Definition)],
@@ -127,6 +139,15 @@ static class DdlApply
     internal static bool MatchesCompositionPhysical(ExportPlan plan,SqlServerSchemaCompositionClosedReview.Execution value,PhysicalDatabase source,PhysicalDatabase target,string? digest)=>
         value.MatchesOriginalPlan(plan)&&digest==value.EvidenceSha256&&value.MatchesPhysical(CompositionPhysical(source),CompositionPhysical(target));
 
+    internal static bool MatchesNativeFillPhysical(ExportPlan plan,SqlServerNativeFillExecution execution,PhysicalDatabase a,PhysicalDatabase b,string? evidence)=>
+        execution.MatchesPlan(plan)&&evidence==execution.EvidenceSha256&&execution.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
+    internal static bool NativeFillConsentAccepted(DdlExecutionSpec? spec,string? effectSha256,int? nullCount,bool confirmed)
+    {
+        if(spec?.SqlNativeFill is not {} fill)return effectSha256 is null&&nullCount is null&&spec?.SqlNativeFillEffectSha256 is null&&spec?.SqlNativeFillNullCount is null;
+        return confirmed&&spec.SqlNativeFillEffectSha256==fill.EffectSha256&&spec.SqlNativeFillNullCount==fill.NullCount&&
+            effectSha256==fill.EffectSha256&&nullCount==fill.NullCount&&fill.NullCount>0;
+    }
+
     internal static bool MatchesNativeNullabilityPhysical(ExportPlan plan,SqlServerNativeNullabilityExecution execution,PhysicalDatabase a,PhysicalDatabase b,string? evidence)=>
         execution.MatchesPlan(plan)&&evidence==execution.EvidenceSha256&&execution.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
 
@@ -150,6 +171,9 @@ static class DdlApply
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report,bool allowNullableGuidApply=true,
         PostgreSqlAdapter.NullFillReview? fill=null,SqlServerNullFillExecution? sqlFill=null,SqlServerExplicitAclNullability? explicitAcl=null)
     {
+        if(PostgreSqlAdapter.IsFillProductReview(plan))
+            return fill is null&&sqlFill is null&&explicitAcl is null&&PostgreSqlAdapter.PrepareFillProductWebExecution(plan,report) is {} pgFill?FillProductSpec(pgFill):null;
+        if(PostgreSqlAdapter.RecognizedFillProductSelection(plan,report))return null;
         if(PostgreSqlAdapter.IsDirectNullProductReview(plan))
             return fill is null&&sqlFill is null&&explicitAcl is null&&PostgreSqlAdapter.PrepareDirectNullProductWebExecution(plan,report) is {} pgDirectNull?DirectNullProductSpec(pgDirectNull):null;
         if(PostgreSqlAdapter.RecognizedDirectNullProductSelection(plan,report))return null;
@@ -173,6 +197,15 @@ static class DdlApply
             return SqlServerSchemaCompositionClosedReview.NativeGatePassed&&fill is null&&sqlFill is null&&explicitAcl is null&&
                 SqlServerSchemaCompositionClosedReview.PrepareClosedExecution(plan,report) is { } composition?CompositionSpec(composition):null;
         if(SqlServerAdapter.IsReorderPreview(plan)||PostgreSqlAdapter.IsOrdinalReorderPreview(plan))return null; // Non-executable review, never generic DDL.
+        if(plan.Engine==Engine.SqlServer&&SqlServerNativeFillReview.OwnsSelection(plan,report))
+        {
+            if(fill is not null||sqlFill is not null||explicitAcl is not null)return null;
+            var native=SqlServerNativeFillReview.Prepare(plan,report);
+            return native is null?null:new(native.Sql,[new TableRef(native.Table.Schema,native.Table.Name)],
+                native.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+                RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,NullabilityChange:true,SqlServerNullabilityTightening:true,
+                SqlNativeFill:native,SqlNativeFillEvidenceSha256:native.EvidenceSha256,SqlNativeFillEffectSha256:native.EffectSha256,SqlNativeFillNullCount:native.NullCount);
+        }
         if(plan.Engine==Engine.SqlServer&&SqlServerNativeNullabilityReview.OwnsSelection(plan,report))
         {
             if(fill is not null||sqlFill is not null||explicitAcl is not null)return null;
@@ -982,6 +1015,45 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             return new(result.State,result.State=="committed"?plan.Included.Length:0,result.Code,
                 result.State=="committed"?"Committed and independently verified.":result.State=="unknown"?"Completion unavailable. Inspect destination; do not retry.":"Not committed. Recompare before any new review.");
         }
+        if(PostgreSqlAdapter.IsFillProductReview(plan)!=(spec.PgFillProduct is not null)||
+            (spec.PgFillProduct is null)!=(spec.PgFillProductEvidenceSha256 is null)||(spec.PgFillProduct is null)!=(spec.PgFillProductAffected is null))
+            throw new PlanBlockedException("pg_fill_product_review","Typed existing DEFAULT NULL fill requires its exact independent native review.");
+        if(spec.PgFillProduct is {} pgFill)
+        {
+            var expected=FillProductSpec(pgFill);
+            if(!(PostgreSqlAdapter.NativeFillProductWebQualified||PostgreSqlAdapter.BroadFillProductWebQualified)||!pgFill.MatchesPlan(plan)||approvedRequiredEffect!=pgFill.ExistingRowsEffect||!requiredEffectConfirmed||
+                !pgFill.Bind(plan,DatePhysical(reviewedSource),DatePhysical(reviewedTarget),spec.PgFillProductEvidenceSha256)||
+                spec with{Tables=expected.Tables,ExpectedDefinitions=expected.ExpectedDefinitions}!=expected||
+                !spec.Tables.SequenceEqual(expected.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions))
+                throw new PlanBlockedException("pg_fill_product_review","Exact approved NULL fill specification or physical evidence unavailable.");
+            var fillRequest=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
+            var fillFresh=await ApplyPreflight.Read(()=>adapter.ExportAsync(source,target,fillRequest,token));
+            if(!pgFill.MatchesFreshPlan(fillFresh))throw new PlanBlockedException("pg_fill_product_stale_review","Fresh native NULL fill plan differs. Recompare.");
+            var actualSource=await ApplyPreflight.Read(()=>DatabaseGuard.Read(source,token));
+            var actualTarget=await ApplyPreflight.Read(()=>DatabaseGuard.Read(target,token));
+            if(actualSource!=reviewedSource||actualTarget!=reviewedTarget)throw new PlanBlockedException("endpoint_changed","Actual source/destination changed since review.");
+            DatabaseGuard.Check(actualSource,actualTarget,await ApplyPreflight.Read(()=>DatabaseGuard.Read(writer,token)));
+            var fillPrincipal=await ApplyPreflight.Read(()=>DatabaseGuard.CheckWriterPrincipal(source,target,writer,token));
+            if(fillPrincipal!=pgFill.Owner)throw new PlanBlockedException("pg_fill_product_owner","The distinct writer must be the reviewed table owner.");
+            await using(var readable=await ApplyPreflight.Read(()=>DataSession.Open(target,true,token)))
+            {
+                if(await readable.ActualIdentity(token)!=actualTarget)throw new PlanBlockedException("endpoint_changed","Actual destination changed since review.");
+                await readable.CheckDdlTriggerSafety(token);
+            }
+            await using(var ownerRead=await ApplyPreflight.Read(()=>DataSession.Open(writer,true,token)))
+            {
+                if(await ownerRead.ActualIdentity(token)!=actualTarget||await ownerRead.ActualPrincipal(token)!=fillPrincipal||await ownerRead.ActualDatabasePrincipal(token)!=pgFill.Owner)
+                    throw new PlanBlockedException("pg_fill_product_owner","Actual destination writer changed since review.");
+                await ownerRead.CheckDdlTriggerSafety(token);
+            }
+            // Native executor obtains a new owner-read witness, then acquires
+            // ACCESS EXCLUSIVE before the writer snapshot; it consumes its own
+            // revision and verifies the same raw catalog/data before and after.
+            var result=await pgFill.ExecuteApproved(plan,fillFresh,source,target,writer,DatePhysical(actualSource),DatePhysical(actualTarget),
+                spec.PgFillProductEvidenceSha256!,requiredReviewed,requiredBackupConfirmed,requiredMaintenanceConfirmed,approvedRequiredEffect,requiredEffectConfirmed,token);
+            return new(result.State,result.State=="committed"?plan.Included.Length:0,result.Code,
+                result.State=="committed"?"Committed and independently verified.":result.State=="unknown"?"Completion unavailable. Inspect destination; do not retry.":"Not committed. Recompare before any new review.");
+        }
         if(PostgreSqlAdapter.IsRequiredDefaultProductReview(plan)!=(spec.PgRequiredDefaultProduct is not null)||
             (spec.PgRequiredDefaultProduct is null)!=(spec.PgRequiredDefaultProductEvidenceSha256 is null))
             throw new PlanBlockedException("pg_required_default_product_review","Ordered signed required DEFAULT requires its exact independent native review.");
@@ -1272,6 +1344,17 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             throw new PlanBlockedException("modulo_check_not_validated","modulo CHECK requires the exact typed execution policy and native validation.");
         // New native widening owns only its exact typed scope; a forged
         // label/spec or changed physical identity cannot use the older writer.
+        if(SqlServerNativeFillReview.IsScope(plan)!=(spec.SqlNativeFill is not null)||
+            (spec.SqlNativeFill is null)!=(spec.SqlNativeFillEvidenceSha256 is null)||
+            spec.SqlNativeFillEffectSha256!=spec.SqlNativeFill?.EffectSha256||spec.SqlNativeFillNullCount!=spec.SqlNativeFill?.NullCount||spec.SqlNativeFill is { } nativeFill&&
+            (plan.Engine!=Engine.SqlServer||!requiredReviewed||!requiredBackupConfirmed||!requiredMaintenanceConfirmed||
+             !nativeFill.Accepts(approvedRequiredEffect,requiredEffectConfirmed)||!spec.NullabilityChange||!spec.SqlServerNullabilityTightening||spec.Sql!=nativeFill.Sql||
+             spec.SqlFill is not null||spec.ExplicitAcl is not null||spec.SqlNativeNullability is not null||spec.Tables is not [var nativeFillTable]||
+             nativeFillTable!=new TableRef(nativeFill.Table.Schema,nativeFill.Table.Name)||plan.Changes is not [var nativeFillChange]||nativeFillChange.Key!=nativeFill.Column||
+             !spec.RequireUnselectedCatalogUnchanged||!spec.RequireCoverageUnchanged||!spec.ExpectedAddedCoverage.IsDefaultOrEmpty||!spec.ExpectedRemovedCoverage.IsDefaultOrEmpty||
+             !spec.ExpectedDefinitions.SequenceEqual(nativeFill.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)))||
+             !MatchesNativeFillPhysical(plan,nativeFill,reviewedSource,reviewedTarget,spec.SqlNativeFillEvidenceSha256)))
+            throw new PlanBlockedException("native_existing_fill_review","Exact native existing DEFAULT fill effect and review required.");
         if(SqlServerNativeNullabilityReview.IsScope(plan)!=(spec.SqlNativeNullability is not null)||
             (spec.SqlNativeNullability is null)!=(spec.SqlNativeNullabilityEvidenceSha256 is null)||spec.SqlNativeNullability is { } nativeNull&&
             (!SqlServerNativeDirectNullability.NativeGatePassed||plan.Engine!=Engine.SqlServer||!requiredReviewed||!requiredBackupConfirmed||!requiredMaintenanceConfirmed||
@@ -1347,7 +1430,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
              !spec.ExpectedAddedCoverage.SequenceEqual(compound.ExpectedCoverage)))
             throw new PlanBlockedException("compound_create_review_evidence","Compound CREATE requires its exact typed native review and namespace/catalog evidence");
         var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
-        var fresh=await ApplyPreflight.Read(()=>explicitAcl is not null?DdlExplicitAcl.Rebuild(adapter,source,target,request,token):sqlFill is not null?DdlSqlFill.Rebuild(adapter,source,target,request,token):fill is not null?DdlFill.Rebuild(adapter,source,target,request,token):spec.ExistingRowsDefaultEffect is not null?DdlAddDefaultPreview.RebuildApproved(plan,adapter,source,target,request,token):adapter.ExportAsync(source,target,request,token));if(fresh.PlanSha256!=plan.PlanSha256)throw new PlanBlockedException("stale_plan","Revalidated DDL plan differs from reviewed plan");
+        var fresh=await ApplyPreflight.Read(()=>explicitAcl is not null?DdlExplicitAcl.Rebuild(adapter,source,target,request,token):sqlFill is not null?DdlSqlFill.Rebuild(adapter,source,target,request,token):spec.SqlNativeFill is not null?DdlNativeFill.Rebuild(adapter,source,target,request,token):fill is not null?DdlFill.Rebuild(adapter,source,target,request,token):spec.ExistingRowsDefaultEffect is not null?DdlAddDefaultPreview.RebuildApproved(plan,adapter,source,target,request,token):adapter.ExportAsync(source,target,request,token));if(fresh.PlanSha256!=plan.PlanSha256)throw new PlanBlockedException("stale_plan","Revalidated DDL plan differs from reviewed plan");
         if(addJournal is not null&&!addJournal.MatchesFreshPlan(fresh))throw new PlanBlockedException("pg_add_default_review","Fresh ADD DEFAULT plan differs from reviewed writer protection.");
         if(SqlServerAdapter.IsSchemaCompositionManualReview(fresh)!=(spec.SchemaComposition is not null)||
             spec.SchemaComposition is { } freshComposition&&!freshComposition.MatchesFreshPlan(fresh))
@@ -1379,6 +1462,9 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         if(spec.PgSingleTableSchema is not null&&!spec.PgSingleTableSchema.MatchesFreshPlan(fresh))throw new PlanBlockedException("pg_schema_table_review","Fresh populated schema review differs from approved native evidence.");
         if(spec.PgLiteralTable is not null&&!spec.PgLiteralTable.MatchesPlan(fresh))throw new PlanBlockedException("pg_literal_table_review","Fresh ordinary table plan differs from review.");
         if(spec.TableCreate is not null&&!spec.TableCreate.MatchesFreshPlan(fresh))throw new PlanBlockedException("table_create_review","Fresh CREATE plan differs from review");
+        if(SqlServerNativeFillReview.IsScope(fresh)!=(spec.SqlNativeFill is not null)||
+            spec.SqlNativeFill is { } freshFill&&!freshFill.MatchesPlan(fresh))
+            throw new PlanBlockedException("native_existing_fill_stale","Fresh native fill effect, identities or historical rows differ from approval.");
         if(SqlServerNativeNullabilityReview.IsScope(fresh)!=(spec.SqlNativeNullability is not null)||
             spec.SqlNativeNullability is { } freshNull&&!freshNull.MatchesPlan(fresh))
             throw new PlanBlockedException("native_direct_nullability_stale","Fresh direct nullability evidence differs from review.");
@@ -1402,6 +1488,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         if(session.Identity!=plan.TargetEndpoint)throw new PlanBlockedException("destination_identity","Writer endpoint must match reviewed destination");
         SqlServerTableCreateExecution.Witness? tableCreateWitness=null;
         SqlServerNamedCheckTableExecution.Witness? namedCheckWitness=null;
+        SqlServerNativeFillExecution.Witness? nativeFillWitness=null;
         SqlServerNativeDirectNullability.Witness? nativeNullabilityWitness=null;
         SqlServerNativeWideningWriter.Witness? nativeWidenWitness=null;
         SqlServerIntegerDefaultExecution.Witness? integerDefaultWitness=null;
@@ -1688,6 +1775,37 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     await session.ExecuteApproved(command,[],token);
                 }
             }
+            else if(spec.SqlNativeFill is { } nativeFillCommand)
+            {
+                stage="native_existing_fill_pre";
+                DatabaseGuard.Check(sa,tb,await session.ActualIdentity(token));
+                if(await session.ActualPrincipal(token)!=principal||await session.ActualDatabasePrincipal(token)!=effectivePrincipal)
+                    throw new PlanBlockedException("principal_changed","Writer changed before historical fill.");
+                await using(var read=await DataSession.Open(source,true,token))
+                {
+                    if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("stale_source","Source changed before historical fill.");
+                    await read.CheckDdlTriggerSafety(token);
+                    nativeFillWitness=await nativeFillCommand.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
+                        (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,approvedRequiredEffect,requiredEffectConfirmed,token);
+                }
+                await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token,false);
+                stage="native_existing_fill_update";token.ThrowIfCancellationRequested();sent=true;
+                filled=await session.ExecuteApproved(nativeFillCommand.Update,[],token);
+                if(filled!=nativeFillCommand.NullCount)throw new PlanBlockedException("native_existing_fill_count","Historical fill count differs from approval.");
+                await using(var read=await DataSession.Open(source,true,token))
+                {
+                    if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("stale_source","Source changed between fill and tightening.");
+                    await read.CheckDdlTriggerSafety(token);
+                    await nativeFillCommand.VerifyUpdated(nativeFillWitness,filled.Value,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
+                        (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                }
+                DatabaseGuard.Check(sa,tb,await session.ActualIdentity(token));
+                if(await session.ActualPrincipal(token)!=principal||await session.ActualDatabasePrincipal(token)!=effectivePrincipal)
+                    throw new PlanBlockedException("principal_changed","Writer changed between fill and tightening.");
+                await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token,false);
+                stage="native_existing_fill_tighten";token.ThrowIfCancellationRequested();
+                await session.ExecuteApproved(nativeFillCommand.Tighten,[],token);
+            }
             else if(spec.SqlNativeNullability is { } nullabilityCommand)
             {
                 stage="native_direct_nullability_boundary";
@@ -1859,6 +1977,17 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("stale_source","Source identity changed before identity CREATE commit");
                 await appliedIdentity.VerifyAfter((NpgsqlConnection)read.Connection,(NpgsqlTransaction)read.Transaction,(NpgsqlConnection)session.Connection,(NpgsqlTransaction)session.Transaction,after,token);
             }
+            if(spec.SqlNativeFill is { } nativeFillPost)
+            {
+                stage="native_existing_fill_post";
+                if(nativeFillWitness is null)throw new PlanBlockedException("native_existing_fill_witness","Exact native historical fill witness unavailable.");
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)
+                    throw new PlanBlockedException("stale_source","Source changed before historical fill commit.");
+                await read.CheckDdlTriggerSafety(token);
+                await nativeFillPost.VerifyAfter(nativeFillWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
+                    (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+            }
             if(spec.SqlNativeNullability is { } nativeNullabilityPost)
             {
                 stage="native_direct_nullability_post";
@@ -1997,6 +2126,16 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 stage="pg_compound_create_committed";
                 using var verifyTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
                 await committedPgCompound.VerifyCommitted(source,target,writer,verifyTimeout.Token);
+            }
+            if(spec.SqlNativeFill is { } nativeFillCommitted)
+            {
+                stage="native_existing_fill_committed";
+                if(nativeFillWitness is null)throw new PlanBlockedException("native_existing_fill_witness","Exact native historical fill witness unavailable.");
+                using var verifyTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));var verifyToken=verifyTimeout.Token;
+                await using var read=await DataSession.Open(target,true,verifyToken);
+                if(await read.ActualIdentity(verifyToken)!=tb)throw new PlanBlockedException("destination_identity","Destination changed during independent historical fill verification.");
+                await read.CheckDdlTriggerSafety(verifyToken);
+                await nativeFillCommitted.VerifyCommitted(nativeFillWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
             }
             if(spec.SqlNativeNullability is { } nativeNullabilityCommitted)
             {
