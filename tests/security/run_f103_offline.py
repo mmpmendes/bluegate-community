@@ -17,7 +17,7 @@ SELECTORS = {
     ),
     'PostgreSql': (
         'native-scalar-link-offline', 'additional-scalar-offline',
-        'nullable-append-offline', 'additional-append-offline',
+        'nullable-append-offline', 'additional-append-offline', 'empty-required-append-offline',
         'additional-append-web-offline', 'broad-append-offline',
         'broad-append-web-offline', 'native-widening-offline',
         'scalar-widen-offline', 'required-default-effect-offline',

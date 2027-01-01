@@ -10,6 +10,8 @@ if(args is ["--additional-default-native-lab"]){Environment.ExitCode=await PgAdd
 if(args is ["--broad-default-native-lab"]){Environment.ExitCode=await PgBroadDefaultNativeLab.Run();return;}
 if(args is ["--broad-default-web-offline"]){PgBroadDefaultWebOffline.Run();return;}
 if(args is ["--broad-default-offline"]){PgBroadDefaultOfflineTests.Run();return;}
+if(args is ["--empty-required-append-native-lab"]){Environment.ExitCode=await PgEmptyRequiredAppendNativeLab.Run();return;}
+if(args is ["--empty-required-append-offline"]){PgEmptyRequiredAppendOfflineTests.Run();return;}
 if(args is ["--broad-append-offline"]){PgBroadAppendOfflineTests.Run();return;}
 if(args is ["--additional-append-web-offline"]){PgAdditionalAppendWebOffline.Run();return;}
 if(args is ["--additional-append-offline"]){PgAdditionalAppendOfflineTests.Run();return;}
