@@ -86,6 +86,10 @@ app.MapPost("/api/ddl/postgresql-cluster/review-execution", (HttpContext c, Clus
 app.MapPost("/api/ddl/postgresql-cluster/apply", (HttpContext c, ClusterNativeApplyRequest r) => W(c).StartClusterNativeApply(r));
 app.MapPost("/api/ddl/postgresql-cluster/review-key-execution", (HttpContext c, ClusterLogicalNativeExecutionRequest r) => W(c).StartClusterLogicalNativeExecutionReview(r));
 app.MapPost("/api/ddl/postgresql-cluster/apply-key", (HttpContext c, ClusterLogicalNativeApplyRequest r) => W(c).StartClusterLogicalNativeApply(r));
+// Whole ordinary schema review is separate from generic Apply/export.
+app.MapGet("/api/ddl/ordinary-schema/capability", (HttpContext c) => W(c).OrdinarySchemaCapability());
+app.MapPost("/api/ddl/ordinary-schema/preview", (HttpContext c, OrdinarySchemaGroupRequest r) => W(c).StartOrdinarySchemaReview(r));
+app.MapGet("/api/ddl/ordinary-schema/preview", (HttpContext c) => W(c).OrdinarySchemaPreview());
 app.MapPost("/api/invalidate", (HttpContext c) => W(c).Invalidate());
 app.MapGet("/api/preview", (HttpContext c) => W(c).Preview());
 app.MapGet("/api/review", (HttpContext c) => W(c).Review());
@@ -148,6 +152,9 @@ record ClusterLogicalNativeExecutionRequest(string CatalogId,string RestoredBack
 record ClusterLogicalNativeApplyRequest(string RevisionId,string ReviewSha256,string Confirmation,bool Reviewed,bool BackupConfirmed,bool MaintenanceConfirmed,
     bool ReplicaIdentityAcknowledged,string Writer);
 
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+record OrdinarySchemaGroupRequest(string CatalogId,bool WholeSchema);
+
 sealed class Workspace
 {
     readonly object gate = new(); readonly string path; readonly bool lab, containerMode; readonly TimeSpan reviewTtl; readonly SessionHistory history = new();
@@ -155,6 +162,7 @@ sealed class Workspace
     DataManifest? manifest; string? job; bool lockingRead; Task? active; CancellationTokenSource? cts; string state = "idle", message = "", kind = "";
     PostgreSqlAdapter.ClusterProductPreview? clusterPreview; PostgreSqlAdapter.ClusterLogicalKeyProductPreview? clusterLogicalPreview;
     PostgreSqlAdapter.ClusterNativeProductExecutionHandle? clusterExecution; PostgreSqlAdapter.ClusterLogicalKeyNativeProductExecutionHandle? clusterLogicalExecution; Endpoint? clusterRestored; string? clusterRevisionId,clusterConfirmation; DateTimeOffset clusterPreviewExpires;
+    OrdinarySchemaReviewedGroup? schemaGroupPreview; DateTimeOffset schemaGroupExpires;
     object? preview; string? script, plan, previewHash; ExecutionReview? review; ApplyOutcome? outcome; bool closed, connecting; long rowsProcessed; int requests; long touched = Environment.TickCount64; CancellationTokenSource? connectCts; TaskCompletionSource? connectFinished;
     public string Token { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     public Workspace(string path, TimeSpan reviewTtl, bool lab, bool containerMode) { this.path = path; this.reviewTtl=reviewTtl; this.lab = lab; this.containerMode = containerMode; Directory.CreateDirectory(path); if(!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute); }
@@ -177,7 +185,7 @@ sealed class Workspace
     public bool CanErase { get { lock(gate) return closed&&!Running&&requests==0; } }
     void Idle() { if (closed) throw new PlanBlockedException("closed", "Session closed"); if (connecting || active is { IsCompleted: false }) throw new PlanBlockedException("busy", "Wait or cancel current operation"); }
     void Connected() { if(source is null || target is null || adapter is null) throw new PlanBlockedException("connect", "Configure connections first"); }
-    void ClearPreview() { preview = null; script = null; plan = null; previewHash=null; review=null; clusterPreview=null; clusterLogicalPreview=null; clusterExecution=null; clusterLogicalExecution=null; clusterRestored=null; clusterRevisionId=clusterConfirmation=null; clusterPreviewExpires=default; }
+    void ClearPreview() { preview = null; script = null; plan = null; previewHash=null; review=null; clusterPreview=null; clusterLogicalPreview=null; clusterExecution=null; clusterLogicalExecution=null; clusterRestored=null; clusterRevisionId=clusterConfirmation=null; clusterPreviewExpires=default; schemaGroupPreview=null; schemaGroupExpires=default; }
     void ClearData() { var oldJob=job;job=null;manifest=null; if(oldJob is not null && Directory.Exists(oldJob)) Directory.Delete(oldJob,true); }
     Endpoint SafeEndpoint(Engine engine,string raw,bool insecureLab)
     {
@@ -321,6 +329,41 @@ sealed class Workspace
             lock(gate){review=execution;preview=result;script=result.Script;plan=ModelJson.Serialize(result);previewHash=result.PlanSha256;
                 AddHistory("DDL preview",result.SourceEndpoint,result.TargetEndpoint,result.Included.Length,result.PlanSha256);}
         });
+    }
+    public IResult OrdinarySchemaCapability()
+    {
+        lock(gate)
+        {
+            var available=adapter is IOrdinarySchemaReviewProvider provider&&provider.OrdinarySchemaPreviewQualified;
+            return Results.Json(new{mode="ordinary_schema_group",canPreview=available,canApply=false,canExport=false},ModelJson.Options);
+        }
+    }
+    public IResult StartOrdinarySchemaReview(OrdinarySchemaGroupRequest r)
+    {
+        lock(gate)
+        {
+            Idle();Connected();ClearPreview();
+            if(adapter is not IOrdinarySchemaReviewProvider {OrdinarySchemaPreviewQualified:true} provider)
+                throw new PlanBlockedException("schema_group_reader_pending","Native ordinary schema group review is not yet qualified for this provider.");
+            if(ddl is not {} report||report.Engine!=adapter!.Engine||!r.WholeSchema||string.IsNullOrWhiteSpace(r.CatalogId)||r.CatalogId.Length>128||
+                !report.Source.Objects.Any(o=>o.Key.Kind==ObjectKind.Schema&&o.Id==r.CatalogId))
+                throw new PlanBlockedException("schema_group_selection","Compare and explicitly review one whole source schema, including its ordinary dependencies.");
+            return Start("ordinary-schema-preview",async token=>{
+                var native=await provider.PrepareOrdinarySchemaPreviewAsync(source!,target!,report,r.CatalogId,token);
+                var value=OrdinarySchemaReview.Bind(report,r.CatalogId,native);
+                token.ThrowIfCancellationRequested();
+                lock(gate){schemaGroupPreview=value;schemaGroupExpires=DateTimeOffset.UtcNow.Add(reviewTtl);}
+            });
+        }
+    }
+    public IResult OrdinarySchemaPreview()
+    {
+        lock(gate)
+        {
+            if(schemaGroupPreview is null)return Results.NotFound();
+            if(schemaGroupExpires<=DateTimeOffset.UtcNow)throw new PlanBlockedException("schema_group_expired","Recompare before reviewing another schema group.");
+            return Results.Json(new{preview=schemaGroupPreview,expiresUtc=schemaGroupExpires},ModelJson.Options);
+        }
     }
     public IResult StartClusterProductPreview(ClusterProductRequest r)
     {
