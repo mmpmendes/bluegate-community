@@ -7,7 +7,9 @@ public sealed partial class PostgreSqlAdapter
 {
     // Separate native logical creation admission. Never enables physical
     // CLUSTER, generic key apply, or historical draft gates.
-    public static bool ClusterLogicalKeyNativeWriterQualified=>false;
+    // Independently qualified bounded native transaction; normal Web tests
+    // mandatory on this isolated candidate before publication.
+    public static bool ClusterLogicalKeyNativeWriterQualified=>true;
     public sealed record ClusterLogicalKeyNativeProductExecutionPreview(ClusterKeyKind KeyKind,ObjectKey Constraint,
         string Command,string ReviewSha256,int SourceRows,int TargetRows,ImmutableArray<Risk> Risks,ImmutableArray<string> Warnings,
         string TargetDatabase,string RestoredDatabase,bool ReplicaIdentityRequired)
