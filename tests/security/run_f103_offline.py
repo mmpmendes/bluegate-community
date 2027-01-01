@@ -36,6 +36,7 @@ PYTHON = (
     'test_pg_additional_nullable_append_normal_web', 'test_pg_broad_append_normal_web',
     'test_pg_broad_default_normal_web', 'test_sql_additional_literal_default_typed_native',
     'test_pg_empty_required_append_typed_native',
+    'test_pg_broad_future_default_normal_web',
     'test_sql_additional_literal_default_normal_web',
     'test_sql_additional_existing_default_fill_typed_native',
     'test_sql_additional_nullable_append_normal_web', 'test_sql_broad_existing_default_fill_native',

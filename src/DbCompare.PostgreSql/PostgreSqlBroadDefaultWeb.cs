@@ -16,11 +16,11 @@ public sealed partial class PostgreSqlAdapter
     public static bool BroadRequiredDefaultWebQualified=>true;
     public static bool BroadNullableDefaultWebQualified=>true;
     public static bool BroadFutureDefaultWebQualified=>false;
-    private static bool BroadDefaultQualified(E.Operation op)=>op switch
+    private static bool BroadDefaultQualified(E.Operation op,ComparisonReport report,ObjectKey key)=>op switch
     {
         E.Operation.AddRequiredDefault=>BroadRequiredDefaultWebQualified,
         E.Operation.AddNullableDefault=>BroadNullableDefaultWebQualified,
-        E.Operation.SetFutureDefault=>BroadFutureDefaultWebQualified,_=>false
+        E.Operation.SetFutureDefault=>BroadFutureDefaultWebQualified&&QualifiedFutureDefaultShape(report,key),_=>false
     };
     private static string BroadDefaultOperation(E.Operation op)=>op switch
     {
@@ -71,10 +71,29 @@ public sealed partial class PostgreSqlAdapter
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return null;}
     }
+    // Recognition remains wider than admission: absent prior DEFAULT or
+    // a different native scalar stays on this typed route but fails closed.
+    // First observed future-only cohort is existing text literal old→new.
+    internal static bool QualifiedFutureDefaultShape(ComparisonReport report,ObjectKey key)
+    {
+        try
+        {
+            var a=report.Source.Objects.SingleOrDefault(o=>o.Key==key);var b=report.Target.Objects.SingleOrDefault(o=>o.Key==key);
+            if(a is null||b is null)return false;
+            var desired=Parse<ColumnDef>(a.Definition);var old=Parse<ColumnDef>(b.Definition);
+            return desired.Type=="text"&&old.Type=="text"&&BroadDefaultLiteralCandidate(desired.Default)&&BroadDefaultLiteralCandidate(old.Default)&&
+                desired.Default!=old.Default&&(desired with{Default=old.Default})==old;
+        }
+        catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return false;}
+    }
+    private static bool QualifiedFutureDefaultNative(BroadDefaultDraft draft)=>draft.Future is {} rule&&rule.FutureDefault.Type.Kind==NativeScalarKind.Text&&
+        rule.Target.Columns.Single(c=>c.Scalar.Key==rule.Column) is {CurrentDefault:not null,TupleRevision:{Valid:true},DefaultRevision:{Valid:true}} prior&&
+        prior.CurrentDefault.Value.Type.Kind==NativeScalarKind.Text&&
+        rule.Source.Columns.Single(c=>c.Scalar.Key==rule.Column) is {TupleRevision:{Valid:true},DefaultRevision:{Valid:true}};
     private static ComparisonReport PromoteBroadDefaultWebCandidates(ComparisonReport report)
     {
         if(!BroadRequiredDefaultWebQualified&&!BroadNullableDefaultWebQualified&&!BroadFutureDefaultWebQualified)return report;
-        return report with{Differences=report.Differences.Select(d=>BroadDefaultWebCandidate(report,d) is {} op&&BroadDefaultQualified(op)?
+        return report with{Differences=report.Differences.Select(d=>BroadDefaultWebCandidate(report,d) is {} op&&BroadDefaultQualified(op,report,d.Key)?
             d with{ExportSupported=true,UnsupportedReason=null,SelectionGranularity=BroadDefaultWebGranularity,Risks=d.Risks.Where(r=>r!=Risk.Unsupported).Append(Risk.Unknown).Distinct().ToImmutableArray()}:d).ToImmutableArray()};
     }
     public static bool IsBroadDefaultWebReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.SelectionGranularity==BroadDefaultWebGranularity);
@@ -103,7 +122,7 @@ public sealed partial class PostgreSqlAdapter
         selection=CanonicalBroadDefaultWebSelection(selection);
         var selected=report.Differences.Where(d=>selection.ObjectIds.Contains(d.Id,StringComparer.Ordinal)).ToArray();
         var kinds=selected.Select(d=>BroadDefaultWebCandidate(report,d)).Distinct().ToArray();
-        if(kinds is not [var kind]||kind is not {} op||!BroadDefaultQualified(op)||selected.Length!=selection.ObjectIds.Length||
+        if(kinds is not [var kind]||kind is not {} op||selected.Any(d=>!BroadDefaultQualified(op,report,d.Key))||selected.Length!=selection.ObjectIds.Length||
             selected.Any(d=>d.SelectionGranularity!=BroadDefaultWebGranularity)||selected.Select(d=>(d.Key.Schema,d.Key.Parent)).Distinct().Count()!=1||
             op==E.Operation.SetFutureDefault&&selected.Length!=1)
             throw new PlanBlockedException("pg_broad_default_web_gate","Exact typed broad DEFAULT operation is not admitted.");
@@ -124,7 +143,7 @@ public sealed partial class PostgreSqlAdapter
         var placeholder=new E.Rows(b.Native.Effect.RelationOid,b.Native.Effect.MetadataSha256,[],true,
             ModelJson.Hash(ModelJson.Serialize(new{Scope="broad_default_shape_only_pending_owner",b.Native.Effect.MetadataSha256})));
         var draft=BindBroadDefaultDraft(report,selection,op,a.Native,b.Native,placeholder);
-        RequireBroadDefault(draft is not null&&draft.CreatesToast==transition,"pg_broad_default_web_scope");
+        RequireBroadDefault(draft is not null&&draft.CreatesToast==transition&&(op!=E.Operation.SetFutureDefault||QualifiedFutureDefaultNative(draft)),"pg_broad_default_web_scope");
         var proof=BroadDefaultWebExecution.MetadataDigest(draft!,a,b,op);
         var plan=Planning.CreatePlan(report,selection,included,BroadDefaultWebScript(draft!),
             [op==E.Operation.SetFutureDefault?"SET DEFAULT applies only to future omitted values; all existing destination rows and the previous historical missing values must remain unchanged.":
@@ -143,7 +162,8 @@ public sealed partial class PostgreSqlAdapter
         private DateProtectionIdentity? sourcePhysical,targetPhysical;private int consumed;
         internal BroadDefaultWebExecution(ExportPlan plan,ComparisonReport report,BroadDefaultDraft draft,BroadDefaultRead source,BroadDefaultRead target,E.Operation operation,string proof)
         {this.plan=plan;this.report=report;this.draft=draft;this.source=source;this.target=target;this.operation=operation;EvidenceSha256=proof;planHash=plan.PlanSha256;}
-        internal bool Qualified=>BroadDefaultQualified(operation);
+        internal bool Qualified=>draft.Selection.ObjectIds.All(id=>report.Differences.SingleOrDefault(d=>d.Id==id) is {} difference&&
+            BroadDefaultQualified(operation,report,difference.Key))&&(operation!=E.Operation.SetFutureDefault||QualifiedFutureDefaultNative(draft));
         public string EvidenceSha256{get;}
         public string Operation=>BroadDefaultOperation(operation);
         public bool HistoricalEffect=>operation!=E.Operation.SetFutureDefault;
@@ -188,6 +208,7 @@ public sealed partial class PostgreSqlAdapter
             {
                 var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
                 var actual=await PrepareBroadDefaultExecutionReviewAsync(sourceReader,targetReader,writer,report,request,operation,ct);
+                if(operation==E.Operation.SetFutureDefault&&!QualifiedFutureDefaultNative(actual.Draft))return("rejected","pg_broad_default_web_gate");
                 if(MetadataDigest(actual.Draft,actual.Source,actual.Target,operation)!=EvidenceSha256)return("rejected","pg_broad_default_web_stale_metadata");
                 if(!SameBroadDefaultRead(source,actual.Source))return("rejected","pg_broad_default_web_stale_source");
                 if(!SameBroadDefaultRead(target,actual.Target))return("rejected","pg_broad_default_web_stale_target");

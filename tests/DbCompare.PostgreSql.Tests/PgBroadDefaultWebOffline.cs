@@ -38,6 +38,16 @@ internal static class PgBroadDefaultWebOffline
             var r=new ComparisonReport(Engine.PostgreSql,a,b,[diff],[],SourceEndpoint:se,TargetEndpoint:te);
             var req=new SelectionRequest(a.Fingerprint,b.Fingerprint,[x.Id],false,false,se,te);
             Check(A.BroadDefaultWebCandidate(r,diff)==op,"broad DEFAULT candidate "+type+" "+op);
+            if(op==E.Operation.SetFutureDefault)
+            {
+                Check(!A.QualifiedFutureDefaultShape(r,x.Key),"absent old default not admitted "+type);
+                var priorColumn=Col("tail",3,type,storage,false,type=="boolean"?"false":"'old'::text");
+                // Exact actual selected object with prior literal; the helper
+                // admits only text and same type/nullability, not AST claims.
+                var prior=CatalogSnapshot.Create(Engine.PostgreSql,[t,id,Col("old_value",2,"integer","p",false),priorColumn],[]);
+                var priorReport=r with{Target=prior};
+                Check(A.QualifiedFutureDefaultShape(priorReport,x.Key)==(type=="text"),"existing literal future family narrowly text "+type);
+            }
             var p=Planning.CreatePlan(r,req,[x.Id],"-- unreviewed",[]);
             var detached=p with{Changes=p.Changes.Select(c=>c with{SelectionGranularity="Independent PostgreSQL broad literal DEFAULT (typed review)"}).ToImmutableArray()};
             Check(A.RecognizedBroadDefaultWebSelection(p,r)&&A.IsBroadDefaultWebReview(detached)&&A.PrepareBroadDefaultWebExecution(detached,r) is null,"detached typed broad DEFAULT refused "+type+" "+op);
