@@ -1,0 +1,41 @@
+using System.Collections.Immutable;
+using DbCompare.Core;
+
+namespace DbCompare.PostgreSql;
+
+public sealed partial class PostgreSqlAdapter:IOrdinarySchemaReviewProvider
+{
+    // Independent bounded native read-only preview admission. Historical
+    // single-table and empty schema paths are not changed. No generic Apply.
+    public static bool ComposedSchemaNativeReaderQualified=>false;
+    public bool OrdinarySchemaPreviewQualified=>ComposedSchemaNativeReaderQualified;
+    public Task<OrdinarySchemaProviderPreview> PrepareOrdinarySchemaPreviewAsync(Endpoint source,Endpoint target,ComparisonReport report,
+        string catalogId,CancellationToken cancellationToken)
+    {
+        if(!ComposedSchemaNativeReaderQualified)throw new PlanBlockedException("pg_composed_schema_reader_pending","Native multi-table schema review qualification is pending.");
+        return PrepareComposedSchemaReadOnlyAsync(source,target,report,catalogId,cancellationToken);
+    }
+    internal static async Task<OrdinarySchemaProviderPreview> PrepareComposedSchemaReadOnlyAsync(Endpoint source,Endpoint target,ComparisonReport report,
+        string catalogId,CancellationToken ct)
+    {
+        var s=ClusterConnection(source);var t=ClusterConnection(target);
+        RequireComposed(ClusterEndpoint(s)==report.SourceEndpoint&&ClusterEndpoint(t)==report.TargetEndpoint&&
+            ClusterEndpoint(s)!=ClusterEndpoint(t)&&catalogId.Length<=128,"pg_composed_schema_endpoint");
+        var key=report.Source.Objects.SingleOrDefault(x=>x.Id==catalogId)?.Key;
+        RequireComposed(key is {Kind:ObjectKind.Schema,Parent:null}&&key.Schema==key.Name,"pg_composed_schema_selection");
+        var a=await ReadComposedSchema(s,key!.Name,true,false,ct);var b=await ReadComposedSchema(t,key.Name,false,false,ct);
+        var draft=BindComposedSchemaClosedDraft(report,a.Scope,b.Absence);
+        RequireComposed(a.Catalog.Fingerprint==report.SourceFingerprint&&b.Catalog.Fingerprint==report.TargetFingerprint&&draft is not null,"pg_composed_schema_review");
+        var steps=ImmutableArray.CreateBuilder<OrdinarySchemaCommandStep>();
+        var nodes=draft!.Graph.Ordered.Where(n=>n.Kind is OrdinarySchemaKind.Schema or OrdinarySchemaKind.Table).ToArray();
+        for(var i=0;i<nodes.Length;i++)
+        {
+            var n=nodes[i];var ids=n.Kind==OrdinarySchemaKind.Schema?[n.Id]:draft.Graph.Ordered.Where(x=>x.Kind==OrdinarySchemaKind.Column&&x.Key.Parent==n.Key.Name).Select(x=>x.Id).Prepend(n.Id).ToImmutableArray();
+            steps.Add(new(ids,draft.Commands[i]));
+        }
+        return new(draft.Graph,steps.ToImmutable(),ModelJson.Hash(ModelJson.Serialize(new{draft.Digest,SourceRaw=a.RawDigest,TargetRaw=b.RawDigest,a.Reader,TargetReader=b.Reader})),
+            ["Creates one new schema and every selected independent ordinary integer heap. No rows are copied and no ownership or grants are changed.",
+             "Requires the actual authorized ordinary owner, an independently restored target backup and exclusive maintenance for execution.",
+             "Current review covers 2 to 32 one-column int4 heaps, with independently verified namespace and metadata. Related tables with keys/indexes or other objects remain outside this recorte."]);
+    }
+}

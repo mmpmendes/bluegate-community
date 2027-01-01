@@ -2,6 +2,35 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
 
+if(args is ["--composed-schema-native-lab"]){Environment.ExitCode=await PgComposedSchemaNativeLab.Run();return;}
+if(args is ["--composed-schema-offline"]){
+    const string sc="bg_schema_many";var sk=Schema(sc);var owner="dbcmp_writer";
+    var common=new[]{Defaults(version:170012),Roles(),PgIndexEvidence(true,true)};
+    string[] env=[PostgreSqlAdapter.SchemaEnvironmentEvidence,PostgreSqlAdapter.CheckEnvironmentEvidence,PostgreSqlAdapter.DefaultEnvironmentEvidence,
+        PostgreSqlAdapter.ViewEnvironmentEvidence,PostgreSqlAdapter.UniqueEnvironmentEvidence,PostgreSqlAdapter.SingleTableSchemaEnvironmentEvidence];
+    foreach(int count in new[]{2,3,7,32})
+    {
+        var tables=Enumerable.Range(0,count).Select(i=>new ObjectKey(ObjectKind.Table,sc,$"table_{i:D2}")).ToArray();
+        var cols=tables.Select(t=>PgIndexColumn(t,"n")).ToArray();
+        var more=tables.Zip(cols).SelectMany(x=>new[]{"PostgreSQL independent CHECK table: "+x.First.Id,
+            "PostgreSQL independent DEFAULT column: "+x.Second.Key.Id,"PostgreSQL direct view base type context: "+x.First.Id,"PostgreSQL UNIQUE table outbound context: "+x.First.Id}).ToArray();
+        var objects=new List<CatalogObject>(common){Obj(sk,new{Kind="schema"}),SchemaPermission(sc,owner)};
+        foreach(var (manyTable,manyColumn) in tables.Zip(cols))objects.AddRange([PgIndexTable(manyTable),manyColumn,PgIndexPermission(manyTable)]);
+        objects.Add(Namespace(tables.SelectMany(t=>new[]{(sc,"_"+t.Name),(sc,t.Name)}).ToArray()));objects.Add(PgRelationNames(true,tables.Select(t=>(sc,t.Name,"r")).ToArray()));
+        var source=CatalogSnapshot.Create(Engine.PostgreSql,objects,[..env,..more]);var target=CatalogSnapshot.Create(Engine.PostgreSql,[..common,Namespace(),PgRelationNames(true)],env);
+        var manyReport=PostgreSqlAdapter.Compare(source,target) with{SourceEndpoint=new("127.0.0.1:5432","dbcmp"),TargetEndpoint=new("127.0.0.1:5433","dbcmp")};
+        var native=new PostgreSqlAdapter.IdentityEnvironment(new("dbcmp",1,"1234","127.0.0.1",5432),9,owner);
+        var heaps=tables.Select((t,i)=>{long oid=100+i*10;return new PostgreSqlAdapter.ComposedSchemaHeap(new("127.0.0.1",5432,"dbcmp","1234",1,sc,t.Name,"n","_"+t.Name,9,oid,1,oid+1,oid+2,oid+3,170012,1),false);}).ToImmutableArray();
+        var scope=new PostgreSqlAdapter.ComposedSchemaScope(native,heaps);var absent=new PostgreSqlAdapter.SingleTableSchemaAbsence("127.0.0.1",5433,"dbcmp","5678",1,sc,170012);
+        var draft=PostgreSqlAdapter.BindComposedSchemaClosedDraft(manyReport,scope,absent);
+        Check(!PostgreSqlAdapter.ComposedSchemaNativeGatePassed&&draft is not null&&draft.ExpectedTarget.Fingerprint==source.Fingerprint&&draft.Tables.SequenceEqual(tables),"PG composed exact expected namespace "+count);
+        Check(draft!.Commands.Length==count+1&&draft.Commands[0]=="CREATE SCHEMA \"bg_schema_many\" AUTHORIZATION \"dbcmp_writer\";"&&draft.Graph.Ordered.Length==1+2*count&&draft.Graph.Ordered.All(n=>n.State==OrdinarySchemaState.Absent),"PG graph and typed batches "+count);
+        Check(PostgreSqlAdapter.BindComposedSchemaClosedDraft(manyReport,scope with{Heaps=heaps.RemoveAt(0)},absent) is null,"PG partial scope rejected "+count);
+        Check(PostgreSqlAdapter.BindComposedSchemaClosedDraft(manyReport with{Source=CatalogSnapshot.Create(Engine.PostgreSql,source.Objects,source.CoverageLimits.Where(x=>x!=more[^1]))},scope,absent) is null,"PG missing independent metadata rejected "+count);
+        Check(PostgreSqlAdapter.BindComposedSchemaClosedDraft(manyReport,scope,absent with{SystemId="1234"}) is null,"PG same physical endpoint rejected "+count);
+    }
+    return;
+}
 if (args is ["--cluster-native-execution-lab"]){Environment.ExitCode=await PgClusterNativeExecutionLab.Run();return;}
 if (args is ["--cluster-product-readonly-lab"]){Environment.ExitCode=await PgClusterProductReadOnlyLab.Run();return;}
 if (args is ["--cluster-primary-missing-offline"]){Environment.ExitCode=PgClusterPrimaryMissingOffline.Run();return;}
