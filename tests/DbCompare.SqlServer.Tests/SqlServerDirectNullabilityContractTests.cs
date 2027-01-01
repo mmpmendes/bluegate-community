@@ -76,6 +76,18 @@ internal static class SqlServerDirectNullabilityContractTests
                 3=>Column(selected,2,nullable,"varbinary",12,0,0),
                 4=>Column(selected,2,nullable,"decimal",17,38,2),
                 5=>Column(selected,2,nullable,"datetimeoffset",10,34,7),
+                6=>Column(selected,2,nullable,"numeric",17,38,6),
+                7=>Column(selected,2,nullable,"time",5,16,7),
+                8=>Column(selected,2,nullable,"datetime2",8,27,7),
+                9=>Column(selected,2,nullable,"date",3,10,0),
+                10=>Column(selected,2,nullable,"bit",1,1,0),
+                11=>Column(selected,2,nullable,"uniqueidentifier",16,0,0),
+                12=>Column(selected,2,nullable,"char",4,0,0,collation),
+                13=>Column(selected,2,nullable,"nchar",4,0,0,collation),
+                14=>Column(selected,2,nullable,"binary",3,0,0),
+                15=>Column(selected,2,nullable,"tinyint",1,3,0),
+                16=>Column(selected,2,nullable,"smallint",2,5,0),
+                17=>Column(selected,2,nullable,"bigint",8,19,0),
                 _=>Column(selected,2,nullable,def:"((-7))")
             };
             if(identity){value["is_identity"]=true;value["identitySeed"]="1";value["identityIncrement"]="1";value["identityNotForReplication"]=false;}
@@ -118,7 +130,7 @@ internal static class SqlServerDirectNullabilityContractTests
         Check(relax is {Direction:Direction.Relax,RequiresNoHistoricalNulls:false,TargetAcl.Profile:AclProfile.Ordinary}&&
             HistoricalRows(relax,[row1,row2],[row2,row1])is not null&&HistoricalRows(relax,[row1],[R(I(1),NativeScalarValue.Null,NativeScalarValue.Null)])is null,
             "direct relaxation permits future NULL only; no historical mutation");
-        for(int type=1;type<=5;type++)
+        for(int type=1;type<=17;type++)
         {
             var finite=Analyze(Side(false,false,true,type),Side(true,false,false,type),selected);
             Check(finite is {CanApply:false,Before.Length:3}&&finite.Before[1].Type==finite.After[1].Type,"finite native direct nullability "+type);
@@ -127,7 +139,17 @@ internal static class SqlServerDirectNullabilityContractTests
                 1 or 3=>NativeScalarValue.NativeBytes([0xff,0x20]),
                 2=>NativeScalarValue.NativeBytes([0x3d,0xd8,0,0xde,0x20,0]),
                 4=>NativeScalarValue.ExactNumeric("-99999999999999999999999999999999999999",2),
-                _=>new NativeScalarValue(NativeScalarValueKind.Temporal,"2027-01-01T12:00:00.1234567+05:00")
+                5=>new NativeScalarValue(NativeScalarValueKind.Temporal,"2027-01-01T12:00:00.1234567+05:00"),
+                6=>NativeScalarValue.ExactNumeric("99999999999999999999999999999999999999",6),
+                7=>new NativeScalarValue(NativeScalarValueKind.Temporal,"23:59:59.9999999"),
+                8=>new NativeScalarValue(NativeScalarValueKind.Temporal,"0001-01-01T00:00:00.0000000"),
+                9=>new NativeScalarValue(NativeScalarValueKind.Temporal,"2024-02-29"),
+                10=>NativeScalarValue.Boolean(true),
+                11=>new NativeScalarValue(NativeScalarValueKind.Guid,"ffffffff-ffff-ffff-ffff-ffffffffffff"),
+                12=>NativeScalarValue.NativeBytes([0x61,0x20,0x20,0x20]),
+                13=>NativeScalarValue.NativeBytes([0x61,0,0x20,0]),
+                14=>NativeScalarValue.NativeBytes([0xff,0,0]),
+                15=>I(255),16=>I(short.MinValue),_=>I(long.MinValue)
             };
             var nativeRow=R(I(1),token,I(9));
             Check(HistoricalRows(finite!,[nativeRow],[nativeRow]) is not null&&
@@ -241,6 +263,12 @@ internal static class SqlServerDirectNullabilityContractTests
         Check(Analyze(Big(source),Big(target),selected) is null&&
             SqlServerNativeExistingDefaultFill.Analyze(Big(source),Big(target),selected)?.Literal.Value==long.MinValue,
             "full signed bigint literal accepted only in separate closed fill recognition");
+        var indexHeap=new JsonArray(new JsonObject{["index_id"]=0,["type"]=0});
+        var partHeap=new JsonArray(new JsonObject{["index_id"]=0,["partition_number"]=1,["partition_id"]=111L,["hobt_id"]=222L,["data_compression"]=0});
+        Check(SqlServerNativeDirectNullability.EmptyHeapShape(indexHeap,partHeap)&&
+            !SqlServerNativeDirectNullability.EmptyHeapShape(new JsonArray(new JsonObject{["index_id"]=1,["type"]=1}),partHeap)&&
+            !SqlServerNativeDirectNullability.EmptyHeapShape(indexHeap,new JsonArray()),"unallocated candidate requires exact observed single ordinary heap and partition; actual no rows separately proven");
+        Check(HistoricalRows(p,[],[]) is not null&&SqlServerNativeDirectNullability.SameRows(p.Before,[],[]),"complete empty row witness is exact, not missing data");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

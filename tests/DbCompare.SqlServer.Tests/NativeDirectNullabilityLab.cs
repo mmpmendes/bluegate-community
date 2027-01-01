@@ -11,7 +11,16 @@ using Microsoft.Data.SqlClient;
 internal static class NativeDirectNullabilityLab
 {
     sealed record Input(string Source,string Target,string Writer,string Table,string SourceMarker,string TargetMarker,string? Owner=null,bool ExpectRejected=false);
-    static readonly HashSet<string> Tables=["bg_sql_null_tighten","bg_sql_null_relax","bg_sql_null_acl","bg_sql_null_incompatible"];
+    static readonly Dictionary<string,NativeScalarKind> Families=new(StringComparer.Ordinal)
+    {
+        ["nvarchar"]=NativeScalarKind.NVarChar,["varbinary"]=NativeScalarKind.VarBinary,["decimal"]=NativeScalarKind.Decimal,["numeric"]=NativeScalarKind.Numeric,
+        ["time"]=NativeScalarKind.Time,["datetime2"]=NativeScalarKind.DateTime2,["offset"]=NativeScalarKind.DateTimeOffset,["date"]=NativeScalarKind.Date,
+        ["bit"]=NativeScalarKind.Bit,["guid"]=NativeScalarKind.UniqueIdentifier,["char"]=NativeScalarKind.Char,["nchar"]=NativeScalarKind.NChar,
+        ["binary"]=NativeScalarKind.Binary,["tinyint"]=NativeScalarKind.TinyInt,["smallint"]=NativeScalarKind.SmallInt,["bigint"]=NativeScalarKind.BigInt,
+        ["empty"]=NativeScalarKind.Int
+    };
+    static readonly HashSet<string> Tables=new[]{"bg_sql_null_tighten","bg_sql_null_relax","bg_sql_null_acl","bg_sql_null_incompatible"}
+        .Concat(Families.Keys.SelectMany(x=>new[]{"bg_sql_null_"+x,"bg_sql_null_"+x+"_relax"})).ToHashSet(StringComparer.Ordinal);
     static void Need(bool ok,string code){if(!ok)throw new InvalidOperationException(code);}
     static void Pass(string label)=>Console.WriteLine("PASS "+label);
     static bool MarkerText(string x)=>Regex.IsMatch(x,"^[0-9a-f]{32,64}$",RegexOptions.CultureInvariant);
@@ -43,6 +52,15 @@ internal static class NativeDirectNullabilityLab
         var review=await SqlServerNativeDirectNullability.Capture(report,request,column,(SqlConnection)a.Connection,(SqlTransaction)a.Transaction,
             (SqlConnection)b.Connection,(SqlTransaction)b.Transaction,token);
         Need(!SqlServerNativeDirectNullability.NativeGatePassed&&review is not null&&review.Contract.CanApply==false,"closed_native_nullability_review_required");
+        const string prefix="bg_sql_null_";
+        var family=i.Table[prefix.Length..];var relax=family.EndsWith("_relax",StringComparison.Ordinal);
+        if(relax)family=family[..^6];
+        if(Families.TryGetValue(family,out var expected))
+        {
+            Need(review!.Contract.Proposal.Before.Single(c=>c.Key==column).Type.Kind==expected&&
+                 review.Contract.Proposal.Direction==(relax?SqlServerDirectNullabilityContract.Direction.Relax:SqlServerDirectNullabilityContract.Direction.Tighten),
+                 "exact_fixture_native_family_and_direction");
+        }
         return review;
     }
     static async Task Attempt(SqlServerNativeDirectNullability.Review r,Endpoint src,Endpoint dst,Endpoint owner,Endpoint writer,Input i,bool rollback,CancellationToken token)

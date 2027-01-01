@@ -174,9 +174,14 @@ internal static class SqlServerDirectNullabilityContract
             var plain=(JsonObject)c.DeepClone();plain["defaultDefinition"]=null;
             // The default is a separately recognised, unchanged named
             // constraint. It is not an instruction to populate NULLs.
-            if(SqlServerClosedWideningContract.Observe(raw with{Definition=plain.ToJsonString()}) is not {} shape||
-                shape.Column.Ordinal!=typed.Count+1)return null;
-            typed.Add(shape.Column with{NativeDefinitionSha256=ModelJson.Hash(raw.Definition)});
+            // Nullability changes do not require a widening-capable type.
+            // Reuse the finite native scalar metadata mapper, independently
+            // require the same ordinary flags and exact ordered local key.
+            if(!SqlServerNullabilityExport.OrdinaryColumn(plain)||
+                SqlServerAppendColumnType.FromCatalog(plain) is not {} shape||
+                plain["ordinal"] is not JsonValue ov||!ov.TryGetValue<int>(out var ordinal)||ordinal!=typed.Count+1||
+                plain["is_nullable"] is not JsonValue nv||!nv.TryGetValue<bool>(out var nullable))return null;
+            typed.Add(NativeScalarContract.ValidateColumn(new(raw.Key,ordinal,shape.Spec,nullable,ModelJson.Hash(raw.Definition))));
             if(raw.Key==selected)selectedShape=(JsonObject)c.DeepClone();
         }
         if(selectedShape is null)return null;

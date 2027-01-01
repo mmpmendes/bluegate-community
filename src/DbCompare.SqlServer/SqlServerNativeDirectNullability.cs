@@ -88,7 +88,7 @@ FROM sys.objects WHERE parent_object_id=@obj ORDER BY object_id FOR JSON PATH, I
 SELECT index_id,name,type,data_space_id,is_unique,is_primary_key,is_unique_constraint,is_disabled,has_filter
 FROM sys.indexes WHERE object_id=@obj ORDER BY index_id FOR JSON PATH, INCLUDE_NULL_VALUES;
 SELECT index_id,partition_number,partition_id,hobt_id,data_compression FROM sys.partitions WHERE object_id=@obj ORDER BY index_id,partition_number FOR JSON PATH, INCLUDE_NULL_VALUES;
-SELECT p.index_id,p.partition_number,a.allocation_unit_id,a.type FROM sys.partitions p JOIN sys.allocation_units a ON a.container_id=p.hobt_id AND a.type=1
+SELECT p.index_id,p.partition_number,a.allocation_unit_id,a.type FROM sys.partitions p JOIN sys.allocation_units a ON (a.type IN(1,3) AND a.container_id=p.hobt_id) OR (a.type=2 AND a.container_id=p.partition_id)
 WHERE p.object_id=@obj ORDER BY p.index_id,p.partition_number,a.allocation_unit_id FOR JSON PATH, INCLUDE_NULL_VALUES;
 SELECT index_id,index_column_id,column_id,key_ordinal,is_included_column,is_descending_key
 FROM sys.index_columns WHERE object_id=@obj ORDER BY index_id,index_column_id FOR JSON PATH, INCLUDE_NULL_VALUES;
@@ -97,8 +97,20 @@ SELECT stats_id,name,auto_created,user_created,no_recompute,has_filter FROM sys.
         raw.Parameters.Add("@obj",SqlDbType.Int).Value=physical.ObjectId;raw.Parameters.Add("@schema",SqlDbType.Int).Value=physical.SchemaId;
         var inventory=await JsonParts(raw,8,token);if(inventory is null)return null;
         var table=JsonNode.Parse(inventory[0])!.AsArray();var cols=JsonNode.Parse(inventory[1])!.AsArray();
+        var indexes=JsonNode.Parse(inventory[3])!.AsArray();var partitions=JsonNode.Parse(inventory[4])!.AsArray();
+        var allocations=JsonNode.Parse(inventory[5])!.AsArray();
         if(table.Count!=1||table[0]?["max_column_id_used"]?.GetValue<int>()!=shapes.Length||cols.Count!=shapes.Length||
-            JsonNode.Parse(inventory[3])!.AsArray().Count==0||JsonNode.Parse(inventory[4])!.AsArray().Count==0||JsonNode.Parse(inventory[5])!.AsArray().Count==0)return null;
+            indexes.Count==0||partitions.Count==0)return null;
+        if(allocations.Count==0)
+        {
+            // An absent allocation is not equivalent to missing metadata.
+            // Admitted only for a precisely observed empty ordinary heap, no
+            // indexes, complete catalog SELECT and independently empty rows.
+            // Postcondition still requires exact native allocation inventory.
+            if(!EmptyHeapShape(indexes,partitions)||rights.Select!=true)return null;
+            await using var empty=Query(db,tx,"SELECT TOP(1) 1 FROM "+Q(proposal.Table.Schema)+"."+Q(proposal.Table.Name)+";");
+            if(await empty.ExecuteScalarAsync(token) is not null)return null;
+        }
         for(int i=0;i<shapes.Length;i++)
         {
             var c=cols[i];var s=shapes[i];var obj=expected.Objects.SingleOrDefault(o=>o.Key==s.Key);
@@ -142,7 +154,11 @@ SELECT stats_id,name,auto_created,user_created,no_recompute,has_filter FROM sys.
         return bound is null||a is null||b is null?null:new(bound,a,b,report.Source,report.Target);
     }
     internal static string Digest(Review r)=>ModelJson.Hash(ModelJson.Serialize(new{r.Contract.ReviewSha256,r.Source.PhysicalInventory,Target=r.Target.PhysicalInventory}));
-    static bool Bytes(NativeScalarKind k)=>k is NativeScalarKind.VarChar or NativeScalarKind.NVarChar or NativeScalarKind.VarBinary;
+    internal static bool EmptyHeapShape(JsonArray indexes,JsonArray partitions)=>
+        indexes.Count==1&&partitions.Count==1&&indexes[0]?["index_id"]?.GetValue<int>()==0&&indexes[0]?["type"]?.GetValue<int>()==0&&
+        partitions[0]?["index_id"]?.GetValue<int>()==0&&partitions[0]?["partition_number"]?.GetValue<int>()==1&&
+        partitions[0]?["partition_id"]?.GetValue<long>()>0&&partitions[0]?["hobt_id"]?.GetValue<long>()>0&&partitions[0]?["data_compression"]?.GetValue<int>()==0;
+    static bool Bytes(NativeScalarKind k)=>k is NativeScalarKind.Char or NativeScalarKind.VarChar or NativeScalarKind.NChar or NativeScalarKind.NVarChar or NativeScalarKind.Binary or NativeScalarKind.VarBinary;
     private static NativeScalarValue Value(SqlDataReader r,int i,NativeScalarSpec s)
     {
         if(r.IsDBNull(i))return NativeScalarValue.Null;
@@ -151,7 +167,11 @@ SELECT stats_id,name,auto_created,user_created,no_recompute,has_filter FROM sys.
         {
             NativeScalarKind.TinyInt=>NativeScalarValue.Integer(r.GetByte(i)),NativeScalarKind.SmallInt=>NativeScalarValue.Integer(r.GetInt16(i)),
             NativeScalarKind.Int=>NativeScalarValue.Integer(r.GetInt32(i)),NativeScalarKind.BigInt=>NativeScalarValue.Integer(r.GetInt64(i)),
-            NativeScalarKind.Decimal or NativeScalarKind.Numeric=>Numeric(r.GetSqlDecimal(i)),
+            NativeScalarKind.Bit=>NativeScalarValue.Boolean(r.GetBoolean(i)),
+            NativeScalarKind.UniqueIdentifier=>new(NativeScalarValueKind.Guid,r.GetGuid(i).ToString("D")),
+            NativeScalarKind.Decimal or NativeScalarKind.Numeric when r.GetSqlDecimal(i).Scale==s.Scale=>Numeric(r.GetSqlDecimal(i)),
+            NativeScalarKind.Date when r.GetDateTime(i).Kind==DateTimeKind.Unspecified&&r.GetDateTime(i).TimeOfDay==TimeSpan.Zero=>
+                new(NativeScalarValueKind.Temporal,DateOnly.FromDateTime(r.GetDateTime(i)).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)),
             NativeScalarKind.Time=>new(NativeScalarValueKind.Temporal,TimeOnly.FromTimeSpan(r.GetTimeSpan(i)).ToString("HH:mm:ss.fffffff",CultureInfo.InvariantCulture)),
             NativeScalarKind.DateTime2 when r.GetDateTime(i).Kind==DateTimeKind.Unspecified=>new(NativeScalarValueKind.Temporal,r.GetDateTime(i).ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff",CultureInfo.InvariantCulture)),
             NativeScalarKind.DateTimeOffset=>new(NativeScalarValueKind.Temporal,r.GetDateTimeOffset(i).ToString("yyyy-MM-dd'T'HH:mm:ss.fffffffzzz",CultureInfo.InvariantCulture)),
