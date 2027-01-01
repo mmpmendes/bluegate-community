@@ -23,6 +23,11 @@ internal static class SqlServerSchemaCompositionGraph
     private static bool Equal(JsonNode? a,JsonNode? b)=>JsonNode.DeepEquals(a,b);
 
     internal static Proposal? Build(CatalogSnapshot source,CatalogSnapshot target,ObjectKey schemaKey)
+        =>BuildForOwner(source,target,schemaKey,"dbo");
+
+    // The new variable-shape proposal binds the catalog owner explicitly. The
+    // previous dbo-only call and admitted writer remain unchanged.
+    internal static Proposal? BuildForOwner(CatalogSnapshot source,CatalogSnapshot target,ObjectKey schemaKey,string expectedOwner)
     {
         try
         {
@@ -39,7 +44,7 @@ internal static class SqlServerSchemaCompositionGraph
                 o.Key.Kind is ObjectKind.Other or ObjectKind.View or ObjectKind.Function or ObjectKind.Procedure or ObjectKind.Trigger or ObjectKind.Type))return null;
             var schema=group.SingleOrDefault(o=>o.Key==schemaKey);
             var tables=group.Where(o=>o.Key.Kind==ObjectKind.Table).OrderBy(o=>o.Id,StringComparer.Ordinal).ToArray();
-            if(schema is null||S(JsonNode.Parse(schema.Definition),"owner")!="dbo"||!schema.Dependencies.IsEmpty||
+            if(schema is null||!Safe(expectedOwner)||S(JsonNode.Parse(schema.Definition),"owner")!=expectedOwner||!schema.Dependencies.IsEmpty||
                 group.Count(o=>o.Key.Kind==ObjectKind.Schema)!=1||tables.Length is <1 or >32||
                 tables.Select(o=>o.Key.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=tables.Length)return null;
             var nodes=new List<Node>();var seen=new HashSet<string>(StringComparer.Ordinal);
