@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
 
+if(args is ["--populated-related-schema-native-lab"]){Environment.ExitCode=await PgPopulatedRelatedSchemaNativeLab.Run();return;}
 if(args is ["--existing-composed-schema-native-lab"]){Environment.ExitCode=await PgExistingComposedSchemaNativeLab.Run();return;}
 if(args is ["--existing-composed-schema-offline"]){
     const string sc="bg_schema_many";var sk=Schema(sc);var owner="dbcmp_writer";

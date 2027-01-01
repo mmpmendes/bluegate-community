@@ -44,9 +44,12 @@ WITH n AS (SELECT oid,nspowner FROM pg_namespace WHERE nspname=@schema),
  observed AS (SELECT d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.refobjsubid,d.deptype FROM pg_depend d
  WHERE EXISTS(SELECT 1 FROM scope s WHERE (s.cls=d.classid AND s.id=d.objid) OR (s.cls=d.refclassid AND s.id=d.refobjid)))
 SELECT (SELECT count(*) FROM n)=1
- AND (SELECT count(*) FROM t) BETWEEN 2 AND 32
- AND (SELECT count(*) FROM x) BETWEEN 1 AND 128
- AND (SELECT count(*) FROM k WHERE contype='f') BETWEEN 1 AND 64
+ AND ((NOT @existingParent AND (SELECT count(*) FROM t) BETWEEN 2 AND 32
+       AND (SELECT count(*) FROM x) BETWEEN 1 AND 128
+       AND (SELECT count(*) FROM k WHERE contype='f') BETWEEN 1 AND 64)
+      OR (@existingParent AND (SELECT count(*) FROM t)=1 AND (SELECT count(*) FROM x) BETWEEN 1 AND 2
+       AND (SELECT count(*) FROM k WHERE contype='p')<=1 AND (SELECT count(*) FROM k WHERE contype='u')<=1
+       AND (SELECT count(*) FROM k)=(SELECT count(*) FROM x) AND (SELECT count(*) FROM k WHERE contype IN ('p','u'))=(SELECT count(*) FROM k) AND (SELECT count(*) FROM g)=0))
  AND (SELECT count(*) FROM k) <=128
  AND (SELECT count(*) FROM g)=4*(SELECT count(*) FROM k WHERE contype='f')
  AND (SELECT count(*) FROM ty)=2*(SELECT count(*) FROM t)
@@ -89,14 +92,14 @@ SELECT (SELECT count(*) FROM n)=1
  AND NOT EXISTS(SELECT 1 FROM pg_shdepend d JOIN scope s ON s.cls=d.classid AND s.id=d.objid CROSS JOIN n WHERE d.dbid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND NOT(d.objsubid=0 AND d.refclassid='pg_authid'::regclass AND d.refobjid=n.nspowner AND d.deptype='o'))
  AND NOT EXISTS((SELECT * FROM observed EXCEPT ALL SELECT * FROM expected) UNION ALL (SELECT * FROM expected EXCEPT ALL SELECT * FROM observed))
 """;
-    internal static async Task<RelatedSchemaScope?> ObserveRelatedSchema(NpgsqlConnection db,NpgsqlTransaction tx,string schema,CancellationToken ct)
+    internal static async Task<RelatedSchemaScope?> ObserveRelatedSchema(NpgsqlConnection db,NpgsqlTransaction tx,string schema,CancellationToken ct,bool existingParent=false)
     {
         if(!ReferenceEquals(db,tx.Connection)||tx.IsolationLevel is not(IsolationLevel.RepeatableRead or IsolationLevel.Serializable)||!PlainViewName(schema))return null;
         var env=await ReadIdentityEnvironment(db,tx,schema,ct);if(env is null)return null;
         await using(var gate=new NpgsqlCommand("""
 SELECT NOT EXISTS(SELECT 1 FROM unnest(ARRAY['pg_proc','pg_operator','pg_collation','pg_conversion','pg_ts_config','pg_ts_dict','pg_ts_parser','pg_ts_template','pg_opclass','pg_opfamily','pg_extension']) name WHERE NOT has_table_privilege('pg_catalog.'||name,'SELECT'))
 """,db,tx){CommandTimeout=10})if(await gate.ExecuteScalarAsync(ct) is not true)return null;
-        NpgsqlCommand Query(string text){var q=new NpgsqlCommand(text,db,tx){CommandTimeout=45};q.Parameters.AddWithValue("schema",schema);return q;}
+        NpgsqlCommand Query(string text){var q=new NpgsqlCommand(text,db,tx){CommandTimeout=45};q.Parameters.AddWithValue("schema",schema);if(text.Contains("@existingParent",StringComparison.Ordinal))q.Parameters.AddWithValue("existingParent",existingParent);return q;}
         await using(var q=Query(RelatedSchemaScopeSql))if(await q.ExecuteScalarAsync(ct) is not true)return null;
         var tables=ImmutableArray.CreateBuilder<RelatedTable>();var columns=ImmutableArray.CreateBuilder<RelatedColumn>();var indexes=ImmutableArray.CreateBuilder<RelatedIndex>();var constraints=ImmutableArray.CreateBuilder<RelatedConstraint>();var triggers=ImmutableArray.CreateBuilder<long>();
         await using(var q=Query("SELECT t.oid::bigint,t.relfilenode::bigint,t.reltype::bigint,p.typarray::bigint,t.relname FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace JOIN pg_type p ON p.oid=t.reltype WHERE n.nspname=@schema AND t.relkind='r' ORDER BY t.relname COLLATE \"C\""))
@@ -116,7 +119,7 @@ FROM pg_constraint k JOIN pg_namespace n ON n.oid=k.connamespace JOIN pg_attribu
         await using(var r=await q.ExecuteReaderAsync(ct))while(await r.ReadAsync(ct))constraints.Add(new(r.GetInt64(0),r.GetInt64(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetInt64(5),r.GetInt64(6),r.IsDBNull(7)?null:r.GetString(7),r.GetString(8)));
         await using(var q=Query("SELECT g.oid::bigint FROM pg_trigger g JOIN pg_class t ON t.oid=g.tgrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=@schema ORDER BY g.oid"))
         await using(var r=await q.ExecuteReaderAsync(ct))while(await r.ReadAsync(ct))triggers.Add(r.GetInt64(0));
-        if(tables.Count is <2 or >32||columns.Count is <2 or >1024||indexes.Count is <1 or >128||constraints.Count is <1 or >128||
+        if((existingParent?(tables.Count!=1||indexes.Count is <1 or >2||constraints.Count!=indexes.Count||triggers.Count!=0):tables.Count is <2 or >32)||columns.Count is <2 or >1024||indexes.Count is <1 or >128||constraints.Count is <1 or >128||
             tables.Any(t=>!PlainViewName(t.Name)||!ValidIdentityName("_"+t.Name))||columns.Any(c=>!PlainViewName(c.Name))||indexes.Any(i=>!PlainViewName(i.Name)||!PlainViewName(i.Column))||constraints.Any(k=>!PlainViewName(k.Name)||!PlainViewName(k.Column)||k.ReferenceColumn is not null&&!PlainViewName(k.ReferenceColumn))||triggers.Count!=4*constraints.Count(c=>c.Kind=="f"))return null;
         return new(env,tables.ToImmutable(),columns.ToImmutable(),indexes.ToImmutable(),constraints.ToImmutable(),triggers.ToImmutable());
     }
