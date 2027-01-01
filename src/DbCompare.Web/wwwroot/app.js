@@ -217,7 +217,7 @@ function clearSchemaGroupReview(){
 async function refreshSchemaGroupCapability(){
  schemaGroupCapability=null;$('schemaGroupAvailability').hidden=true;if(mode!=='ddl')return;const epoch=planEpoch,session=token;
  try{const c=await json('ddl/ordinary-schema/capability');if(epoch!==planEpoch||session!==token||mode!=='ddl'||c?.mode!=='ordinary_schema_group'||c.canExport!==false||typeof c.canPreview!=='boolean'||typeof c.canPreviewExecution!=='boolean'||c.canApply!==c.canPreviewExecution||c.canApply&&!c.canPreview)return;schemaGroupCapability=c;}catch(e){if(!token)throw e;return;}
- const note=$('schemaGroupAvailability');note.hidden=false;note.textContent=schemaGroupCapability.canPreview?'Revisão agrupada disponível: seleciona um schema inteiro para ver objetos, dependências e comandos exatos. '+(schemaGroupCapability.canApply?'A execução exige nova revisão com backup restaurado e consentimento.':'A execução agrupada ainda não está qualificada.'):'Revisão agrupada de schema ainda não qualificada para este motor; as operações existentes continuam separadas.';
+ const note=$('schemaGroupAvailability');note.hidden=false;note.textContent=schemaGroupCapability.canPreview?'Revisão agrupada disponível: seleciona um schema inteiro para ver objetos, dependências e comandos exatos. '+(schemaGroupCapability.canApply?'Alguns grupos podem permitir nova revisão com backup restaurado e consentimento.':'A execução agrupada ainda não está qualificada.'):'Revisão agrupada de schema ainda não qualificada para este motor; as operações existentes continuam separadas.';
 }
 function isSchemaGroupRow(r){return schemaGroupCapability?.canPreview===true&&r?.key?.kind==='Schema'&&!!r.source&&['SourceOnly','Equal','Different'].includes(r.state)&&typeof r.id==='string';}
 async function startSchemaGroupReview(catalogId){
@@ -228,7 +228,7 @@ async function startSchemaGroupReview(catalogId){
 function validSchemaGroup(p,catalogId){
  const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x), validKey=k=>k&&typeof k.schema==='string'&&typeof k.name==='string';
  if(!p||p.mode!=='ordinary_schema_group'||p.catalogId!==catalogId||p.engine!==configuredEngine||!validKey(p.schema)||p.schema.kind!=='Schema'||
-    p.canApply!==false||p.canExport!==false||!validKey({schema:p.source?.server,name:p.source?.database})||!validKey({schema:p.target?.server,name:p.target?.database})||
+    p.canApply!==false||p.canExport!==false||typeof p.canReviewExecution!=='boolean'||!validKey({schema:p.source?.server,name:p.source?.database})||!validKey({schema:p.target?.server,name:p.target?.database})||
     ![p.reviewSha256,p.graphSha256,p.nativeEvidenceSha256,p.sourceFingerprint,p.targetFingerprint].every(digest)||
     !Array.isArray(p.requested)||p.requested.length!==1||p.requested[0]!==catalogId||!Array.isArray(p.addedDependencies)||!Array.isArray(p.ordered)||!p.ordered.length||p.ordered.length>4096||!Array.isArray(p.commands)||!p.commands.length||p.commands.length>4096||!Array.isArray(p.warnings)||p.warnings.some(x=>typeof x!=='string'))return false;
  const known=new Map();for(const n of p.ordered){if(!n||typeof n.id!=='string'||known.has(n.id)||!validKey(n.key)||n.key.schema!==p.schema.schema||!['Absent','Equivalent'].includes(n.state)||!digest(n.definitionSha256)||!Array.isArray(n.dependencies)||n.dependencies.some(d=>!known.has(d)))return false;known.set(n.id,n);}
@@ -242,8 +242,8 @@ function updateSchemaGroupApply(){
  const r=schemaGroupReview,locked=busy||invalidating||applyPending,fresh=Number.isFinite(Date.parse(r?.expiresUtc))&&Date.parse(r.expiresUtc)>Date.now();
  $('schemaGroupRestore').disabled=locked;$('schemaGroupWriter').disabled=$('schemaGroupConfirmation').disabled=locked;
  for(const id of ['schemaGroupReviewed','schemaGroupBackup','schemaGroupMaintenance','schemaGroupWhole'])$(id).disabled=locked;
- $('schemaGroupReviewExecution').disabled=locked||!fresh||!r||r.canApply!==false||schemaGroupCapability?.canPreviewExecution!==true||!$('schemaGroupRestore').value.trim();
- $('schemaGroupApply').disabled=locked||!fresh||!r||r.canApply!==true||schemaGroupCapability?.canApply!==true||!$('schemaGroupReviewed').checked||!$('schemaGroupBackup').checked||!$('schemaGroupMaintenance').checked||!$('schemaGroupWhole').checked||!$('schemaGroupWriter').value.trim()||$('schemaGroupConfirmation').value!==r.confirmation;
+ $('schemaGroupReviewExecution').disabled=locked||!fresh||!r||r.canApply!==false||r.preview?.canReviewExecution!==true||schemaGroupCapability?.canPreviewExecution!==true||!$('schemaGroupRestore').value.trim();
+ $('schemaGroupApply').disabled=locked||!fresh||!r||r.canApply!==true||r.preview?.canReviewExecution!==true||schemaGroupCapability?.canApply!==true||!$('schemaGroupReviewed').checked||!$('schemaGroupBackup').checked||!$('schemaGroupMaintenance').checked||!$('schemaGroupWhole').checked||!$('schemaGroupWriter').value.trim()||$('schemaGroupConfirmation').value!==r.confirmation;
 }
 for(const id of ['schemaGroupRestore','schemaGroupWriter','schemaGroupConfirmation','schemaGroupReviewed','schemaGroupBackup','schemaGroupMaintenance','schemaGroupWhole'])$(id).addEventListener('input',updateSchemaGroupApply);
 $('schemaGroupReviewExecution').onclick=()=>guard(async()=>{
@@ -264,7 +264,8 @@ async function showSchemaGroupReview(){
  if(epoch!==planEpoch||session!==token||catalogId!==schemaGroupPendingId)return;
  clearSchemaGroupReview();const p=review?.preview,expiry=Date.parse(review?.expiresUtc);
  if(!catalogId||!Number.isFinite(expiry)||expiry<=Date.now()||schemaGroupCapability?.canPreview!==true||!validSchemaGroup(p,catalogId)||
-    (readHash?(review.canApply!==true||schemaGroupCapability.canApply!==true||p.reviewSha256!==readHash||typeof review.revisionId!=='string'||!review.revisionId||!(/^[a-f0-9]{64}$/.test(review.executionReviewSha256||''))||typeof review.confirmation!=='string'||!review.confirmation||review.targetDatabase!==p.target.database||typeof review.restoredDatabase!=='string'||!review.restoredDatabase):review.canApply!==false))throw Error('Revisão de schema inválida, incompleta ou expirada. Volta a comparar.');
+    (p.canReviewExecution&&schemaGroupCapability.canPreviewExecution!==true)||
+    (readHash?(review.canApply!==true||p.canReviewExecution!==true||schemaGroupCapability.canApply!==true||p.reviewSha256!==readHash||typeof review.revisionId!=='string'||!review.revisionId||!(/^[a-f0-9]{64}$/.test(review.executionReviewSha256||''))||typeof review.confirmation!=='string'||!review.confirmation||review.targetDatabase!==p.target.database||typeof review.restoredDatabase!=='string'||!review.restoredDatabase):review.canApply!==false))throw Error('Revisão de schema inválida, incompleta ou expirada. Volta a comparar.');
  schemaGroupReview=review;const added=new Set(p.addedDependencies),labels=new Map(p.ordered.map(n=>[n.id,objectLabel(n.key)]));const absent=p.ordered.filter(n=>n.state==='Absent').length;
  $('schemaGroupSummary').textContent=objectLabel(p.schema)+' · Origem: '+endpoint(p.source)+' · Destino: '+endpoint(p.target)+' · '+absent+' objetos em falta · '+(p.ordered.length-absent)+' equivalentes · '+p.commands.length+' comandos agrupados';
  $('schemaGroupNodes').replaceChildren(...p.ordered.map(n=>el('li',labels.get(n.id)+' · '+(n.state==='Equivalent'?'Equivalente — não executar':'Em falta — criar')+(added.has(n.id)?' · DEPENDÊNCIA DO GRUPO':' · SELEÇÃO')+(n.dependencies.length?' · Depende de: '+n.dependencies.map(id=>labels.get(id)).join(', '):''))));
@@ -273,7 +274,7 @@ async function showSchemaGroupReview(){
  $('schemaGroupHashes').textContent='Revisão: '+p.reviewSha256+'\nGrafo: '+p.graphSha256+'\nEvidência nativa: '+p.nativeEvidenceSha256+'\nOrigem: '+p.sourceFingerprint+'\nDestino: '+p.targetFingerprint;
  $('schemaGroupNotice').textContent=review.canApply?'Esta revisão de execução é de uso único; o grupo só pode aplicar-se com todas as confirmações e a credencial legítima. Um resultado desconhecido não permite repetir a escrita.':'Revisão de leitura independente. Objetos equivalentes não são recriados; esta revisão não autoriza Apply ou exportação executável.';
  if(review.canApply){$('schemaGroupApplyFields').hidden=false;$('schemaGroupConfirmationText').textContent=review.confirmation;$('schemaGroupExecutionContext').textContent='Destino: '+review.targetDatabase+' · Cópia restaurada: '+review.restoredDatabase;$('schemaGroupHashes').textContent+='\nRevisão de execução: '+review.executionReviewSha256;}
- else $('schemaGroupExecutionFields').hidden=schemaGroupCapability?.canPreviewExecution!==true;
+ else $('schemaGroupExecutionFields').hidden=p.canReviewExecution!==true||schemaGroupCapability?.canPreviewExecution!==true;
  updateSchemaGroupApply();$('schemaGroupExpiry').textContent='Expira às '+new Date(expiry).toLocaleTimeString();$('schemaGroupReview').hidden=false;$('schemaGroupTitle').focus({preventScroll:true});$('schemaGroupReview').scrollIntoView({block:'start'});
  schemaGroupTimer=setTimeout(()=>{clearSchemaGroupReview();info('Revisão de schema expirada. Volta a comparar.',true);},Math.max(0,expiry-Date.now()));
 }

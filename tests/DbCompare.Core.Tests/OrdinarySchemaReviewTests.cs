@@ -24,6 +24,9 @@ internal static class OrdinarySchemaReviewTests
             var draft=new OrdinarySchemaProviderPreview(graph,steps.ToImmutableArray(),ModelJson.Hash("observed-native-evidence"),["No writes during review"]);
             var review=OrdinarySchemaReview.Bind(report,schema.Id,draft);
             check(review.Commands.Select(s=>s.Order).SequenceEqual([1,2,3,4])&&!review.CanApply&&!review.CanExport&&review.Ordered.Count(o=>o.State==OrdinarySchemaState.Equivalent)==1,engine+" exact grouped review distinguishes equivalent root and absent commands");
+            var executable=OrdinarySchemaReview.Bind(report,schema.Id,draft with{CanReviewExecution=true});
+            check(!review.CanReviewExecution&&executable.CanReviewExecution&&executable.ReviewSha256!=review.ReviewSha256&&
+                !executable.CanApply&&!executable.CanExport,engine+" scoped execution-review availability binds review hash without granting Apply");
             check(review.Commands[2].NodeIds.SequenceEqual([pk.Id,backing.Id])&&review.AddedDependencies.Length==7,engine+" backing index and embedded column dependencies explicit");
             var changed=draft with {Commands=draft.Commands.SetItem(0,steps[0] with{Sql=steps[0].Sql+" "})};
             check(OrdinarySchemaReview.Bind(report,schema.Id,changed).ReviewSha256!=review.ReviewSha256,engine+" exact command text bound to review digest");

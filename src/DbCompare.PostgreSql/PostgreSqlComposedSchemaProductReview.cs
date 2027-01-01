@@ -60,6 +60,6 @@ public sealed partial class PostgreSqlAdapter:IOrdinarySchemaExecutionProvider
         return new(draft.Graph,steps.ToImmutable(),ModelJson.Hash(ModelJson.Serialize(new{draft.Digest,SourceRaw=a.RawDigest,TargetRaw=b.RawDigest,a.Reader,TargetReader=b.Reader})),
             ["Creates one new schema and every selected independent ordinary integer heap. No rows are copied and no ownership or grants are changed.",
              "Requires the actual authorized ordinary owner, an independently restored target backup and exclusive maintenance for execution.",
-             "Current review covers 2 to 32 one-column int4 heaps, with independently verified namespace and metadata. Related tables with keys/indexes or other objects remain outside this recorte."]);
+             "Current review covers 2 to 32 one-column int4 heaps, with independently verified namespace and metadata. Related tables with keys/indexes or other objects remain outside this recorte."],CanReviewExecution:ComposedSchemaNativeProductWriterQualified);
     }
 }

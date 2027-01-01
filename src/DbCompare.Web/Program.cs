@@ -401,6 +401,8 @@ sealed class Workspace
             if(ddl is not {} report||schemaGroupPreview is not {} previous||schemaGroupExecution is not null||schemaGroupExpires<=DateTimeOffset.UtcNow||
                 r.CatalogId!=previous.CatalogId||r.ReadReviewSha256!=previous.ReviewSha256||string.IsNullOrWhiteSpace(r.RestoredBackup)||r.RestoredBackup.Length>8192)
                 throw new PlanBlockedException("schema_group_execution_review","Select one freshly reviewed complete schema group and an independent restored backup.");
+            if(!previous.CanReviewExecution||!provider.CanReviewExecution(report,previous))
+                throw new PlanBlockedException("schema_group_writer_pending","This reviewed schema scope is not qualified for execution review.");
             var backup=SafeEndpoint(report.Engine,r.RestoredBackup,target!.AllowInsecureLocalLab);var originalSource=source!;var originalTarget=target!;
             return Start("ordinary-schema-preview",async token=>{
                 // A new provider read must reproduce the exact previous graph and
@@ -408,7 +410,7 @@ sealed class Workspace
                 // the legitimate writer prerequisites and actual restored backup.
                 var candidate=await provider.PrepareOrdinarySchemaExecutionReviewAsync(originalSource,originalTarget,backup,report,previous,token);
                 var fresh=OrdinarySchemaReview.Bind(report,previous.CatalogId,candidate.ProviderPreview);
-                if(fresh.ReviewSha256!=previous.ReviewSha256||!SchemaReviewDigest(candidate.ExecutionSha256)||
+                if(!fresh.CanReviewExecution||!provider.CanReviewExecution(report,fresh)||fresh.ReviewSha256!=previous.ReviewSha256||!SchemaReviewDigest(candidate.ExecutionSha256)||
                     !SchemaReviewDatabase(candidate.TargetDatabase)||!SchemaReviewDatabase(candidate.RestoredDatabase)||candidate.TargetDatabase!=fresh.Target.Database)
                     throw new PlanBlockedException("schema_group_review_changed","Native reviewed commands, catalogue, destination or backup evidence changed; recompare before execution.");
                 var id=Guid.NewGuid().ToString("N");
@@ -433,6 +435,8 @@ sealed class Workspace
                 r.RevisionId!=schemaGroupRevisionId||r.ReviewSha256!=group.ReviewSha256||r.ExecutionReviewSha256!=schemaGroupExecutionHash||r.Confirmation!=schemaGroupConfirmation||
                 !r.Reviewed||!r.BackupConfirmed||!r.MaintenanceConfirmed||!r.WholeGroupConfirmed||string.IsNullOrWhiteSpace(r.Writer)||r.Writer.Length>8192)
                 throw new PlanBlockedException("schema_group_execution_confirmation","Exact fresh complete group revision and all schema execution confirmations required.");
+            if(ddl is not {} report||!group.CanReviewExecution||!provider.CanReviewExecution(report,group))
+                throw new PlanBlockedException("schema_group_writer_pending","This reviewed schema scope is not qualified for execution.");
             var writer=SafeEndpoint(group.Engine,r.Writer,target!.AllowInsecureLocalLab);var originalSource=source!;var originalTarget=target!;
             var approval=new OrdinarySchemaExecutionApproval(current.ExecutionSha256,r.Reviewed,r.BackupConfirmed,r.MaintenanceConfirmed,r.WholeGroupConfirmed);
             AddHistory("Native ordinary schema started — reconcile if no terminal result",group.Source,group.Target,0,group.ReviewSha256);

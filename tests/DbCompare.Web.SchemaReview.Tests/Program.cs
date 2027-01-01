@@ -19,7 +19,9 @@ var restored=new Endpoint(Engine.SqlServer,"Server=127.0.0.1,1433;Database=dbcmp
 var provider=new FakeProvider();
 Set("source",src);Set("target",dst);Set("adapter",provider);
 var key=new ObjectKey(ObjectKind.Schema,"s","s");
-var group=new OrdinarySchemaReviewedGroup(key.Id,key,Engine.SqlServer,new("source","db"),new("target","dbcmp"),"source-fingerprint","target-fingerprint","graph","native","read-hash",[],[],[],[],[]);
+var group=new OrdinarySchemaReviewedGroup(key.Id,key,Engine.SqlServer,new("source","db"),new("target","dbcmp"),"source-fingerprint","target-fingerprint","graph","native","read-hash",[],[],[],[],[],true);
+var snap=CatalogSnapshot.Create(Engine.SqlServer,[],[]);
+Set("ddl",new ComparisonReport(Engine.SqlServer,snap,snap,[],[],SourceEndpoint:new("source","db"),TargetEndpoint:new("target","dbcmp")));
 void Seed(DateTimeOffset expiry)
 {
     Set("schemaGroupPreview",group);Set("schemaGroupExecution",new FakeHandle());Set("schemaGroupRestored",restored);
@@ -37,6 +39,17 @@ foreach(var (route,arg) in new[]{("OrdinarySchemaPreview",(object?)null),("Start
 Seed(default);
 Refused(()=>Call("OrdinarySchemaPreview"));
 Check(Cleared(),"missing expiry fails closed and clears held review");
+Seed(DateTimeOffset.UtcNow.AddMinutes(2));
+Set("schemaGroupExecution",null);Set("schemaGroupRestored",null);Set("schemaGroupPreview",group with{CanReviewExecution=false});
+Refused(()=>Call("StartOrdinarySchemaExecutionReview",execution));
+Check(provider.ReviewCalls==0,"closed reviewed scope blocks execution review despite global capability");
+Set("schemaGroupPreview",group);provider.ScopeQualified=false;
+Refused(()=>Call("StartOrdinarySchemaExecutionReview",execution));
+Check(provider.ReviewCalls==0,"provider current scope gate blocks execution review");
+Seed(DateTimeOffset.UtcNow.AddMinutes(2));
+Refused(()=>Call("StartOrdinarySchemaApply",apply));
+Check(provider.Calls==0,"provider current scope gate blocks Apply");
+provider.ScopeQualified=true;
 Seed(DateTimeOffset.UtcNow.AddMinutes(2));
 var invalid=Request("OrdinarySchemaApplyRequest","revision","read-hash","execution-hash","wrong",true,true,true,true,"unused");
 Refused(()=>Call("StartOrdinarySchemaApply",invalid));
@@ -63,13 +76,16 @@ sealed class FakeHandle():OrdinarySchemaExecutionHandle(null!,"native-execution-
 sealed class FakeProvider:IDdlAdapter,IOrdinarySchemaExecutionProvider
 {
     public int Calls;
+    public int ReviewCalls;
+    public bool ScopeQualified=true;
     public readonly TaskCompletionSource<OrdinarySchemaExecutionResult> Done=new(TaskCreationOptions.RunContinuationsAsynchronously);
     public Engine Engine=>Engine.SqlServer;
     public bool OrdinarySchemaPreviewQualified=>true;
     public bool OrdinarySchemaExecutionQualified=>true;
+    public bool CanReviewExecution(ComparisonReport report,OrdinarySchemaReviewedGroup review)=>ScopeQualified&&review.CanReviewExecution;
     public Task<ComparisonReport> CompareAsync(Endpoint s,Endpoint t,CancellationToken ct)=>throw new NotSupportedException();
     public Task<ExportPlan> ExportAsync(Endpoint s,Endpoint t,SelectionRequest r,CancellationToken ct)=>throw new NotSupportedException();
     public Task<OrdinarySchemaProviderPreview> PrepareOrdinarySchemaPreviewAsync(Endpoint s,Endpoint t,ComparisonReport r,string id,CancellationToken ct)=>throw new NotSupportedException();
-    public Task<OrdinarySchemaExecutionHandle> PrepareOrdinarySchemaExecutionReviewAsync(Endpoint s,Endpoint t,Endpoint b,ComparisonReport r,OrdinarySchemaReviewedGroup g,CancellationToken ct)=>throw new NotSupportedException();
+    public Task<OrdinarySchemaExecutionHandle> PrepareOrdinarySchemaExecutionReviewAsync(Endpoint s,Endpoint t,Endpoint b,ComparisonReport r,OrdinarySchemaReviewedGroup g,CancellationToken ct){ReviewCalls++;throw new NotSupportedException();}
     public Task<OrdinarySchemaExecutionResult> ExecuteOrdinarySchemaAsync(OrdinarySchemaExecutionHandle h,OrdinarySchemaExecutionApproval a,Endpoint s,Endpoint t,Endpoint b,Endpoint w,CancellationToken ct){Interlocked.Increment(ref Calls);return Done.Task;}
 }

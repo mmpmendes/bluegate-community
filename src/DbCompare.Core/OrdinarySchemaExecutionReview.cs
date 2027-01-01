@@ -26,6 +26,8 @@ public interface IOrdinarySchemaExecutionProvider : IOrdinarySchemaReviewProvide
     // Independently qualified actual typed transaction + rollback/readback gate.
     // A reader capability alone can never expose the execution routes.
     bool OrdinarySchemaExecutionQualified {get;}
+    // Re-evaluate the exact reviewed scope; global capability alone is not admission.
+    bool CanReviewExecution(ComparisonReport report,OrdinarySchemaReviewedGroup review);
     Task<OrdinarySchemaExecutionHandle> PrepareOrdinarySchemaExecutionReviewAsync(Endpoint source,Endpoint target,Endpoint restored,
         ComparisonReport report,OrdinarySchemaReviewedGroup readReview,CancellationToken ct);
     Task<OrdinarySchemaExecutionResult> ExecuteOrdinarySchemaAsync(OrdinarySchemaExecutionHandle handle,OrdinarySchemaExecutionApproval approval,

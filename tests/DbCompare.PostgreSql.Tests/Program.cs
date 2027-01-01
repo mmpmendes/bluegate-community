@@ -174,6 +174,7 @@ if (args is ["--cluster-missing-key-rollback-lab"]){Environment.ExitCode=await P
 if (args is ["--manual-default-positive-review-lab"]){Environment.ExitCode=await PgManualDefaultPositiveReviewLab.Run();return;}
 if (args is ["--add-default-writer-protection-offline"]){Environment.ExitCode=PgAddDefaultWriterProtectionOffline.Run();return;}
 if (args is ["--add-default-writer-rollback-lab"]){Environment.ExitCode=await PgAddDefaultWriterRollbackLab.Run();return;}
+if (args is ["--schema-scope-capability-offline"]){Environment.ExitCode=PgSchemaScopeCapabilityOffline.Run();return;}
 if (args is ["--existing-default-protection-offline"]){Environment.ExitCode=await PgExistingDefaultProtectionOffline.Run();return;}
 if (args is ["--drop-protection-offline"]){Environment.ExitCode=PgDropProtectionOffline.Run();return;}
 if (args is ["--date-protection-identity-offline"]){Environment.ExitCode=PgDateProtectionIdentityOffline.Run();return;}

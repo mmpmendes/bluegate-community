@@ -33,6 +33,6 @@ public sealed partial class PostgreSqlAdapter
         return new(draft.Graph,steps.ToImmutable(),ModelJson.Hash(ModelJson.Serialize(new{draft.Digest,SourceRaw=a.RawDigest,TargetRaw=b.RawDigest,a.Reader,TargetReader=b.Reader})),
             ["Creates one new ordinary schema, heaps, named PK/UNIQUE, ordinary index and immediate NO ACTION foreign keys in exact dependency order. No rows copied.",
              "Requires the actual authorized ordinary owner, independent restored target backup, maintenance and explicit whole group consent.",
-             "Bounded native scope: 2 to 32 int4 heaps, simple keys/indexes/FK; no unrelated permission or special-object changes."]);
+             "Bounded native scope: 2 to 32 int4 heaps, simple keys/indexes/FK; no unrelated permission or special-object changes."],CanReviewExecution:RelatedSchemaNativeWriterQualified);
     }
 }

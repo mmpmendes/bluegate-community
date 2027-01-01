@@ -8,6 +8,15 @@ public sealed partial class PostgreSqlAdapter
     // Must remain closed until independently proved actual writer and normal Web.
     public static bool ComposedSchemaNativeProductWriterQualified=>true;
     public bool OrdinarySchemaExecutionQualified=>ComposedSchemaNativeProductWriterQualified||RelatedSchemaNativeWriterQualified||ExistingComposedSchemaWriterQualified||PopulatedRelatedSchemaWriterQualified;
+    internal static bool SchemaScopeWriterQualified(bool existing,bool related,bool newIndependent,bool newRelated,bool existingIndependent,bool existingRelated)
+        =>existing?(related?existingRelated:existingIndependent):(related?newRelated:newIndependent);
+    public bool CanReviewExecution(ComparisonReport report,OrdinarySchemaReviewedGroup review)=>
+        review.CanReviewExecution&&report.Engine==Engine.PostgreSql&&review.Engine==report.Engine&&
+        review.SourceFingerprint==report.SourceFingerprint&&review.TargetFingerprint==report.TargetFingerprint&&
+        report.Source.Objects.Any(o=>o.Id==review.CatalogId&&o.Key.Kind==ObjectKind.Schema)&&
+        SchemaScopeWriterQualified(ExistingSchemaSelection(report,review.CatalogId),RelatedSelection(report,review.CatalogId),
+            ComposedSchemaNativeReaderQualified&&ComposedSchemaNativeProductWriterQualified,RelatedSchemaNativeReaderQualified&&RelatedSchemaNativeWriterQualified,
+            ExistingComposedSchemaReaderQualified&&ExistingComposedSchemaWriterQualified,PopulatedRelatedSchemaReaderQualified&&PopulatedRelatedSchemaWriterQualified);
     private sealed class ComposedSchemaProductHandle(ComposedSchemaExecutionReview actual,OrdinarySchemaProviderPreview preview)
         :OrdinarySchemaExecutionHandle(preview,actual.Hash,actual.Report.TargetEndpoint!.Database,actual.RestoreEndpoint.Database)
     {

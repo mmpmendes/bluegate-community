@@ -46,7 +46,7 @@ public sealed partial class SqlServerAdapter : IOrdinarySchemaExecutionProvider
         var preview=new OrdinarySchemaProviderPreview(graph,steps,bound.ReviewSha256,
             ["Creates missing ordinary schema members with empty new tables, existing legitimate owner only. Equivalent members are not recreated. No rows, ACLs, roles or accounts are copied.",
              "Review covers the complete selected native schema group and its dependent objects; no generic executable export.",
-             "Ordinary independent namespace and maintenance window required. Writer admission remains separate."]);
+             "Ordinary independent namespace and maintenance window required. Writer admission remains separate."],CanReviewExecution:OrdinarySchemaExecutionQualified);
         _=OrdinarySchemaReview.Bind(report,catalogId,preview);
         return new(new(bound),preview);
     }
@@ -54,6 +54,10 @@ public sealed partial class SqlServerAdapter : IOrdinarySchemaExecutionProvider
     // Actual execution admission is independent of bounded reader admission;
     // no prior public writer/generic gate changes as the scope evolves.
     public bool OrdinarySchemaExecutionQualified=>false;
+    public bool CanReviewExecution(ComparisonReport report,OrdinarySchemaReviewedGroup review)=>
+        OrdinarySchemaPreviewQualified&&OrdinarySchemaExecutionQualified&&review.CanReviewExecution&&report.Engine==Engine.SqlServer&&review.Engine==report.Engine&&
+        review.SourceFingerprint==report.SourceFingerprint&&review.TargetFingerprint==report.TargetFingerprint&&
+        report.Source.Objects.Any(o=>o.Id==review.CatalogId&&o.Key.Kind==ObjectKind.Schema);
     private sealed class NativeExecutionHandle : OrdinarySchemaExecutionHandle
     {
         internal SqlServerOrdinarySchemaComposition.RecoveryReview Recovery{get;}

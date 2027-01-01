@@ -1,0 +1,7 @@
+# Scoped schema execution-review availability
+
+The provider sets `OrdinarySchemaProviderPreview.CanReviewExecution` from the exact selected scope's independently qualified writer gate. The binder includes it in the read-review hash and publishes it on the reviewed group. `CanApply` and `CanExport` on the read preview remain false. The global capability describes whether any scope can be reviewed and is not authority for this particular scope.
+
+The Web workspace checks the stored scoped flag and calls the provider's `CanReviewExecution(report, review)` before preparing a native execution review, checks the freshly rebound review again, and checks both once more before Apply. Existing provider-specific writer checks and the separate backup, review, confirmations, identity and transaction guards remain mandatory. The UI requires a boolean in the reviewed group and hides review-execution controls when that scope is false, even when another scope makes the global capability true. Missing or inconsistent data fail closed.
+
+The PostgreSQL provider selects the exact gate in its actual dispatch order: existing namespace versus new, then related versus independent, requiring the applicable reader and writer gates. SQL Server currently uses its qualified ordinary schema group gate. The test matrix exercises all sixteen PostgreSQL gate combinations, changed review hash, missing/false flags, provider refusal, and ordinary UI behavior. The new flag is not native evidence or an Apply authorization.
