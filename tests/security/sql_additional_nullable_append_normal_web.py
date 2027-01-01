@@ -2,6 +2,7 @@
 """SQL additional nullable append normal Web Apply, exact native witnesses."""
 import argparse
 from contextlib import ExitStack
+from dataclasses import replace
 import hashlib,json,os,re,shutil,subprocess,tempfile,urllib.request
 from pathlib import Path
 from column_append_normal_web import body,preview,refused,selected_rows,exact_review,observe_post
@@ -16,11 +17,29 @@ LABEL='Independently reviewed SQL Server additional nullable append'
 DRAFT='Catalog-verified SQL Server additional nullable append (application-only review)'
 EVIDENCE='sqlAdditionalAppendEvidenceSha256'
 FINITE=Case('bg_col_append_ints',SQL_INTS)
+TYPES=POSITIVES[0].columns
+VARIABLE=(Case('bg_extra_single_real',(TYPES[0],)),
+          Case('bg_extra_permuted_subset',(TYPES[7],TYPES[2],TYPES[0],TYPES[8])),
+          Case('bg_extra_repeated_real',(TYPES[0],replace(TYPES[0],name='tail_real_second'))))
 class WebLab(AdditionalLab):
     def __init__(self,h):
-        super().__init__(h);self.cases=POSITIVES+(FINITE,)
+        super().__init__(h);self.cases=POSITIVES+(FINITE,)+VARIABLE
     def qname(self,name):
         assert name in {c.name for c in self.cases}|set(NEGATIVE);return 'dbo.'+name
+    def prefix(self,case):
+        if case==VARIABLE[0]:
+            return ['id int NOT NULL','keep int NULL','prior nvarchar(8) COLLATE Latin1_General_100_CI_AS_SC NULL']
+        return super().prefix(case)
+    def insert_old(self,node,case,source):
+        if case!=VARIABLE[0]:return super().insert_old(node,case,source)
+        vals="(99,8,N'source')" if source else "(1,-7,N'old '),(1,-7,N'old '),(1,NULL,NULL),(2,3,N'Ω')"
+        self.tx(node,self.batch(f'INSERT INTO {self.qname(case.name)}(id,keep,prior) VALUES '+vals+';'),'COMMIT')
+    def old_rows(self,node,case):
+        if case!=VARIABLE[0]:return super().old_rows(node,case)
+        # Full old tuple bytes, multiplicity, SQL NULL and Unicode trailing
+        # spaces; future probes use their own rolled-back native transactions.
+        expr=self.hash_expr(['id','keep','prior'])
+        return self.admin(node,"SELECT CONVERT(varchar(64),HASHBYTES('SHA2_256',"+expr+"),2) AS witness FROM "+self.qname(case.name)+" ORDER BY witness;")
     def exact_expected_sql(self,c,legacy):
         assert c==FINITE and not legacy
         return f'ALTER TABLE dbo.{c.name} ADD '+', '.join(f'{x.name} {x.typ} NULL' for x in c.columns)+';'
@@ -31,7 +50,7 @@ def expected_display(c):
 def review(api,lab,c,selected,mode):
     h=lab.h;status,result,p,r=preview(api,selected)
     h.check(status==202 and result['state']=='complete' and p is not None and r is not None,'normal additional SQL nullable suffix preview complete')
-    h.check(set(p['requested'])==set(p['included'])==set(selected) and len(p['changes'])==len(selected)==9 and not p['addedDependencies'] and not p['destructiveAllowed'] and p['planSha256']==r['planHash'] and hashlib.sha256(p['script'].encode()).hexdigest()==p['scriptSha256'],'complete exact ordered selected suffix, bound plan hashes')
+    h.check(set(p['requested'])==set(p['included'])==set(selected) and len(p['changes'])==len(selected)==len(c.columns) and not p['addedDependencies'] and not p['destructiveAllowed'] and p['planSha256']==r['planHash'] and hashlib.sha256(p['script'].encode()).hexdigest()==p['scriptSha256'],'complete exact ordered selected suffix, bound plan hashes')
     h.check(p['script'].replace('\r\n','\n')==expected_display(c),'exact guarded application-only SQL, all additional declaration types')
     h.check(all(x['selectionGranularity']==(LABEL if mode=='admitted' else DRAFT) for x in p['changes']),'exact additional native label, no generic fallback')
     if mode=='closed':h.check(not r['eligible'] and r.get('ddl') is None,'closed gate no execution')
@@ -51,7 +70,7 @@ def exercise(api,lab,cases,negative,names,mode,writer,reader,source,restored,bac
         api.compare('ddl');rp=selected_rows(api,lab,c.name,[x.name for x in c.columns]);assert all(x['state']=='SourceOnly' for x in rp.values())
         selected=[rp[x.name]['differenceId'] or rp[x.name]['id'] for x in reversed(c.columns)];initial=lab.state_columns(dst,names);start=h.N
         finite=c==FINITE;admitted=mode=='admitted' or finite
-        if not finite:
+        if not finite and len(selected)>1:
             refused(api,h,selected[:-1],writer,'skips first native additional ordinal')
             h.check(lab.state_columns(dst,names)==initial,'skipped native ordinal preserves exact target')
             api.compare('ddl')
@@ -68,20 +87,34 @@ def exercise(api,lab,cases,negative,names,mode,writer,reader,source,restored,bac
                     code,e=api.req('apply',body(r,reader));h.check(code==409 and e.get('code')=='separate_writer','same metadata reader refused')
                     h.check(api.req('review')[1]['revisionId']==r['revisionId'] and lab.state_columns(dst,names)==initial,'predispatch rejection preserves exact state and review')
                     auth_done=True
-                outcome=api.apply(r,writer,'committed');h.check(outcome['code']=='ok' and outcome['changes']==len(selected),'actual grouped nullable append committed and exact count')
-                api.assert_consumed(r,writer);api.compare('ddl');h.check(all(x['state']=='Equal' for x in selected_rows(api,lab,c.name,[col.name for col in c.columns]).values()),'fresh normal every selected ordinal equal')
-                observe_post(lab,c,initial,old,physical,ordinal,unrelated,names,source,restored,backup)
-                if not finite and c.prefix=='plain':
-                    committed=lab.state_columns(dst,names);expected=lab.admin(src,lab.probe_query(c));actual=lab.tx(dst,lab.witness_insert(c)+lab.probe_query(c),'ROLLBACK')
-                    h.check(actual==expected and len(actual.splitlines())==2,'independent native finite and >8000 MAX byte witness exact')
-                    h.check(lab.state_columns(dst,names)==committed,'typed future insertion rollback leaves committed raw graph unchanged')
+                try:
+                    outcome=api.apply(r,writer,'committed');h.check(outcome['code']=='ok' and outcome['changes']==len(selected),'actual grouped nullable append committed and exact count')
+                    api.assert_consumed(r,writer);api.compare('ddl');h.check(all(x['state']=='Equal' for x in selected_rows(api,lab,c.name,[col.name for col in c.columns]).values()),'fresh normal every selected ordinal equal')
+                    observe_post(lab,c,initial,old,physical,ordinal,unrelated,names,source,restored,backup)
+                    if not finite and c.prefix=='plain':
+                        committed=lab.state_columns(dst,names);expected=lab.admin(src,lab.probe_query(c));actual=lab.tx(dst,lab.witness_insert(c)+lab.probe_query(c),'ROLLBACK')
+                        h.check(actual==expected and len(actual.splitlines())==2,'independent native finite and >8000 MAX byte witness exact')
+                        h.check(lab.state_columns(dst,names)==committed,'typed future insertion rollback leaves committed raw graph unchanged')
+                except Exception:
+                    # A terminal failure may be unknown or follow execution.
+                    # Record independent live state, not an inferred rollback;
+                    # keep receipt failed regardless of observed state.
+                    observed=lab.state_columns(dst,names)
+                    results.append({'case':c.name,'state':'failed','checks':h.N-start,
+                        'targetRawUnchanged':observed==initial,'selectedPhysicalUnchanged':lab.physical(dst,c.name)==physical,
+                        'selectedOrdinalsUnchanged':lab.ordinal(dst,c.name)==ordinal,
+                        'selectedOldRowsUnchanged':lab.old_rows(dst,c)==old,
+                        'unrelatedUnchanged':lab.unrelated(dst,c.name,names)==unrelated,
+                        'sourceUnchanged':lab.state_columns(src,names)==source,
+                        'restoreUnchanged':lab.state_columns(backup,names)==restored})
+                    raise
                 kind='committed'
         if kind=='closed':h.check(lab.state_columns(dst,names)==initial,'closed grouped append exact target untouched')
         h.check(lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored,'source and physically independent actual restore exact')
         results.append({'case':c.name,'state':kind,'checks':h.N-start})
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',choices=tuple(c.name for c in POSITIVES)+NEGATIVE+(FINITE.name,));a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',choices=tuple(c.name for c in POSITIVES+VARIABLE)+NEGATIVE+(FINITE.name,));a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated SQL additional nullable append Web selector required')
     root=a.candidate.resolve();frozen=exact_build(root,a.src)
@@ -90,7 +123,7 @@ def main():
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip()
     import run as h
     engine='SqlServer';h.cmd(['docker','image','inspect',h.SQL_IMAGE]);before=inventory(h)
-    lab=WebLab(h);src,dst=lab.names;cases=tuple(c for c in lab.cases if not a.case or c.name in a.case);negative=tuple(n for n in NEGATIVE if not a.case or n in a.case);assert cases or negative;assert not a.case or len(cases)+len(negative)==len(a.case);names=tuple(c.name for c in cases)+negative
+    lab=WebLab(h);src,dst=lab.names;cases=tuple(c for c in (lab.cases if a.case else POSITIVES+(FINITE,)) if not a.case or c.name in a.case);negative=tuple(n for n in NEGATIVE if not a.case or n in a.case);assert cases or negative;assert not a.case or len(cases)+len(negative)==len(a.case);names=tuple(c.name for c in cases)+negative
     out=Path(tempfile.mkdtemp(prefix='f103-sql-additional-append-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[];made=False;log=out/'web.log'
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
@@ -125,5 +158,5 @@ def main():
         clean=inventory(h)==before;h.check(clean,'exact Docker inventory restored')
         receipt={'engine':engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
-    assert len(results)==len(cases)+len(negative) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
+    assert len(results)==len(cases)+len(negative) and all(x['state']!='failed' for x in results) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()
