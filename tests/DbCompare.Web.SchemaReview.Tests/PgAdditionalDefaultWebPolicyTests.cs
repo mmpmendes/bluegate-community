@@ -1,0 +1,32 @@
+using System.Collections.Immutable;
+using System.Reflection;
+using DbCompare.Core;
+using DbCompare.PostgreSql;
+internal static class PgAdditionalDefaultWebPolicyTests
+{
+    internal static void Run()
+    {
+        void Check(bool ok,string name){if(!ok)throw new Exception(name);Console.WriteLine("PASS "+name);}
+        var assembly=Assembly.Load("DbCompare.Web");var method=assembly.GetType("DdlApply",true)!.GetMethod("Prepare",BindingFlags.Static|BindingFlags.Public)!;
+        object? Prepare(ExportPlan p,ComparisonReport r)=>method.Invoke(null,[p,r,true,null,null,null]);
+        var table=new ObjectKey(ObjectKind.Table,"bg","t");
+        CatalogObject Col(string name,int pos,string type,bool notNull,string? literal=null)=>new(new(ObjectKind.Column,"bg",name,"t"),
+            ModelJson.Serialize(new{Position=pos,Type=type,TypeSchema="pg_catalog",NotNull=notNull,Default=literal,Identity="",Generated="",CollationSchema=(string?)null,
+                Collation=(string?)null,OwnedSequence=false,Storage="p",TypeStorage="p",Compression="",StatisticsTarget=-1,Options=(string?)null,IsLocal=true,InheritanceCount=0}),true,null,[table.Id]);
+        var t=new CatalogObject(table,"{}",true,null,[]);var id=Col("id",1,"integer",true);var old=Col("old_value",2,"real",false);
+        var se=new EndpointIdentity("source","dbcmp");var te=new EndpointIdentity("target","dbcmp");
+        foreach(var required in new[]{true,false})
+        {
+            var suffix=new[]{Col("iv",3,"interval",required,"'1 mon'::interval"),Col("tz",4,"time with time zone",required,"'12:00:00+05:30'::time with time zone")};
+            var a=CatalogSnapshot.Create(Engine.PostgreSql,new[]{t,id,old}.Concat(suffix),[]);
+            var b=CatalogSnapshot.Create(Engine.PostgreSql,[t,id,old],[]);
+            var ds=suffix.Select(c=>new Difference(c.Id,c.Key,ChangeAction.Add,c.Definition,null,true,null,[table.Id],[Risk.Locking])).ToImmutableArray();
+            var report=new ComparisonReport(Engine.PostgreSql,a,b,ds,[],SourceEndpoint:se,TargetEndpoint:te);
+            var req=new SelectionRequest(a.Fingerprint,b.Fingerprint,ds.Select(d=>d.Id).ToImmutableArray(),false,false,se,te);
+            var p=Planning.CreatePlan(report,req,Planning.CloseSelection(report,req),"-- unreviewed",[]);
+            Check(PostgreSqlAdapter.RecognizedPgAdditionalDefaultWebSelection(p,report)&&Prepare(p,report) is null,"Web refuses generic additional DEFAULT required="+required);
+            var detached=p with{Changes=p.Changes.Select(c=>c with{SelectionGranularity="Independent PostgreSQL additional literal DEFAULT (typed review)"}).ToImmutableArray()};
+            Check(PostgreSqlAdapter.IsPgAdditionalDefaultWebReview(detached)&&Prepare(detached,report) is null,"Web refuses detached typed additional DEFAULT required="+required);
+        }
+    }
+}

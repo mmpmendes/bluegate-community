@@ -1,0 +1,40 @@
+using System.Collections.Immutable;
+using DbCompare.Core;
+using A=DbCompare.PostgreSql.PostgreSqlAdapter;
+
+internal static class PgAdditionalDefaultWebOffline
+{
+    internal static void Run()
+    {
+        void Check(bool ok,string name){if(!ok)throw new Exception(name);Console.WriteLine("PASS "+name);}
+        var table=new ObjectKey(ObjectKind.Table,"bg","t");
+        CatalogObject Col(string name,int pos,string type,string storage,bool notNull,string? literal=null)=>new(new(ObjectKind.Column,"bg",name,"t"),
+            ModelJson.Serialize(new{Position=pos,Type=type,TypeSchema="pg_catalog",NotNull=notNull,Default=literal,Identity="",Generated="",CollationSchema=(string?)null,
+                Collation=(string?)null,OwnedSequence=false,Storage=storage,TypeStorage=storage,Compression="",StatisticsTarget=-1,Options=(string?)null,IsLocal=true,InheritanceCount=0}),true,null,[table.Id]);
+        var t=new CatalogObject(table,"{}",true,null,[]);var id=Col("id",1,"integer","p",true);var old=Col("old_value",2,"real","p",false);
+        var se=new EndpointIdentity("source","dbcmp");var te=new EndpointIdentity("target","dbcmp");
+        foreach(var required in new[]{true,false})
+        {
+            var suffix=new[]{Col("r",3,"real","p",required,"'2.5'::real"),Col("d",4,"double precision","p",required,"'-0'::double precision"),
+                Col("tz",5,"time with time zone","p",required,"'24:00:00+05:30'::time with time zone"),Col("iv",6,"interval","p",required,"'1 mon -2 days'::interval")};
+            var a=CatalogSnapshot.Create(Engine.PostgreSql,new[]{t,id,old}.Concat(suffix),[]);
+            var b=CatalogSnapshot.Create(Engine.PostgreSql,[t,id,old],[]);
+            var ds=suffix.Select(c=>new Difference(c.Id,c.Key,ChangeAction.Add,c.Definition,null,true,null,[table.Id],[Risk.Locking])).ToImmutableArray();
+            var report=new ComparisonReport(Engine.PostgreSql,a,b,ds,[],SourceEndpoint:se,TargetEndpoint:te);
+            var req=new SelectionRequest(a.Fingerprint,b.Fingerprint,ds.Select(d=>d.Id).Reverse().ToImmutableArray(),false,false,se,te);
+            foreach(var d in ds)Check(A.AdditionalDefaultWebCandidate(report,d)==required,"complete additional literal candidate "+d.Key.Name+" required="+required);
+            var p=Planning.CreatePlan(report,req,Planning.CloseSelection(report,req),"-- unreviewed",[]);
+            Check(A.RecognizedPgAdditionalDefaultWebSelection(p,report),"generic additional default recognized as blocked");
+            var detached=p with{Changes=p.Changes.Select(c=>c with{SelectionGranularity="Independent PostgreSQL additional literal DEFAULT (typed review)"}).ToImmutableArray()};
+            Check(A.IsPgAdditionalDefaultWebReview(detached)&&A.PreparePgAdditionalDefaultWebExecution(detached,report) is null,"detached typed additional DEFAULT refused");
+            try{A.Plan(report,req);throw new Exception("generic default accepted");}catch(PlanBlockedException e){Check(e.Code=="pg_additional_default_web_review","no generic additional DEFAULT fallback");}
+            // Malformed/ineligible AST text is recognized but does not get
+            // a candidate; exact native singleton proof remains necessary.
+            var changed=Col("r",3,"real","p",required,"random()");
+            var altered=report with{Source=CatalogSnapshot.Create(Engine.PostgreSql,new[]{t,id,old,changed}.Concat(suffix.Skip(1)),[]),
+                Differences=ds.SetItem(0,ds[0] with{SourceDefinition=changed.Definition})};
+            Check(A.AdditionalDefaultWebCandidate(altered,altered.Differences[0]) is null&&A.RecognizedPgAdditionalDefaultWebSelection(p,altered),"unknown expression still blocked from general route");
+        }
+        Check(!A.AdditionalRequiredDefaultWebQualified&&!A.AdditionalNullableDefaultWebQualified,"additional required and nullable DEFAULT gates independently closed");
+    }
+}

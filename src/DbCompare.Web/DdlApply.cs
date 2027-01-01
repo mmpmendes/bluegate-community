@@ -87,6 +87,9 @@ sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,Immuta
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.FillProductWebExecution? PgFillProduct=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgFillProductEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] long? PgFillProductAffected=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.AdditionalDefaultWebExecution? PgAdditionalDefault=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgAdditionalDefaultEvidenceSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgAdditionalDefaultOperation=null,
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.BroadDefaultWebExecution? PgBroadDefault=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgBroadDefaultEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgBroadDefaultOperation=null,
@@ -133,6 +136,11 @@ static class DdlApply
         new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],[new ExpectedDefinition(value.Expected.Id,value.Expected.Definition)],
             RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,RequiredDatabasePrincipal:value.Owner,NullabilityChange:true,
             PgDirectNullProduct:value,PgDirectNullProductEvidenceSha256:value.EvidenceSha256,PgDirectNullProductTightens:value.Tightens);
+
+    internal static DdlExecutionSpec PgAdditionalDefaultSpec(PostgreSqlAdapter.AdditionalDefaultWebExecution value)=>
+        new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
+            RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:value.AddedCoverage,RequiredDatabasePrincipal:value.Owner,ExpectedRemovedCoverage:value.RemovedCoverage,
+            PgAdditionalDefault:value,PgAdditionalDefaultEvidenceSha256:value.EvidenceSha256,PgAdditionalDefaultOperation:value.Operation);
 
     internal static DdlExecutionSpec BroadDefaultSpec(PostgreSqlAdapter.BroadDefaultWebExecution value)=>
         new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
@@ -281,6 +289,9 @@ static class DdlApply
         if(PostgreSqlAdapter.IsDirectNullProductReview(plan))
             return fill is null&&sqlFill is null&&explicitAcl is null&&PostgreSqlAdapter.PrepareDirectNullProductWebExecution(plan,report) is {} pgDirectNull?DirectNullProductSpec(pgDirectNull):null;
         if(PostgreSqlAdapter.RecognizedDirectNullProductSelection(plan,report))return null;
+        if(PostgreSqlAdapter.IsPgAdditionalDefaultWebReview(plan))
+            return fill is null&&sqlFill is null&&explicitAcl is null&&PostgreSqlAdapter.PreparePgAdditionalDefaultWebExecution(plan,report) is {} pgAdditionalDefault?PgAdditionalDefaultSpec(pgAdditionalDefault):null;
+        if(PostgreSqlAdapter.RecognizedPgAdditionalDefaultWebSelection(plan,report))return null;
         if(PostgreSqlAdapter.IsBroadDefaultWebReview(plan))
             return fill is null&&sqlFill is null&&explicitAcl is null&&PostgreSqlAdapter.PrepareBroadDefaultWebExecution(plan,report) is {} pgBroadDefault?BroadDefaultSpec(pgBroadDefault):null;
         if(PostgreSqlAdapter.RecognizedBroadDefaultWebSelection(plan,report))return null;
@@ -1212,6 +1223,46 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             // revision and verifies the same raw catalog/data before and after.
             var result=await pgFill.ExecuteApproved(plan,fillFresh,source,target,writer,DatePhysical(actualSource),DatePhysical(actualTarget),
                 spec.PgFillProductEvidenceSha256!,requiredReviewed,requiredBackupConfirmed,requiredMaintenanceConfirmed,approvedRequiredEffect,requiredEffectConfirmed,token);
+            return new(result.State,result.State=="committed"?plan.Included.Length:0,result.Code,
+                result.State=="committed"?"Committed and independently verified.":result.State=="unknown"?"Completion unavailable. Inspect destination; do not retry.":"Not committed. Recompare before any new review.");
+        }
+        if(PostgreSqlAdapter.IsPgAdditionalDefaultWebReview(plan)!=(spec.PgAdditionalDefault is not null)||
+            (spec.PgAdditionalDefault is null)!=(spec.PgAdditionalDefaultEvidenceSha256 is null)||(spec.PgAdditionalDefault is null)!=(spec.PgAdditionalDefaultOperation is null))
+            throw new PlanBlockedException("pg_additional_default_web_review","Typed additional literal DEFAULT requires its exact independent native review.");
+        if(spec.PgAdditionalDefault is {} pgAdditionalDefault)
+        {
+            var expected=PgAdditionalDefaultSpec(pgAdditionalDefault);
+            if(!(PostgreSqlAdapter.AdditionalRequiredDefaultWebQualified||PostgreSqlAdapter.AdditionalNullableDefaultWebQualified)||!pgAdditionalDefault.MatchesPlan(plan)||approvedRequiredEffect!=pgAdditionalDefault.ExistingRowsEffect||!requiredEffectConfirmed||
+                !pgAdditionalDefault.Bind(plan,DatePhysical(reviewedSource),DatePhysical(reviewedTarget),spec.PgAdditionalDefaultEvidenceSha256)||
+                spec with{Tables=expected.Tables,ExpectedDefinitions=expected.ExpectedDefinitions,ExpectedAddedCoverage=expected.ExpectedAddedCoverage,ExpectedRemovedCoverage=expected.ExpectedRemovedCoverage}!=expected||
+                !spec.Tables.SequenceEqual(expected.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions)||
+                !spec.ExpectedAddedCoverage.SequenceEqual(expected.ExpectedAddedCoverage)||!spec.ExpectedRemovedCoverage.SequenceEqual(expected.ExpectedRemovedCoverage))
+                throw new PlanBlockedException("pg_additional_default_web_review","Exact approved additional DEFAULT specification or physical evidence unavailable.");
+            var additionalPgRequest=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
+            var additionalPgFresh=await ApplyPreflight.Read(()=>adapter.ExportAsync(source,target,additionalPgRequest,token));
+            if(!pgAdditionalDefault.MatchesFreshPlan(additionalPgFresh))throw new PlanBlockedException("pg_additional_default_web_stale_plan","Fresh native additional DEFAULT plan differs. Recompare.");
+            var actualSource=await ApplyPreflight.Read(()=>DatabaseGuard.Read(source,token));
+            var actualTarget=await ApplyPreflight.Read(()=>DatabaseGuard.Read(target,token));
+            if(actualSource!=reviewedSource||actualTarget!=reviewedTarget)throw new PlanBlockedException("endpoint_changed","Actual source/destination changed since review.");
+            DatabaseGuard.Check(actualSource,actualTarget,await ApplyPreflight.Read(()=>DatabaseGuard.Read(writer,token)));
+            var additionalPgPrincipal=await ApplyPreflight.Read(()=>DatabaseGuard.CheckWriterPrincipal(source,target,writer,token));
+            if(additionalPgPrincipal!=pgAdditionalDefault.Owner)throw new PlanBlockedException("pg_additional_default_web_owner","The distinct writer must be the reviewed table owner.");
+            await using(var readable=await ApplyPreflight.Read(()=>DataSession.Open(target,true,token)))
+            {
+                if(await readable.ActualIdentity(token)!=actualTarget)throw new PlanBlockedException("endpoint_changed","Actual destination changed since review.");
+                await readable.CheckDdlTriggerSafety(token);
+            }
+            await using(var ownerRead=await ApplyPreflight.Read(()=>DataSession.Open(writer,true,token)))
+            {
+                if(await ownerRead.ActualIdentity(token)!=actualTarget||await ownerRead.ActualPrincipal(token)!=additionalPgPrincipal||await ownerRead.ActualDatabasePrincipal(token)!=pgAdditionalDefault.Owner)
+                    throw new PlanBlockedException("pg_additional_default_web_owner","Actual destination writer changed since review.");
+                await ownerRead.CheckDdlTriggerSafety(token);
+            }
+            // Native executor obtains a new owner-read witness, then acquires
+            // ACCESS EXCLUSIVE before the writer snapshot; it consumes its own
+            // revision and verifies the same raw catalog/data before and after.
+            var result=await pgAdditionalDefault.ExecuteApproved(plan,additionalPgFresh,source,target,writer,DatePhysical(actualSource),DatePhysical(actualTarget),
+                spec.PgAdditionalDefaultEvidenceSha256!,requiredReviewed,requiredBackupConfirmed,requiredMaintenanceConfirmed,approvedRequiredEffect,requiredEffectConfirmed,token);
             return new(result.State,result.State=="committed"?plan.Included.Length:0,result.Code,
                 result.State=="committed"?"Committed and independently verified.":result.State=="unknown"?"Completion unavailable. Inspect destination; do not retry.":"Not committed. Recompare before any new review.");
         }

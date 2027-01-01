@@ -12,6 +12,7 @@ if(args is ["--nullable-append-web-policy"]){PgNullableAppendWebPolicyTests.Run(
 
 if(args is ["--scalar-widen-web-policy"]){PgScalarWidenWebPolicyTests.Run();return;}
 
+if(args is ["--pg-additional-default-web-policy"]){PgAdditionalDefaultWebPolicyTests.Run();return;}
 if(args is ["--broad-default-web-policy"]){PgBroadDefaultWebPolicyTests.Run();return;}
 
 if(args is ["--fill-product-web-policy"]){PgFillProductWebPolicyTests.Run();return;}
@@ -44,6 +45,7 @@ PgBroadAppendWebPolicyTests.Run();
 PgEmptyRequiredAppendWebPolicyTests.Run();
 PgAdditionalAppendWebPolicyTests.Run();
 PgFillProductWebPolicyTests.Run();
+PgAdditionalDefaultWebPolicyTests.Run();
 PgBroadDefaultWebPolicyTests.Run();
 var workspaceType=assembly.GetType("Workspace",true)!;
 const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;

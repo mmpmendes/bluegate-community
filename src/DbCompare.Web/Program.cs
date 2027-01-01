@@ -637,6 +637,7 @@ sealed class Workspace
             ?SqlServerAddRequiredDefaultApply.ExistingRowsEffect(requiredPlan,requiredReport):null);
         if(ddlSpec?.PgScalarWiden is {} scalarWiden)existingRowsEffect=scalarWiden.RewriteEffect;
         if(ddlSpec?.PgRequiredDefaultProduct is {} pgRequiredDefault)existingRowsEffect=pgRequiredDefault.ExistingRowsEffect;
+        if(ddlSpec?.PgAdditionalDefault is {} additionalDefaultEffect)existingRowsEffect=additionalDefaultEffect.ExistingRowsEffect;
         if(ddlSpec?.PgBroadDefault is {} broadDefaultEffect)existingRowsEffect=broadDefaultEffect.ExistingRowsEffect;
         if(ddlSpec?.PgFillProduct is {} pgFillProduct)existingRowsEffect=pgFillProduct.ExistingRowsEffect;
         if(planValue is ExportPlan requiredScope&&requiredScope.Changes.Any(c=>SqlServerAddRequiredDefaultApply.IsGranularity(c.SelectionGranularity))&&
@@ -704,6 +705,8 @@ sealed class Workspace
                     throw new PlanBlockedException("pg_fill_product_review","Exact reviewed NULL fill metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgDirectNullProduct is {} pgDirectNull&&!pgDirectNull.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgDirectNullProductEvidenceSha256))
                     throw new PlanBlockedException("pg_direct_null_product_review","Exact reviewed direct nullability metadata is not bound to physical endpoints.");
+                if(ddlSpec?.PgAdditionalDefault is {} pgAdditionalDefault&&!pgAdditionalDefault.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgAdditionalDefaultEvidenceSha256))
+                    throw new PlanBlockedException("pg_additional_default_web_review","Exact reviewed additional DEFAULT metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgBroadDefault is {} pgBroadDefault&&!pgBroadDefault.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgBroadDefaultEvidenceSha256))
                     throw new PlanBlockedException("pg_broad_default_web_review","Exact reviewed broad DEFAULT metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgRequiredDefaultProduct is {} pgRequired&&!pgRequired.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgRequiredDefaultProductEvidenceSha256))
@@ -849,6 +852,10 @@ sealed class Workspace
             if(p is ExportPlan pgFillPlan&&PostgreSqlAdapter.IsFillProductReview(pgFillPlan)&&
                 (approval.Ddl?.PgFillProduct is not {} pgFill||approval.ExistingRowsEffect!=pgFill.ExistingRowsEffect||!r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("pg_fill_product_confirmation","Confirm exact reviewed NULL replacement and affected row count before dispatch.");
+            if(p is ExportPlan pgAdditionalDefaultPlan&&PostgreSqlAdapter.IsPgAdditionalDefaultWebReview(pgAdditionalDefaultPlan)&&
+                (approval.Ddl?.PgAdditionalDefault is not {} pgAdditionalDefault||approval.ExistingRowsEffect!=pgAdditionalDefault.ExistingRowsEffect||
+                    !r.ExistingRowsConfirmed||approval.Ddl.PgAdditionalDefaultOperation!=pgAdditionalDefault.Operation))
+                throw new PlanBlockedException("pg_additional_default_web_confirmation","Confirm the exact reviewed historical additional DEFAULT effect before dispatch.");
             if(p is ExportPlan pgBroadPlan&&PostgreSqlAdapter.IsBroadDefaultWebReview(pgBroadPlan)&&
                 (approval.Ddl?.PgBroadDefault is not {} pgBroad||approval.ExistingRowsEffect!=pgBroad.ExistingRowsEffect||
                     r.ExistingRowsConfirmed!=pgBroad.HistoricalEffect||approval.Ddl.PgBroadDefaultOperation!=pgBroad.Operation))

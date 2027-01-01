@@ -590,7 +590,7 @@ function updateApply(){
 function showExecution(r){clearPreparation();if(r.reconstruction){$('reconstructionFields').hidden=false;$('finalInstruction').textContent=r.reconstruction.confirmation;$('finalCommands').textContent=r.reconstruction.commands||'';$('finalSpaceLabel').hidden=!r.reconstruction.spaceRequired;}if(r.preparation){$('preparationFields').hidden=false;$('prepInstruction').textContent=r.preparation.confirmation;$('prepCommands').textContent=r.preparation.commands||'';}
  $('existingRowsLabel').lastChild.textContent=r.ddl?.sqlNativeFillEffectSha256?
  ' Confirmo o preenchimento de exatamente '+r.ddl.sqlNativeFillNullCount+' NULL com o DEFAULT revisto, seguido de NOT NULL.':
- r.ddl?.pgBroadDefaultEvidenceSha256?
+ (r.ddl?.pgBroadDefaultEvidenceSha256||r.ddl?.pgAdditionalDefaultEvidenceSha256)?
  ' Confirmo a adição das colunas com os DEFAULT revistos em todas as linhas existentes, preservando os valores e o histórico anteriores.':
  r.ddl?.pgRequiredDefaultProductEvidenceSha256?
  ' Confirmo a adição das colunas NOT NULL com os DEFAULT revistos em todas as linhas existentes, preservando o histórico anterior.':
