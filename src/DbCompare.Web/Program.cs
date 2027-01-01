@@ -90,6 +90,8 @@ app.MapPost("/api/ddl/postgresql-cluster/apply-key", (HttpContext c, ClusterLogi
 app.MapGet("/api/ddl/ordinary-schema/capability", (HttpContext c) => W(c).OrdinarySchemaCapability());
 app.MapPost("/api/ddl/ordinary-schema/preview", (HttpContext c, OrdinarySchemaGroupRequest r) => W(c).StartOrdinarySchemaReview(r));
 app.MapGet("/api/ddl/ordinary-schema/preview", (HttpContext c) => W(c).OrdinarySchemaPreview());
+app.MapPost("/api/ddl/ordinary-schema/review-execution", (HttpContext c, OrdinarySchemaExecutionRequest r) => W(c).StartOrdinarySchemaExecutionReview(r));
+app.MapPost("/api/ddl/ordinary-schema/apply", (HttpContext c, OrdinarySchemaApplyRequest r) => W(c).StartOrdinarySchemaApply(r));
 app.MapPost("/api/invalidate", (HttpContext c) => W(c).Invalidate());
 app.MapGet("/api/preview", (HttpContext c) => W(c).Preview());
 app.MapGet("/api/review", (HttpContext c) => W(c).Review());
@@ -154,6 +156,11 @@ record ClusterLogicalNativeApplyRequest(string RevisionId,string ReviewSha256,st
 
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 record OrdinarySchemaGroupRequest(string CatalogId,bool WholeSchema);
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+record OrdinarySchemaExecutionRequest(string CatalogId,string ReadReviewSha256,string RestoredBackup);
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+record OrdinarySchemaApplyRequest(string RevisionId,string ReviewSha256,string ExecutionReviewSha256,string Confirmation,
+    bool Reviewed,bool BackupConfirmed,bool MaintenanceConfirmed,bool WholeGroupConfirmed,string Writer);
 
 sealed class Workspace
 {
@@ -163,6 +170,8 @@ sealed class Workspace
     PostgreSqlAdapter.ClusterProductPreview? clusterPreview; PostgreSqlAdapter.ClusterLogicalKeyProductPreview? clusterLogicalPreview;
     PostgreSqlAdapter.ClusterNativeProductExecutionHandle? clusterExecution; PostgreSqlAdapter.ClusterLogicalKeyNativeProductExecutionHandle? clusterLogicalExecution; Endpoint? clusterRestored; string? clusterRevisionId,clusterConfirmation; DateTimeOffset clusterPreviewExpires;
     OrdinarySchemaReviewedGroup? schemaGroupPreview; DateTimeOffset schemaGroupExpires;
+    OrdinarySchemaExecutionHandle? schemaGroupExecution; Endpoint? schemaGroupRestored;
+    string? schemaGroupRevisionId,schemaGroupExecutionHash,schemaGroupConfirmation;
     object? preview; string? script, plan, previewHash; ExecutionReview? review; ApplyOutcome? outcome; bool closed, connecting; long rowsProcessed; int requests; long touched = Environment.TickCount64; CancellationTokenSource? connectCts; TaskCompletionSource? connectFinished;
     public string Token { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     public Workspace(string path, TimeSpan reviewTtl, bool lab, bool containerMode) { this.path = path; this.reviewTtl=reviewTtl; this.lab = lab; this.containerMode = containerMode; Directory.CreateDirectory(path); if(!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute); }
@@ -185,7 +194,7 @@ sealed class Workspace
     public bool CanErase { get { lock(gate) return closed&&!Running&&requests==0; } }
     void Idle() { if (closed) throw new PlanBlockedException("closed", "Session closed"); if (connecting || active is { IsCompleted: false }) throw new PlanBlockedException("busy", "Wait or cancel current operation"); }
     void Connected() { if(source is null || target is null || adapter is null) throw new PlanBlockedException("connect", "Configure connections first"); }
-    void ClearPreview() { preview = null; script = null; plan = null; previewHash=null; review=null; clusterPreview=null; clusterLogicalPreview=null; clusterExecution=null; clusterLogicalExecution=null; clusterRestored=null; clusterRevisionId=clusterConfirmation=null; clusterPreviewExpires=default; schemaGroupPreview=null; schemaGroupExpires=default; }
+    void ClearPreview() { preview = null; script = null; plan = null; previewHash=null; review=null; clusterPreview=null; clusterLogicalPreview=null; clusterExecution=null; clusterLogicalExecution=null; clusterRestored=null; clusterRevisionId=clusterConfirmation=null; clusterPreviewExpires=default; schemaGroupPreview=null; schemaGroupExpires=default; schemaGroupExecution=null; schemaGroupRestored=null; schemaGroupRevisionId=schemaGroupExecutionHash=schemaGroupConfirmation=null; }
     void ClearData() { var oldJob=job;job=null;manifest=null; if(oldJob is not null && Directory.Exists(oldJob)) Directory.Delete(oldJob,true); }
     Endpoint SafeEndpoint(Engine engine,string raw,bool insecureLab)
     {
@@ -335,7 +344,8 @@ sealed class Workspace
         lock(gate)
         {
             var available=adapter is IOrdinarySchemaReviewProvider provider&&provider.OrdinarySchemaPreviewQualified;
-            return Results.Json(new{mode="ordinary_schema_group",canPreview=available,canApply=false,canExport=false},ModelJson.Options);
+            var apply=available&&adapter is IOrdinarySchemaExecutionProvider {OrdinarySchemaExecutionQualified:true};
+            return Results.Json(new{mode="ordinary_schema_group",canPreview=available,canPreviewExecution=apply,canApply=apply,canExport=false},ModelJson.Options);
         }
     }
     public IResult StartOrdinarySchemaReview(OrdinarySchemaGroupRequest r)
@@ -362,7 +372,75 @@ sealed class Workspace
         {
             if(schemaGroupPreview is null)return Results.NotFound();
             if(schemaGroupExpires<=DateTimeOffset.UtcNow)throw new PlanBlockedException("schema_group_expired","Recompare before reviewing another schema group.");
-            return Results.Json(new{preview=schemaGroupPreview,expiresUtc=schemaGroupExpires},ModelJson.Options);
+            if(schemaGroupExecution is not null)
+                return Results.Json(new{preview=schemaGroupPreview,expiresUtc=schemaGroupExpires,canApply=true,revisionId=schemaGroupRevisionId,
+                    executionReviewSha256=schemaGroupExecutionHash,confirmation=schemaGroupConfirmation,
+                    targetDatabase=schemaGroupExecution.TargetDatabase,restoredDatabase=schemaGroupExecution.RestoredDatabase},ModelJson.Options);
+            return Results.Json(new{preview=schemaGroupPreview,expiresUtc=schemaGroupExpires,canApply=false},ModelJson.Options);
+        }
+    }
+    static bool SchemaReviewDigest(string? value)=>value is {Length:64}&&value.All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    static bool SchemaReviewDatabase(string? value)=>value is {Length:>0 and <=512}&&!string.IsNullOrWhiteSpace(value)&&!value.Any(char.IsControl);
+    public IResult StartOrdinarySchemaExecutionReview(OrdinarySchemaExecutionRequest r)
+    {
+        lock(gate)
+        {
+            Idle();Connected();
+            if(adapter is not IOrdinarySchemaExecutionProvider {OrdinarySchemaPreviewQualified:true,OrdinarySchemaExecutionQualified:true} provider)
+                throw new PlanBlockedException("schema_group_writer_pending","Native ordinary schema writer qualification is pending.");
+            if(ddl is not {} report||schemaGroupPreview is not {} previous||schemaGroupExecution is not null||schemaGroupExpires<=DateTimeOffset.UtcNow||
+                r.CatalogId!=previous.CatalogId||r.ReadReviewSha256!=previous.ReviewSha256||string.IsNullOrWhiteSpace(r.RestoredBackup)||r.RestoredBackup.Length>8192)
+                throw new PlanBlockedException("schema_group_execution_review","Select one freshly reviewed complete schema group and an independent restored backup.");
+            var backup=SafeEndpoint(report.Engine,r.RestoredBackup,target!.AllowInsecureLocalLab);var originalSource=source!;var originalTarget=target!;
+            return Start("ordinary-schema-preview",async token=>{
+                // A new provider read must reproduce the exact previous graph and
+                // reviewed commands; the opaque native handle additionally binds
+                // the legitimate writer prerequisites and actual restored backup.
+                var candidate=await provider.PrepareOrdinarySchemaExecutionReviewAsync(originalSource,originalTarget,backup,report,previous,token);
+                var fresh=OrdinarySchemaReview.Bind(report,previous.CatalogId,candidate.ProviderPreview);
+                if(fresh.ReviewSha256!=previous.ReviewSha256||!SchemaReviewDigest(candidate.ExecutionSha256)||
+                    !SchemaReviewDatabase(candidate.TargetDatabase)||!SchemaReviewDatabase(candidate.RestoredDatabase)||candidate.TargetDatabase!=fresh.Target.Database)
+                    throw new PlanBlockedException("schema_group_review_changed","Native reviewed commands, catalogue, destination or backup evidence changed; recompare before execution.");
+                var id=Guid.NewGuid().ToString("N");
+                var consent="CreateOrdinarySchemaGroup "+fresh.Schema.Name+" -> "+candidate.TargetDatabase;
+                var hash=ModelJson.Hash(ModelJson.Serialize(new{scope="ordinary_schema_execution_v1",id,fresh.ReviewSha256,candidate.ExecutionSha256,candidate.TargetDatabase,candidate.RestoredDatabase,consent}));
+                token.ThrowIfCancellationRequested();
+                lock(gate){schemaGroupPreview=fresh;schemaGroupExecution=candidate;schemaGroupRestored=backup;
+                    schemaGroupRevisionId=id;schemaGroupExecutionHash=hash;schemaGroupConfirmation=consent;schemaGroupExpires=DateTimeOffset.UtcNow.Add(reviewTtl);}
+            });
+        }
+    }
+    public IResult StartOrdinarySchemaApply(OrdinarySchemaApplyRequest r)
+    {
+        lock(gate)
+        {
+            Idle();Connected();
+            if(adapter is not IOrdinarySchemaExecutionProvider {OrdinarySchemaPreviewQualified:true,OrdinarySchemaExecutionQualified:true} provider)
+                throw new PlanBlockedException("schema_group_writer_pending","Native ordinary schema writer qualification is pending.");
+            if(schemaGroupExecution is not {} current||schemaGroupPreview is not {} group||schemaGroupRestored is not {} backup||
+                schemaGroupRevisionId is null||schemaGroupExecutionHash is null||schemaGroupConfirmation is null||schemaGroupExpires<=DateTimeOffset.UtcNow||
+                r.RevisionId!=schemaGroupRevisionId||r.ReviewSha256!=group.ReviewSha256||r.ExecutionReviewSha256!=schemaGroupExecutionHash||r.Confirmation!=schemaGroupConfirmation||
+                !r.Reviewed||!r.BackupConfirmed||!r.MaintenanceConfirmed||!r.WholeGroupConfirmed||string.IsNullOrWhiteSpace(r.Writer)||r.Writer.Length>8192)
+                throw new PlanBlockedException("schema_group_execution_confirmation","Exact fresh complete group revision and all schema execution confirmations required.");
+            var writer=SafeEndpoint(group.Engine,r.Writer,target!.AllowInsecureLocalLab);var originalSource=source!;var originalTarget=target!;
+            var approval=new OrdinarySchemaExecutionApproval(current.ExecutionSha256,r.Reviewed,r.BackupConfirmed,r.MaintenanceConfirmed,r.WholeGroupConfirmed);
+            // Start clears workspace review, backup and revision before dispatch;
+            // the native provider consumes its handle and verifies the transaction.
+            return Start("apply",async token=>{
+                using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromMinutes(3));
+                ApplyOutcome result;
+                try
+                {
+                    var actual=await provider.ExecuteOrdinarySchemaAsync(current,approval,originalSource,originalTarget,backup,writer,deadline.Token);
+                    if(actual.State is not ("committed" or "rejected" or "rolled_back" or "unknown")||actual.Code is not {Length:>0 and <=128}||
+                        actual.Code.Any(c=>!(c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_' or ':' or '-')))
+                        result=new("unknown",0,"schema_group_execution_unknown","Native schema result could not be confirmed; verify the destination before retrying.");
+                    else result=new(actual.State,actual.State=="committed"?group.Ordered.Count(n=>n.State==OrdinarySchemaState.Absent):0,actual.Code,
+                        actual.State=="committed"?"Native ordinary schema group committed and verified.":"Native schema operation did not report a verified commit; recompare before another action.");
+                }
+                catch(Exception){result=new("unknown",0,"schema_group_execution_unknown","Native schema result could not be confirmed; verify the destination before retrying.");}
+                lock(gate){outcome=result;ddl=null;ddlRows=[];ClearData();AddHistory("Native ordinary schema "+result.State,null,null,result.Changes,group.ReviewSha256);}
+            });
         }
     }
     public IResult StartClusterProductPreview(ClusterProductRequest r)

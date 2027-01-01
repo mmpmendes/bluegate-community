@@ -83,13 +83,17 @@ with tempfile.TemporaryDirectory(prefix="bluegate-ordinary-schema-closed-") as l
             route = "/api/ddl/ordinary-schema/"
             check(request(route + "capability", auth=False)[0] == 403, "schema capability requires token")
             status, cap = request(route + "capability")
-            check(status == 200 and cap == dict(mode="ordinary_schema_group", canPreview=False, canApply=False, canExport=False), "closed unconnected capability, no executable fallback")
+            check(status == 200 and cap == dict(mode="ordinary_schema_group", canPreview=False, canPreviewExecution=False, canApply=False, canExport=False), "closed unconnected capability, no executable fallback")
             check(request(route + "preview")[0] == 404, "no server-held group review initially")
             check(request(route + "preview", {"catalogId":"schema", "wholeSchema":True}, auth=False)[0] == 403, "review POST requires token")
             check(request(route + "preview", {"catalogId":"schema", "wholeSchema":True, "sql":"unsafe"})[0] == 400, "unknown client SQL field rejected")
             status, refused = request(route + "preview", {"catalogId":"schema", "wholeSchema":True})
             check(status == 409 and refused["code"] == "connect", "no review before exact connection and comparison")
             check(request(route + "preview")[0] == 404, "rejected request creates no schema review")
+            status, rejected = request(route + "review-execution", {"catalogId":"schema", "readReviewSha256":"a"*64,"restoredBackup":"synthetic"})
+            check(status == 409 and rejected["code"] == "connect", "no execution review before connection")
+            status, rejected = request(route + "apply", {"revisionId":"synthetic", "reviewSha256":"a"*64,"executionReviewSha256":"b"*64,"confirmation":"synthetic", "reviewed":True,"backupConfirmed":True,"maintenanceConfirmed":True,"wholeGroupConfirmed":True,"writer":"synthetic"})
+            check(status == 409 and rejected["code"] == "connect", "no grouped dispatch before connection")
             check(request("/api/preview")[0] == 404 and request("/api/review")[0] == 404, "no generic preview or execution review created")
             check(request("/api/invalidate", {})[0] == 200 and request(route + "preview")[0] == 404, "invalidation leaves no group artefact")
         finally:
