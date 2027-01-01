@@ -7,7 +7,7 @@ The existing dedicated preview paths are `/api/ddl/postgresql-cluster/preview-ke
 one-time rewrite). Do not invoke the generic Apply path or substitute native
 SQL for product application. The eventual dedicated, qualified wire adapter
 must supply the exact server-issued revision, digest and confirmations and
-verify the specific terminal/replay error codes. The physical adapter is described below; the missing-key Apply adapter remains pending.
+verify the specific terminal/replay error codes. The separate physical and logical adapters are described below.
 **Normal product results have not been measured by this fixture yet**.
 
 Only the final exact admitted wire adapter may invoke
@@ -63,5 +63,27 @@ This selector runs only the existing-key PK and UNIQUE cases. It checks the
 separate `/review-execution` and `/apply` routes, validates required flags,
 refuses closed admission before starting a lab, and confirms exact wrong-writer,
 stale-review, commit and consumed-revision outcomes. Missing-key execution
-remains separate; no result from this selector certifies logical key creation.
+uses its separate selector; no result from this selector certifies logical key creation.
 Offline tests: `python3 -B -m unittest discover -s tests/security -p 'test_pg_cluster_normal*.py' -v`.
+
+## Missing-key logical followed by physical Web adapter
+
+For a candidate independently admitted for both logical-key creation and the
+physical native operations, run the two missing-key cases only:
+
+```sh
+BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_CLUSTER_NORMAL_LOGICAL_APPLY_ONLY=1 \
+  DB_SECURITY_DOTNET=/path/to/dotnet \
+  python3 -B -u tests/security/pg_cluster_normal_logical_apply.py
+```
+
+This tests the dedicated `/review-key-execution` and `/apply-key` routes,
+rejects missing PK replica-identity acknowledgement and attempts to reuse a
+logical revision in the physical route, requires the precise stale/wrong-writer
+and commit/replay reports, then verifies separate fresh calls for preference
+and rewrite using the existing physical adapter. For UNIQUE, acknowledgement
+is false and the independent oracle must confirm that the operation has not
+created a PRIMARY KEY or changed the replica identity. The three operations
+all require a distinct restored backup snapshot and fresh review. The selector
+has no fallback to generic DDL application. Actual results are not inferred
+from the offline adapter tests.

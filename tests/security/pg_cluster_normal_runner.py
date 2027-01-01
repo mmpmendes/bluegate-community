@@ -18,20 +18,22 @@ from pg_cluster_normal_workflow import run_case
 
 SELECTOR='BLUEGATE_PG_CLUSTER_NORMAL_APPLY_ONLY'
 PHYSICAL_SELECTOR='BLUEGATE_PG_CLUSTER_NORMAL_PHYSICAL_APPLY_ONLY'
+LOGICAL_SELECTOR='BLUEGATE_PG_CLUSTER_NORMAL_LOGICAL_APPLY_ONLY'
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 
 
-def preflight(existing_only=False):
+def preflight(existing_only=False,missing_only=False):
+    assert not (existing_only and missing_only)
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
-    if not __debug__ or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1' or active!={PHYSICAL_SELECTOR if existing_only else SELECTOR} or os.environ.get('BLUEGATE_DML_IDENTITY_ENGINE'):
+    if not __debug__ or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1' or active!={PHYSICAL_SELECTOR if existing_only else LOGICAL_SELECTOR if missing_only else SELECTOR} or os.environ.get('BLUEGATE_DML_IDENTITY_ENGINE'):
         raise SystemExit('Only the explicitly selected disposable PostgreSQL normal cluster acceptance is allowed')
     assert shutil.disk_usage(ROOT.parent).free>=120*2**30 and shutil.disk_usage('/').free>=35*2**30
     assert next(int(x.split()[1]) for x in pathlib.Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:'))>=12*1024**2
 
 
-def run_normal(protocol_type,existing_only=False):
-    preflight(existing_only)
-    expected_count=2 if existing_only else 4
+def run_normal(protocol_type,existing_only=False,missing_only=False):
+    preflight(existing_only,missing_only)
+    expected_count=2 if existing_only or missing_only else 4
     import run as h
     def git(*args):return subprocess.check_output(['git',*args],cwd=ROOT,text=True).strip()
     def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -58,7 +60,7 @@ def run_normal(protocol_type,existing_only=False):
                     try:protocol_type(pre).require_admitted()
                     finally:pre.close()
                     for case in CASES:
-                        for existing in ((True,) if existing_only else (False,True)):
+                        for existing in ((True,) if existing_only else (False,) if missing_only else (False,True)):
                             h.N=0;h.LAB='bluegate-sec-'+secrets.token_hex(5);h.LABEL='bluegate.security='+h.LAB;h.NETS=[h.LAB+'-net',h.LAB+'-alias']
                             api=h.Api(url)
                             try:
@@ -73,7 +75,7 @@ def run_normal(protocol_type,existing_only=False):
         unchanged=inventory(h)==before
         exact=sha(app)==assembly and git('rev-parse','HEAD')==commit and git('rev-parse','HEAD:src')==product and not git('status','--porcelain','--','src')
         receipt={'sourceCommit':commit,'src':product,'assemblySha256':assembly,'results':results,'inventoryUnchanged':unchanged,'sourceAndBuildUnchanged':exact,
-                 'passed':len(results)==expected_count and unchanged and exact,'existingKeysOnly':existing_only,'scope':'Exact normal Web typed native PostgreSQL clustering path, independent disposed labs/restored backups; no generic Apply or native SQL dispatch by fixture.'}
+                 'passed':len(results)==expected_count and unchanged and exact,'existingKeysOnly':existing_only,'missingKeysOnly':missing_only,'scope':'Exact normal Web typed native PostgreSQL clustering path, independent disposed labs/restored backups; no generic Apply or native SQL dispatch by fixture.'}
         p=out/'receipt.json';p.write_text(json.dumps(receipt,indent=2)+'\n')
         print('Inventory unchanged:',unchanged,'receipt SHA256:',sha(p),flush=True)
         assert unchanged and exact,'fixture product tree/build/inventory changed'
