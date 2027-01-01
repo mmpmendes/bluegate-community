@@ -23,6 +23,10 @@ class WidenWebTests(unittest.TestCase):
         self.assertTrue(b.effect({'ddl':{'rewriteRequired':True}}))
         self.assertFalse(b.effect({'ddl':{'rewriteRequired':False}}))
         with self.assertRaises(AssertionError):b.effect({'ddl':{}})
+        sql=Bridge('e','label','ok','physicalRewriteConfirmed','ddl.rewrite',True,None)
+        self.assertIsNone(sql.effect({'ddl':{}}))
+        self.assertTrue(sql.effect({'ddl':{'rewrite':True}}))
+        with self.assertRaises(AssertionError):sql.effect({})
         with self.assertRaises(AssertionError):Bridge('evidence','label','ok','x','bad path')
         with self.assertRaises(AssertionError):Bridge('evidence','label','ok','x','required',True,True)
     def test_apply_only_explicit_rewrite_consent(self):
