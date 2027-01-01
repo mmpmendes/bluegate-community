@@ -32,7 +32,9 @@ public sealed partial class PostgreSqlAdapter
         ClusterProductReaderQualified,ClusterNativeProductWriterQualified,false,ClusterObservationRowLimit,[ClusterPreferenceAction.MarkPreference,ClusterPreferenceAction.RewriteHeapOnce],
         ["PostgreSQL CLUSTER is not a maintained clustered index like SQL Server; later writes do not preserve physical order.",
          "MarkPreference stores an index preference without reordering; the draft writer requires an ACCESS EXCLUSIVE witness for both modes. RewriteHeapOnce physically rewrites the heap and index, can change CTIDs, and requires a verified maintenance window and free space.",
-         "Native bounded reader review only; no executable export or apply. Select an existing constraint-owned PRIMARY KEY or ordinary UNIQUE index."]);
+         ClusterNativeProductWriterQualified?"Native physical Apply requires a separate restored-backup review and explicit operation-specific confirmation. No executable export.":"Native bounded reader review only; physical Apply unavailable. No executable export.",
+         ClusterLogicalKeyNativeWriterQualified?"Missing logical key Apply has its own separate approval and restored backup; no implicit CLUSTER.":"Missing logical key execution requires its own independent qualification; no implicit CLUSTER.",
+         "Select a constraint-owned PRIMARY KEY or ordinary UNIQUE index."]);
 
     // Resolve an explicit catalog ID in the existing same-engine comparison.
     // The request cannot supply SQL, an identifier list, or a standalone index.
