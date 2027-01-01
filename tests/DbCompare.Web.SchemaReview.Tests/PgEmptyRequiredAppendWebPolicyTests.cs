@@ -28,7 +28,7 @@ internal static class PgEmptyRequiredAppendWebPolicyTests
             Check(PostgreSqlAdapter.RecognizedEmptyRequiredAppendSelection(p,r)&&Prepare(p,r) is null,"Web refuses generic empty required append "+type);
             var detached=p with{Changes=p.Changes.Select(c=>c with{SelectionGranularity="Independent PostgreSQL empty-table NOT NULL append (typed review)"}).ToImmutableArray()};
             Check(PostgreSqlAdapter.IsEmptyRequiredAppendWebReview(detached)&&Prepare(detached,r) is null,"Web refuses detached empty required append "+type);
-            Check(!PostgreSqlAdapter.EmptyRequiredAppendWebQualified,"Web refuses all unadmitted required empty-table operations");
+            Check(PostgreSqlAdapter.EmptyRequiredAppendWebQualified,"Web requires the specific bound review for qualified empty required operations");
         }
     }
 }

@@ -9,7 +9,7 @@ public sealed partial class PostgreSqlAdapter
 {
     private const string EmptyRequiredAppendGranularity="Independent PostgreSQL empty-table NOT NULL append (typed review)";
     private static readonly ConditionalWeakTable<ExportPlan,EmptyRequiredAppendWebExecution> EmptyRequiredAppendWebPlans=new();
-    public static bool EmptyRequiredAppendWebQualified=>false;
+    public static bool EmptyRequiredAppendWebQualified=>true;
     public static bool IsEmptyRequiredAppendWebReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.SelectionGranularity==EmptyRequiredAppendGranularity);
     // Required suffix with no DEFAULT is distinct from every nullable ADD
     // or historical DEFAULT path. No generic fallback or partial suffix.

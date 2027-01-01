@@ -31,6 +31,6 @@ internal static class PgEmptyRequiredAppendWebOffline
             Check(A.EmptyRequiredAppendWebSuffix(r with{Source=CatalogSnapshot.Create(Engine.PostgreSql,[t,id,Col("tail_other",2,type,storage,false)],[])},table).Length==1,"required singleton recognized "+type);
             Check(A.CanonicalEmptyRequiredAppendSelection(req with{ObjectIds=req.ObjectIds.Reverse().ToImmutableArray()}).ObjectIds.SequenceEqual(req.ObjectIds.Order(StringComparer.Ordinal)),"canonical selection independent of request order "+type);
         }
-        Check(!A.EmptyRequiredAppendWebQualified,"empty required normal Web writer remains closed");
+        Check(A.EmptyRequiredAppendWebQualified,"empty required normal Web admitted; detached and generic plans remain blocked");
     }
 }
