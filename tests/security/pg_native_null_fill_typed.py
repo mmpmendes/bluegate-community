@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Closed native PostgreSQL NULL fill + NOT NULL qualification, independent oracle."""
+import argparse
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import tempfile
+from column_family_native_reference import ColumnLab
+from table_compound_variable_writer_native import exact_candidate, sha
+from schema_composition_variable_native import OWNER, inventory
+
+SELECTOR='BLUEGATE_PG_NATIVE_NULL_FILL_ONLY'
+CASES={'bg_col_fill_zero':0,'bg_col_fill_signed':-7}
+NEG=('bg_col_fill_no_default','bg_col_fill_zero_nulls','bg_col_fill_mismatch')
+NAMES=tuple(CASES)+NEG
+
+def literal(n):return str(n) if n>=0 else f"'{n}'::integer"
+
+class FillLab(ColumnLab):
+    def __init__(self,h):super().__init__(h,'PostgreSql')
+    def qname(self,name):assert name in NAMES;return self.schema+'.'+name
+    def permissions(self,node,name):
+        n=self.qname(name)
+        return self.admin(node,f"""SELECT c.oid,c.relowner,c.relacl,n.nspowner,n.nspacl FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.oid='{n}'::regclass;
+SELECT a.attnum,a.attname,a.attacl FROM pg_attribute a WHERE a.attrelid='{n}'::regclass AND a.attnum>0 ORDER BY a.attnum;
+SELECT d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.deptype FROM pg_shdepend d WHERE d.classid='pg_class'::regclass AND d.objid='{n}'::regclass ORDER BY d.objsubid,d.refobjid,d.deptype;""")
+    def raw_metadata(self,node,name,normalized=False):
+        n=self.qname(name);att="CASE WHEN a.attname='n' THEN to_jsonb(a)-ARRAY['attnotnull','attoptions'] ELSE to_jsonb(a) END" if normalized else "to_jsonb(a)"
+        return self.admin(node,f"""SELECT ({att})::text FROM pg_attribute a WHERE a.attrelid='{n}'::regclass ORDER BY a.attnum;
+SELECT to_jsonb(d)::text FROM pg_attrdef d WHERE d.adrelid='{n}'::regclass ORDER BY d.adnum;
+SELECT to_jsonb(d)::text FROM pg_depend d WHERE (d.classid='pg_class'::regclass AND d.objid='{n}'::regclass) OR (d.refclassid='pg_class'::regclass AND d.refobjid='{n}'::regclass) ORDER BY d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.refobjsubid,d.deptype;""")
+    def history(self,node,name):
+        n=self.qname(name)
+        return json.loads(self.admin(node,f"""SELECT jsonb_build_object('notnull',a.attnotnull,'version',a.attoptions,'missing',a.attmissingval::text,'hasMissing',a.atthasmissing,
+ 'defaultOid',d.oid,'default',pg_get_expr(d.adbin,d.adrelid,true),'rawDefault',d.adbin::text)::text
+ FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum WHERE a.attrelid='{n}'::regclass AND a.attname='n';"""))
+    def rows(self,node,name):return [json.loads(line) for line in self.all_rows(node,name).splitlines()]
+
+def canonical(rows):return sorted(json.dumps(r,sort_keys=True,separators=(',',':')) for r in rows)
+
+def seed(lab,case):
+    src,dst=lab.names;n=lab.qname(case);value=literal(CASES[case])
+    lab.tx(src,f"CREATE TABLE {n}(a integer NULL,b integer NULL,n integer DEFAULT {value} NOT NULL); INSERT INTO {n} VALUES (99,NULL,17),(NULL,21,19); GRANT SELECT ON {n} TO dbcmp_reader; GRANT SELECT(b) ON {n} TO dbcmp_reader;",'COMMIT')
+    lab.tx(dst,f"CREATE TABLE {n}(a integer NULL,b integer NULL); INSERT INTO {n} VALUES (1,2),(1,2),(NULL,-3); ALTER TABLE {n} ADD COLUMN n integer DEFAULT 8; ALTER TABLE {n} ALTER COLUMN n SET DEFAULT {value}; INSERT INTO {n}(a,b,n) VALUES (7,NULL,NULL),(NULL,4,NULL); GRANT SELECT ON {n} TO dbcmp_reader; GRANT SELECT(b) ON {n} TO dbcmp_reader;",'COMMIT')
+    for case in NEG:
+        t=lab.qname(case)
+        for node,source in ((src,True),(dst,False)):
+            default='' if case==NEG[0] else (' DEFAULT 7' if case!=NEG[2] or source else ' DEFAULT 8')
+            nullability=' NOT NULL' if source else ''
+            datum='1' if source or case==NEG[1] else 'NULL'
+            lab.tx(node,f"CREATE TABLE {t}(a integer NULL,b integer NULL,n integer{default}{nullability}); INSERT INTO {t} VALUES (1,2,{datum});",'COMMIT')
+
+def one(h,case,root,driver,out):
+    h.LAB='bluegate-sec-'+secrets.token_hex(5);h.LABEL='bluegate.security='+h.LAB;h.NETS=[h.LAB+'-net',h.LAB+'-alias']
+    lab=FillLab(h);src,dst=lab.names;before=inventory(h);made=False;n0=h.N;names=(case,*NEG)
+    try:
+        h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
+        for i,node in enumerate(lab.names):
+            actual,_=h.launch('PostgreSql',('src','dst')[i]);assert actual==node;lab.initialize(node,i==0)
+        seed(lab,case)
+        backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
+        def state(node):return lab.state_columns(node,names),tuple(lab.raw_metadata(node,t) for t in names),tuple(lab.permissions(node,t) for t in names)
+        source=state(src);restored=state(backup)
+        h.check(lab.marker(src)!=lab.marker(dst) and lab.marker(dst)==lab.marker(backup) and
+            all(lab.catalog(dst,n)==lab.catalog(backup,n) and lab.all_rows(dst,n)==lab.all_rows(backup,n) for n in names),
+            'actual independent restored logical shape and rows; own physical missing history may differ')
+        old=lab.rows(dst,case);history=lab.history(dst,case);raw=lab.raw_metadata(dst,case,True);acl=lab.permissions(dst,case);physical=lab.physical(dst,case)
+        expected=[dict(r,n=CASES[case]) if r['n'] is None else r for r in old]
+        h.check(sum(r['n'] is None for r in old)==2 and len(old)==5 and history['hasMissing'] and history['missing']=='{8}' and history['default']==literal(CASES[case]),
+            'independent actual NULL count and distinct historical missing vs current DEFAULT')
+        negatives=tuple((n,lab.raw_metadata(dst,n),lab.all_rows(dst,n),lab.permissions(dst,n)) for n in NEG)
+        unrelated=lab.unrelated(dst,case,names);security=lab.security(dst);marker=lab.marker(dst)
+        with ExitStack() as stack:
+            sp,tp,rp=(stack.enter_context(h.relay_endpoint('PostgreSql',node,h.NETS[0])) for node in (src,dst,backup));assert len({sp,tp,rp})==3
+            params={'source':h.connection('PostgreSql',sp,'dbcmp_reader',h.READ),'target':h.connection('PostgreSql',tp,'dbcmp_reader',h.READ),
+                'restore':h.connection('PostgreSql',rp,'dbcmp_reader',h.READ),'owner':h.connection('PostgreSql',tp,OWNER,h.WRITE),'nonce':lab.nonce,'table':case}
+            result=subprocess.run([str(h.DOTNET),str(driver),'--native-null-fill-lab'],input=json.dumps(params)+'\n',cwd=root,text=True,capture_output=True,timeout=390)
+            safe=result.stdout+'\n'+result.stderr
+            for secret in (h.READ,h.WRITE,h.PASSWORD,lab.nonce,*lab.markers):safe=safe.replace(secret,'[redacted]')
+            log=out/(case+'-fill-native.log');log.write_text(safe);print(safe,flush=True)
+            passed=sum(x.startswith('PASS ') for x in safe.splitlines())
+            h.check(result.returncode==0 and passed==11,case+' exact closed native NULL fill driver eleven PASS lines')
+        actual=lab.rows(dst,case);now=lab.history(dst,case)
+        h.check(canonical(actual)==canonical(expected) and all(r['n'] is not None for r in actual),'exact complete historical row effect, old non-NULLs/other cells/duplicates preserved')
+        h.check(now['notnull'] and not history['notnull'] and now['version']!=history['version'] and
+            {k:v for k,v in now.items() if k not in ('notnull','version')}=={k:v for k,v in history.items() if k not in ('notnull','version')},
+            'exact native default OID/tree and old missing history retained, only attnotnull generation changed')
+        h.check(lab.catalog(src,case)==lab.catalog(dst,case) and lab.raw_metadata(dst,case,True)==raw and
+            lab.permissions(dst,case)==acl and lab.physical(dst,case)==physical,'logical compare and raw affected metadata/ACL/heap exactly preserved')
+        h.check(tuple((n,lab.raw_metadata(dst,n),lab.all_rows(dst,n),lab.permissions(dst,n)) for n in NEG)==negatives and
+            lab.unrelated(dst,case,names)==unrelated and lab.security(dst)==security and lab.marker(dst)==marker,'unselected negative cases, security and marker unchanged')
+        n=lab.qname(case)
+        lab.reject(dst,f'INSERT INTO {n}(a,b,n) VALUES (99,98,NULL);',OWNER,'null value')
+        got=lab.tx(dst,f'INSERT INTO {n}(a,b) VALUES (99,98) RETURNING n;','ROLLBACK')
+        h.check(got.strip()==str(CASES[case]) and canonical(lab.rows(dst,case))==canonical(expected),'future omission uses existing default and explicit NULL rejected; rolled-back witness leaves rows exact')
+        h.check(state(src)==source and state(backup)==restored,'source and physically independent restored original raw history/data unchanged')
+        return {'case':case,'checks':h.N-n0,'driverPassLines':passed,'driverLogSha256':sha(log)}
+    finally:
+        for node in (*lab.names,lab.restore_name):h.cleanup_container(node)
+        if made:
+            assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB
+            h.cmd(['docker','network','rm',h.NETS[0]])
+        h.check(inventory(h)==before,'exact owned Docker inventory restored')
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',required=True,choices=tuple(CASES));a=p.parse_args()
+    active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
+    if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated closed native NULL fill selector required')
+    root=a.candidate.resolve();frozen=exact_candidate(root,a.src,'PostgreSql')
+    assert shutil.disk_usage(root).free>=120*2**30 and shutil.disk_usage('/').free>=35*2**30
+    assert next(int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:'))>=12*1024**2
+    assert not subprocess.check_output(['docker','ps','-q'],text=True).strip(),'exclusive Docker slot required'
+    assert len(set(a.case))==len(a.case)
+    import run as h
+    h.cmd(['docker','image','inspect',h.PG_IMAGE]);before=inventory(h)
+    out=Path(tempfile.mkdtemp(prefix='f103-pg-native-fill-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[]
+    try:
+        for c in a.case:results.append(one(h,c,root,frozen[1],out))
+    finally:
+        receipt={'candidateCommit':frozen[0],'src':a.src,'driverSha256':frozen[2],'providerSha256':frozen[3],'fixtureSha256':sha(Path(__file__)),
+            'results':results,'inventoryUnchanged':inventory(h)==before,'sourceAndBuildUnchanged':exact_candidate(root,a.src,'PostgreSql')==frozen,
+            'scope':'Closed native NULL fill and independent logical/physical reference only, not Web admission'}
+        (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
+    assert len(results)==len(a.case) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
+
+if __name__=='__main__':main()
