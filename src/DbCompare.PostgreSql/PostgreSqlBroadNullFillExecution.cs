@@ -17,13 +17,13 @@ public sealed partial class PostgreSqlAdapter
     {
         private int consumed;
         internal BroadFillReview(ComparisonReport report,SelectionRequest selection,F.Rule effect,ImmutableArray<string> commands,CatalogSnapshot expected,
-            BroadFillRead source,BroadFillRead target,BroadFillRead owner,BroadFillRead restore,BroadFillRead restoreOwner)
+            BroadFillRead source,BroadFillRead target,BroadFillRead owner,BroadFillRead restore,BroadFillRead restoreOwner,FillProductLockedReader locked)
         {
             Report=report;Selection=selection;Effect=effect;Commands=commands;Expected=expected;
-            Source=source;Target=target;Owner=owner;Restore=restore;RestoreOwner=restoreOwner;
+            Source=source;Target=target;Owner=owner;Restore=restore;RestoreOwner=restoreOwner;Locked=locked;
             Hash=BroadFillHash(new{Scope="pg_broad_native_null_fill_v1",report.SourceFingerprint,report.TargetFingerprint,report.SourceEndpoint,report.TargetEndpoint,
                 selection,effect.Digest,commands,Expected=expected.Fingerprint,Source=BroadFillReadDigest(source),Target=BroadFillReadDigest(target),
-                Owner=BroadFillReadDigest(owner),Restore=BroadFillReadDigest(restore),RestoreOwner=BroadFillReadDigest(restoreOwner)});
+                Owner=BroadFillReadDigest(owner),Restore=BroadFillReadDigest(restore),RestoreOwner=BroadFillReadDigest(restoreOwner),TargetJournal=locked.Digest});
         }
         internal ComparisonReport Report{get;}
         internal SelectionRequest Selection{get;}
@@ -35,6 +35,7 @@ public sealed partial class PostgreSqlAdapter
         internal BroadFillRead Owner{get;}
         internal BroadFillRead Restore{get;}
         internal BroadFillRead RestoreOwner{get;}
+        internal FillProductLockedReader Locked{get;}
         internal string Hash{get;}
         internal bool CanApply=>false;
         internal bool Consume()=>Interlocked.Exchange(ref consumed,1)==0;
@@ -93,7 +94,8 @@ public sealed partial class PostgreSqlAdapter
             DistinctIdentityDatabases(l.Scope.Physical.Environment.Database,backup.Scope.Physical.Environment.Database)&&SameBroadFillRestore(o,bo),"pg_broad_fill_restore_review");
         var rule=BindBroadFillEffect(l,r,o);RequireBroadFill(rule is not null,"pg_broad_fill_effect");
         var expected=ExpectedDirectNull(report,key!);RequireBroadFill(expected is not null,"pg_broad_fill_expected");
-        return new(report,selection,rule!,BroadFillCommands(rule!),expected!,l,r,o,backup,bo);
+        var locked=await CaptureFillLockedReader(t,null,r,ct);
+        return new(report,selection,rule!,BroadFillCommands(rule!),expected!,l,r,o,backup,bo,locked);
     }
     private static bool BroadFillAfter(BroadFillReview review,CatalogSnapshot catalog,BroadFillRead actual,long updated)
         =>catalog.Fingerprint==review.Expected.Fingerprint&&actual.Permissions is not null&&actual.Rows is not null&&OwnedBroadFillTable(actual) is {} owned&&
@@ -126,12 +128,16 @@ public sealed partial class PostgreSqlAdapter
             {
                 await ClusterExecSetup(db,tx,false,ct);
                 stage="lock";await using(var q=new NpgsqlCommand("LOCK TABLE ONLY "+Name(table)+" IN ACCESS EXCLUSIVE MODE",db,tx){CommandTimeout=12})await q.ExecuteNonQueryAsync(ct);
-                stage="locked_preflight";
+                stage="locked_owner";
                 RequireBroadFill(await ParameterizedCompoundWriterPrincipal(db,tx,review.Target.Scope.Physical.Environment,table.Schema,ct)==review.Owner.Principal,"pg_broad_fill_owner");
-                var catalog=await CatalogInTransaction(db,tx,ct);var before=await ReadBroadFillScope(db,tx,key,catalog,ct);
+                stage="locked_catalog";var catalog=await CatalogInTransaction(db,tx,ct);var before=await ReadBroadFillScope(db,tx,key,catalog,ct);
                 var p=before is null?null:await ReadNullPrivileges(db,tx,before.AclScope,ct);var rows=before is null?null:await ReadBroadFillRows(db,tx,before,ct);
                 RequireBroadFill(before is not null&&p is not null&&rows is not null&&catalog.Fingerprint==review.Target.Catalog.Fingerprint&&
-                    BroadFillHash(before)==BroadFillHash(review.Target.Scope)&&await SourceUnchanged(ct)&&await RestoreUnchanged(ct)&&await OriginalTarget(ct,false),"pg_broad_fill_locked_before");
+                    BroadFillHash(before)==BroadFillHash(review.Target.Scope),"pg_broad_fill_locked_before");
+                stage="locked_source";RequireBroadFill(await SourceUnchanged(ct),"pg_broad_fill_locked_source");
+                stage="locked_restore";RequireBroadFill(await RestoreUnchanged(ct),"pg_broad_fill_locked_restore");
+                stage="locked_independent_target";RequireBroadFill(await MatchesFillLockedReader(t,review.Locked,review.Target.Principal,review.Target.Catalog.Fingerprint,ct),"pg_broad_fill_locked_independent_target");
+                stage="locked_canonical";
                 var ownerRead=new BroadFillRead(catalog,before!,review.Owner.Principal,p,rows);
                 var canonical=BindBroadFillEffect(review.Source,review.Target,ownerRead);
                 RequireBroadFill(canonical is not null&&canonical.Digest==review.Effect.Digest&&BroadFillCommands(canonical).SequenceEqual(review.Commands),"pg_broad_fill_canonical");

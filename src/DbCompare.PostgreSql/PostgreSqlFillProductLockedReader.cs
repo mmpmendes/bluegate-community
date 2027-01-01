@@ -66,7 +66,7 @@ WHERE n.nspname=@schema AND c.relname=@table AND a.attname=@column AND NOT a.att
             journal.Physical==expected.Environment.Database&&NativeScalarContract.IsDigest(journal.Digest)&&selected is not null,"pg_fill_product_locked_journal");
         await tx.CommitAsync(ct);return new(journal!,expected,selected!,FillLockedDigest(journal!,expected,selected!));
     }
-    private static async Task<bool> MatchesFillLockedReader(NpgsqlConnectionStringBuilder target,FillProductLockedReader observed,string principal,string fingerprint,CancellationToken ct)
+    internal static async Task<bool> MatchesFillLockedReader(NpgsqlConnectionStringBuilder target,FillProductLockedReader observed,string principal,string fingerprint,CancellationToken ct)
     {
         if(observed.Digest!=FillLockedDigest(observed.Journal,observed.Scope,observed.SelectedRaw)||target.Username!=principal||
             principal==observed.Scope.Environment.Owner||ClusterEndpoint(target)!=observed.Scope.Endpoint||observed.Journal.Fingerprint!=fingerprint||

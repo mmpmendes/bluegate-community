@@ -1,0 +1,29 @@
+import unittest
+from column_existing_default_fill_normal_web import commands,fill_body,PG_LITERALS,SQL_EFFECT,SQL_COUNT,PG_COUNT
+from sql_broad_existing_default_fill_native import CASES
+
+class Lab:
+    schema='bg_id_scope'
+    pg=True
+
+class FillWebTests(unittest.TestCase):
+    def test_exact_pg_fill_only_null(self):
+        self.assertEqual(commands(Lab(),'fixture'),'UPDATE ONLY "bg_id_scope"."fixture" SET "n" = DEFAULT WHERE "n" IS NULL;\nALTER TABLE ONLY "bg_id_scope"."fixture" ALTER COLUMN "n" SET NOT NULL;')
+        self.assertIn("E'é '' value '",PG_LITERALS['bg_broad_fill_text'])
+        self.assertEqual(PG_LITERALS['bg_broad_fill_bytes'],r"E'\\xff00ff'::pg_catalog.bytea")
+    def test_sql_null_only_and_declared_type(self):
+        lab=Lab();lab.pg=False;c=next(x for x in CASES if x.collation)
+        sql=commands(lab,c.name,c)
+        self.assertIn('WHERE [payload] IS NULL;',sql)
+        self.assertIn(c.typ+' COLLATE '+c.collation+' NOT NULL;',sql)
+        self.assertNotIn('WITH VALUES',sql)
+    def test_echo_exact_sql_only(self):
+        r={'revisionId':'r','reviewHash':'h','planHash':'p','confirmation':'confirm','ddl':{SQL_EFFECT:'f'*64,SQL_COUNT:2,PG_COUNT:2}}
+        b=fill_body(r,'writer',False,False)
+        self.assertEqual(b[SQL_EFFECT],'f'*64);self.assertEqual(b[SQL_COUNT],2)
+        self.assertTrue(b['existingRowsConfirmed'])
+        for pg,legacy in ((True,False),(True,True),(False,True)):
+            b=fill_body(r,'writer',pg,legacy)
+            self.assertNotIn(SQL_EFFECT,b);self.assertNotIn(SQL_COUNT,b);self.assertNotIn(PG_COUNT,b)
+        self.assertEqual(fill_body(r,'writer',False,False,**{SQL_COUNT:3})[SQL_COUNT],3)
+if __name__=='__main__':unittest.main()

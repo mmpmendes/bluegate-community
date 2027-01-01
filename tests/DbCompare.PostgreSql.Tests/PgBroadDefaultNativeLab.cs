@@ -40,6 +40,45 @@ internal static class PgBroadDefaultNativeLab
     }
     private static NativeScalarRowWitness Witness(BroadDefaultNativeTable table,E.Rows rows)=>NativeScalarWitness.Capture(
         table.Effect.Columns.Select(c=>c.Scalar).ToImmutableArray(),rows.Values,mode:NativeScalarWitnessMode.NativeStorageExact,projection:"pg_pinned_binary_send_v1");
+    private static async Task VerifyLockedReader(Request r,BroadDefaultExecutionReview review,CancellationToken ct)
+    {
+        var w=new NpgsqlConnectionStringBuilder(r.Owner){Pooling=false};var t=new NpgsqlConnectionStringBuilder(r.Target){Pooling=false};
+        var expected=review.Target;var table=expected.Native.Scope.Table;
+        Require(expected.Locked is not null&&w.Host=="127.0.0.1"&&t.Host=="127.0.0.1"&&w.Port==t.Port&&w.Database=="dbcmp"&&t.Database=="dbcmp"&&
+            w.Username=="dbcmp_writer"&&t.Username=="dbcmp_reader"&&table.Schema=="bg_id_scope","exact marked disposable lock witness");
+        static string Q(string name)=>"\""+name.Replace("\"","\"\"")+"\"";
+        await using var db=new NpgsqlConnection(w.ConnectionString);await db.OpenAsync(ct);
+        await using var tx=await db.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+        await using(var q=new NpgsqlCommand("SET LOCAL lock_timeout='2s'; LOCK TABLE ONLY "+Q(table.Schema)+"."+Q(table.Name)+" IN ACCESS EXCLUSIVE MODE",db,tx){CommandTimeout=5})
+            await q.ExecuteNonQueryAsync(ct);
+        // Future-only fixture has an existing selected DEFAULT, whereas
+        // both ADD fixtures start with no attrdef. Prove the exact original
+        // self-block only where the deparser actually has a selected row.
+        if(review.Draft.Future is {} future)
+        {
+            await using var independent=new NpgsqlConnection(t.ConnectionString);await independent.OpenAsync(ct);
+            await using var read=await independent.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);
+            await using(var setup=new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL lock_timeout='200ms'; SET LOCAL search_path TO pg_catalog;",independent,read){CommandTimeout=5})
+                await setup.ExecuteNonQueryAsync(ct);
+            bool blocked=false;
+            await using(var q=new NpgsqlCommand("""
+SELECT pg_catalog.pg_get_expr(d.adbin,d.adrelid,true)
+FROM pg_catalog.pg_attrdef d JOIN pg_catalog.pg_class c ON c.oid=d.adrelid
+JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+JOIN pg_catalog.pg_attribute a ON a.attrelid=d.adrelid AND a.attnum=d.adnum
+WHERE n.nspname=@schema AND c.relname=@table AND a.attname=@column
+""",independent,read){CommandTimeout=5})
+            {
+                q.Parameters.AddWithValue("schema",table.Schema);q.Parameters.AddWithValue("table",table.Name);q.Parameters.AddWithValue("column",future.Column.Name);
+                try{_=await q.ExecuteScalarAsync(ct);}catch(PostgresException e) when(e.SqlState=="55P03"){blocked=true;}
+            }
+            Require(blocked,"selected existing DEFAULT deparse blocked by owner lock");await read.RollbackAsync(ct);
+        }
+        Require(await MatchesLockedBroadDefaultTarget(t,expected,ct),"complete independent raw journal/scope replay under owner lock");
+        Require(!await MatchesLockedBroadDefaultTarget(t,expected with{Locked=expected.Locked! with{FullRawDigest=ModelJson.Hash("different raw")}},ct)&&
+            !await MatchesLockedBroadDefaultTarget(t,expected with{Principal="wrong_reader"},ct),"detached raw and wrong reader refused");
+        await tx.RollbackAsync(ct);
+    }
     internal static async Task<int> Run()
     {
         try
@@ -80,6 +119,8 @@ internal static class PgBroadDefaultNativeLab
                 restore.Native.Effect.Columns.Select(c=>(c.Scalar,c.CurrentDefault?.Value,c.Native)).SequenceEqual(draft.Target.Effect.Columns.Select(c=>(c.Scalar,c.CurrentDefault?.Value,c.Native))),
                 "actual independent restore logical default declaration and old rows (physical fast-default history may materialize)");
             Console.WriteLine("PASS exact actual independently restored target declarations and values");
+            await VerifyLockedReader(r,rejected,ct);
+            Console.WriteLine("PASS independent raw journal and physical scope under owner lock; selected future DEFAULT deparse 55P03 when present; detached/wrong reader refused");
             if(draft.RequiresExistingRowsConfirmation)
                 Require((await Execute(rejected,Approval(rejected) with{ExistingRowsConfirmed=false},owner,true)).State=="rejected"&&
                     (await Execute(rejected,Approval(rejected),owner,true)).State=="rejected","missing historical effect confirmation consumes review");

@@ -18,7 +18,7 @@ from schema_composition_variable_native import OWNER, inventory
 SELECTOR='BLUEGATE_PG_BROAD_DEFAULT_NATIVE_ONLY'
 DRIVER='--broad-default-native-lab'
 CASES=('bg_col_default_broad','bg_col_default_nullable','bg_col_default_future')
-EXPECTED_PASSES=8
+EXPECTED_PASSES=9
 @dataclass(frozen=True)
 class Field:
     name:str

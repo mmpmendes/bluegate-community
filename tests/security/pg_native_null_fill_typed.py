@@ -83,7 +83,7 @@ def one(h,case,root,driver,out):
             for secret in (h.READ,h.WRITE,h.PASSWORD,lab.nonce,*lab.markers):safe=safe.replace(secret,'[redacted]')
             log=out/(case+'-fill-native.log');log.write_text(safe);print(safe,flush=True)
             passed=sum(x.startswith('PASS ') for x in safe.splitlines())
-            h.check(result.returncode==0 and passed==11,case+' exact closed native NULL fill driver eleven PASS lines')
+            h.check(result.returncode==0 and passed==12,case+' exact closed native NULL fill driver twelve PASS lines')
         actual=lab.rows(dst,case);now=lab.history(dst,case)
         h.check(canonical(actual)==canonical(expected) and all(r['n'] is not None for r in actual),'exact complete historical row effect, old non-NULLs/other cells/duplicates preserved')
         h.check(now['notnull'] and not history['notnull'] and now['version']!=history['version'] and

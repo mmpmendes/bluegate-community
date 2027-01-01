@@ -7,7 +7,8 @@ namespace DbCompare.PostgreSql;
 
 public sealed partial class PostgreSqlAdapter
 {
-    internal sealed record BroadDefaultRead(CatalogSnapshot Catalog,BroadDefaultNativeTable Native,string Principal,E.Rows? Rows);
+    internal sealed record BroadDefaultLockedReader(ReadOnlyCatalogJournal Journal,string FullRawDigest,string Digest);
+    internal sealed record BroadDefaultRead(CatalogSnapshot Catalog,BroadDefaultNativeTable Native,string Principal,E.Rows? Rows,BroadDefaultLockedReader? Locked=null);
     internal sealed record BroadDefaultApproval(string Hash,bool Reviewed,bool BackupConfirmed,bool MaintenanceConfirmed,bool ExistingRowsConfirmed);
     internal sealed record BroadDefaultResult(string State,string Code);
     internal sealed class BroadDefaultExecutionReview
@@ -17,7 +18,7 @@ public sealed partial class PostgreSqlAdapter
         {
             Draft=draft;Source=source;Target=target;Owner=owner;Operation=operation;
             Hash=ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_broad_default_native_review_v1",draft.Digest,Source=source.Principal,Target=target.Principal,Owner=owner.Principal,
-                SourceMetadata=source.Native.Effect.MetadataSha256,TargetMetadata=target.Native.Effect.MetadataSha256,Rows=owner.Rows!.NativeEvidenceSha256,operation}));
+                SourceMetadata=source.Native.Effect.MetadataSha256,TargetMetadata=target.Native.Effect.MetadataSha256,TargetJournal=target.Locked?.Digest,Rows=owner.Rows!.NativeEvidenceSha256,operation}));
         }
         internal BroadDefaultDraft Draft{get;}
         internal BroadDefaultRead Source{get;}
@@ -29,7 +30,7 @@ public sealed partial class PostgreSqlAdapter
         public override string ToString()=>"PostgreSQL broad DEFAULT native execution review (redacted)";
     }
     private static async Task<BroadDefaultRead> ReadBroadDefaultEndpoint(NpgsqlConnectionStringBuilder b,ObjectKey table,int? original,bool withRows,
-        bool toastTransition,bool normalizeNew,int? futureOrdinal,CancellationToken ct)
+        bool toastTransition,bool normalizeNew,int? futureOrdinal,CancellationToken ct,bool captureJournal=false)
     {
         await using var db=new NpgsqlConnection(b.ConnectionString);await db.OpenAsync(ct);
         await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);await ClusterExecSetup(db,tx,true,ct);
@@ -39,7 +40,39 @@ public sealed partial class PostgreSqlAdapter
         RequireBroadDefault(native is not null&&native.Scope.Endpoint==ClusterEndpoint(b)&&(!withRows||principal==native.Scope.Environment.Owner),"pg_broad_default_observation");
         var rows=withRows?await ReadBroadDefaultRows(db,tx,native!,ct):null;
         RequireBroadDefault(!withRows||rows is not null,"pg_broad_default_rows");
-        await tx.CommitAsync(ct);return new(catalog,native!,principal!,rows);
+        BroadDefaultLockedReader? locked=null;
+        if(captureJournal)
+        {
+            var journal=await CaptureReadOnlyCatalogJournal(db,tx,ct);
+            RequireBroadDefault(journal is not null&&journal.Fingerprint==catalog.Fingerprint&&journal.Endpoint==native!.Scope.Endpoint&&
+                journal.Physical==native.Scope.Environment.Database&&NativeScalarContract.IsDigest(journal.Digest),"pg_broad_default_target_journal");
+            // No selected future/append normalization in the independent
+            // pre-dispatch witness: exact old pg_attrdef and raw attributes.
+            var raw=await BroadDefaultRawDigest(db,tx,native!.Scope,native.Scope.Columns.Length,false,false,native.Defaults,null,ct);
+            locked=new(journal!,raw,BroadDefaultLockedDigest(journal!,native.Scope,raw));
+        }
+        await tx.CommitAsync(ct);return new(catalog,native!,principal!,rows,locked);
+    }
+    private static string BroadDefaultLockedDigest(ReadOnlyCatalogJournal journal,BroadAppendScope scope,string raw)=>ModelJson.Hash(ModelJson.Serialize(new{
+        Policy="pg_broad_default_locked_reader_v1",journal.Digest,Scope=scope,FullRaw=raw}));
+    internal static async Task<bool> MatchesLockedBroadDefaultTarget(NpgsqlConnectionStringBuilder target,BroadDefaultRead expected,CancellationToken ct)
+    {
+        var locked=expected.Locked;var scope=expected.Native.Scope;
+        if(locked is null||expected.Principal!=target.Username||expected.Principal==scope.Environment.Owner||
+            scope.Endpoint!=ClusterEndpoint(target)||locked.Journal.Endpoint!=scope.Endpoint||locked.Journal.Physical!=scope.Environment.Database||
+            locked.Journal.Fingerprint!=expected.Catalog.Fingerprint||!NativeScalarContract.IsDigest(locked.FullRawDigest)||
+            locked.Digest!=BroadDefaultLockedDigest(locked.Journal,scope,locked.FullRawDigest))return false;
+        await using var db=new NpgsqlConnection(target.ConnectionString);await db.OpenAsync(ct);
+        await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);await ClusterExecSetup(db,tx,true,ct);
+        if(await RelatedSchemaPrincipal(db,tx,false,ct)!=expected.Principal||!await locked.Journal.Matches(db,tx,ct))return false;
+        // Observe only native heap/type/send/attribute/TOAST catalogs and
+        // replay the complete raw unnormalized ledger; never deparse or
+        // acquire ACCESS SHARE on the selected table while writer holds X.
+        var actual=await ObserveBroadDefaultTableScope(db,tx,scope.Table,ct);
+        if(actual is null||!SameBroadAppendScope(scope,actual))return false;
+        var raw=await BroadDefaultRawDigest(db,tx,actual,actual.Columns.Length,false,false,expected.Native.Defaults,null,ct);
+        if(raw!=locked.FullRawDigest)return false;
+        await tx.CommitAsync(ct);return true;
     }
     private static bool SameBroadDefaultMetadata(BroadDefaultRead a,BroadDefaultRead b)=>
         a.Catalog.Fingerprint==b.Catalog.Fingerprint&&SameBroadDefaultNative(a.Native,b.Native);
@@ -64,7 +97,7 @@ public sealed partial class PostgreSqlAdapter
         var a=await ReadBroadDefaultEndpoint(s,table,null,false,false,false,futureOrdinal,ct);
         var initial=await ReadBroadDefaultEndpoint(t,table,null,false,false,false,futureOrdinal,ct);
         var transition=operation!=E.Operation.SetFutureDefault&&initial.Native.Scope.Toast is null&&a.Native.Scope.Toast is not null;
-        var b=transition?await ReadBroadDefaultEndpoint(t,table,null,false,true,false,futureOrdinal,ct):initial;
+        var b=await ReadBroadDefaultEndpoint(t,table,null,false,transition,false,futureOrdinal,ct,captureJournal:true);
         RequireBroadDefault(initial.Catalog.Fingerprint==b.Catalog.Fingerprint&&SameBroadAppendScope(initial.Native.Scope,b.Native.Scope),"pg_broad_default_stale_target");
         var ownerRead=await ReadBroadDefaultEndpoint(w,table,b.Native.Scope.Columns.Length,true,transition,false,futureOrdinal,ct);
         RequireBroadDefault(SameBroadDefaultMetadata(b,ownerRead)&&a.Catalog.Fingerprint==report.SourceFingerprint&&b.Catalog.Fingerprint==report.TargetFingerprint&&
@@ -101,13 +134,15 @@ public sealed partial class PostgreSqlAdapter
             {
                 await ClusterExecSetup(db,tx,false,ct);
                 stage="lock";await using(var q=new NpgsqlCommand("LOCK TABLE ONLY "+Name(table)+" IN ACCESS EXCLUSIVE MODE",db,tx){CommandTimeout=12})await q.ExecuteNonQueryAsync(ct);
-                stage="locked_preflight";
+                stage="locked_owner";
                 RequireBroadDefault(await ParameterizedCompoundWriterPrincipal(db,tx,d.Target.Scope.Environment,table.Schema,ct)==d.Owner,"pg_broad_default_owner");
-                var writerCatalog=await CatalogInTransaction(db,tx,ct);var before=await ReadBroadDefaultTable(db,tx,table,writerCatalog,original,transition,false,future,ct);
+                stage="locked_catalog";var writerCatalog=await CatalogInTransaction(db,tx,ct);var before=await ReadBroadDefaultTable(db,tx,table,writerCatalog,original,transition,false,future,ct);
                 var rows=before is null?null:await ReadBroadDefaultRows(db,tx,before,ct);
                 RequireBroadDefault(before is not null&&rows is not null&&writerCatalog.Fingerprint==d.Report.TargetFingerprint&&
-                    SameBroadDefaultNative(d.Target,before)&&rows.NativeEvidenceSha256==review.Owner.Rows!.NativeEvidenceSha256&&
-                    await SourceUnchanged(ct)&&await OriginalTarget(ct,false),"pg_broad_default_locked_before");
+                    SameBroadDefaultNative(d.Target,before)&&rows.NativeEvidenceSha256==review.Owner.Rows!.NativeEvidenceSha256,"pg_broad_default_locked_before");
+                stage="locked_source";RequireBroadDefault(await SourceUnchanged(ct),"pg_broad_default_locked_source");
+                stage="locked_independent_target";RequireBroadDefault(await MatchesLockedBroadDefaultTarget(t,review.Target,ct),"pg_broad_default_locked_target");
+                stage="locked_canonical";
                 var canonical=BindBroadDefaultDraft(d.Report,d.Selection,review.Operation,d.Source,before!,rows!);
                 RequireBroadDefault(canonical is not null&&canonical.Digest==d.Digest&&canonical.Commands.SequenceEqual(d.Commands),"pg_broad_default_canonical");
                 var transaction=await MissingKeyTransaction(db,tx,ct);

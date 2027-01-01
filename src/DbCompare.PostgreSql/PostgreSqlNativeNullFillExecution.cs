@@ -17,13 +17,13 @@ public sealed partial class PostgreSqlAdapter
     {
         private int consumed;
         internal FillNativeReview(ComparisonReport report,SelectionRequest selection,F.Rule effect,ImmutableArray<string> commands,CatalogSnapshot expected,
-            FillNativeRead source,FillNativeRead target,FillNativeRead owner,FillNativeRead restore,FillNativeRead restoreOwner)
+            FillNativeRead source,FillNativeRead target,FillNativeRead owner,FillNativeRead restore,FillNativeRead restoreOwner,FillProductLockedReader locked)
         {
             Report=report;Selection=selection;Effect=effect;Commands=commands;Expected=expected;
-            Source=source;Target=target;Owner=owner;Restore=restore;RestoreOwner=restoreOwner;
+            Source=source;Target=target;Owner=owner;Restore=restore;RestoreOwner=restoreOwner;Locked=locked;
             Hash=FillHash(new{Scope="pg_native_null_fill_v1",report.SourceFingerprint,report.TargetFingerprint,report.SourceEndpoint,report.TargetEndpoint,
                 selection,effect.Digest,commands,Expected=expected.Fingerprint,Source=FillReadDigest(source),Target=FillReadDigest(target),
-                Owner=FillReadDigest(owner),Restore=FillReadDigest(restore),RestoreOwner=FillReadDigest(restoreOwner)});
+                Owner=FillReadDigest(owner),Restore=FillReadDigest(restore),RestoreOwner=FillReadDigest(restoreOwner),TargetJournal=locked.Digest});
         }
         internal ComparisonReport Report{get;}
         internal SelectionRequest Selection{get;}
@@ -35,6 +35,7 @@ public sealed partial class PostgreSqlAdapter
         internal FillNativeRead Owner{get;}
         internal FillNativeRead Restore{get;}
         internal FillNativeRead RestoreOwner{get;}
+        internal FillProductLockedReader Locked{get;}
         internal string Hash{get;}
         internal bool CanApply=>false;
         internal bool Consume()=>Interlocked.Exchange(ref consumed,1)==0;
@@ -93,7 +94,8 @@ public sealed partial class PostgreSqlAdapter
             DistinctIdentityDatabases(l.Scope.Environment.Database,backup.Scope.Environment.Database)&&SameFillRestore(o,bo),"pg_native_fill_restore_review");
         var rule=BindFillEffect(l,r,o);RequireNativeFill(rule is not null,"pg_native_fill_effect");
         var expected=ExpectedDirectNull(report,key!);RequireNativeFill(expected is not null,"pg_native_fill_expected");
-        return new(report,selection,rule!,FillNativeCommands(rule!),expected!,l,r,o,backup,bo);
+        var locked=await CaptureFillLockedReader(t,r,null,ct);
+        return new(report,selection,rule!,FillNativeCommands(rule!),expected!,l,r,o,backup,bo,locked);
     }
     private static bool FillAfter(FillNativeReview review,CatalogSnapshot catalog,FillNativeRead actual,long updated)
         =>catalog.Fingerprint==review.Expected.Fingerprint&&actual.Permissions is not null&&actual.Rows is not null&&OwnedFillTable(actual) is {} owned&&
@@ -126,12 +128,16 @@ public sealed partial class PostgreSqlAdapter
             {
                 await ClusterExecSetup(db,tx,false,ct);
                 stage="lock";await using(var q=new NpgsqlCommand("LOCK TABLE ONLY "+Name(table)+" IN ACCESS EXCLUSIVE MODE",db,tx){CommandTimeout=12})await q.ExecuteNonQueryAsync(ct);
-                stage="locked_preflight";
+                stage="locked_owner";
                 RequireNativeFill(await ParameterizedCompoundWriterPrincipal(db,tx,review.Target.Scope.Environment,table.Schema,ct)==review.Owner.Principal,"pg_native_fill_owner");
-                var catalog=await CatalogInTransaction(db,tx,ct);var before=await ReadFillNativeScope(db,tx,key,catalog,ct);
+                stage="locked_catalog";var catalog=await CatalogInTransaction(db,tx,ct);var before=await ReadFillNativeScope(db,tx,key,catalog,ct);
                 var p=before is null?null:await ReadNullPrivileges(db,tx,before.PermissionsScope,ct);var rows=before is null?null:await ReadFillNativeRows(db,tx,before,ct);
                 RequireNativeFill(before is not null&&p is not null&&rows is not null&&catalog.Fingerprint==review.Target.Catalog.Fingerprint&&
-                    FillHash(before)==FillHash(review.Target.Scope)&&await SourceUnchanged(ct)&&await RestoreUnchanged(ct)&&await OriginalTarget(ct,false),"pg_native_fill_locked_before");
+                    FillHash(before)==FillHash(review.Target.Scope),"pg_native_fill_locked_before");
+                stage="locked_source";RequireNativeFill(await SourceUnchanged(ct),"pg_native_fill_locked_source");
+                stage="locked_restore";RequireNativeFill(await RestoreUnchanged(ct),"pg_native_fill_locked_restore");
+                stage="locked_independent_target";RequireNativeFill(await MatchesFillLockedReader(t,review.Locked,review.Target.Principal,review.Target.Catalog.Fingerprint,ct),"pg_native_fill_locked_independent_target");
+                stage="locked_canonical";
                 var ownerRead=new FillNativeRead(catalog,before!,review.Owner.Principal,p,rows);
                 var canonical=BindFillEffect(review.Source,review.Target,ownerRead);
                 RequireNativeFill(canonical is not null&&canonical.Digest==review.Effect.Digest&&FillNativeCommands(canonical).SequenceEqual(review.Commands),"pg_native_fill_canonical");

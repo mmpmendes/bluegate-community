@@ -58,6 +58,8 @@ internal static class PgNativeNullFillLab
             Require(first.Owner.Permissions!.Acls.Any(a=>a.Scope==PostgreSqlNativeNullability.AclScope.Table&&!a.IsNull)&&
                 first.Owner.Permissions.Acls.Any(a=>a.Scope==PostgreSqlNativeNullability.AclScope.Column&&!a.IsNull),"explicit ordinary table and column grants");
             Console.WriteLine("PASS legitimate owner and explicit native ACL");
+            await PgFillLockedReaderLab.Verify(r.Owner,r.Target,first.Locked,first.Target.Principal,first.Target.Catalog.Fingerprint,ct);
+            Console.WriteLine("PASS exact DEFAULT deparse blocked (55P03), independent raw journal replay and detached/wrong reader refusal under same lock");
             Require(first.RestoreOwner.Scope.Environment.Database.Cluster!=first.Target.Scope.Environment.Database.Cluster&&
                 first.RestoreOwner.Scope.Environment.Database.Cluster!=first.Source.Scope.Environment.Database.Cluster,"independent restore");
             Console.WriteLine("PASS actual independent restored original shape and full rows");
