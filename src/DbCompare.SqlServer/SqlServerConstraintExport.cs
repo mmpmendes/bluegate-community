@@ -65,7 +65,7 @@ internal static partial class SqlServerConstraintExport
         var constraint=add.Definition.TableConstraints[0];
         return constraint.ConstraintIdentifier?.Value==name?constraint:null;
     }
-    private static string? Candidate(CatalogObject o,CatalogObject sourceTable,CatalogObject targetTable)
+    private static string? Candidate(CatalogObject o,CatalogObject sourceTable,CatalogObject targetTable,CatalogSnapshot source,CatalogSnapshot target)
     {
         var a=JsonNode.Parse(sourceTable.Definition)?.AsObject();var b=JsonNode.Parse(targetTable.Definition)?.AsObject();var c=JsonNode.Parse(o.Definition)?.AsObject();
         if(a is null||b is null||c is null||!Ordinary(sourceTable,a)||!Ordinary(targetTable,b)||
@@ -100,7 +100,7 @@ internal static partial class SqlServerConstraintExport
                 !False(c,"check_not_for_replication")||c["check_uses_database_collation"] is not JsonValue collFlag||!collFlag.TryGetValue<bool>(out _)||
                 string.IsNullOrEmpty(Text(a,"databaseCollation"))||Text(a,"databaseCollation")!=Text(b,"databaseCollation")||!JsonNode.DeepEquals(ac,bc))return null;
             var sql="ALTER TABLE "+Qualified(o.Key)+" WITH CHECK ADD CONSTRAINT "+Q(o.Key.Name)+" CHECK "+definition+";";
-            if(ParseConstraint(sql,o.Key.Name) is not CheckConstraintDefinition check||check.NotForReplication||!Predicate(check.CheckCondition,cols))return null;
+            if(ParseConstraint(sql,o.Key.Name) is not CheckConstraintDefinition check||check.NotForReplication||(!Predicate(check.CheckCondition,cols)&&!ArithmeticCheckAdmission(source,target,o,sourceTable,targetTable,a,b,c,check)))return null;
             var refs=new ColumnRefs();check.CheckCondition.Accept(refs);
             if(Text(c,"constraintColumn") is { } associated?(refs.Names.Count!=1||!refs.Names.Contains(associated)):refs.Names.Count==1)return null;
             a.Remove("columns");b.Remove("columns");a.Remove("children");b.Remove("children");a.Remove("indexes");b.Remove("indexes");
@@ -120,7 +120,7 @@ internal static partial class SqlServerConstraintExport
             if(!a.TryGetValue(tid,out var src)||!b.TryGetValue(tid,out var dst)||!a.TryGetValue(sid,out var ss)||!b.TryGetValue(sid,out var ts)||ss.Definition!=ts.Definition||!ss.Supported||!ts.Supported)continue;
             try
             {
-                if(Candidate(o,src,dst) is { } constraint)output.Add(o.Id,new(constraint,[],AutoConstraintTable:src.Key));
+                if(Candidate(o,src,dst,source,target) is { } constraint)output.Add(o.Id,new(constraint,[],AutoConstraintTable:src.Key));
                 else if(KeyOrForeign(o,src,dst,source,target) is { } key)output.Add(o.Id,new(key,[],AutoConstraintTable:AutoKeyOrForeign(o,src)?src.Key:null));
             }
             catch(Exception e) when(e is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { /* Unknown metadata: no script. */ }

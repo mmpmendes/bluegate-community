@@ -23,6 +23,7 @@ public static class SqlServerSimpleConstraintApply
         if(plan.Script!=SqlServerModuleExport.Script(plan.TargetEndpoint.Database,plan.Included,candidates))return null;
         var source=report.Source.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
         var target=report.Target.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
+        if(plan.Included.Length!=1&&plan.Included.Any(id=>source.TryGetValue(id,out var o)&&SqlServerConstraintExport.IsArithmeticCheck(o)))return null;
         var expected=new Dictionary<string,CatalogObject>(StringComparer.Ordinal);
         var selected=plan.Included.Order(StringComparer.Ordinal).ToArray();
         var changedTables=selected.Select(id=>candidates[id].AutoConstraintTable!).Distinct().ToArray();

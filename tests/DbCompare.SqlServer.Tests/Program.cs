@@ -1538,6 +1538,26 @@ if(pairCandidate is { } pc)
     var digest=SqlServerClusteredPrimaryKeyApply.Digest(new(pc,bound,bound));
     Check(digest!=SqlServerClusteredPrimaryKeyApply.Digest(new(pc,bound with{SecondLayout=layout with{ColumnId=2,Descending=false}},bound)),"Composite review independently binds second key direction");
 }
+// Separately qualified arithmetic CHECK, left one bounded arithmetic term.
+static CatalogObject[] ArithCheckSet(string expression,bool nullable=true)
+{
+    var set=RelaxSet("arith_scope",nullable);var check=CheckP1(expression);var table=JsonNode.Parse(set[0].Definition)!.AsObject();
+    table["children"]=new JsonArray(check.DeepClone());set[0]=set[0] with{Definition=table.ToJsonString()};
+    return [..set,new(new(ObjectKind.Constraint,"dbo","CK_one","arith_scope"),check.ToJsonString(),true,null,[set[0].Id])];
+}
+var arithTarget=AutoRelaxSnap(RelaxSet("arith_scope",true));
+foreach(var expression in new[]{"([n]+(3)<=(11))","([n]+(-3)>=(-5))","([n]-(4)>=(-6))","([n]*(2)<=(16))","([n]*(-2)>=(-16))","([n]%(2)=(0))"})
+{
+    var set=ArithCheckSet(expression);var source=AutoRelaxSnap(set);var key=set[2].Key;
+    Check(SqlServerConstraintExport.IsArithmeticCheck(set[2])&&SqlServerConstraintExport.Build(source,arithTarget).TryGetValue(key.Id,out var export)&&export.AutoConstraintTable==set[0].Key&&export.Sql.Contains(expression,StringComparison.Ordinal),"qualified exact typed arithmetic CHECK "+expression);
+}
+foreach(var expression in new[]{"([n]/(2)<=(16))","([n]%(0)=(0))","([n]%(-2)=(0))","([n]+(1000001)=(1))","([n]+(2)+(3)=(1))","([n]+(2)=(1000001))","([n]+(2.5)=(1))"})
+{
+    var set=ArithCheckSet(expression);
+    Check(!SqlServerConstraintExport.IsArithmeticCheck(set[2])&&!SqlServerConstraintExport.Build(AutoRelaxSnap(set),arithTarget).ContainsKey(set[2].Id),"arithmetic CHECK outside finite typed grammar "+expression);
+}
+var arithRequired=ArithCheckSet("([n]+(3)<=(11))",false);
+Check(!SqlServerConstraintExport.Build(AutoRelaxSnap(arithRequired),AutoRelaxSnap(RelaxSet("arith_scope",false))).ContainsKey(arithRequired[2].Id),"new arithmetic CHECK only qualified nullable native int scope");
 var autoRelaxA=AutoRelaxSnap(relaxA);var autoRelaxB=AutoRelaxSnap(relaxB);var autoRelaxState=AutoRelaxState(autoRelaxA,autoRelaxB);
 // Dedicated explicit ACL path is only a structural candidate here, never native proof.
 CatalogSnapshot Acl(CatalogSnapshot snap,string rows)=>CatalogSnapshot.Create(Engine.SqlServer,
