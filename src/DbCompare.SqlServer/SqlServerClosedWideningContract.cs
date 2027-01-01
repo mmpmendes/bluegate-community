@@ -231,6 +231,22 @@ internal static class SqlServerClosedWideningContract
         }
     }
 
+    // Exact rollback witness in a single observed declaration. It is not a
+    // widened CLR conversion and cannot normalize away a datetimeoffset zone
+    // or accept an SqlDecimal with an incorrect declared scale.
+    internal static bool SameDeclaredRows(Shape shape,IEnumerable<object?> before,IEnumerable<object?> after)
+    {
+        try
+        {
+            var limits=new NativeScalarWitnessLimits(10000,8L*1024*1024);
+            const string projection="sql_widening_same_declaration_v1";
+            NativeScalarRowWitness Read(IEnumerable<object?> values)=>NativeScalarWitness.Capture([shape.Column],
+                values.Select(v=>ImmutableArray.Create(NativeCell(shape,v))),limits,NativeScalarWitnessMode.TypedValue,projection);
+            return before is not null&&after is not null&&NativeScalarWitness.SameValues(Read(before),Read(after));
+        }
+        catch(Exception e) when(e is PlanBlockedException or ArgumentException or InvalidOperationException or OverflowException){return false;}
+    }
+
     internal static RowProof? HistoricalRows(Proposal proposal,IEnumerable<object?> before,IEnumerable<object?> after)
     {
         try

@@ -162,7 +162,8 @@ internal static class SqlServerClosedWideningContractTests
         var postBound=dst with{Physical=postPhysical};
         var nativePost=new SqlServerNativeWideningWriter.Side(p0.ExpectedTarget,postBound,Heap(102,56,4,10));
         Check(!SqlServerNativeWideningWriter.NativeGatePassed&&SqlServerNativeWideningWriter.Scope(p0)&&SqlServerNativeWideningWriter.Scope(binary!)&&
-            !SqlServerNativeWideningWriter.Scope(decimalWide!),"native widening writer closed and initially limited to finite bytes or exact integer range");
+            SqlServerNativeWideningWriter.Scope(decimalWide!)&&SqlServerNativeWideningWriter.Scope(numeric!)&&SqlServerNativeWideningWriter.Scope(offset!),
+            "native widening writer closed and includes independently bounded exact scalar families");
         Check(SqlServerNativeWideningWriter.After(nativeReview,nativePost)&&SqlServerNativeWideningWriter.Same(sideB,sideB)&&
             SqlServerNativeWideningWriter.Digest(nativeReview).Length==64,"exact typed native heap postcondition preserves original physical identity and allocation");
         Check(!SqlServerNativeWideningWriter.After(nativeReview,nativePost with{Native=nativePost.Native with{Allocation=88}})&&
@@ -178,6 +179,21 @@ internal static class SqlServerClosedWideningContractTests
             !SqlServerNativeWideningWriter.SameNarrowRows(p0,[(short)-7],[-7]),"independent narrow rollback exact typed row multiset and no implicit coercion");
         Check(SqlServerNativeWideningWriter.SameNarrowRows(binary!,[zero,empty,null],[null,empty,zero])&&
             !SqlServerNativeWideningWriter.SameNarrowRows(binary!,[zero,null],[empty,null]),"native exact byte rollback preserves empty vs NULL");
+        Check(SqlServerNativeWideningWriter.SameNarrowRows(decimalWide!,[max,null,max],[max,max,null])&&
+            !SqlServerNativeWideningWriter.SameNarrowRows(decimalWide!,[max],[maxScale])&&
+            !SqlServerNativeWideningWriter.SameNarrowRows(decimalWide!,[max],[SqlDecimal.Parse("9999999999999999999999999999999999998")]),
+            "same declared 37-digit decimal rollback keeps all digits, duplicates, NULL and native scale");
+        Check(SqlServerNativeWideningWriter.SameNarrowRows(numeric!,[SqlDecimal.Parse("-7.10")],[SqlDecimal.Parse("-7.10")])&&
+            !SqlServerNativeWideningWriter.SameNarrowRows(numeric!,[SqlDecimal.Parse("-7.10")],[-7.10m]),
+            "native numeric rollback cannot use CLR decimal");
+        Check(SqlServerNativeWideningWriter.SameNarrowRows(offset!,[dto,null],[null,dto])&&
+            !SqlServerNativeWideningWriter.SameNarrowRows(offset!,[dto],[dto.ToOffset(TimeSpan.Zero)])&&
+            !SqlServerNativeWideningWriter.SameNarrowRows(local!,[dt],[DateTime.SpecifyKind(dt,DateTimeKind.Utc)])&&
+            !SqlServerNativeWideningWriter.SameNarrowRows(time!,[noon],[noon+TimeSpan.FromTicks(1)]),
+            "exact same-declaration temporal rollback preserves ticks and original offset/local semantics");
+        Check(!SqlServerNativeWideningWriter.After(nativeReview,nativePost with{AllocationInventory="unreviewed"})&&
+            !SqlServerNativeWideningWriter.Same(sideB,sideB with{AllocationInventory="changed allocation"}),
+            "every observed native allocation unit participates in before and after proof");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

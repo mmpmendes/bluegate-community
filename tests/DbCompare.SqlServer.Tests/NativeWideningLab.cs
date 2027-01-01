@@ -11,7 +11,7 @@ using Microsoft.Data.SqlClient;
 internal static class NativeWideningLab
 {
     sealed record Input(string Source,string Target,string Writer,string Table,string SourceMarker,string TargetMarker,bool RewriteConfirmed=false);
-    static readonly HashSet<string> Tables=["bg_sql_widen_varchar","bg_sql_widen_nvarchar","bg_sql_widen_varbinary","bg_sql_widen_smallint","bg_sql_widen_bigint"];
+    static readonly HashSet<string> Tables=["bg_sql_widen_varchar","bg_sql_widen_nvarchar","bg_sql_widen_varbinary","bg_sql_widen_smallint","bg_sql_widen_bigint","bg_sql_widen_decimal","bg_sql_widen_numeric38","bg_sql_widen_time","bg_sql_widen_datetime","bg_sql_widen_offset"];
     static void Need(bool ok,string code){if(!ok)throw new InvalidOperationException(code);}
     static void Pass(string label)=>Console.WriteLine("PASS "+label);
     static bool MarkerText(string x)=>Regex.IsMatch(x,"^[0-9a-f]{32,64}$",RegexOptions.CultureInvariant);
@@ -86,7 +86,7 @@ internal static class NativeWideningLab
         {
             var i=JsonSerializer.Deserialize<Input>(Console.ReadLine()??"",new JsonSerializerOptions{PropertyNameCaseInsensitive=true});
             if(i is null||!MarkerText(i.SourceMarker)||!MarkerText(i.TargetMarker)||i.SourceMarker==i.TargetMarker||!Tables.Contains(i.Table)||
-                i.RewriteConfirmed!=(i.Table is "bg_sql_widen_smallint" or "bg_sql_widen_bigint"))return 2;
+                i.RewriteConfirmed!=(i.Table is not ("bg_sql_widen_varchar" or "bg_sql_widen_nvarchar" or "bg_sql_widen_varbinary")))return 2;
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(240));var token=timeout.Token;
             var src=Local(i.Source,"dbcmp_reader");var dst=Local(i.Target,"dbcmp_reader");var writer=Local(i.Writer,"dbcmp_writer");
             var a=new SqlConnectionStringBuilder(i.Source);var b=new SqlConnectionStringBuilder(i.Target);var c=new SqlConnectionStringBuilder(i.Writer);

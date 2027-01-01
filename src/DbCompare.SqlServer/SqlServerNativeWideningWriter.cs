@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Data;
+using System.Data.SqlTypes;
 using DbCompare.Core;
 using Microsoft.Data.SqlClient;
 
@@ -14,7 +15,7 @@ internal static class SqlServerNativeWideningWriter
     internal sealed record Heap(int ObjectId,int SchemaId,string Created,int HighWater,int ColumnId,string Name,
         int SystemType,int UserType,int Bytes,int Precision,int Scale,string? Collation,bool Nullable,
         int Filegroup,long Partition,long Hobt,int Compression,long Allocation);
-    internal sealed record Side(CatalogSnapshot Catalog,SqlServerWideningStatisticsReview.Bound Bound,Heap Native);
+    internal sealed record Side(CatalogSnapshot Catalog,SqlServerWideningStatisticsReview.Bound Bound,Heap Native,string AllocationInventory="");
     internal sealed record Review(SqlServerClosedWideningContract.Review Contract,Side Source,Side Target);
     internal sealed class Witness(Review review,SqlConnection writer,SqlTransaction tx,ImmutableArray<object?> rows)
     {
@@ -28,10 +29,11 @@ internal static class SqlServerNativeWideningWriter
     static int TypeId(NativeScalarKind kind)=>kind switch
     {
         NativeScalarKind.TinyInt=>48,NativeScalarKind.SmallInt=>52,NativeScalarKind.Int=>56,NativeScalarKind.BigInt=>127,
-        NativeScalarKind.VarChar=>167,NativeScalarKind.NVarChar=>231,NativeScalarKind.VarBinary=>165,_=>0
+        NativeScalarKind.VarChar=>167,NativeScalarKind.NVarChar=>231,NativeScalarKind.VarBinary=>165,
+        NativeScalarKind.Decimal=>106,NativeScalarKind.Numeric=>108,NativeScalarKind.Time=>41,NativeScalarKind.DateTime2=>42,NativeScalarKind.DateTimeOffset=>43,_=>0
     };
     internal static bool Scope(SqlServerClosedWideningContract.Proposal p)=>p.Table.Schema=="dbo"&&
-        (p.Before.RowFormat is SqlServerClosedWideningContract.RowFormat.ExactBytes or SqlServerClosedWideningContract.RowFormat.NativeInteger)&&
+        p.Before.RowFormat==p.After.RowFormat&&NativeScalarContract.IsWidening(p.Before.Column.Type,p.After.Column.Type)&&
         TypeId(p.Before.Column.Type.Kind)>0&&TypeId(p.After.Column.Type.Kind)>0;
     static bool Shape(Heap h,SqlServerClosedWideningContract.Shape s)=>h.ObjectId>0&&h.SchemaId>0&&h.Created.Length>0&&
         h.HighWater==1&&h.ColumnId==1&&h.Name==s.Column.Key.Name&&h.SystemType==TypeId(s.Column.Type.Kind)&&h.UserType==h.SystemType&&
@@ -76,10 +78,28 @@ WHERE s.name=N'dbo' AND CONVERT(varbinary(256),t.name)=CONVERT(varbinary(256),@t
             r.GetInt32(13),r.GetInt64(14),r.GetInt64(15),r.GetInt32(16),r.GetInt64(17));
         if(await r.ReadAsync(token)||!Shape(heap,shape)||heap.ObjectId!=bound.Statistics.ObjectId||
             !a.Drop.Objects.TryGetValue(p.Table.Id,out var physical)||physical.ObjectId!=heap.ObjectId||physical.SchemaId!=heap.SchemaId)return null;
-        return new(a.Snapshot,bound,heap);
+        await r.DisposeAsync();
+        await using var all=Query(db,tx,"""
+SELECT a.allocation_unit_id,CONVERT(int,a.type),a.container_id,a.data_space_id
+FROM sys.partitions p JOIN sys.allocation_units a ON (a.type IN(1,3) AND a.container_id=p.hobt_id) OR (a.type=2 AND a.container_id=p.partition_id)
+WHERE p.object_id=@oid AND p.index_id=0 AND p.partition_number=1 ORDER BY a.allocation_unit_id;
+""");
+        all.Parameters.Add("@oid",SqlDbType.Int).Value=heap.ObjectId;
+        await using var units=await all.ExecuteReaderAsync(token);
+        var storage=ImmutableArray.CreateBuilder<(long Id,int Type,long Container,int DataSpace)>();
+        while(await units.ReadAsync(token))
+        {
+            if(storage.Count>=3||Enumerable.Range(0,4).Any(units.IsDBNull))return null;
+            storage.Add((units.GetInt64(0),units.GetInt32(1),units.GetInt64(2),units.GetInt32(3)));
+        }
+        if(storage.Count==0||storage.Any(x=>x.Id<=0||x.DataSpace!=heap.Filegroup||x.Type is <1 or >3||
+            x.Container!=(x.Type==2?heap.Partition:heap.Hobt))||storage.Select(x=>x.Type).Distinct().Count()!=storage.Count||
+            !storage.Any(x=>x.Type==1&&x.Id==heap.Allocation))return null;
+        var inventory=ModelJson.Serialize(storage.Select(x=>new{x.Id,x.Type,x.Container,x.DataSpace}));
+        return new(a.Snapshot,bound,heap,inventory);
     }
     internal static bool Same(Side? a,Side? b)=>a is not null&&b is not null&&a.Catalog.Fingerprint==b.Catalog.Fingerprint&&
-        a.Native==b.Native&&SqlServerWideningStatisticsReview.SameBefore(a.Bound,b.Bound);
+        a.Native==b.Native&&a.AllocationInventory==b.AllocationInventory&&SqlServerWideningStatisticsReview.SameBefore(a.Bound,b.Bound);
     internal static async Task<Review?> Capture(ComparisonReport report,SelectionRequest request,ObjectKey column,
         SqlConnection src,SqlTransaction st,SqlConnection dst,SqlTransaction dt,CancellationToken token)
     {
@@ -90,11 +110,12 @@ WHERE s.name=N'dbo' AND CONVERT(varbinary(256),t.name)=CONVERT(varbinary(256),@t
         var reviewed=SqlServerClosedWideningContract.Bind(report,request,column,stats);
         return reviewed is null||a is null||b is null?null:new(reviewed,a,b);
     }
-    internal static string Digest(Review r)=>ModelJson.Hash(ModelJson.Serialize(new{r.Contract.ReviewSha256,Source=r.Source.Native,Target=r.Target.Native}));
+    internal static string Digest(Review r)=>ModelJson.Hash(ModelJson.Serialize(new{r.Contract.ReviewSha256,Source=r.Source.Native,Target=r.Target.Native,SourceAllocation=r.Source.AllocationInventory,TargetAllocation=r.Target.AllocationInventory}));
     internal static bool After(Review r,Side? next)
     {
         var p=r.Contract.Proposal;var b=r.Target.Native;
         if(next is null||next.Catalog.Fingerprint!=p.ExpectedTarget.Fingerprint||!Shape(next.Native,p.After)||
+            next.AllocationInventory!=r.Target.AllocationInventory||
             !SqlServerWideningStatisticsReview.WriterAfter(new(r.Source.Bound,r.Target.Bound),r.Target.Bound,next.Bound))return false;
         var n=next.Native;
         if(!r.Target.Bound.Physical.Objects.TryGetValue(p.Table.Id,out var oldObject)||
@@ -123,12 +144,26 @@ WHERE s.name=N'dbo' AND CONVERT(varbinary(256),t.name)=CONVERT(varbinary(256),@t
             (writer?" WITH (TABLOCKX,HOLDLOCK)":"")+";");
         await using var rd=await q.ExecuteReaderAsync(token);var result=ImmutableArray.CreateBuilder<object?>();long bytes=0;
         var type=raw?typeof(byte[]):s.Column.Type.Kind switch{NativeScalarKind.TinyInt=>typeof(byte),NativeScalarKind.SmallInt=>typeof(short),
-            NativeScalarKind.Int=>typeof(int),NativeScalarKind.BigInt=>typeof(long),_=>typeof(void)};
-        if(rd.GetFieldType(0)!=type)throw new PlanBlockedException("native_widen_row_type","Native exact selected value type unavailable.");
+            NativeScalarKind.Int=>typeof(int),NativeScalarKind.BigInt=>typeof(long),
+            NativeScalarKind.Time=>typeof(TimeSpan),NativeScalarKind.DateTime2=>typeof(DateTime),NativeScalarKind.DateTimeOffset=>typeof(DateTimeOffset),
+            NativeScalarKind.Decimal or NativeScalarKind.Numeric=>typeof(SqlDecimal),_=>typeof(void)};
+        bool sqlDecimal=type==typeof(SqlDecimal);
+        // SqlClient may advertise CLR Decimal as GetFieldType; require its
+        // actual provider-specific SqlDecimal and never call GetValue for
+        // this family, which would overflow or discard 38-digit precision.
+        if(sqlDecimal?rd.GetProviderSpecificFieldType(0)!=typeof(SqlDecimal):rd.GetFieldType(0)!=type)
+            throw new PlanBlockedException("native_widen_row_type","Native exact selected value type unavailable.");
         while(await rd.ReadAsync(token))
         {
             if(result.Count>=10000)throw new PlanBlockedException("native_widen_row_limit","No sampling: full row bound exceeded.");
-            object? v=rd.IsDBNull(0)?null:rd.GetValue(0);bytes+=v is byte[] b?b.Length+5:24;
+            object? v=rd.IsDBNull(0)?null:sqlDecimal?(object)rd.GetSqlDecimal(0):s.RowFormat switch
+            {
+                SqlServerClosedWideningContract.RowFormat.NativeTime=>rd.GetTimeSpan(0),
+                SqlServerClosedWideningContract.RowFormat.NativeLocalDateTime=>rd.GetDateTime(0),
+                SqlServerClosedWideningContract.RowFormat.NativeOffsetDateTime=>rd.GetDateTimeOffset(0),
+                _=>rd.GetValue(0)
+            };
+            bytes+=v is byte[] b?b.Length+5:sqlDecimal?48:40;
             if(bytes>8L*1024*1024)throw new PlanBlockedException("native_widen_row_limit","No sampling: full byte bound exceeded.");
             result.Add(v);
         }
@@ -175,6 +210,9 @@ WHERE s.name=N'dbo' AND CONVERT(varbinary(256),t.name)=CONVERT(varbinary(256),@t
     }
     internal static bool SameNarrowRows(SqlServerClosedWideningContract.Proposal p,ImmutableArray<object?> a,ImmutableArray<object?> b)
     {
+        if(p.Before.RowFormat is SqlServerClosedWideningContract.RowFormat.SqlDecimal or SqlServerClosedWideningContract.RowFormat.NativeTime or
+            SqlServerClosedWideningContract.RowFormat.NativeLocalDateTime or SqlServerClosedWideningContract.RowFormat.NativeOffsetDateTime)
+            return !a.IsDefault&&!b.IsDefault&&SqlServerClosedWideningContract.SameDeclaredRows(p.Before,a,b);
         // Lift only to the known lossless admitted shape before using the
         // common full-value witness (never a string/CLR decimal conversion).
         object? Lift(object? v)
