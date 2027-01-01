@@ -2,6 +2,53 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
 
+if(args is ["--related-schema-projection-offline"]){
+    const string sc="bg_related",owner="dbcmp_writer";var sk=Schema(sc);ObjectKey parent=new ObjectKey(ObjectKind.Table,sc,"parent"),child=new ObjectKey(ObjectKind.Table,sc,"child"),third=new ObjectKey(ObjectKind.Table,sc,"third");
+    string[] env=[PostgreSqlAdapter.SchemaEnvironmentEvidence,PostgreSqlAdapter.CheckEnvironmentEvidence,PostgreSqlAdapter.DefaultEnvironmentEvidence,PostgreSqlAdapter.ViewEnvironmentEvidence,PostgreSqlAdapter.UniqueEnvironmentEvidence,PostgreSqlAdapter.PrimaryCreationEnvironmentEvidence,PostgreSqlAdapter.ForeignKeyEnvironmentEvidence,PostgreSqlAdapter.SingleTableSchemaEnvironmentEvidence];
+    var sourceEndpoint=new EndpointIdentity("127.0.0.1:5432","dbcmp");var targetEndpoint=new EndpointIdentity("127.0.0.1:5433","dbcmp");
+    var sourceEnv=new PostgreSqlAdapter.IdentityEnvironment(new("dbcmp",1,"1234","10.0.0.2",5432),9,owner);var absent=new PostgreSqlAdapter.SingleTableSchemaAbsence("127.0.0.1",5433,"dbcmp","5678",1,sc,170012);
+    foreach(var (kind,nullable,withIndex,independentKey) in new[]{("p",true,true,false),("u",false,false,true),("p",false,false,false),("u",true,false,false)})
+    {
+        var pc=WithDefault(PgIndexColumn(parent,"id"),null,false);var payload=PgIndexColumn(parent,"payload",2);var cc=WithDefault(PgIndexColumn(child,"parent_id"),null,nullable);var tc=WithDefault(PgIndexColumn(third,"n"),null,false);
+        var pk=new ObjectKey(ObjectKind.Constraint,sc,"key_parent","parent");var fk=new ObjectKey(ObjectKind.Constraint,sc,"fk_child","child");var uk=new ObjectKey(ObjectKind.Constraint,sc,"key_third","third");
+        string keySql=(kind=="p"?"PRIMARY KEY":"UNIQUE")+" (id)";string indexSql=$"CREATE UNIQUE INDEX key_parent ON {sc}.parent USING btree (id)";string fkSql=$"FOREIGN KEY (parent_id) REFERENCES {sc}.parent(id)";
+        var pkObj=Obj(pk,new{Type=kind,Sql=keySql,Valid=true},true,parent.Id,pc.Id);var fkObj=Obj(fk,new{Type="f",Sql=fkSql,Valid=true,RiTriggers="OOOO"},true,child.Id,cc.Id,parent.Id,pc.Id,pk.Id);
+        var srcObjs=new List<CatalogObject>{Defaults(version:170012),Roles(),Obj(sk,new{Kind="schema"}),SchemaPermission(sc,owner),PgIndexTable(parent),PgIndexPermission(parent),pc,payload,PgIndexTable(child),PgIndexPermission(child),cc,PgIndexTable(third),PgIndexPermission(third),tc,pkObj,fkObj};
+        var relations=new List<(string Schema,string Name,string Kind)>{(sc,"parent","r"),(sc,"child","r"),(sc,"third","r"),(sc,"key_parent","i")};
+        var proofs=new List<(string Schema,string Table,string Name,string Owner,string[] Keys,bool Ordinary)>{(sc,"parent","key_parent",owner,["id"],false)};
+        var ids=new List<PostgreSqlAdapter.RelatedIndex>{new(400,100,401,"key_parent","id",true,kind=="p",500,indexSql)};
+        var constraints=new List<PostgreSqlAdapter.RelatedConstraint>{new(500,100,"key_parent",kind,"id",400,0,null,keySql),new(501,110,"fk_child","f","parent_id",400,100,"id",fkSql)};
+        var coverage=new List<string>(env);
+        foreach(var t in new[]{parent,child,third})coverage.AddRange(["PostgreSQL direct view base type context: "+t.Id,"PostgreSQL UNIQUE table outbound context: "+t.Id]);
+        if(withIndex){var ix=PgIndex(child,"ix_child","parent_id");srcObjs.Add(ix);relations.Add((sc,"ix_child","i"));proofs.Add((sc,"child","ix_child",owner,["parent_id"],true));ids.Add(new(410,110,411,"ix_child","parent_id",false,false,0,$"CREATE INDEX ix_child ON {sc}.child USING btree (parent_id)"));}
+        if(independentKey){var thirdSql=$"CREATE UNIQUE INDEX key_third ON {sc}.third USING btree (n)";srcObjs.Add(Obj(uk,new{Type="u",Sql="UNIQUE (n)",Valid=true},true,third.Id,tc.Id));relations.Add((sc,"key_third","i"));proofs.Add((sc,"third","key_third",owner,["n"],false));ids.Add(new(420,120,421,"key_third","n",true,false,502,thirdSql));constraints.Add(new(502,120,"key_third","u","n",420,0,null,"UNIQUE (n)"));coverage.Add(PostgreSqlAdapter.ReferenceKeyEvidence(uk,"n","key_third","UNIQUE (n)",thirdSql,"u")!);}
+        else coverage.AddRange(["PostgreSQL independent CHECK table: "+third.Id,"PostgreSQL independent DEFAULT column: "+tc.Id]);
+        if(!nullable&&!withIndex)coverage.Add(PostgreSqlAdapter.ForeignKeyEvidence(fk,"parent_id","parent","id","key_parent",fkSql,keySql,indexSql,kind)!);
+        srcObjs.AddRange([Namespace(new[]{parent,child,third}.SelectMany(t=>new[]{(sc,t.Name),(sc,"_"+t.Name)}).ToArray()),PgRelationNames(true,relations.ToArray()),PgIndexEvidence(true,true,proofs.ToArray())]);
+        var src=CatalogSnapshot.Create(Engine.PostgreSql,srcObjs,coverage);var dst=CatalogSnapshot.Create(Engine.PostgreSql,[Defaults(version:170012),Roles(),Namespace(),PgRelationNames(true),PgIndexEvidence(true,true)],env);
+        ComparisonReport Make(CatalogSnapshot a,CatalogSnapshot b)=>PostgreSqlAdapter.Compare(a,b) with{SourceEndpoint=sourceEndpoint,TargetEndpoint=targetEndpoint};
+        var relatedReport=Make(src,dst);
+        var scope=new PostgreSqlAdapter.RelatedSchemaScope(sourceEnv,[new(100,101,102,103,"parent"),new(110,111,112,113,"child"),new(120,121,122,123,"third")],
+            [new(100,1,"id",true,1),new(100,2,"payload",false,1),new(110,1,"parent_id",!nullable,1),new(120,1,"n",true,1)],ids.ToImmutableArray(),constraints.ToImmutableArray(),[900,901,902,903]);
+        var draft=PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,scope,absent,sourceEndpoint);
+        Check(draft is not null&&!draft.CanApply&&!draft.Graph.CanApply&&draft.ExpectedTarget.Fingerprint==src.Fingerprint,"PG related whole-schema exact predicted catalog/coverage "+kind+"/nullable:"+nullable+"/IX:"+withIndex+"/third key:"+independentKey);
+        var d=draft!;var fkNode=d.Graph.Ordered.Single(n=>n.Id==fk.Id);Check(fkNode.Dependencies.ToHashSet().SetEquals([child.Id,parent.Id,cc.Id,pc.Id,pk.Id])&&d.Graph.Ordered.Count(n=>n.Kind==OrdinarySchemaKind.BackingIndex)==0,"PG related graph implicit key proof, no fabricated backing node");
+        Check(d.Commands.Length==1+3+constraints.Count+(withIndex?1:0)&&d.Commands.Any(c=>c=="ALTER TABLE \"bg_related\".\"child\" ADD CONSTRAINT \"fk_child\" FOREIGN KEY (\"parent_id\") REFERENCES \"bg_related\".\"parent\" (\"id\") ON UPDATE NO ACTION ON DELETE NO ACTION;")&&d.Commands.Any(c=>c.Contains("\"payload\" integer"))&&d.Commands[^1].Contains("FOREIGN KEY"),"PG related exact reviewed typed graph commands incl multi-column table and FK last");
+        var shuffled=scope with{Tables=scope.Tables.Reverse().ToImmutableArray(),Columns=scope.Columns.Reverse().ToImmutableArray(),Indexes=scope.Indexes.Reverse().ToImmutableArray(),Constraints=scope.Constraints.Reverse().ToImmutableArray(),TriggerOids=scope.TriggerOids.Reverse().ToImmutableArray()};
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,shuffled,absent,sourceEndpoint)?.Digest==d.Digest,"PG related canonical digest despite observation ordering");
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,scope with{TriggerOids=scope.TriggerOids.RemoveAt(0)},absent,sourceEndpoint) is null,"PG related missing RI trigger evidence rejected");
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,scope with{Constraints=scope.Constraints.Select(x=>x.Kind=="f"?x with{NativeSql=x.NativeSql+" ON DELETE CASCADE"}:x).ToImmutableArray()},absent,sourceEndpoint) is null,"PG related unsafe native FK definition rejected");
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,scope with{Indexes=scope.Indexes.Select(x=>x.OwnerConstraintOid==500?x with{OwnerConstraintOid=0}:x).ToImmutableArray()},absent,sourceEndpoint) is null,"PG related implicit index cannot become autonomous");
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,scope with{Columns=scope.Columns.RemoveAt(1)},absent,sourceEndpoint) is null,"PG related omitted observed physical column rejected");
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,scope,absent with{SystemId="1234"},sourceEndpoint) is null,"PG related same physical endpoint rejected");
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(relatedReport,sk,scope,absent,new("wrong","dbcmp")) is null,"PG related stale source endpoint rejected");
+        var forged=CatalogSnapshot.Create(Engine.PostgreSql,src.Objects,src.CoverageLimits.Append(PostgreSqlAdapter.ReferenceKeyEvidence(pk,"id","key_parent",keySql,indexSql,kind)!));
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(Make(forged,dst),sk,scope,absent,sourceEndpoint) is null,"PG related does not fabricate independent key coverage for referenced key");
+        var badIndex=CatalogSnapshot.Create(Engine.PostgreSql,src.Objects.Select(o=>o.Id==PgIndexEvidence(true,true).Id?PgIndexEvidence(true,true,proofs.Select(p=>p.Name=="key_parent"?(p.Schema,p.Table,p.Name,p.Owner,p.Keys,true):p).ToArray()):o),src.CoverageLimits);
+        Check(PostgreSqlAdapter.BindRelatedSchemaClosedDraft(Make(badIndex,dst),sk,scope,absent,sourceEndpoint) is null,"PG related contradictory owned index evidence rejected");
+    }
+    return;
+}
 if(args is ["--composed-schema-native-lab"]){Environment.ExitCode=await PgComposedSchemaNativeLab.Run();return;}
 if(args is ["--composed-schema-offline"]){
     const string sc="bg_schema_many";var sk=Schema(sc);var owner="dbcmp_writer";
