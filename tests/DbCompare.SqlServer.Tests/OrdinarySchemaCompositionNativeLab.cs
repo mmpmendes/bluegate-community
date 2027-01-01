@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 
 internal static class OrdinarySchemaCompositionNativeLab
 {
-    sealed record LabInput(string Source,string Target,string Writer,string Schema,string Owner,bool Commit,string? Restored=null,bool ExistingNamespace=false);
+    sealed record LabInput(string Source,string Target,string Writer,string Schema,string Owner,bool Commit,string? Restored=null,bool ExistingNamespace=false,bool RequireAdmitted=false);
     static void Need(bool value,string label){if(!value)throw new InvalidOperationException(label);Console.WriteLine("PASS "+label);}
     static SqlConnectionStringBuilder Local(string value,string login,bool restored=false)
     {
@@ -32,7 +32,8 @@ internal static class OrdinarySchemaCompositionNativeLab
             var key=new ObjectKey(ObjectKind.Schema,input.Schema,input.Schema);var adapter=new SqlServerAdapter();
             var report=await adapter.CompareAsync(src,dst,CancellationToken.None);
             var review=await adapter.ObserveOrdinarySchemaPreviewAsync(src,dst,report,key.Id,CancellationToken.None);
-            var d=review.Handle.Draft;Need(!d.CanApply&&!adapter.OrdinarySchemaPreviewQualified&&
+            var d=review.Handle.Draft;Need(!d.CanApply&&adapter.OrdinarySchemaPreviewQualified==input.RequireAdmitted&&
+                adapter.OrdinarySchemaExecutionQualified==input.RequireAdmitted&&
                 review.Preview.Commands.Length==d.Proposal.Commands.Length,"native graph and exact closed independent review");
             Need(d.Proposal.ExistingNamespace==input.ExistingNamespace,"exact existing namespace selection");
             var backup=input.Restored is null?null:Local(input.Restored,"dbcmp_reader",true);
