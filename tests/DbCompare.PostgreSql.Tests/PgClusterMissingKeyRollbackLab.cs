@@ -48,7 +48,9 @@ internal static class PgClusterMissingKeyRollbackLab
             var kind=r!.Kind=="p"?ClusterKeyKind.PrimaryKey:ClusterKeyKind.UniqueConstraint;
             using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(3));var ct=timeout.Token;
             await using var a=Open(r.Source,"dbcmp_reader");await using var b=Open(r.Target,"dbcmp_reader");await using var o=Open(r.Owner,"dbcmp_writer");
-            Require(a.Port!=b.Port&&o.Port==b.Port,"distinct source and target; writer on target only");
+            var sourcePort=new NpgsqlConnectionStringBuilder(r.Source).Port;
+            var targetPort=new NpgsqlConnectionStringBuilder(r.Target).Port;
+            Require(sourcePort!=targetPort&&new NpgsqlConnectionStringBuilder(r.Owner).Port==targetPort,"distinct source and target; writer on target only");
             await a.OpenAsync(ct);await b.OpenAsync(ct);await o.OpenAsync(ct);
             await using(var ot=await Tx(o,r.Nonce+":target",ct)){await ot.CommitAsync(ct);}
             var key=new ObjectKey(ObjectKind.Constraint,r.Schema,r.Constraint,r.Table);

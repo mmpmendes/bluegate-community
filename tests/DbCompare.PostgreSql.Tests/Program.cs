@@ -5,6 +5,7 @@ using DbCompare.PostgreSql;
 if (args is ["--cluster-native-execution-lab"]){Environment.ExitCode=await PgClusterNativeExecutionLab.Run();return;}
 if (args is ["--cluster-product-readonly-lab"]){Environment.ExitCode=await PgClusterProductReadOnlyLab.Run();return;}
 if (args is ["--cluster-primary-missing-offline"]){Environment.ExitCode=PgClusterPrimaryMissingOffline.Run();return;}
+if (args is ["--cluster-missing-key-native-execution-lab"]){Environment.ExitCode=await PgClusterMissingKeyNativeExecutionLab.Run();return;}
 if (args is ["--cluster-missing-key-rollback-lab"]){Environment.ExitCode=await PgClusterMissingKeyRollbackLab.Run();return;}
 if (args is ["--manual-default-positive-review-lab"]){Environment.ExitCode=await PgManualDefaultPositiveReviewLab.Run();return;}
 if (args is ["--add-default-writer-protection-offline"]){Environment.ExitCode=PgAddDefaultWriterProtectionOffline.Run();return;}
