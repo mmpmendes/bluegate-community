@@ -1,0 +1,195 @@
+using System.Collections.Immutable;
+using System.Text.Json.Nodes;
+using DbCompare.Core;
+using DbCompare.SqlServer;
+using static DbCompare.SqlServer.SqlServerDirectNullabilityContract;
+
+internal static class SqlServerDirectNullabilityContractTests
+{
+    internal static int Run()
+    {
+        int n=0;
+        void Check(bool ok,string name){if(!ok)throw new Exception(name);Console.WriteLine("PASS "+name);n++;}
+        var table=new ObjectKey(ObjectKind.Table,"dbo","t]able");
+        var schema=new ObjectKey(ObjectKind.Schema,"dbo","dbo");
+        var selected=new ObjectKey(ObjectKind.Column,"dbo","n]ame",table.Name);
+        var id=new ObjectKey(ObjectKind.Column,"dbo","id",table.Name);
+        var data=new ObjectKey(ObjectKind.Column,"dbo","payload",table.Name);
+        var pk=new ObjectKey(ObjectKind.Constraint,"dbo","pk_t",table.Name);
+        var pkIndex=new ObjectKey(ObjectKind.Index,"dbo","pk_t",table.Name);
+        var df=new ObjectKey(ObjectKind.Constraint,"dbo","df_n",table.Name);
+        var ck=new ObjectKey(ObjectKind.Constraint,"dbo","ck_payload",table.Name);
+        var other=new ObjectKey(ObjectKind.Table,"dbo","unrelated");
+        CatalogObject Obj(ObjectKey k,string def,params string[] deps)=>new(k,def,true,null,deps.ToImmutableArray());
+        var ns=Obj(schema,"{\"owner\":\"dbo\"}");
+        var unrelated=Obj(other,"target-only");
+        const string collation="Latin1_General_100_CI_AS";
+        JsonObject Column(ObjectKey k,int ordinal,bool nullable,string type="int",int bytes=4,int precision=10,int scale=0,string? coll=null,string? def=null)
+        {
+            var j=new JsonObject{["name"]=k.Name,["ordinal"]=ordinal,["typeSchema"]="sys",["typeName"]=type,["max_length"]=bytes,["precision"]=precision,
+                ["scale"]=scale,["is_nullable"]=nullable,["is_ansi_padded"]=true,["collation_name"]=coll,["defaultDefinition"]=def,
+                ["generated_always_type"]=0,["xml_collection_id"]=0};
+            foreach(var f in new[]{"is_identity","is_computed","is_sparse","is_hidden","is_rowguidcol","is_filestream","is_column_set","is_masked","is_sensitive","has_user_statistics","has_legacy_default","has_bound_rule"})j[f]=false;
+            foreach(var f in new[]{"encryption_type","computedDefinition","identitySeed","identityIncrement","identityNotForReplication"})j[f]=null;
+            return j;
+        }
+        JsonObject Constraint(ObjectKey k,string type,string? col=null,string? definition=null)=>new(){
+            ["name"]=k.Name,["type_desc"]=type,["constraintColumn"]=col,["definition"]=definition,["check_disabled"]=false,
+            ["check_not_trusted"]=false,["check_not_for_replication"]=false,["check_uses_database_collation"]=false};
+        JsonObject Index(string keyColumn)
+        {
+            var j=new JsonObject{["name"]=pkIndex.Name,["type_desc"]="NONCLUSTERED",["is_disabled"]=false,["has_filter"]=false,["filter_definition"]=null,
+                ["serverDefaultFillFactor"]=0,["defaultFilegroup"]="PRIMARY",["is_hypothetical"]=false,["is_padded"]=false,["fill_factor"]=0,
+                ["ignore_dup_key"]=false,["allow_row_locks"]=true,["allow_page_locks"]=true,["optimize_for_sequential_key"]=false,
+                ["stats_no_recompute"]=false,["stats_incremental"]=false,["partitionCount"]=1,["compressed"]=false,
+                ["is_primary_key"]=true,["is_unique_constraint"]=false,["is_unique"]=true,
+                ["columns"]=new JsonArray(new JsonObject{["name"]=keyColumn,["key_ordinal"]=1,["partition_ordinal"]=0,["is_included_column"]=false,["is_descending_key"]=false})};
+            return j;
+        }
+        JsonObject Parent(JsonObject[] cols,JsonObject[] constraints,JsonObject[] indexes)
+        {
+            var j=new JsonObject{["objectType"]="USER_TABLE",["temporal_type"]=0,["ledger_type"]=0,["text_in_row_limit"]=0,["durability"]=0,
+                ["uses_ansi_nulls"]=true,["lock_escalation_desc"]="TABLE",["databaseCollation"]=collation,["defaultTableFilegroup"]="PRIMARY",
+                ["columns"]=new JsonArray(cols.Select(c=>c.DeepClone()).ToArray()),
+                ["children"]=new JsonArray(constraints.Select(c=>c.DeepClone()).ToArray()),["indexes"]=new JsonArray(indexes.Select(c=>c.DeepClone()).ToArray())};
+            foreach(var f in new[]{"has_explicit_owner","has_security_policy","is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table","has_change_tracking","has_fulltext_index",
+                "has_extended_properties","is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","large_value_types_out_of_row","is_remote_data_archive_enabled"})j[f]=false;
+            return j;
+        }
+        JsonObject Permission(string cls,string? sch,string? obj,string? col,string perm,string state="GRANT")=>new(){
+            ["class_desc"]=cls,["objectSchema"]=sch,["objectName"]=obj,["columnName"]=col,["permission_name"]=perm,["state_desc"]=state,["grantee"]="writer",["grantor"]="dbo"};
+        var pkey=new ObjectKey(ObjectKind.Permission,"dbo","database_permissions");
+        var users=new ObjectKey(ObjectKind.Principal,"dbo","database_principals");
+        var principal=Obj(users,"[{\"name\":\"writer\",\"roles\":null},{\"name\":\"dbo\",\"roles\":null}]");
+        CatalogObject Permissions(bool explicitAcl)=>Obj(pkey,new JsonArray(
+            (explicitAcl?new[]{Permission("DATABASE",null,null,null,"CONNECT"),Permission("SCHEMA",null,"dbo",null,"ALTER"),
+                Permission("OBJECT_OR_COLUMN","dbo",table.Name,selected.Name,"SELECT"),Permission("OBJECT_OR_COLUMN","dbo",table.Name,null,"UPDATE"),
+                Permission("OBJECT_OR_COLUMN","dbo",table.Name,data.Name,"SELECT","DENY")}:
+                new[]{Permission("DATABASE",null,null,null,"CONNECT")}).Cast<JsonNode>().ToArray()).ToJsonString());
+        CatalogSnapshot Snap(params CatalogObject[] objects)=>CatalogSnapshot.Create(Engine.SqlServer,objects,["SQL Server catalog major version: 16","global coverage incomplete"]);
+        CatalogSnapshot Side(bool nullable,bool explicitAcl,bool source,int typeCase=0,bool affectedPk=false,bool identity=false,bool affectedCheck=false,bool wrongDefault=false)
+        {
+            var value=typeCase switch
+            {
+                1=>Column(selected,2,nullable,"varchar",12,0,0,collation),
+                2=>Column(selected,2,nullable,"nvarchar",24,0,0,collation),
+                3=>Column(selected,2,nullable,"varbinary",12,0,0),
+                4=>Column(selected,2,nullable,"decimal",17,38,2),
+                5=>Column(selected,2,nullable,"datetimeoffset",10,34,7),
+                _=>Column(selected,2,nullable,def:"((-7))")
+            };
+            if(identity){value["is_identity"]=true;value["identitySeed"]="1";value["identityIncrement"]="1";value["identityNotForReplication"]=false;}
+            var idCol=Column(id,1,false);var payload=Column(data,3,true);
+            var children=new List<(ObjectKey,JsonObject)>{(pk,Constraint(pk,"PRIMARY_KEY_CONSTRAINT")),
+                (ck,Constraint(ck,"CHECK_CONSTRAINT",affectedCheck?selected.Name:data.Name,affectedCheck?"([n]]ame]>=(0))":"([payload]>=(0))"))};
+            if(typeCase==0)children.Add((df,Constraint(df,"DEFAULT_CONSTRAINT",selected.Name,wrongDefault?"((1))":"((-7))")));
+            var index=Index(affectedPk?selected.Name:id.Name);
+            var all=new List<CatalogObject>{ns,Permissions(explicitAcl),principal,Obj(table,Parent([idCol,value,payload],children.Select(x=>x.Item2).ToArray(),[index]).ToJsonString()),
+                Obj(id,idCol.ToJsonString(),table.Id),Obj(selected,value.ToJsonString(),table.Id),Obj(data,payload.ToJsonString(),table.Id),Obj(pkIndex,index.ToJsonString(),table.Id)};
+            all.AddRange(children.Select(x=>Obj(x.Item1,x.Item2.ToJsonString(),table.Id)));
+            if(!source)all.Add(unrelated);
+            return Snap(all.ToArray());
+        }
+        NativeScalarValue I(long v)=>NativeScalarValue.Integer(v);
+        ImmutableArray<NativeScalarValue> R(NativeScalarValue a,NativeScalarValue b,NativeScalarValue c)=>[a,b,c];
+        var source=Side(false,false,true);var target=Side(true,true,false);
+        var tighten=Analyze(source,target,selected);
+        Check(tighten is {CanApply:false,Direction:Direction.Tighten,RequiresNoHistoricalNulls:true,PreservesAllValues:true,TargetAcl.Profile:AclProfile.ExplicitAssignments}&&
+            tighten.Before.Length==3&&tighten.After.Length==3&&tighten.PreservedComponents.ToHashSet().SetEquals([id,data,pk,pkIndex,ck,df]),
+            "multi-column direct tightening preserves named DEFAULT, CHECK and unaffected PK backing index; explicit ACL observed");
+        var p=tighten!;
+        Check(p.Sql=="ALTER TABLE [dbo].[t]]able] ALTER COLUMN [n]]ame] int NOT NULL;"&&!p.Sql.Contains("DEFAULT")&&!p.Sql.Contains("UPDATE"),
+            "only direct nonfill ALTER, no default evaluation or rebuild");
+        Check(p.ExpectedTarget.Objects.Single(o=>o.Key==pkey).Definition==target.Objects.Single(o=>o.Key==pkey).Definition&&
+            p.ExpectedTarget.Objects.Single(o=>o.Key==users).Definition==target.Objects.Single(o=>o.Key==users).Definition&&
+            p.ExpectedTarget.Objects.Single(o=>o.Key==other).Definition==unrelated.Definition&&
+            p.ExpectedTarget.Objects.Single(o=>o.Key==table).Definition==source.Objects.Single(o=>o.Key==table).Definition,
+            "exact expected target retains native security and all unrelated objects");
+        var row1=R(I(1),I(-7),NativeScalarValue.Null);var row2=R(I(2),I(0),I(3));var row3=R(I(3),I(-7),I(4));
+        Check(HistoricalRows(p,[row1,row2,row3],[row2,row3,row1])is {CanApply:false},"complete tuple witness preserves signed values, unselected NULL and reordering");
+        Check(HistoricalRows(p,[row1,row2,row3],[R(I(1),I(0),NativeScalarValue.Null),R(I(2),I(-7),I(3)),row3])is null,
+            "independent column multisets identical but tuple swap refused");
+        Check(HistoricalRows(p,[R(I(1),NativeScalarValue.Null,I(9))],[R(I(1),I(-7),I(9))])is null,
+            "historical NULL cannot become DEFAULT in direct tightening");
+        Check(HistoricalRows(p,[row1],[R(I(1),I(-7),I(9))])is null&&HistoricalRows(p,[row1,row1],[row1])is null,
+            "unselected value change and duplicate loss refused");
+        Check(HistoricalRows(p,Enumerable.Repeat(row1,10001),Enumerable.Repeat(row1,10001))is null,"bounded full tuple witness never samples");
+        var relax=Analyze(Side(true,false,true),Side(false,false,false),selected);
+        Check(relax is {Direction:Direction.Relax,RequiresNoHistoricalNulls:false,TargetAcl.Profile:AclProfile.Ordinary}&&
+            HistoricalRows(relax,[row1,row2],[row2,row1])is not null&&HistoricalRows(relax,[row1],[R(I(1),NativeScalarValue.Null,NativeScalarValue.Null)])is null,
+            "direct relaxation permits future NULL only; no historical mutation");
+        for(int type=1;type<=5;type++)
+        {
+            var finite=Analyze(Side(false,false,true,type),Side(true,false,false,type),selected);
+            Check(finite is {CanApply:false,Before.Length:3}&&finite.Before[1].Type==finite.After[1].Type,"finite native direct nullability "+type);
+            var token=type switch
+            {
+                1 or 3=>NativeScalarValue.NativeBytes([0xff,0x20]),
+                2=>NativeScalarValue.NativeBytes([0x3d,0xd8,0,0xde,0x20,0]),
+                4=>NativeScalarValue.ExactNumeric("-99999999999999999999999999999999999999",2),
+                _=>new NativeScalarValue(NativeScalarValueKind.Temporal,"2027-01-01T12:00:00.1234567+05:00")
+            };
+            var nativeRow=R(I(1),token,I(9));
+            Check(HistoricalRows(finite!,[nativeRow],[nativeRow]) is not null&&
+                HistoricalRows(finite!,[R(I(1),NativeScalarValue.Null,I(9))],[nativeRow]) is null,
+                "finite typed exact value retained; NULL not silently converted "+type);
+        }
+        Check(Analyze(Side(false,false,true,affectedPk:true),Side(true,true,false,affectedPk:true),selected)is null,"selected PK rejected");
+        Check(Analyze(Side(false,false,true,identity:true),Side(true,true,false,identity:true),selected)is null,"identity selected rejected");
+        Check(Analyze(Side(false,false,true,affectedCheck:true),Side(true,true,false,affectedCheck:true),selected)is null,"selected CHECK dependency rejected");
+        Check(Analyze(Side(false,false,true,wrongDefault:true),target,selected)is null,"default mismatch not silently filled or recreated");
+        Check(Analyze(Side(false,false,true,1),target,selected)is null,"simultaneous type change rejected");
+        Check(Analyze(Snap(source.Objects.Where(o=>o.Key!=pkey).ToArray()),target,selected)is null,"missing logical ACL inventory rejected");
+        Check(Analyze(Snap(source.Objects.Append(Obj(new(ObjectKind.View,"dbo","consumer"),"unknown",table.Id)).ToArray()),target,selected)is null,
+            "unmodelled incident module rejected");
+        var report=new ComparisonReport(Engine.SqlServer,source,target,[new(selected.Id,selected,ChangeAction.Change,source.Objects.Single(o=>o.Key==selected).Definition,target.Objects.Single(o=>o.Key==selected).Definition,false,null,[],[])],[],
+            SourceEndpoint:new("source","dbcmp"),TargetEndpoint:new("target","dbcmp"));
+        var req=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[selected.Id],SourceEndpoint:report.SourceEndpoint,TargetEndpoint:report.TargetEndpoint);
+        SqlServerAdapter.PermissionRow P(int cls,int major,int minor,string permission,string state="G")=>new(new(cls,major,minor),10,1,"XX",permission,state);
+        NativeAclObservation Observation(string host,string address,int oid,bool explicitAcl,bool owner,string fingerprint,string login)
+        {
+            var physical=new DropObservation(new(host,"dbcmp",5,address,1433),true,ImmutableDictionary<string,DropPhysicalObject>.Empty.Add(table.Id,
+                new(table,1,oid,"U","2027-01-01T00:00:00")));
+            ImmutableArray<SqlServerAdapter.PermissionRow> rows=explicitAcl?
+                [P(0,0,0,"CONNECT"),P(3,1,0,"ALTER"),P(1,oid,2,"SELECT"),P(1,oid,0,"UPDATE"),P(1,oid,3,"SELECT","D")]:
+                [P(0,0,0,"CONNECT")];
+            return new(fingerprint,physical,new(true,true),rows,ModelJson.Hash(host+"security"),ModelJson.Hash(login),true,owner);
+        }
+        var a=Observation("src","172.16.0.2",101,false,false,source.Fingerprint,"reader");
+        var b=Observation("dst","172.16.0.3",102,true,true,target.Fingerprint,"owner");
+        var review=Bind(report,req,selected,a,b);
+        Check(review is {CanApply:false}&&Bind(report,req,selected,a,b)?.ReviewSha256==review.ReviewSha256,"closed exact ACL native/physical review");
+        Check(Bind(report,req,selected,a,b with{ActualOwnerReference=false})is null,"explicit ACL requires independent actual owner reference");
+        Check(Bind(report,req,selected,a,b with{Visibility=new(true,false)})is null&&
+            Bind(report,req,selected,a,b with{Rows=b.Rows.SetItem(2,P(1,102,1,"SELECT"))})is null,"missing native security visibility and wrong column ACL rejected");
+        Check(Bind(report,req with{TargetFingerprint="stale"},selected,a,b)is null&&Bind(report,req with{AllowDestructive=true},selected,a,b)is null,
+            "stale/destructive review refused");
+        Check(Bind(report with{Differences=[report.Differences[0] with{SourceDefinition="unbound SQL"}]},req,selected,a,b)is null,
+            "review refuses unrelated compared SQL or stale source definition");
+        var access=new EffectiveAccess(true,false,false,false,false,true,true,true);
+        var writer=b with{ActualOwnerReference=false,PrincipalIdentitySha256=ModelJson.Hash("writer"),Access=access};
+        Check(WriterMatches(review!,writer),"actual separate non-owner writer with effective legitimate permissions and exact native ACL");
+        Check(!WriterMatches(review!,writer with{Access=access with{Update=false}})&&!WriterMatches(review!,writer with{Access=access with{Alter=false}})&&
+            !WriterMatches(review!,writer with{PrincipalIdentitySha256=a.PrincipalIdentitySha256})&&
+            !WriterMatches(review!,writer with{Access=access with{DbOwner=true}}),"no permission inference, elevation or reader reuse");
+        Check(WriterMatches(review!,writer with{Rows=writer.Rows.Reverse().ToImmutableArray()}),"permission row enumeration order does not change native assignment multiset");
+        Check(!WriterMatches(review!,writer with{SecurityInventorySha256=ModelJson.Hash("changed roles")})&&
+            !WriterMatches(review!,writer with{Rows=writer.Rows.SetItem(1,writer.Rows[1] with{GrantorId=11})}),
+            "changed role/security or native grantor refused despite identical logical scopes");
+        var post=writer with{CatalogFingerprint=p.ExpectedTarget.Fingerprint,Physical=writer.Physical with
+        {Objects=writer.Physical.Objects.SetItem(table.Id,writer.Physical.Objects[table.Id] with{Modified="2027-01-01T00:00:01"})}};
+        Check(WriterMatches(review!,post,true)&&!WriterMatches(review!,post with{Physical=post.Physical with
+            {Objects=post.Physical.Objects.SetItem(table.Id,post.Physical.Objects[table.Id] with{ObjectId=999})}},true),
+            "permitted selected table modification timestamp only, physical replacement refused");
+        var relaxSource=Side(true,false,true);var relaxTarget=Side(false,false,false);
+        var rr=report with{Source=relaxSource,Target=relaxTarget,Differences=[report.Differences[0] with
+        {SourceDefinition=relaxSource.Objects.Single(o=>o.Key==selected).Definition,TargetDefinition=relaxTarget.Objects.Single(o=>o.Key==selected).Definition}]};
+        var qr=req with{SourceFingerprint=rr.SourceFingerprint,TargetFingerprint=rr.TargetFingerprint};
+        var ar=Observation("src","172.16.0.2",101,false,false,relaxSource.Fingerprint,"reader");
+        var br=Observation("dst","172.16.0.3",102,false,false,relaxTarget.Fingerprint,"reader");
+        var relaxation=Bind(rr,qr,selected,ar,br);
+        Check(relaxation is not null&&WriterMatches(relaxation,br with{Access=access with{Update=false},PrincipalIdentitySha256=ModelJson.Hash("writer")}),
+            "relaxation requires effective ALTER and SELECT, not inferred additional UPDATE privilege");
+        Console.WriteLine("Total: "+n);return 0;
+    }
+}
