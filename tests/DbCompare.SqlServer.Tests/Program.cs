@@ -1469,6 +1469,42 @@ if(cdCandidate is { } cd)
     Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(cd,bound with{Layout=layout with{Descending=false}},true),"Clustered DESC candidate requires explicit native direction");
     Check(!ModelJson.Serialize(layout).Contains("descending",StringComparison.OrdinalIgnoreCase),"Legacy layout digest bytes unchanged; new DESC review binds direction separately");
 }
+// Separately qualified two-column PK, physical ordinal ASC then DESC.
+static CatalogObject[] ClusterPair(bool keyed,bool secondDesc=true,bool nullable=false,bool pk=true)
+{
+    var set=RelaxSet("cluster_pair",false);
+    var root=JsonNode.Parse(set[0].Definition)!.AsObject();var second=root["columns"]![0]!.DeepClone();
+    second["name"]="m";second["ordinal"]=2;second["is_nullable"]=nullable;
+    root["columns"]!.AsArray().Add(second.DeepClone());
+    var other=new CatalogObject(new(ObjectKind.Column,"dbo","m","cluster_pair"),second.ToJsonString(),true,null,[set[0].Id]);
+    if(!keyed){set[0]=set[0] with{Definition=root.ToJsonString()};return [..set,other];}
+    var name=pk?"PK_pair":"UQ_pair";var key=KeyP1(name,pk);var ix=KeyIndexP1(name,"n",pk:pk,uniqueConstraint:!pk,type:"CLUSTERED");
+    var k2=ix["columns"]![0]!.DeepClone();k2["name"]="m";k2["key_ordinal"]=2;k2["is_descending_key"]=secondDesc;ix["columns"]!.AsArray().Add(k2);
+    root["children"]=new JsonArray(key.DeepClone());root["indexes"]=new JsonArray(ix.DeepClone());set[0]=set[0] with{Definition=root.ToJsonString()};
+    return [..set,other,new(new(ObjectKind.Constraint,"dbo",name,"cluster_pair"),key.ToJsonString(),true,null,[set[0].Id]),new(new(ObjectKind.Index,"dbo",name,"cluster_pair"),ix.ToJsonString(),true,null,[set[0].Id])];
+}
+var pairObjects=ClusterPair(true);var pairHeap=AutoRelaxSnap(ClusterPair(false));var pairCatalog=AutoRelaxSnap(pairObjects);
+var pairCandidate=SqlServerClusteredPrimaryKeyApply.Analyze(pairCatalog,pairHeap,pairObjects[3].Key);
+Check(pairCandidate is {SecondColumn.Name:"m",Descending:false}&&pairCandidate.Sql.Contains("PRIMARY KEY CLUSTERED ([n] ASC, [m] DESC)",StringComparison.Ordinal)&&SqlServerClusteredPrimaryKeyApply.Gate(pairCandidate),"Clustered composite PK independent mixed-direction typed candidate");
+var pairAsc=ClusterPair(true,false);
+Check(SqlServerClusteredPrimaryKeyApply.Analyze(AutoRelaxSnap(pairAsc),pairHeap,pairAsc[3].Key) is null,"Clustered composite all-ASC remains unqualified");
+var pairUnique=ClusterPair(true,pk:false);
+Check(SqlServerClusteredPrimaryKeyApply.AnalyzeUnique(AutoRelaxSnap(pairUnique),pairHeap,pairUnique[3].Key) is null,"Clustered composite UNIQUE remains unqualified");
+var pairNullable=ClusterPair(true,nullable:true);
+Check(SqlServerClusteredPrimaryKeyApply.Analyze(AutoRelaxSnap(pairNullable),AutoRelaxSnap(ClusterPair(false,nullable:true)),pairNullable[3].Key) is null,"Clustered composite PK needs both NOT NULL keys");
+if(pairCandidate is { } pc)
+{
+    var pairPhysical=DropObs("src","10.0.0.2",pairCatalog);var physical=pairPhysical.Objects[pc.Table.Id];
+    var layout=new SqlServerClusteredPrimaryKeyApply.Layout(physical.ObjectId,physical.SchemaId,"2026-01-01",1,1,pc.Index.Name,pc.Filegroup,200,"2026-01-01",1,"PK",true,false,false);
+    var stats=new SqlServerWideningStatistics.Observation(physical.ObjectId,pc.Table.Schema,pc.Table.Name,[new(1,pc.Index.Name,false,false,1,1,pc.Column.Name),new(1,pc.Index.Name,false,false,2,2,pc.SecondColumn!.Name)]);
+    var bound=new SqlServerClusteredPrimaryKeyApply.Bound(pairCatalog.Fingerprint,pairPhysical,stats,layout,layout with{ColumnId=2,Descending=true});
+    Check(SqlServerClusteredPrimaryKeyApply.ValidShape(pc,bound,true),"Clustered composite PK requires exact two native layouts and ordered statistics");
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(pc,bound with{SecondLayout=null},true),"Clustered composite PK missing second layout rejected");
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(pc,bound with{SecondLayout=layout with{ColumnId=2,Descending=false}},true),"Clustered composite PK mismatched second direction rejected");
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(pc,bound with{Statistics=stats with{Rows=stats.Rows.RemoveAt(1)}},true),"Clustered composite PK requires both statistics columns");
+    var digest=SqlServerClusteredPrimaryKeyApply.Digest(new(pc,bound,bound));
+    Check(digest!=SqlServerClusteredPrimaryKeyApply.Digest(new(pc,bound with{SecondLayout=layout with{ColumnId=2,Descending=false}},bound)),"Composite review independently binds second key direction");
+}
 var autoRelaxA=AutoRelaxSnap(relaxA);var autoRelaxB=AutoRelaxSnap(relaxB);var autoRelaxState=AutoRelaxState(autoRelaxA,autoRelaxB);
 // Dedicated explicit ACL path is only a structural candidate here, never native proof.
 CatalogSnapshot Acl(CatalogSnapshot snap,string rows)=>CatalogSnapshot.Create(Engine.SqlServer,
