@@ -1256,6 +1256,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             return await ReviewOrdinalPlan(report,source,target,selection,cancellationToken);
         if(await TryDirectNullProductPlan(report,selection,source,target,cancellationToken) is {} directNullPlan)return directNullPlan;
         if(await TryRequiredDefaultProductPlan(report,selection,source,target,cancellationToken) is {} requiredDefaultPlan)return requiredDefaultPlan;
+        if(await TryBroadAppendWebPlan(report,selection,source,target,cancellationToken) is {} broadAppendPlan)return broadAppendPlan;
         if(await TryNullableAppendWebPlan(report,selection,source,target,cancellationToken) is {} appendPlan)return appendPlan;
         if(await TryScalarWidenWebPlan(report,selection,source,target,cancellationToken) is {} widenPlan)return widenPlan;
         var plan=VarcharWideningValidated&&RequestsVarchar(report,selection)
@@ -1283,6 +1284,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         if(PlanCompoundManualReview(report,selection,included) is { } compoundManual)return compoundManual;
         if(PlanIdentityCreate(report,selection,included) is { } identityPlan)return identityPlan;
         if(PlanSingleTableSchemaReview(report,selection,included) is { } schemaTablePlan)return schemaTablePlan;
+        if(RequestsBroadAppendWeb(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_broad_nullable_append_review","Exact broad native ordered append review required; no generic fallback.");
         if(RequiresNullableAppendTypedReview(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_nullable_append_review","Native ordered append review required; no generic fallback.");
         if(RequestsRequiredDefaultProduct(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_required_default_product_review","Exact signed required ADD DEFAULT product review required; no generic fallback.");
         var set=included.ToHashSet(StringComparer.Ordinal);

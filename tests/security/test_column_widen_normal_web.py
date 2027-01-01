@@ -13,6 +13,14 @@ class WidenWebTests(unittest.TestCase):
         self.assertFalse(command_matches(e.replace('nvarchar(32)','nvarchar(8)'),e))
         self.assertFalse(command_matches(e.replace(' COLLATE C',' COLLATE D'),e))
         self.assertFalse(command_matches(e.replace(' NULL;',' NOT NULL;'),e))
+    def test_historical_sql_literal_display(self):
+        e='ALTER TABLE dbo.t ALTER COLUMN payload varchar(32) COLLATE C NULL;'
+        wrapper="EXEC sys.sp_executesql N'ALTER TABLE [dbo].[t] ALTER COLUMN [payload] varchar(32) COLLATE C NULL;';"
+        display="-- reviewed\nSET XACT_ABORT ON;\nBEGIN TRANSACTION;\n"+wrapper+"\nCOMMIT;"
+        self.assertTrue(command_matches(display,e,True,True))
+        for mutant in (display+'\n'+wrapper,display+'\nDROP TABLE dbo.u;',display.replace('varchar(32)','varchar(8)'),display.replace("NULL;';","NULL; DROP TABLE u;';"),display.replace("NULL;';","NULL;', @x=1;")):
+            self.assertFalse(command_matches(mutant,e,True,True))
+        self.assertFalse(command_matches(display,e,True,False))
     def test_exact_pg_display_and_rewrite(self):
         e='ALTER TABLE s.t ALTER COLUMN payload TYPE pg_catalog.int4;'
         self.assertTrue(command_matches('-- '+e,e,True))

@@ -25,9 +25,9 @@ CASE='bg_col_append_other'
 def toast(lab,node,name):
     table=lab.qname(name)
     return json.loads(lab.admin(node,f"""
-SELECT jsonb_build_object('main',m.oid,'mainFile',m.relfilenode,'rowType',m.reltype,
- 'toast',m.reltoastrelid,'toastFile',t.relfilenode,'toastOwner',pg_get_userbyid(t.relowner),'mainOwner',pg_get_userbyid(m.relowner),
- 'toastKind',t.relkind,'index',x.oid,'indexFile',x.relfilenode,'indexValid',i.indisvalid AND i.indisready AND i.indislive AND i.indisunique,
+SELECT jsonb_build_object('main',m.oid::bigint,'mainFile',m.relfilenode::bigint,'rowType',m.reltype::bigint,
+ 'toast',m.reltoastrelid::bigint,'toastFile',t.relfilenode::bigint,'toastOwner',pg_get_userbyid(t.relowner),'mainOwner',pg_get_userbyid(m.relowner),
+ 'toastKind',t.relkind,'index',x.oid::bigint,'indexFile',x.relfilenode::bigint,'indexValid',i.indisvalid AND i.indisready AND i.indislive AND i.indisunique,
  'indexKeys',i.indkey::text,
  'indexCount',(SELECT count(*) FROM pg_index z WHERE z.indrelid=t.oid),
  'nativeDependencies',COALESCE((SELECT jsonb_agg(jsonb_build_array(d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.refobjsubid,d.deptype)
@@ -35,7 +35,7 @@ SELECT jsonb_build_object('main',m.oid,'mainFile',m.relfilenode,'rowType',m.relt
    OR (d.refclassid='pg_class'::regclass AND d.refobjid IN(t.oid,x.oid))),'[]'::jsonb),
  'ownerEdge',(SELECT count(*) FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=t.oid AND d.objsubid=0 AND
  d.refclassid='pg_class'::regclass AND d.refobjid=m.oid AND d.refobjsubid=0 AND d.deptype='i'),
- 'nativeToastFields',COALESCE((SELECT jsonb_agg(jsonb_build_array(a.attnum,a.attname,a.atttypid,a.attnotnull) ORDER BY a.attnum)
+ 'nativeToastFields',COALESCE((SELECT jsonb_agg(jsonb_build_array(a.attnum,a.attname,a.atttypid::bigint,a.attnotnull) ORDER BY a.attnum)
  FROM pg_attribute a WHERE a.attrelid=t.oid AND a.attnum>0),'[]'::jsonb))
 FROM pg_class m LEFT JOIN pg_class t ON t.oid=m.reltoastrelid
 LEFT JOIN pg_index i ON i.indrelid=t.oid LEFT JOIN pg_class x ON x.oid=i.indexrelid WHERE m.oid='{table}'::regclass;

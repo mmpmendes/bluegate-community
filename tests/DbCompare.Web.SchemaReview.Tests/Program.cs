@@ -1,9 +1,13 @@
 using System.Reflection;
 using DbCompare.Core;
 
+if(args is ["--native-direct-nullability-web-policy"]){NativeNullabilityClosedWebTests.Run(Assembly.Load("DbCompare.Web"));return;}
+
 if(args is ["--nullable-append-web-policy"]){PgNullableAppendWebPolicyTests.Run();return;}
 
 if(args is ["--scalar-widen-web-policy"]){PgScalarWidenWebPolicyTests.Run();return;}
+
+if(args is ["--broad-append-web-policy"]){PgBroadAppendWebPolicyTests.Run();return;}
 
 if(args is ["--direct-null-web-policy"]){PgDirectNullProductWebPolicyTests.Run();return;}
 
@@ -14,10 +18,12 @@ var assembly=Assembly.Load("DbCompare.Web");
 AppendNullableClosedWebTests.Run(assembly);
 NativeWideningClosedWebTests.Run(assembly);
 IntegerDefaultClosedWebTests.Run(assembly);
+NativeNullabilityClosedWebTests.Run(assembly);
 PgNullableAppendWebPolicyTests.Run();
 PgScalarWidenWebPolicyTests.Run();
 PgRequiredDefaultProductPolicyTests.Run();
 PgDirectNullProductWebPolicyTests.Run();
+PgBroadAppendWebPolicyTests.Run();
 var workspaceType=assembly.GetType("Workspace",true)!;
 const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
 var runDir=Path.Combine(Path.GetTempPath(),"bluegate-schema-review-"+Guid.NewGuid().ToString("N"));

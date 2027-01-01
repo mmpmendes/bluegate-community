@@ -669,6 +669,9 @@ sealed class Workspace
                 await read.CheckDdlTriggerSafety(token);
                 if(ddlSpec?.SchemaComposition is { } composed&&!DdlApply.MatchesCompositionPhysical((ExportPlan)planValue,composed,a,b,ddlSpec.SchemaCompositionEvidenceSha256))
                     throw new PlanBlockedException("composition_physical","Exact original composed schema review is not bound to physical endpoints.");
+                if(ddlSpec?.SqlNativeNullability is { } nativeNullability&&
+                    !DdlApply.MatchesNativeNullabilityPhysical((ExportPlan)planValue,nativeNullability,a,b,ddlSpec.SqlNativeNullabilityEvidenceSha256))
+                    throw new PlanBlockedException("native_direct_nullability_physical","Exact native direct nullability review is not bound to physical endpoints.");
                 if(ddlSpec?.SqlNativeWidening is { } nativeWidening&&
                     !DdlApply.MatchesNativeWideningPhysical((ExportPlan)planValue,nativeWidening,a,b,ddlSpec.SqlNativeWideningEvidenceSha256))
                     throw new PlanBlockedException("native_widen_physical","Exact native widening review is not bound to physical endpoints.");
@@ -682,6 +685,8 @@ sealed class Workspace
                     throw new PlanBlockedException("pg_required_default_product_review","Exact reviewed required DEFAULT metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgScalarWiden is {} pgWiden&&!pgWiden.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgScalarWidenEvidenceSha256))
                     throw new PlanBlockedException("pg_scalar_widen_review","Exact reviewed scalar widening metadata is not bound to physical endpoints.");
+                if(ddlSpec?.PgBroadAppend is {} broadAppend&&!broadAppend.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgBroadAppendEvidenceSha256))
+                    throw new PlanBlockedException("pg_broad_nullable_append_review","Exact reviewed broad append metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgNullableAppend is {} append&&!append.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgNullableAppendEvidenceSha256))
                     throw new PlanBlockedException("pg_nullable_append_review","Exact reviewed append metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgCompoundCreate is { } pgCompound)

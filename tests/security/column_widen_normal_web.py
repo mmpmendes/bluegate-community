@@ -105,9 +105,21 @@ def row(api,lab,c):
     assert len(rows)==1
     return rows[0]
 
-def command_matches(actual,expected,display=False):
+def command_matches(actual,expected,display=False,legacy_sql_display=False):
     # Extract only ALTER TABLE clauses; never confuse required guard text
     # with executable typed SQL, nor accept an extra ALTER or mutation.
+    if legacy_sql_display:
+        assert display
+        # Exact one literal sp_executesql wrapper is the historical SQL
+        # ModuleExport display shape. The surrounding fixed transaction/SET
+        # guards are not commands selected by the user. No dynamic arguments,
+        # second EXEC, extra mutation, or embedded SQL statement is accepted.
+        wrappers=re.findall(r"(?im)^\s*EXEC sys\.sp_executesql N'((?:''|[^'])*)';[ \t]*$",actual)
+        if len(wrappers)!=1:return False
+        if normalize(wrappers[0].replace("''","'"))!=normalize(expected):return False
+        remainder=re.sub(r"(?im)^\s*EXEC sys\.sp_executesql N'(?:''|[^'])*';[ \t]*$",'',actual,count=1)
+        allowed={"SET XACT_ABORT ON;","SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;","SET ANSI_NULLS ON;","SET ANSI_PADDING ON;","SET ANSI_WARNINGS ON;","SET ARITHABORT ON;","SET CONCAT_NULL_YIELDS_NULL ON;","SET QUOTED_IDENTIFIER ON;","SET NUMERIC_ROUNDABORT OFF;","IF DB_NAME() <> N'dbcmp' THROW 50000, 'Review target database', 1;","BEGIN TRY","BEGIN TRANSACTION;","COMMIT;","END TRY","BEGIN CATCH","IF @@TRANCOUNT > 0 ROLLBACK;","THROW;","END CATCH;"}
+        return all(not line.strip() or line.strip().startswith('--') or line.strip() in allowed for line in remainder.splitlines())
     lines='\n'.join(line.removeprefix('-- ') for line in actual.splitlines()) if display else actual
     clauses=re.findall(r'(?im)^[ \t]*ALTER\s+TABLE\s+[^;]+;',lines)
     if len(clauses)!=1 or normalize(clauses[0])!=normalize(expected):return False
@@ -120,7 +132,9 @@ def exact_review(api,lab,c,identifier,admitted,bridge,legacy=False):
     h.check(status==202 and result['state']=='complete' and p is not None and r is not None,'selected scalar widening normal preview complete')
     h.check(p['requested']==p['included']==[identifier] and len(p['changes'])==1 and not p['addedDependencies'] and p['destructiveAllowed'] is False and p['dependenciesAllowed'] is False and p['planSha256']==r['planHash'] and hashlib.sha256(p['script'].encode()).hexdigest()==p['scriptSha256'],'exact one selected widening review, no added dependencies or destructive mode, bound hashes')
     expected=lab.expected_sql(c)
-    h.check(command_matches(p['script'],expected,True),'displayed single exact native widening SQL; no extra DDL/mutation')
+    label=p['changes'][0].get('selectionGranularity')
+    historical_sql_display=not lab.pg and legacy and label==OLD_SQL_LABEL
+    h.check(command_matches(p['script'],expected,True,historical_sql_display),'displayed single exact native widening SQL; no extra DDL/mutation')
     if not admitted:
         h.check(r['eligible'] is False and r.get('ddl') is None,'gate-closed reviewed new widening cannot dispatch')
         return r,False
@@ -213,12 +227,17 @@ def exercise(api,lab,mode,bridge,writer,reader,cases,counts,names,source,restore
         code,latest=api.req('review')
         h.check(code==200 and latest['revisionId']==r['revisionId'] and lab.state_columns(dst,names)==initial,'pre-dispatch controls preserve exact revision and native target')
         if c.name==STALE:
-            n=lab.qname(c.name);fields='id,payload' if c.with_id else 'payload'
-            val="'late'" if c.family=='character' else c.old_values[0];values='77,'+val if c.with_id else val
-            lab.tx(dst,lab.batch(f'INSERT INTO {n}({fields}) VALUES ({values});'),'COMMIT')
+            # Reviewed metadata, not the live row snapshot, is the stale
+            # boundary. A legitimate competing width change advances exactly
+            # the reviewed target declaration without modifying old values.
+            intermediate='character varying(12)' if lab.pg else 'varchar(12)'
+            change=replace(c,new_type=intermediate)
+            count=counts[c.name];old=lab.witness(dst,c,False,count);before_catalog=lab.catalog(dst,c.name)
+            lab.tx(dst,lab.batch(lab.expected_sql(change)),'COMMIT')
             stale=lab.state_columns(dst,names)
+            h.check(lab.catalog(dst,c.name)!=before_catalog and lab.witness(dst,c,False,count)==old,'competing native width change preserved old data')
             apply(api,h,r,writer,bridge,is_new,c,'rejected')
-            h.check(lab.state_columns(dst,names)==stale and lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored,'stale data witness rejected; competing row, source and restore intact')
+            h.check(lab.state_columns(dst,names)==stale and lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored,'stale metadata witness rejected; competing width change, source and restore intact')
             consumed(api,h,r,writer,bridge,is_new,c)
             results.append({'case':c.name,'state':'stale-rejected','checks':h.N-n0});continue
         count=counts[c.name];old=lab.witness(dst,c,False,count);desired=lab.witness(dst,c,True,count)

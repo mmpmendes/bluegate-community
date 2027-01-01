@@ -269,6 +269,43 @@ internal static class SqlServerDirectNullabilityContractTests
             !SqlServerNativeDirectNullability.EmptyHeapShape(new JsonArray(new JsonObject{["index_id"]=1,["type"]=1}),partHeap)&&
             !SqlServerNativeDirectNullability.EmptyHeapShape(indexHeap,new JsonArray()),"unallocated candidate requires exact observed single ordinary heap and partition; actual no rows separately proven");
         Check(HistoricalRows(p,[],[]) is not null&&SqlServerNativeDirectNullability.SameRows(p.Before,[],[]),"complete empty row witness is exact, not missing data");
+        // Real provider comparison and plan, not a fabricated admitted label.
+        CatalogSnapshot Heap(CatalogSnapshot snap)
+        {
+            var c=snap.CoverageLimits.Add(SqlServerSimpleIndexApply.UniqueTableEvidence(table)).Add(SqlServerEmptySchemaApply.DboPrincipalEvidence);
+            var objs=snap.Objects.Where(o=>o.Key.Kind is not (ObjectKind.Constraint or ObjectKind.Index)&&o.Key!=other).Select(o=>
+            {
+                if(o.Key!=table)return o;
+                var j=JsonNode.Parse(o.Definition)!.AsObject();j["children"]=null;j["indexes"]=null;return o with{Definition=j.ToJsonString()};
+            });
+            return CatalogSnapshot.Create(Engine.SqlServer,objs,c);
+        }
+        var hs=Heap(Side(false,false,true,2));var ht=Heap(Side(true,false,false,2));
+        var hp=SqlServerNativeNullabilityReview.Candidate(hs,ht,selected);
+        Check(hp is {Before.Length:3,Direction:Direction.Tighten}&&!SqlServerNativeNullabilityReview.Admitted(hp),
+            "ordinary multicolumn native direct nullability recognized without activating gate");
+        Check(SqlServerNativeNullabilityReview.Candidate(hs,Heap(Side(true,true,false,2)),selected)is null&&
+            SqlServerNativeNullabilityReview.Candidate(Side(false,false,true,2),Side(true,false,false,2),selected)is null,
+            "explicit owner ACL and indexed heap not intercepted");
+        var state=SqlServerAdapter.CatalogOnly(hs,ht,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",
+            a.Physical,b.Physical);
+        var d=state.Report.Differences.Single(x=>x.Id==selected.Id);
+        Check(d.SelectionGranularity==SqlServerNativeNullabilityReview.DraftLabel&&d.ExportSupported&&!state.Report.Differences.Any(x=>x.Id==table.Id),
+            "actual adapter owns selected direct nullability change and explains parent");
+        var routeReq=new SelectionRequest(state.Report.SourceFingerprint,state.Report.TargetFingerprint,[selected.Id],SourceEndpoint:state.Report.SourceEndpoint,TargetEndpoint:state.Report.TargetEndpoint);
+        var routePlan=SqlServerAdapter.PlanCatalog(state,routeReq);
+        Check(routePlan.Script.Contains(hp!.Sql)&&routePlan.Script.Contains("Application-only review")&&
+            SqlServerNativeNullabilityReview.Prepare(routePlan,state.Report)is null,"actual direct nullability draft remains nonexecutable without native opaque review");
+        var forged=routePlan with{Changes=routePlan.Changes.Select(c=>c with{SelectionGranularity=SqlServerNativeNullabilityReview.ApplyLabel}).ToImmutableArray()};
+        var oldLabel=routePlan with{Changes=routePlan.Changes.Select(c=>c with{SelectionGranularity="Independent reviewed integer nullability tightening"}).ToImmutableArray()};
+        Check(SqlServerNativeNullabilityReview.Prepare(forged,state.Report)is null&&SqlServerNativeNullabilityReview.OwnsSelection(oldLabel,state.Report)&&
+            SqlServerNativeNullabilityReview.Prepare(oldLabel,state.Report)is null,"forged admitted or legacy label cannot fall through direct route");
+        var relaxHs=Heap(Side(true,false,true,2));var relaxHt=Heap(Side(false,false,false,2));
+        Check(SqlServerNativeNullabilityReview.Candidate(relaxHs,relaxHt,selected)is {Direction:Direction.Relax},"reverse exact native direct route recognized");
+        var legacyS=Heap(Side(false,false,true,17));var legacyT=Heap(Side(true,false,false,17));
+        Check(SqlServerNullabilityExport.Build(legacyS,legacyT,_=>"-- legacy logical recognition").ContainsKey(selected.Id)&&
+            SqlServerNativeNullabilityReview.Candidate(legacyS,legacyT,selected)is null,
+            "previously admitted ordinary bigint direct route remains unchanged");
         Console.WriteLine("Total: "+n);return 0;
     }
 }
