@@ -48,7 +48,7 @@ Para as operações de escrita, o alvo é uma operação funcional que pode ser 
 | Comparar objetos de origem e destino pelo catálogo | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#comparar-estrutura-e-dados) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#comparar-estrutura-e-dados) | F1 |
 | Criar schema vazio independente, owner = writer elegível | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-vazio-independente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-vazio-independente) | F1 |
 | Criar schema dbo-owned elegível (SQL Server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-vazio-independente) | — Não aplicável | F1 |
-| Criar outros schemas (com conteúdo, dependências ou owner diferente) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-composto-sql-server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-postgresql-com-uma-tabela) | F1 |
+| Criar ou completar schemas com conteúdo e dependências ordinárias | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-composto-sql-server) | [🟡 Sim, com restrições](CAPABILITY-RESTRICTIONS.md#criar-schema-postgresql-com-uma-tabela) | F1 |
 | Alterar owner, permissões ou configuração de schema existente | ❌ Não — só deteta | ❌ Não — só deteta | F2 |
 | Criar sequência inteira independente | ❌ Não — só gera SQL | ❌ Não — só gera SQL | F2 |
 | Criar sequência de outros tipos numéricos admitidos pelo motor | ❌ Não — só deteta | — Não aplicável | F2 |
