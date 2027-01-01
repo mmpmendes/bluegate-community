@@ -115,7 +115,7 @@ try { await app.RunAsync(); } finally { sweepCancel.Cancel(); await sweep; await
 record ConnectRequest(Engine Engine, string Source, string Target, bool LocalLab = false);
 record DataRequest(string Schema, string Table, string[]? Key, bool AllowLockingRead = false, int MaxSpoolMiB = 2048);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
-record ApplyRequest(string RevisionId,string ReviewHash,string PlanHash,string Confirmation,string? DestructiveConfirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,string Writer,bool ExistingRowsDefaultConfirmed=false,bool ExistingRowsConfirmed=false);
+record ApplyRequest(string RevisionId,string ReviewHash,string PlanHash,string Confirmation,string? DestructiveConfirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,string Writer,bool ExistingRowsDefaultConfirmed=false,bool ExistingRowsConfirmed=false,bool PhysicalRewriteConfirmed=false);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 record ReorderTrialRequest(string RevisionId,string ReviewHash,string PlanHash,string TrialHash,string Confirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,bool PreparationConfirmed,string Writer,string RestoredBackup);
 record ReorderTrialReview(string TrialHash,string Confirmation,int Rows,string Commands);
@@ -668,6 +668,9 @@ sealed class Workspace
                 await read.CheckDdlTriggerSafety(token);
                 if(ddlSpec?.SchemaComposition is { } composed&&!DdlApply.MatchesCompositionPhysical((ExportPlan)planValue,composed,a,b,ddlSpec.SchemaCompositionEvidenceSha256))
                     throw new PlanBlockedException("composition_physical","Exact original composed schema review is not bound to physical endpoints.");
+                if(ddlSpec?.SqlNativeWidening is { } nativeWidening&&
+                    !DdlApply.MatchesNativeWideningPhysical((ExportPlan)planValue,nativeWidening,a,b,ddlSpec.SqlNativeWideningEvidenceSha256))
+                    throw new PlanBlockedException("native_widen_physical","Exact native widening review is not bound to physical endpoints.");
                 if(ddlSpec?.ExistingRowsDefaultEffect is not null)ddlSpec=await DdlApply.BindAddDefaultHistory(ddlSpec,(ExportPlan)planValue,source!,read,a,b,token);
                 if(ddlSpec?.PgScalarWiden is {} pgWiden&&!pgWiden.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgScalarWidenEvidenceSha256))
                     throw new PlanBlockedException("pg_scalar_widen_review","Exact reviewed scalar widening metadata is not bound to physical endpoints.");
@@ -805,6 +808,8 @@ sealed class Workspace
                 (approval.Ddl?.PgScalarWiden is not {} pgWider||approval.ExistingRowsEffect!=pgWider.RewriteEffect||approval.Ddl.PgScalarWidenRewrite!=pgWider.ExpectedRewrite||
                     pgWider.ExpectedRewrite&&!r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("pg_scalar_widen_confirmation","Confirm the exact reviewed physical rewrite before dispatch.");
+            if(!DdlApply.RewriteConsentAccepted(approval.Ddl,r.PhysicalRewriteConfirmed))
+                throw new PlanBlockedException("physical_rewrite_confirmation_required","Confirm the explicitly reviewed potential physical rewrite; unrelated operations do not accept this confirmation.");
             if(p is ExportPlan width&&PostgreSqlAdapter.IsVarcharReview(width)&&width.PlanSha256!=r.PlanHash)
                 throw new PlanBlockedException("pg_varchar_review","Confirm the exact VARCHAR preview.");
             if(p is ExportPlan requiredScope&&requiredScope.Changes.Any(c=>SqlServerAddRequiredDefaultApply.IsGranularity(c.SelectionGranularity))&&
@@ -829,7 +834,7 @@ sealed class Workspace
             history.Add(new(DateTimeOffset.UtcNow,"Apply started — reconcile if no terminal result",p is ExportPlan ep?ep.SourceEndpoint:((DataExportPlan)p).SourceEndpoint,p is ExportPlan tp?tp.TargetEndpoint:((DataExportPlan)p).TargetEndpoint,0,approval.ReviewHash));
             // Consumed before dispatch; no retry on cancellation, failure, or ambiguous commit.
             return Start("apply",async token=>{using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(TimeSpan.FromMinutes(2));token=deadline.Token;ApplyOutcome result;
-                try{if(p is ExportPlan dd)result=await DdlApply.Execute(oldSource,oldTarget,writer,oldAdapter,dd,approval.Ddl!,approval.Source!,approval.Target!,token,approval.ExistingRowsEffect,r.ExistingRowsConfirmed,r.Reviewed,r.BackupConfirmed,r.MaintenanceConfirmed);
+                try{if(p is ExportPlan dd)result=await DdlApply.Execute(oldSource,oldTarget,writer,oldAdapter,dd,approval.Ddl!,approval.Source!,approval.Target!,token,approval.ExistingRowsEffect,r.ExistingRowsConfirmed,r.Reviewed,r.BackupConfirmed,r.MaintenanceConfirmed,r.PhysicalRewriteConfirmed);
                 else result=await new DataApply().ExecuteAsync(oldSource,oldTarget,writer,(DataExportPlan)p,currentJob!,readLock,approval.Source!,approval.Target!,token);}
                 catch(PlanBlockedException e){result=new("rejected",0,e.Code,e.Message);}
                 catch(OperationCanceledException){result=ApplyTerminalReceipt.Require(null);}

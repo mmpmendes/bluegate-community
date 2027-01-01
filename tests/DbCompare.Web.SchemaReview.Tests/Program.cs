@@ -8,6 +8,7 @@ if(args is ["--scalar-widen-web-policy"]){PgScalarWidenWebPolicyTests.Run();retu
 // Exercises the actual workspace with an in-memory provider. It does not open a database.
 var assembly=Assembly.Load("DbCompare.Web");
 AppendNullableClosedWebTests.Run(assembly);
+NativeWideningClosedWebTests.Run(assembly);
 PgNullableAppendWebPolicyTests.Run();
 PgScalarWidenWebPolicyTests.Run();
 var workspaceType=assembly.GetType("Workspace",true)!;

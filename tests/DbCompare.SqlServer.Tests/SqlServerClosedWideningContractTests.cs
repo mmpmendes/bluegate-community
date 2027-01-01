@@ -194,6 +194,24 @@ internal static class SqlServerClosedWideningContractTests
         Check(!SqlServerNativeWideningWriter.After(nativeReview,nativePost with{AllocationInventory="unreviewed"})&&
             !SqlServerNativeWideningWriter.Same(sideB,sideB with{AllocationInventory="changed allocation"}),
             "every observed native allocation unit participates in before and after proof");
+        var routeSource=source;var routeTarget=Snap(target.Objects.Where(o=>o.Key!=other).ToArray());
+        var state=SqlServerAdapter.CatalogOnly(routeSource,routeTarget,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",src.Physical,dst.Physical);
+        var d0=state.Report.Differences.Single(d=>d.Id==column.Id);
+        var req2=new SelectionRequest(state.Report.SourceFingerprint,state.Report.TargetFingerprint,[column.Id],SourceEndpoint:state.Report.SourceEndpoint,TargetEndpoint:state.Report.TargetEndpoint);
+        Check(d0.SelectionGranularity==SqlServerNativeWideningReview.DraftLabel&&d0.ExportSupported,"actual adapter owns new typed native integer scope even with gate closed");
+        var webPlan=SqlServerAdapter.PlanCatalog(state,req2);
+        Check(SqlServerNativeWideningReview.IsScope(webPlan)&&webPlan.Script.Contains(p0.Sql)&&webPlan.Script.Contains("Application-only review")&&
+            SqlServerNativeWideningReview.Prepare(webPlan,state.Report) is null,"application-only native widening review still blocked without qualified opaque witness");
+        var forged=webPlan with{Changes=webPlan.Changes.Select(c=>c with{SelectionGranularity=SqlServerNativeWideningReview.ApplyLabel}).ToImmutableArray()};
+        var legacy=webPlan with{Changes=webPlan.Changes.Select(c=>c with{SelectionGranularity="Independent reviewed finite widening (fresh physical and statistics evidence required)"}).ToImmutableArray()};
+        Check(SqlServerNativeWideningReview.OwnsSelection(legacy,state.Report)&&SqlServerNativeWideningReview.Prepare(legacy,state.Report) is null&&
+            SqlServerNativeWideningReview.Prepare(forged,state.Report) is null,"forged old/manual/admitted labels cannot fall through new typed scope");
+        var (oldS,oldT)=Pair(Column("varchar",8,0,0,false,collation),Column("varchar",32,0,0,false,collation));
+        Check(SqlServerClosedWideningContract.Analyze(oldS,oldT,column) is not null&&SqlServerNativeWideningReview.Candidate(oldS,oldT,column) is null,
+            "older admitted finite varchar route preserved unchanged");
+        Check(SqlServerNativeWideningReview.FirstScope(p0)&&!SqlServerNativeWideningReview.Admitted(p0)&&
+            !SqlServerNativeWideningReview.PrecisionNativeGatePassed&&!SqlServerNativeWideningReview.Admitted(decimalWide!)&&
+            !SqlServerNativeWideningReview.FirstScope(ts!),"finite/adjacent integer native admission and precision gate remain separate; other integer pairs unqualified");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

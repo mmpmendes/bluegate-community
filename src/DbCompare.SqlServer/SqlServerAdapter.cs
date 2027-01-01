@@ -617,6 +617,11 @@ ORDER BY s.name,t.name;
                 diffs.Add(new(id,key,action,null,b?.Definition,true,null,[],[Risk.Locking,Risk.Dependency,Risk.Security,Risk.PossibleDataLoss],null,"Verified independent DESTRUCTIVE drop export only (manual review)"));
                 continue;
             }
+            if(action==ChangeAction.Change&&SqlServerNativeWideningReview.Candidate(ac,bc,key) is {} nativeWidening)
+            {
+                diffs.Add(new(id,key,action,nativeWidening.Sql,b?.Definition,true,null,[],[Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerNativeWideningReview.DraftLabel));
+                continue;
+            }
             if(modules.TryGetValue(id,out var module))
             {
                 diffs.Add(new(id,key,action,module.Sql,b?.Definition,true,null,module.Dependencies,
@@ -1183,6 +1188,8 @@ ORDER BY s.name,t.name;
         }
         if(stable&&SqlServerAppendNullableReview.IsScope(plan))
             return await SqlServerAppendNullableReview.Qualify(plan,a,b,cancellationToken);
+        if(stable&&SqlServerNativeWideningReview.IsScope(plan))
+            return await SqlServerNativeWideningReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerVariableTableCreate.For(plan) is not null)
             return await SqlServerVariableTableCreate.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerCompoundTableCreate.For(plan) is not null)
@@ -1194,6 +1201,8 @@ ORDER BY s.name,t.name;
         var selected=Planning.CloseSelection(state.Report,selection);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerAppendNullableColumns.DraftLabel))
             return SqlServerAppendNullableReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
+        if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerNativeWideningReview.DraftLabel))
+            return SqlServerNativeWideningReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerVariableTableCreate.DraftLabel))
             return SqlServerVariableTableCreate.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(PlanCompositionManualReview(state,selection,selected) is { } composition)return composition;

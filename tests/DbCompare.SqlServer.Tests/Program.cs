@@ -4,6 +4,7 @@ using DbCompare.Core;
 using DbCompare.SqlServer;
 if(args is ["--typed-existing-default-fill-lab"])return await TypedExistingDefaultFillLab.Run();
 if(args is ["--typed-null-fill-offline"])return SqlServerTypedNullFillTests.Run();
+if(args is ["--additional-scalar-offline"])return SqlServerAdditionalScalarTests.Run();
 if(args is ["--integer-default-native-lab"])return await IntegerDefaultNativeLab.Run();
 if(args is ["--typed-default-native-offline"])return TypedDefaultNativeOffline.Run();
 if(args is ["--typed-default-native-lab"])return await TypedDefaultNativeLab.Run();

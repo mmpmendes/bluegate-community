@@ -97,3 +97,20 @@ Official references: [PG17 numeric types](https://www.postgresql.org/docs/17/dat
 [interval and timezone native limits](https://raw.githubusercontent.com/postgres/postgres/REL_17_STABLE/src/include/datatype/timestamp.h).
 
 Offline selector: `--additional-scalar-offline`.
+
+### Native read-only qualification fixture
+
+After the locked Release build, run the isolated disposable reference (exclusive Docker slot):
+```sh
+BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_ADDITIONAL_SCALAR_NATIVE_ONLY=1 \
+python3 -B tests/security/pg_additional_scalar_typed_native.py --candidate <frozen-root> --src <HEAD:src>
+```
+This uses three separate PG17.12 clusters and independently restored target,
+actual pinned catalogue/send metadata, full read-only tuple capture with
+explicit count, independent native SQL hex oracle and five driver PASS
+lines. Native inputs exercise signed zero, NaN, ±infinity, timetz offsets
+(including 24:00), interval mixed fields, field precision and range,
+duplicates and NULL associations. Negative malformed tokens and altered
+row multiplicity are offline controls on those actual native observations.
+No public operation gate is opened. No application of ADD or ALTER is
+claimed. Native fixture execution remains pending until a reserved slot.
