@@ -80,6 +80,8 @@ Este documento é o backlog executável para fechar **todas** as sete tarefas da
 
 ## F1-04 — Generalização de DEFAULT e CHECK
 
+[Plano de implementação detalhado F1-04](F1-04-IMPLEMENTATION-PLAN.md).
+
 **Estado inicial:** literais inteiros, alguns limites/aritimética e funções concretas qualificados; criação, substituição e remoção ainda dependem do tipo/nulabilidade e expressões muito específicas.
 
 ### Tarefas
