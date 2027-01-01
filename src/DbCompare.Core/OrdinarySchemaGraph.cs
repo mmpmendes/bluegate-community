@@ -181,13 +181,18 @@ public static class OrdinarySchemaGraph
                 ids.Add(o.Id);
             }
         var inventory=ImmutableArray.CreateBuilder<OrdinarySchemaNode>(ordered.Length);
+        var states=new Dictionary<string,OrdinarySchemaState>(IdComparer);
         foreach(var m in ordered)
         {
             var a=source[m.Key.Id];target.TryGetValue(a.Id,out var b);differences.TryGetValue(a.Id,out var diff);
             var nameCollision=Slots(report.Engine,m.Key).Any(slot=>targetSlots.TryGetValue(slot,out var ids)&&ids.Any(id=>id!=a.Id));
             var equal=b is not null&&b.Key==a.Key&&b.Supported&&a.Definition==b.Definition&&!b.Dependencies.IsDefault&&a.Dependencies.ToHashSet(IdComparer).SetEquals(b.Dependencies)&&diff is null;
             var absent=b is null&&(diff is null||diff.Key==a.Key&&diff.Action==ChangeAction.Add&&diff.TargetDefinition is null);
-            var state=nameCollision?OrdinarySchemaState.Collision:equal?OrdinarySchemaState.Equivalent:absent?OrdinarySchemaState.Absent:OrdinarySchemaState.Collision;
+            // An observed equal child cannot have an absent or conflicting
+            // required parent/backing dependency. Such contradictory catalog
+            // coverage is collision/indeterminate, not an executable repair.
+            var state=nameCollision?OrdinarySchemaState.Collision:equal&&m.Dependencies.All(d=>states[d]==OrdinarySchemaState.Equivalent)?OrdinarySchemaState.Equivalent:absent?OrdinarySchemaState.Absent:OrdinarySchemaState.Collision;
+            states.Add(a.Id,state);
             inventory.Add(new(m.Kind,m.Key,state,ModelJson.Hash(a.Definition),m.Dependencies));
         }
         return inventory.MoveToImmutable();

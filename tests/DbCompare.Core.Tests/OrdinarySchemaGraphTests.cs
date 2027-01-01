@@ -61,6 +61,9 @@ internal static class OrdinarySchemaGraphTests
             Reject("schema_graph_collision",()=>OrdinarySchemaGraph.Build(collision,Request(collision,schema),schema,members,true),check);
             var changed=Report(source,[objects.Single(o=>o.Id==schema.Id),objects.Single(o=>o.Id==child.Id) with{Definition="different existing table"}]);
             Reject("schema_graph_collision",()=>OrdinarySchemaGraph.Build(changed,Request(changed,schema),schema,members,true),check);
+            var orphanedTarget=Report(source,[objects.Single(o=>o.Id==schema.Id),objects.Single(o=>o.Id==pkIx.Id)]);
+            check(OrdinarySchemaGraph.Inspect(orphanedTarget,schema,members,true).Single(n=>n.Id==pkIx.Id).State==OrdinarySchemaState.Collision,engine+" contradictory equivalent backing index without its constraint is not accepted");
+            Reject("schema_graph_collision",()=>OrdinarySchemaGraph.Build(orphanedTarget,Request(orphanedTarget,schema),schema,members,true),check);
             var unknown=Report(CatalogSnapshot.Create(engine,objects.Append(new CatalogObject(new(ObjectKind.View,"s","unmodeled"),"unsupported",false,"not scoped",[schema.Id])),[]),[]);
             Reject("schema_graph_incomplete_scope",()=>OrdinarySchemaGraph.Build(unknown,Request(unknown,schema),schema,members,true),check);
             Reject("schema_graph_incomplete_scope",()=>OrdinarySchemaGraph.Build(report,Request(report,schema),schema,members.Where(n=>n.Key!=ix),true),check);
