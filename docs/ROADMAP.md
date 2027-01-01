@@ -21,6 +21,8 @@ As fases são a ordem de trabalho principal. Melhorias independentes ou validaç
 
 ### F1. DDL essencial — em curso
 
+[Plano detalhado de conclusão F1 (sete frentes e 39 linhas rastreáveis)](F1-COMPLETION-PLAN.md).
+
 **Estado após a [PR #51](https://github.com/mmpmendes/bluegate-community/pull/51) e lote de clustering nativo:** 39 linhas F1, 76 combinações operação/motor com suporte restrito, zero sem aplicação no recorte nativo esperado e duas não aplicáveis. A alteração aprovada distingue clustering mantido SQL Server de preferência/reorganização pontual PostgreSQL. Isto não equivale à conclusão da fase nem é uma percentagem de conclusão: as restrições de cada família continuam por alargar. Próximas prioridades de implementação:
 
 - [ ] SQL Server: ampliar a criação composta de schema novo além do grafo dbo, duas heaps, PK/UNIQUE/IX ASC e FK NO ACTION já qualificado; outros owners apenas legitimamente autorizados. Não criar contas, copiar direitos ou conceder privilégios.
