@@ -25,17 +25,33 @@ internal static class SqlServerNativeNullabilityReview
     static readonly ConditionalWeakTable<ExportPlan,Draft> Drafts=new();
     static readonly ConditionalWeakTable<ExportPlan,Bound> Qualified=new();
 
+    // The previously prepared narrow native gate is unchanged. Broader
+    // physical component and explicit ACL observations are two independent
+    // qualifications: passing one never admits the other implicitly.
+    internal static bool ComponentNativeGatePassed=>false;
+    internal static bool ExplicitAclNativeGatePassed=>false;
+    internal static bool HasComponents(SqlServerDirectNullabilityContract.Proposal p)=>p.PreservedComponents.Any(c=>c.Kind is ObjectKind.Constraint or ObjectKind.Index);
+    internal static bool HasExplicitScope(SqlServerDirectNullabilityContract.Proposal p)=>
+        p.SourceAcl.Profile==SqlServerDirectNullabilityContract.AclProfile.ExplicitAssignments||p.TargetAcl.Profile==SqlServerDirectNullabilityContract.AclProfile.ExplicitAssignments;
+    internal static bool RequiresOwnerReference(SqlServerDirectNullabilityContract.Proposal p)=>
+        p.TargetAcl.Profile==SqlServerDirectNullabilityContract.AclProfile.ExplicitAssignments;
+    // ActualOwnerReference comes only from the native original-login,
+    // database owner SID, dbo principal and non-sysadmin observation.
+    // A role membership or VIEW DEFINITION claim is never a substitute.
+    internal static bool OwnerReferenceMatches(SqlServerDirectNullabilityContract.Proposal p,SqlServerDirectNullabilityContract.NativeAclObservation? target)=>
+        target is {CompleteMetadata:true,Visibility:{ViewDefinition:true,ViewSecurityDefinition:true}}&&
+        (!RequiresOwnerReference(p)||target is {ActualOwnerReference:true,Access:{OriginalLogin:true,Sysadmin:false,Select:true}});
     internal static bool Admitted(SqlServerDirectNullabilityContract.Proposal p)=>SqlServerNativeDirectNullability.NativeGatePassed&&
-        p.SourceAcl.Profile==SqlServerDirectNullabilityContract.AclProfile.Ordinary&&p.TargetAcl.Profile==SqlServerDirectNullabilityContract.AclProfile.Ordinary&&p.PreservedComponents.All(c=>c.Kind==ObjectKind.Column);
+        (!HasComponents(p)||ComponentNativeGatePassed)&&(!HasExplicitScope(p)||ExplicitAclNativeGatePassed);
     internal static SqlServerDirectNullabilityContract.Proposal? Candidate(CatalogSnapshot source,CatalogSnapshot target,ObjectKey column)
     {
         if(column.Kind!=ObjectKind.Column||column.Parent is null)return null;
         var p=SqlServerDirectNullabilityContract.Analyze(source,target,column);
-        if(p is null||p.SourceAcl.Profile!=SqlServerDirectNullabilityContract.AclProfile.Ordinary||
-            p.TargetAcl.Profile!=SqlServerDirectNullabilityContract.AclProfile.Ordinary||p.PreservedComponents.Any(c=>c.Kind!=ObjectKind.Column))return null;
+        if(p is null||p.Before.Length<2||p.PreservedComponents.Any(c=>c.Kind is not (ObjectKind.Column or ObjectKind.Constraint or ObjectKind.Index)))return null;
         // Pure recognition only: an existing ordinary legacy integer path
         // retains its original physical guard, labels and application logic.
-        // Explicit ACL owner-reviewed, fill and reconstruction stay separate.
+        // Legacy one-column explicit ACL owner-reviewed scope cannot enter
+        // this multi-column path. Fill and reconstruction stay separate.
         var kind=p.Before.Single(c=>c.Key==column).Type.Kind;
         return (kind is NativeScalarKind.TinyInt or NativeScalarKind.SmallInt or NativeScalarKind.Int or NativeScalarKind.BigInt)&&
             SqlServerNullabilityExport.Build(source,target,_=>"-- legacy logical recognition").ContainsKey(column.Id)?null:p;
@@ -62,11 +78,17 @@ internal static class SqlServerNativeNullabilityReview
             " THROW 50000, 'Review target database', 1;\nTHROW 50000, 'Application-only review; use Bluegate after native admission', 1;\n"+p.Sql+"\n";
         var plan=Planning.CreatePlan(report,request,selected,script,Warnings(p));Drafts.Add(plan,new(plan,report,request,delta.Key,source,target));return plan;
     }
-    static ImmutableArray<string> Warnings(SqlServerDirectNullabilityContract.Proposal p)=>[
-        p.RequiresNoHistoricalNulls?"Direct NOT NULL: existing NULL values prevent this operation. No values will be filled or modified; existing ALTER, SELECT and UPDATE permissions required.":
-        "Direct NULL relaxation: existing values are preserved; future NULL values become permitted. Existing ALTER and SELECT permissions required.",
-        "Exact existing native type, no DEFAULT, no reconstruction or source row copy. Verified backup and exclusive maintenance required."
-    ];
+    static ImmutableArray<string> Warnings(SqlServerDirectNullabilityContract.Proposal p)
+    {
+        var warnings=ImmutableArray.CreateBuilder<string>();
+        warnings.Add(p.RequiresNoHistoricalNulls?"Direct NOT NULL: existing NULL values prevent this operation. No values will be filled or modified; existing ALTER, SELECT and UPDATE permissions required.":
+            "Direct NULL relaxation: existing values are preserved; future NULL values become permitted. Existing ALTER and SELECT permissions required.");
+        warnings.Add("Exact existing native type; an existing named DEFAULT is retained and never evaluated. No fill, reconstruction or source row copy. Verified backup and exclusive maintenance required.");
+        if(HasComponents(p))warnings.Add("Compatible named constraints/keys/indexes and their original native allocations, IDs, definitions and unrelated columns must remain exact. Selected dependent CHECK/key/index is not supported.");
+        if(HasExplicitScope(p))warnings.Add("Existing explicit permission assignments, principal identities, roles and raw native ACL inventory must remain unchanged. No grants, role or owner changes.");
+        if(RequiresOwnerReference(p))warnings.Add("Explicit destination ACL: the destination comparison connection must authenticate as the actual non-sysadmin database owner (original login, owner SID, dbo database principal), independently of the separate ordinary writer. VIEW DEFINITION and VIEW SECURITY DEFINITION alone do not prove owner reference.");
+        return warnings.ToImmutable();
+    }
     internal static async Task<ExportPlan> Qualify(ExportPlan p,string source,string target,CancellationToken token)
     {
         if(!Drafts.TryGetValue(p,out var draft)||!ReferenceEquals(p,draft.Plan)||
@@ -79,7 +101,7 @@ internal static class SqlServerNativeNullabilityReview
             await using var st=(SqlTransaction)await a.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
             await using var tt=(SqlTransaction)await b.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
             var native=await SqlServerNativeDirectNullability.Capture(draft.Report,draft.Request,draft.Column,a,st,b,tt,token);
-            if(native is null||!SqlServerDropExport.SameObservation(draft.Source,native.Source.Acl.Physical)||
+            if(native is null||!OwnerReferenceMatches(proposal,native.Target.Acl)||!SqlServerDropExport.SameObservation(draft.Source,native.Source.Acl.Physical)||
                 !SqlServerDropExport.SameObservation(draft.Target,native.Target.Acl.Physical)||
                 native.Contract.Proposal.Sql!=proposal.Sql||native.Contract.Proposal.ExpectedTarget.Fingerprint!=proposal.ExpectedTarget.Fingerprint)return p;
             await st.CommitAsync(token);await tt.CommitAsync(token);
@@ -100,12 +122,12 @@ internal static class SqlServerNativeNullabilityReview
             d.Key!=selected.Key||!d.Risks.SequenceEqual(selected.Risks)||!d.Dependencies.SequenceEqual(selected.Dependencies)||
             Candidate(report.Source,report.Target,selected.Key) is not {} proposal||!Admitted(proposal))return null;
         var native=bound.Native;
-        if(proposal.Sql!=native.Contract.Proposal.Sql||proposal.ExpectedTarget.Fingerprint!=native.Contract.Proposal.ExpectedTarget.Fingerprint||
+        if(!OwnerReferenceMatches(proposal,native.Target.Acl)||proposal.Sql!=native.Contract.Proposal.Sql||proposal.ExpectedTarget.Fingerprint!=native.Contract.Proposal.ExpectedTarget.Fingerprint||
             !SqlServerNativeDirectNullability.Same(native.Source,native.Source)||!SqlServerNativeDirectNullability.Same(native.Target,native.Target))return null;
         return new(bound);
     }
     internal static bool Matches(Bound old,ExportPlan fresh)=>!old.Consumed&&Qualified.TryGetValue(fresh,out var next)&&!next.Consumed&&
-        Admitted(old.Native.Contract.Proposal)&&fresh.PlanSha256==old.Plan.PlanSha256&&fresh.Script==old.Plan.Script&&
+        Admitted(old.Native.Contract.Proposal)&&OwnerReferenceMatches(old.Native.Contract.Proposal,old.Native.Target.Acl)&&fresh.PlanSha256==old.Plan.PlanSha256&&fresh.Script==old.Plan.Script&&
         SqlServerNativeDirectNullability.Digest(old.Native)==SqlServerNativeDirectNullability.Digest(next.Native);
 }
 
@@ -121,7 +143,7 @@ internal sealed class SqlServerNativeNullabilityExecution(SqlServerNativeNullabi
     internal bool MatchesPhysical(ObservedSqlDatabase a,ObservedSqlDatabase b)=>bound.Native.Source.Acl.Physical.Identity==a&&bound.Native.Target.Acl.Physical.Identity==b;
     internal async Task<SqlServerNativeDirectNullability.Witness> VerifyBefore(SqlConnection source,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
     {
-        if(!SqlServerNativeNullabilityReview.Admitted(bound.Native.Contract.Proposal)||!bound.Consume())
+        if(!SqlServerNativeNullabilityReview.Admitted(bound.Native.Contract.Proposal)||!SqlServerNativeNullabilityReview.OwnerReferenceMatches(bound.Native.Contract.Proposal,bound.Native.Target.Acl)||!bound.Consume())
             throw new PlanBlockedException("native_direct_nullability_review","Exact unconsumed direct nullability review required.");
         return await SqlServerNativeDirectNullability.VerifyBefore(bound.Native,source,st,writer,wt,token);
     }

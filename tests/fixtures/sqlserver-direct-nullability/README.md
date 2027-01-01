@@ -74,3 +74,76 @@ proposed. Other DEFAULT expressions, selected CHECK/key/index, any identity
 column in the ordinary tuple, clustered/unsupported constraints, unknown
 permission scopes, nonordinary tables and all data-changing fill/rebuild
 operations remain separately scoped and unqualified.
+
+## Multi-column normal Web review with compatible components and explicit ACL
+
+The independently modeled direct scope includes unchanged named DEFAULT,
+unaffected compatible CHECK, PK/UQ backing index and standalone compatible
+index components. The selected column cannot be an indexed key, dependent
+CHECK expression, identity or an incompatible change. DEFAULT is retained
+without evaluation; direct tightening rejects existing NULL values before
+any statement is sent. Source and destination catalogs, complete row tuple
+proof, original physical table/component IDs and allocations, and actual
+native security/permission inventory remain enforced. Component and explicit
+ACL gates are distinct and remain false independently of the previous narrow
+ordinary gate. Legacy one-column integer and owner-reviewed ACL routes
+remain separate.
+
+For the existing `bg_sql_null_acl` fixture in
+`tests/security/sql_direct_nullability_typed_native.py`, use the same
+three-endpoint isolated laboratory with the actual source reader and
+destination **owner reference as the comparison target connection**.
+The normal Connect request is:
+
+* Source: original `dbcmp_reader` on source (full metadata/security
+  visibility and table SELECT).
+* Target: original `dbcmp_owner` on destination, the actual non-sysadmin
+  database owner (owner SID = SUSER_SID(ORIGINAL_LOGIN()), effective
+  database principal dbo, no impersonation) with full metadata, security
+  and row visibility. Merely granting VIEW DEFINITION/VIEW SECURITY
+  DEFINITION, or being a db_owner role member, does not establish the
+  required independent actual owner reference.
+* Writer: distinct named `dbcmp_writer` on that same destination, not
+  the source reader, target owner, sysadmin or db_owner. Existing effective
+  table ALTER and SELECT and, for tightening, UPDATE are required, plus
+  complete VIEW DEFINITION / VIEW SECURITY DEFINITION and relevant catalog
+  SELECT access. No CONTROL SERVER, database CONTROL, impersonation, new
+  grant, role switch, ownership change or permission elevation.
+
+The fixture's pre-existing GRANT on payload, DENY on unrelated keep column
+for the independent probe, and actual writer grant are ordinary native
+assignments. They must be observed and retained exactly; the probe's DENY
+must not be mistaken for the actual writer's effective access. Run ordinary
+component-only `bg_sql_null_tighten` and `bg_sql_null_relax`, and explicit
+`bg_sql_null_acl` with these genuine principals; preserve source, independent
+restored target, all data tuples, native physical identities, and original
+DEFAULT/CHECK/key/index definitions and ACL inventory. Use distinct
+disposable target data containing NULL for the incompatible case and require
+pre-dispatch rejection (no update or fill). Try explicit target case with
+the original ordinary `dbcmp_reader` instead of owner: the review must
+remain application-only, not qualify. Try same target owner as writer and
+writer lacking effective ALTER/SELECT (or UPDATE for NOT NULL): reject.
+No actual rights are changed to force eligibility.
+
+Normal review labels are unchanged:
+`Catalog-verified native direct nullability (application-only review)`
+and (only after proper qualification)
+`Independently reviewed SQL Server native direct nullability`.
+The existing `sqlNativeNullabilityEvidenceSha256` binds the native
+review. The draft warning explicitly names the independent true owner
+profile when destination ACL is explicit.
+
+### Separate compatible DEFAULT overlap
+
+A supported ordinary table with an unchanged named selected DEFAULT can
+have two different operations. A comparison-only, read-only full native
+fill observation may expose the **separate explicit historical fill draft**
+when actual destination NULL rows have been proven, without granting any
+execution capability. The fill binds the exact NULL count, typed effect
+hash, and explicit confirmation; Apply never converts a direct operation
+into fill. If no NULLs exist or no positive independent observation is
+available, the direct draft remains direct. A direct plan cannot be
+intercepted by a historical fill recognizer, and a generic relabel cannot
+bypass either opaque review. Existing positive single-column legacy fill
+and owner-reviewed ACL pathways remain unchanged. Actual normal Web probes
+for these distinctions are still pending.

@@ -284,9 +284,36 @@ internal static class SqlServerDirectNullabilityContractTests
         var hp=SqlServerNativeNullabilityReview.Candidate(hs,ht,selected);
         Check(hp is {Before.Length:3,Direction:Direction.Tighten}&&!SqlServerNativeNullabilityReview.Admitted(hp),
             "ordinary multicolumn native direct nullability recognized without activating gate");
-        Check(SqlServerNativeNullabilityReview.Candidate(hs,Heap(Side(true,true,false,2)),selected)is null&&
-            SqlServerNativeNullabilityReview.Candidate(Side(false,false,true,2),Side(true,false,false,2),selected)is null,
-            "explicit owner ACL and indexed heap not intercepted");
+        var aclOnly=SqlServerNativeNullabilityReview.Candidate(hs,Heap(Side(true,true,false,2)),selected);
+        var componentsOnly=SqlServerNativeNullabilityReview.Candidate(Side(false,false,true,2),Side(true,false,false,2),selected);
+        var aclAndComponents=SqlServerNativeNullabilityReview.Candidate(source,target,selected);
+        Check(aclOnly is not null&&SqlServerNativeNullabilityReview.RequiresOwnerReference(aclOnly)&&
+            !SqlServerNativeNullabilityReview.HasComponents(aclOnly)&&componentsOnly is not null&&SqlServerNativeNullabilityReview.HasComponents(componentsOnly)&&
+            !SqlServerNativeNullabilityReview.HasExplicitScope(componentsOnly)&&aclAndComponents is not null&&
+            SqlServerNativeNullabilityReview.HasComponents(aclAndComponents)&&SqlServerNativeNullabilityReview.RequiresOwnerReference(aclAndComponents),
+            "compatible components, explicit ACL and combined multi-column scope are separately recognized");
+        Check(!SqlServerNativeNullabilityReview.ComponentNativeGatePassed&&!SqlServerNativeNullabilityReview.ExplicitAclNativeGatePassed&&
+            !SqlServerNativeNullabilityReview.Admitted(aclOnly!)&&!SqlServerNativeNullabilityReview.Admitted(componentsOnly!)&&!SqlServerNativeNullabilityReview.Admitted(aclAndComponents!),
+            "component and explicit ACL gates remain independently closed");
+        var actualOwner=b with{Access=new EffectiveAccess(true,false,true,false,true,true,true,true)};
+        Check(SqlServerNativeNullabilityReview.OwnerReferenceMatches(aclAndComponents!,actualOwner)&&
+            !SqlServerNativeNullabilityReview.OwnerReferenceMatches(aclAndComponents!,actualOwner with{ActualOwnerReference=false})&&
+            !SqlServerNativeNullabilityReview.OwnerReferenceMatches(aclAndComponents!,actualOwner with{Access=actualOwner.Access! with{Sysadmin=true}})&&
+            !SqlServerNativeNullabilityReview.OwnerReferenceMatches(aclAndComponents!,actualOwner with{Access=actualOwner.Access! with{OriginalLogin=false}})&&
+            !SqlServerNativeNullabilityReview.OwnerReferenceMatches(aclAndComponents!,actualOwner with{Visibility=new(true,false)}),
+            "actual independent owner required; role, impersonation and incomplete metadata cannot substitute");
+        Check(SqlServerNativeNullabilityReview.Candidate(Side(false,false,true,affectedPk:true),Side(true,true,false,affectedPk:true),selected)is null&&
+            SqlServerNativeNullabilityReview.Candidate(Side(false,false,true,affectedCheck:true),Side(true,true,false,affectedCheck:true),selected)is null,
+            "selected dependent key/index or CHECK still rejected");
+        var broadTarget=CatalogSnapshot.Create(Engine.SqlServer,target.Objects.Where(o=>o.Key!=other),target.CoverageLimits);
+        var broadState=SqlServerAdapter.CatalogOnly(source,broadTarget,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",a.Physical,b.Physical);
+        var broadReport=broadState.Report;
+        var broadReq=new SelectionRequest(broadReport.SourceFingerprint,broadReport.TargetFingerprint,[selected.Id],SourceEndpoint:broadReport.SourceEndpoint,TargetEndpoint:broadReport.TargetEndpoint);
+        var broadPlan=SqlServerAdapter.PlanCatalog(broadState,broadReq);
+        Check(broadReport.Differences.Single(d=>d.Id==selected.Id).SelectionGranularity==SqlServerNativeNullabilityReview.DraftLabel&&
+            broadPlan.Script.Contains(p.Sql)&&!p.Sql.Contains("UPDATE")&&broadPlan.Warnings.Any(w=>w.Contains("actual non-sysadmin database owner"))&&
+            broadPlan.Warnings.Any(w=>w.Contains("constraints/keys/indexes"))&&SqlServerNativeNullabilityReview.Prepare(broadPlan,broadReport)is null,
+            "actual multicolumn component and ACL direct review remains closed with exact owner warning, no fill");
         var state=SqlServerAdapter.CatalogOnly(hs,ht,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",
             a.Physical,b.Physical);
         var d=state.Report.Differences.Single(x=>x.Id==selected.Id);

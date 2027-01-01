@@ -282,7 +282,7 @@ sealed class Workspace
                 var result=await DdlAddDefaultPreview.Promote(await adapter!.CompareAsync(source!,target!,token),source!,target!,token);
                 result=await DdlFill.Promote(result,source!,target!,token);
                 result=await DdlSqlFill.Promote(result,source!,target!,token);
-                result=SqlServerNativeFillReview.Promote(result);
+                result=await DdlNativeFill.Promote(result,source!,target!,token);
                 result=await DdlExplicitAcl.Promote(result,source!,target!,token);
                 var summary = selection is null ? null :
                     await DdlAddDefaultPreview.NullFill(result, selection, source!, target!, token);

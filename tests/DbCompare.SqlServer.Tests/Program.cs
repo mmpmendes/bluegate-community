@@ -1676,6 +1676,7 @@ var explicitRelax=AutoRelaxState(autoRelaxA,Acl(autoRelaxB,explicitRows));
 var explicitTighten=AutoRelaxState(autoRelaxB,Acl(autoRelaxA,explicitRows));
 
 Check(SqlServerExplicitAclNullability.Describe(explicitRelax.Report,Selection(explicitRelax.Report,relaxA[1].Id)) is {Tightening:false},"Explicit ACL relaxation structurally qualified");
+Check(SqlServerNativeNullabilityReview.Candidate(explicitRelax.Report.Source,explicitRelax.Report.Target,relaxA[1].Key)is null&&SqlServerNativeNullabilityReview.Candidate(explicitTighten.Report.Source,explicitTighten.Report.Target,relaxA[1].Key)is null,"legacy one-column ACL review remains outside multi-column direct scope");
 Check(SqlServerExplicitAclNullability.Describe(explicitTighten.Report,Selection(explicitTighten.Report,relaxA[1].Id)) is {Tightening:true},"Explicit ACL tightening structurally qualified");
 Check(SqlServerExplicitAclNullability.Describe(autoRelaxState.Report,Selection(autoRelaxState.Report,relaxA[1].Id)) is null,"Ordinary route stays separate");
 Check(SqlServerExplicitAclNullability.Describe(explicitRelax.Report,Selection(explicitRelax.Report,relaxA[0].Id)) is null,"Explicit ACL requires exact column selection");

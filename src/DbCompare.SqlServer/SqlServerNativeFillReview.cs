@@ -68,10 +68,32 @@ internal static class SqlServerNativeFillReview
         return found.Count==0?report:report with{Differences=report.Differences.Select(d=>found.ContainsKey(d.Id)?d with
             {ExportSupported=true,UnsupportedReason=null,Dependencies=[],Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=DraftLabel}:d).ToImmutableArray()};
     }
+    // Compare-only overlap resolution: a compatible selected DEFAULT can
+    // be used by both shape recognizers. A complete read-only native fill
+    // observation proving at least one NULL can present a separate explicit
+    // fill draft. It never authorizes Apply or falls back during execution.
+    internal static async Task<ComparisonReport> PromoteObservedNulls(ComparisonReport report,ObjectKey column,SqlConnection source,SqlTransaction st,
+        SqlConnection target,SqlTransaction tt,CancellationToken token)
+    {
+        if(report.Differences.SingleOrDefault(d=>d.Key==column) is not {SelectionGranularity:SqlServerNativeNullabilityReview.DraftLabel} delta||
+            Describe(report,column) is not {} c)return report;
+        var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[column.Id],false,false,report.SourceEndpoint,report.TargetEndpoint);
+        var signed=c.Signed is not null?await SqlServerNativeExistingDefaultFill.Capture(report,request,column,source,st,target,tt,token):null;
+        var typed=c.Typed is not null?await SqlServerTypedNullFill.Capture(report,request,column,source,st,target,tt,token):null;
+        var count=signed?.Effect.NullCount??typed?.Effect.NullCount;
+        if(count is not >0)return report;
+        var raw=report.Source.Objects.Single(o=>o.Key==column).Definition;
+        return report with{Differences=report.Differences.Replace(delta,delta with{SourceDefinition=raw,ExportSupported=true,UnsupportedReason=null,
+            Dependencies=[],Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=DraftLabel})};
+    }
     internal static bool IsScope(ExportPlan p)=>Drafts.TryGetValue(p,out _)||Qualified.TryGetValue(p,out _)||
         p.Changes.Any(c=>c.SelectionGranularity is DraftLabel or ApplyLabel);
     internal static bool OwnsSelection(ExportPlan p,ComparisonReport report)=>IsScope(p)||p.Engine==Engine.SqlServer&&
+        // An actual direct-labelled plan for the direct-labelled comparison
+        // has its own opaque gate. Never consume it as a historical fill.
+        // A forged generic label still cannot bypass either route.
         report.Differences.Any(d=>d.Key is {Kind:ObjectKind.Column,Parent:not null}&&
+            !(d.SelectionGranularity==SqlServerNativeNullabilityReview.DraftLabel&&SqlServerNativeNullabilityReview.IsScope(p))&&
             (p.Included.Contains(d.Id)||p.Included.Contains(new ObjectKey(ObjectKind.Table,d.Key.Schema,d.Key.Parent).Id))&&Describe(report,d.Key) is not null);
     internal static ExportPlan Plan(ComparisonReport report,SelectionRequest request)
     {

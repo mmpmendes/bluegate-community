@@ -140,6 +140,19 @@ internal static class SqlServerTypedNullFillTests
         Check(SqlServerNativeFillReview.Describe(FillReport(src,Side(true,"nvarchar",16,0,0,null,coll,false)),column)is null&&
             SqlServerNativeFillReview.Describe(FillReport(dst,src),column)is null&&
             SqlServerNativeNullabilityReview.Candidate(src,dst,column)is null,"no missing-default or relaxation fill; direct NULL and historical fill disjoint");
+        var overlapReport=FillReport(Side(false,"int",4,10,0,"((-7))"),Side(true,"int",4,10,0,"((-7))",source:false));
+        var directCandidate=SqlServerNativeNullabilityReview.Candidate(overlapReport.Source,overlapReport.Target,column);
+        Check(directCandidate is not null,"signed unchanged compatible DEFAULT supports separate direct candidate");
+        var directReport=overlapReport with{Differences=overlapReport.Differences.Select(d=>d with{ExportSupported=true,UnsupportedReason=null,
+            SourceDefinition=directCandidate!.Sql,SelectionGranularity=SqlServerNativeNullabilityReview.DraftLabel,Risks=[Risk.Locking,Risk.Dependency,Risk.Security]}).ToImmutableArray()};
+        var directReq=new SelectionRequest(directReport.SourceFingerprint,directReport.TargetFingerprint,[column.Id],SourceEndpoint:directReport.SourceEndpoint,TargetEndpoint:directReport.TargetEndpoint);
+        var directPlan=Planning.CreatePlan(directReport,directReq,[column.Id],directCandidate!.Sql,[]);
+        Check(SqlServerNativeFillReview.Describe(directReport,column)is not null&&SqlServerNativeFillReview.Promote(directReport)==directReport&&
+            !SqlServerNativeFillReview.OwnsSelection(directPlan,directReport)&&SqlServerNativeNullabilityReview.OwnsSelection(directPlan,directReport),
+            "direct overlap remains direct without positive independent historical NULL observation");
+        var forgedDirect=directPlan with{Changes=directPlan.Changes.Select(c=>c with{SelectionGranularity="unrelated generic ALTER"}).ToImmutableArray()};
+        Check(SqlServerNativeFillReview.OwnsSelection(forgedDirect,directReport)&&SqlServerNativeNullabilityReview.OwnsSelection(forgedDirect,directReport),
+            "generic relabel cannot bypass either direct or explicit historical fill gate");
         Console.WriteLine("Total: "+n);return 0;
     }
 }
