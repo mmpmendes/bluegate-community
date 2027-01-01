@@ -5,6 +5,7 @@ static void Block(string code,Action action){try{action();}catch(PlanBlockedExce
 OrdinarySchemaReviewTests.Run(Check);
 await TransactionCompletionTests.Run(Check);
 OrdinarySchemaGraphTests.Run(Check);
+OrdinarySchemaGraphPermutationTests.Run(Check);
 foreach(var consent in Enumerable.Range(0,8))
 {
     bool approvedReview=(consent&1)!=0,approvedBackup=(consent&2)!=0,approvedMaintenance=(consent&4)!=0;
