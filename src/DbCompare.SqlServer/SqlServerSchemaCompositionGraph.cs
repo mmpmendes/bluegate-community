@@ -27,7 +27,7 @@ internal static class SqlServerSchemaCompositionGraph
 
     // The new variable-shape proposal binds the catalog owner explicitly. The
     // previous dbo-only call and admitted writer remain unchanged.
-    internal static Proposal? BuildForOwner(CatalogSnapshot source,CatalogSnapshot target,ObjectKey schemaKey,string expectedOwner)
+    internal static Proposal? BuildForOwner(CatalogSnapshot source,CatalogSnapshot target,ObjectKey schemaKey,string expectedOwner,bool existingNamespace=false)
     {
         try
         {
@@ -35,11 +35,24 @@ internal static class SqlServerSchemaCompositionGraph
                 schemaKey.Name!=schemaKey.Schema||!Safe(schemaKey.Name)||!source.CoverageLimits.Contains("SQL Server catalog major version: 16")||
                 !target.CoverageLimits.Contains("SQL Server catalog major version: 16"))return null;
             var group=source.Objects.Where(o=>string.Equals(o.Key.Schema,schemaKey.Name,StringComparison.OrdinalIgnoreCase)).ToArray();
-            if(target.Objects.Any(o=>string.Equals(o.Key.Schema,schemaKey.Name,StringComparison.OrdinalIgnoreCase))||
+            var targetGroup=target.Objects.Where(o=>string.Equals(o.Key.Schema,schemaKey.Name,StringComparison.OrdinalIgnoreCase)).ToArray();
+            if((!existingNamespace&&targetGroup.Length!=0)||(existingNamespace&&targetGroup.All(o=>o.Key!=schemaKey))||
                 group.Any(o=>o.Key.Schema!=schemaKey.Name||!o.Supported||!Safe(o.Key.Name)||o.Key.Name.StartsWith("<system-generated:",StringComparison.Ordinal)||
                     o.Key.Kind is not (ObjectKind.Schema or ObjectKind.Table or ObjectKind.Column or ObjectKind.Constraint or ObjectKind.Index)))return null;
             var all=group.ToDictionary(o=>o.Id,StringComparer.Ordinal);
             var ids=all.Keys.ToHashSet(StringComparer.Ordinal);
+            // Existing namespace scope initially accepts complete equivalent
+            // existing tables, not modifying an existing object piecemeal.
+            // A target-only object within this namespace or a changed nested
+            // definition is not silently dropped or recreated.
+            if(existingNamespace&&targetGroup.Any(t=>!all.TryGetValue(t.Id,out var a)||a.Key!=t.Key||!t.Supported||
+                a.Definition!=t.Definition||!a.Dependencies.ToHashSet(StringComparer.Ordinal).SetEquals(t.Dependencies)))return null;
+            if(existingNamespace)
+            {
+                var present=targetGroup.Select(t=>t.Id).ToHashSet(StringComparer.Ordinal);
+                foreach(var table in group.Where(o=>o.Key.Kind==ObjectKind.Table))
+                    if(group.Where(o=>o.Key.Parent==table.Key.Name).Any(o=>present.Contains(o.Id)!=present.Contains(table.Id)))return null;
+            }
             if(source.Objects.Concat(target.Objects).Where(o=>!ids.Contains(o.Id)).Any(o=>o.Dependencies.Any(ids.Contains)||
                 o.Key.Kind is ObjectKind.Other or ObjectKind.View or ObjectKind.Function or ObjectKind.Procedure or ObjectKind.Trigger or ObjectKind.Type))return null;
             var schema=group.SingleOrDefault(o=>o.Key==schemaKey);

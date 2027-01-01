@@ -49,7 +49,16 @@ internal static class OrdinarySchemaCompositionOffline
         Check(p.Commands.SkipWhile(c=>c.Kind!=K.ForeignKey).All(c=>c.Kind==K.ForeignKey),"foreign keys after local graph");
         Check(p.Commands.Any(c=>c.Sql.Contains("[code] ASC"))&&p.Commands.Any(c=>c.Sql.Contains("WITH CHECK ADD CONSTRAINT")),"exact unique column and trusted foreign key");
         Check(SqlServerOrdinarySchemaComposition.Build(Snap(all.Reverse()),Snap([]),s)?.Digest==p.Digest,"deterministic order and review");
-        Check(SqlServerOrdinarySchemaComposition.Build(Snap(all),Snap([schema]),s) is null,"target collision rejected");
+        var existing=SqlServerOrdinarySchemaComposition.Build(Snap(all),Snap([schema]),s);
+        Check(existing is {ExistingNamespace:true}&&existing.Commands.All(c=>c.Kind!=K.Schema),"equivalent namespace not recreated");
+        var existingTables=SqlServerOrdinarySchemaComposition.Build(Snap(all),Snap([schema,..parent]),s);
+        Check(existingTables is {ExistingNamespace:true}&&existingTables.Commands.Count(c=>c.Kind==K.Table)==2&&
+            existingTables.Commands.All(c=>c.Key.Name!="parent"&&c.Key.Parent!="parent"),"equivalent parent table, columns and indexes not recreated");
+        Check(existingTables!.Commands.Count(c=>c.Kind==K.ForeignKey)==2&&existingTables.Commands.All(c=>c.Kind!=K.Schema),"new FKs can reference exact existing parent key");
+        Check(SqlServerOrdinarySchemaComposition.Build(Snap(all),Snap([schema with{Definition="{\"owner\":\"wrong\"}"}]),s) is null,"target owner collision rejected");
+        Check(SqlServerOrdinarySchemaComposition.Build(Snap(all),Snap([schema,parent[0]]),s) is null,"partial existing table rejected");
+        Check(SqlServerOrdinarySchemaComposition.Build(Snap(all),Snap([schema,..parent,..SchemaCompositionGraphOffline.Table("unrelated",false)]),s) is null,"extra target member not silently dropped");
+        Check(SqlServerOrdinarySchemaComposition.Build(Snap(all),Snap(all),s) is null,"no missing member rejected");
         Check(SqlServerOrdinarySchemaComposition.Build(Snap(all.Where(x=>x.Key.Name!="PK_parent"||x.Key.Kind!=ObjectKind.Index)),Snap([]),s) is null,"missing backing index rejected");
         var bad=all.Where(x=>x.Key.Parent!="parent"&&x.Key.Name!="parent").Concat(SchemaCompositionGraphOffline.Table("parent",true)).ToArray();
         Check(SqlServerOrdinarySchemaComposition.Build(Snap(bad),Snap([]),s) is null,"ambiguous native FK backing key rejected");

@@ -15,9 +15,10 @@ internal static class SqlServerOrdinarySchemaComposition
 {
     internal sealed record Command(K Kind,ObjectKey Key,string Sql);
     internal sealed record Proposal(ObjectKey Schema,string Owner,SqlServerSchemaCompositionGraph.Proposal Graph,
-        ImmutableArray<Command> Commands,string Digest)
+        ImmutableArray<Command> Commands,ImmutableArray<string> Absent,bool ExistingNamespace,string Digest)
     {
         internal bool CanApply=>false;
+        internal ImmutableArray<ObjectKey> ExistingTables=>Graph.Nodes.Where(n=>n.Kind==K.Table&&!Absent.Contains(n.Key.Id)).Select(n=>n.Key).ToImmutableArray();
         internal string Script=>"-- Ordinary schema proposal (closed qualification); use a separately approved typed review.\n"+
             string.Join("\n",Commands.Select(c=>"-- "+c.Sql));
     }
@@ -36,14 +37,18 @@ internal static class SqlServerOrdinarySchemaComposition
                owner.Equals("dbo",StringComparison.OrdinalIgnoreCase)&&owner!="dbo"||
                schema.Name.Equals("dbo",StringComparison.OrdinalIgnoreCase)||schema.Name.Equals("sys",StringComparison.OrdinalIgnoreCase)||
                schema.Name.Equals("INFORMATION_SCHEMA",StringComparison.OrdinalIgnoreCase))return null;
-            var graph=SqlServerSchemaCompositionGraph.BuildForOwner(source,target,schema,owner);
+            var existingNamespace=target.Objects.Any(o=>o.Key==schema);
+            var graph=SqlServerSchemaCompositionGraph.BuildForOwner(source,target,schema,owner,existingNamespace);
             if(graph is null||graph.Nodes.Any(n=>!Safe(n.Key.Schema)||!Safe(n.Key.Name)||n.Key.Parent is not null&&!Safe(n.Key.Parent)))return null;
             var selected=source.Objects.ToDictionary(x=>x.Id,StringComparer.Ordinal);
             if(graph.Nodes.Any(n=>!selected.TryGetValue(n.Key.Id,out var o)||ModelJson.Hash(o.Definition)!=n.DefinitionHash))return null;
             JsonObject Def(ObjectKey k)=>JsonNode.Parse(selected[k.Id].Definition)!.AsObject();
+            var present=target.Objects.Select(o=>o.Id).ToHashSet(StringComparer.Ordinal);
+            var absent=graph.Closure.Where(id=>!present.Contains(id)).ToImmutableArray();
+            bool Missing(ObjectKey k)=>!present.Contains(k.Id);
             var commands=ImmutableArray.CreateBuilder<Command>();
-            commands.Add(new(K.Schema,schema,"CREATE SCHEMA "+Q(schema.Name)+" AUTHORIZATION "+Q(owner)+";"));
-            foreach(var t in graph.Nodes.Where(n=>n.Kind==K.Table))
+            if(!existingNamespace)commands.Add(new(K.Schema,schema,"CREATE SCHEMA "+Q(schema.Name)+" AUTHORIZATION "+Q(owner)+";"));
+            foreach(var t in graph.Nodes.Where(n=>n.Kind==K.Table&&Missing(n.Key)))
             {
                 var cols=graph.Nodes.Where(n=>n.Kind==K.Column&&n.Key.Parent==t.Key.Name).OrderBy(n=>Def(n.Key)["ordinal"]!.GetValue<int>()).ToArray();
                 if(cols.Length is <1 or >1024)return null;
@@ -55,19 +60,19 @@ internal static class SqlServerOrdinarySchemaComposition
                 var keys=SqlServerConstraintExport.OrderedKeys(j)??throw new InvalidOperationException("missing index keys");
                 return string.Join(", ",keys.Select(c=>Q(S(c,"name")!)+(c["is_descending_key"]!.GetValue<bool>()?" DESC":" ASC")));
             }
-            foreach(var key in graph.Nodes.Where(n=>n.Kind is K.PrimaryKey or K.UniqueConstraint))
+            foreach(var key in graph.Nodes.Where(n=>(n.Kind is K.PrimaryKey or K.UniqueConstraint)&&Missing(n.Key)))
             {
                 var ix=graph.Nodes.Single(n=>n.Kind==K.BackingIndex&&n.Dependencies.Contains(key.Key.Id));
                 commands.Add(new(key.Kind,key.Key,"ALTER TABLE "+Name(key.Key)+" ADD CONSTRAINT "+Q(key.Key.Name)+" "+
                     (key.Kind==K.PrimaryKey?"PRIMARY KEY":"UNIQUE")+" NONCLUSTERED ("+Columns(Def(ix.Key))+");"));
             }
-            foreach(var ix in graph.Nodes.Where(n=>n.Kind==K.Index))
+            foreach(var ix in graph.Nodes.Where(n=>n.Kind==K.Index&&Missing(n.Key)))
             {
                 var j=Def(ix.Key);
                 commands.Add(new(K.Index,ix.Key,"CREATE "+(j["is_unique"]!.GetValue<bool>()?"UNIQUE ":"")+"NONCLUSTERED INDEX "+
                     Q(ix.Key.Name)+" ON "+Name(ix.Key)+" ("+Columns(j)+");"));
             }
-            foreach(var fk in graph.Nodes.Where(n=>n.Kind==K.ForeignKey))
+            foreach(var fk in graph.Nodes.Where(n=>n.Kind==K.ForeignKey&&Missing(n.Key)))
             {
                 var j=Def(fk.Key);var rs=S(j,"referenceSchema");var rt=S(j,"referenceTable");
                 if(rs!=schema.Name||!Safe(rt)||j["fkColumns"] is not JsonArray pairs||pairs.Count==0)return null;
@@ -85,14 +90,16 @@ internal static class SqlServerOrdinarySchemaComposition
                     Q(rs)+"."+Q(rt!)+" ("+string.Join(", ",referred.Select(Q))+") ON DELETE NO ACTION ON UPDATE NO ACTION;"));
             }
             var order=commands.ToImmutable();
-            if(order.Length==0||order.Length!=graph.Nodes.Count(n=>n.Kind is not(K.Column or K.BackingIndex)))return null;
-            return new(schema,owner,graph,order,ModelJson.Hash(ModelJson.Serialize(new{graph.ReviewSha256,owner,Commands=order})));
+            if(order.Length==0||order.Length!=graph.Nodes.Count(n=>n.Kind is not(K.Column or K.BackingIndex)&&Missing(n.Key)))return null;
+            return new(schema,owner,graph,order,absent,existingNamespace,ModelJson.Hash(ModelJson.Serialize(new{graph.ReviewSha256,owner,Commands=order,absent,existingNamespace})));
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or FormatException or KeyNotFoundException or NullReferenceException){return null;}
     }
 
     internal sealed record Owner(string Name,string Sid,int PrincipalId);
-    internal sealed record Side(SqlServerSchemaCompositionObservation.Side Native,Owner Owner,string LoginSid,bool WriterAuthorized);
+    internal sealed record RowWitness(ObjectKey Table,int Count,string Digest);
+    internal sealed record Side(SqlServerSchemaCompositionObservation.Side Native,Owner Owner,string LoginSid,bool WriterAuthorized,
+        ImmutableArray<RowWitness> ExistingRows);
     internal sealed record Draft(Proposal Proposal,Side Source,Side Target,CatalogSnapshot Expected,string ReviewSha256)
     {
         internal bool CanApply=>false;
@@ -105,9 +112,9 @@ internal static class SqlServerOrdinarySchemaComposition
         return list.SingleOrDefault(x=>S(x,"name")==owner);
     }
     // Exact native objects and index ownership independent of textual catalog.
-    private static bool MatchesGraph(Proposal p,Side a)
+    private static bool MatchesGraph(Proposal p,Side a,bool initialTarget=false)
     {
-        var s=a.Native;var nodes=p.Graph.Nodes;
+        var s=a.Native;var nodes=initialTarget?p.Graph.Nodes.Where(n=>!p.Absent.Contains(n.Key.Id)).ToImmutableArray():p.Graph.Nodes;
         if(s.SchemaId is not >0||!s.Physical.Objects.TryGetValue(p.Schema.Id,out var schema)||schema.Type!="SCHEMA"||schema.SchemaId!=s.SchemaId||
             s.Objects.Length!=nodes.Count(n=>n.Kind is K.Table or K.PrimaryKey or K.UniqueConstraint or K.ForeignKey)||
             s.Columns.Length!=nodes.Count(n=>n.Kind==K.Column)||s.Indexes.Length!=nodes.Count(n=>n.Kind is K.BackingIndex or K.Index)||
@@ -140,14 +147,18 @@ internal static class SqlServerOrdinarySchemaComposition
             var a=source.Native;var b=target.Native;
             if(!a.OrdinaryReader||!b.OrdinaryReader||source.WriterAuthorized||target.WriterAuthorized||
                !a.Physical.DdlSafe||!b.Physical.DdlSafe||a.Physical.Identity is null||b.Physical.Identity is null||
-               !SqlServerDropExport.Distinct(a.Physical.Identity,b.Physical.Identity)||a.SchemaId is not >0||b.SchemaId is not null||
-               !b.Objects.IsEmpty||!b.Columns.IsEmpty||!b.Indexes.IsEmpty||!Sid(source.LoginSid)||!Sid(target.LoginSid)||
+               !SqlServerDropExport.Distinct(a.Physical.Identity,b.Physical.Identity)||a.SchemaId is not >0||
+               !Sid(source.LoginSid)||!Sid(target.LoginSid)||
                !Sid(source.Owner.Sid)||!Sid(target.Owner.Sid)||source.Owner.PrincipalId<=0||target.Owner.PrincipalId<=0||
                source.LoginSid==source.Owner.Sid||target.LoginSid==target.Owner.Sid||
-               source.Owner.Name!=target.Owner.Name||
-               b.Physical.Objects.Values.Any(o=>o.Key.Schema.Equals(schema.Name,StringComparison.OrdinalIgnoreCase)))return null;
+               source.Owner.Name!=target.Owner.Name)return null;
             var p=Build(a.Catalog,b.Catalog,schema);
-            if(p is null||p.Owner!=source.Owner.Name||!MatchesGraph(p,source))return null;
+            if(p is null||p.Owner!=source.Owner.Name||!MatchesGraph(p,source)||
+               target.ExistingRows.IsDefault||!target.ExistingRows.Select(w=>w.Table).SequenceEqual(p.ExistingTables)||
+               target.ExistingRows.Any(w=>w.Count is <0 or >4096||w.Digest.Length!=64)||
+               p.ExistingNamespace!=b.SchemaId.HasValue||
+               (p.ExistingNamespace?!MatchesGraph(p,target,true):
+                !b.Objects.IsEmpty||!b.Columns.IsEmpty||!b.Indexes.IsEmpty||b.Physical.Objects.Values.Any(o=>o.Key.Schema.Equals(schema.Name,StringComparison.OrdinalIgnoreCase))))return null;
             var ap=Principal(a.Catalog,p.Owner);var bp=Principal(b.Catalog,p.Owner);
             if(ap is null||bp is null||!JsonNode.DeepEquals(ap,bp)||S(ap,"type_desc")!="SQL_USER"||S(ap,"authentication_type_desc")!="INSTANCE"||
                 ap["is_fixed_role"]?.GetValue<bool>()!=false)return null;
@@ -160,14 +171,16 @@ internal static class SqlServerOrdinarySchemaComposition
             // Coverage markers are projected only for the qualified newly
             // created tables when their exact source native marker is present;
             // other coverage differences are never ignored.
-            var markers=p.Graph.Nodes.Where(n=>n.Kind==K.Table).Select(n=>SqlServerSimpleIndexApply.UniqueTableEvidence(n.Key))
+            var markers=p.Graph.Nodes.Where(n=>n.Kind==K.Table&&p.Absent.Contains(n.Key.Id)).Select(n=>SqlServerSimpleIndexApply.UniqueTableEvidence(n.Key))
                 .Where(m=>a.Catalog.CoverageLimits.Contains(m)&&!b.Catalog.CoverageLimits.Contains(m));
-            var added=a.Catalog.Objects.Where(o=>p.Graph.Closure.Contains(o.Id));
-            var expected=CatalogSnapshot.Create(Engine.SqlServer,b.Catalog.Objects.Concat(added),b.Catalog.CoverageLimits.Concat(markers));
+            var added=a.Catalog.Objects.Where(o=>p.Absent.Contains(o.Id));
+            var coverage=b.Catalog.CoverageLimits.Where(x=>x!=SqlServerEmptySchemaApply.Evidence(schema.Id)&&
+                x!=SqlServerEmptySchemaApply.DboIndependenceEvidence(schema.Id)).Concat(markers);
+            var expected=CatalogSnapshot.Create(Engine.SqlServer,b.Catalog.Objects.Concat(added),coverage);
             var digest=ModelJson.Hash(ModelJson.Serialize(new{p.Digest,Source=a.Physical.Identity,Target=b.Physical.Identity,
                 SourceOwner=source.Owner,TargetOwner=target.Owner,SourceReader=source.LoginSid,TargetReader=target.LoginSid,
                 SchemaId=a.SchemaId,a.Objects,a.Columns,a.Indexes,SourceNative=a.Physical.Objects.OrderBy(x=>x.Key).Select(x=>x.Value).ToArray(),
-                TargetNative=b.Physical.Objects.OrderBy(x=>x.Key).Select(x=>x.Value).ToArray(),Expected=expected.Fingerprint}));
+                TargetNative=b.Physical.Objects.OrderBy(x=>x.Key).Select(x=>x.Value).ToArray(),target.ExistingRows,Expected=expected.Fingerprint}));
             return new(p,source,target,expected,digest);
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException or FormatException or NullReferenceException){return null;}
@@ -177,7 +190,8 @@ internal static class SqlServerOrdinarySchemaComposition
         try
         {
             if(actual is null||!actual.Native.Physical.DdlSafe||actual.Native.Physical.Identity!=d.Target.Native.Physical.Identity||
-                actual.Owner!=d.Target.Owner||actual.Native.Catalog.Fingerprint!=d.Expected.Fingerprint||!MatchesGraph(d.Proposal,actual)||
+                actual.Owner!=d.Target.Owner||!actual.ExistingRows.SequenceEqual(d.Target.ExistingRows)||
+                actual.Native.Catalog.Fingerprint!=d.Expected.Fingerprint||!MatchesGraph(d.Proposal,actual)||
                 d.Target.Native.Physical.Objects.Any(x=>!actual.Native.Physical.Objects.TryGetValue(x.Key,out var v)||x.Value!=v)||
                 actual.Native.Physical.Objects.Any(x=>!d.Target.Native.Physical.Objects.ContainsKey(x.Key)&&!d.Proposal.Graph.Closure.Contains(x.Key)))return false;
             return true;
@@ -188,7 +202,7 @@ internal static class SqlServerOrdinarySchemaComposition
     // All observations are read-only and transaction-bound. Independently
     // verify the intended native SQL user and namespace ownership in each DB;
     // no source/target SID equality is inferred across independent servers.
-    internal static async Task<Side?> Read(SqlConnection db,SqlTransaction tx,ObjectKey schema,string owner,bool present,CancellationToken token)
+    internal static async Task<Side?> Read(SqlConnection db,SqlTransaction tx,ObjectKey schema,string owner,bool present,CancellationToken token,ImmutableArray<ObjectKey> witnessTables=default)
     {
         if(!Safe(schema.Name)||!Safe(owner)||tx.Connection!=db)return null;
         try
@@ -255,7 +269,38 @@ WHERE CONVERT(varbinary(256),p.name)=CONVERT(varbinary(256),@owner)
             if(!await r.ReadAsync(token)||Enumerable.Range(0,5).Any(r.IsDBNull))return null;
             var principal=new Owner(r.GetString(0),r.GetString(1),r.GetInt32(2));var login=r.GetString(3);var writer=r.GetInt32(4)==1;
             if(await r.ReadAsync(token)||await r.NextResultAsync(token)||!Sid(principal.Sid)||!Sid(login))return null;
-            return new(native,principal,login,writer);
+            await r.DisposeAsync();
+            var witnesses=ImmutableArray.CreateBuilder<RowWitness>();
+            foreach(var key in witnessTables.IsDefault?ImmutableArray<ObjectKey>.Empty:witnessTables)
+            {
+                if(key.Kind!=ObjectKind.Table||key.Schema!=schema.Name||!Safe(key.Name)||
+                    native.Catalog.Objects.SingleOrDefault(o=>o.Key==key&&o.Supported) is not {} table||
+                    JsonNode.Parse(table.Definition)?["columns"] is not JsonArray cols||cols.Count==0)return null;
+                var names=new List<string>();
+                foreach(var c in cols)
+                {
+                    if(c is not JsonObject column||S(column,"name") is not {} name||!Safe(name)||
+                       S(column,"typeName") is not {} type||!SqlServerSchemaCompositionDraft.ColumnShape(column,type))return null;
+                    names.Add(name);
+                }
+                await using var values=db.CreateCommand();values.Transaction=tx;values.CommandTimeout=30;
+                values.CommandText="SELECT TOP (4097) "+string.Join(", ",names.Select(Q))+" FROM "+Name(key)+";";
+                var hashes=new List<string>();
+                await using var rows=await values.ExecuteReaderAsync(token);
+                while(await rows.ReadAsync(token))
+                {
+                    if(hashes.Count>=4096)return null;
+                    var data=new long?[names.Count];
+                    for(int i=0;i<data.Length;i++)
+                    {
+                        var v=rows.GetValue(i);
+                        data[i]=v switch{DBNull=>null,byte n=>n,short n=>n,int n=>n,long n=>n,_=>throw new InvalidOperationException("non_integer_witness")};
+                    }
+                    hashes.Add(ModelJson.Hash(ModelJson.Serialize(data)));
+                }
+                witnesses.Add(new(key,hashes.Count,ModelJson.Hash(ModelJson.Serialize(hashes.Order(StringComparer.Ordinal).ToArray()))));
+            }
+            return new(native,principal,login,writer,witnesses.ToImmutable());
         }
         catch(SqlException e) when(e.Number is 207 or 208 or 229 or 297 or 300 or 1222 or 40515){token.ThrowIfCancellationRequested();return null;}
         catch(PlanBlockedException){token.ThrowIfCancellationRequested();return null;}
@@ -263,18 +308,18 @@ WHERE CONVERT(varbinary(256),p.name)=CONVERT(varbinary(256),@owner)
     internal static bool Same(Side baseline,Side? actual,bool reader)
     {
         if(actual is null||baseline.Owner!=actual.Owner||baseline.Native.SchemaId!=actual.Native.SchemaId||
-            baseline.Native.Catalog.Fingerprint!=actual.Native.Catalog.Fingerprint||
+            baseline.Native.Catalog.Fingerprint!=actual.Native.Catalog.Fingerprint||!baseline.ExistingRows.SequenceEqual(actual.ExistingRows)||
             !SqlServerDropExport.SameObservation(baseline.Native.Physical,actual.Native.Physical)||
             !baseline.Native.Objects.SequenceEqual(actual.Native.Objects)||!baseline.Native.Columns.SequenceEqual(actual.Native.Columns)||
             !baseline.Native.Indexes.SequenceEqual(actual.Native.Indexes))return false;
         return !reader||(baseline.LoginSid==actual.LoginSid&&actual.Native.OrdinaryReader&&!actual.WriterAuthorized);
     }
-    internal static async Task<Side?> ReadIndependent(string connection,ObjectKey schema,string owner,bool present,CancellationToken token)
+    internal static async Task<Side?> ReadIndependent(string connection,ObjectKey schema,string owner,bool present,CancellationToken token,ImmutableArray<ObjectKey> witnessTables=default)
     {
         await using var db=new SqlConnection(new SqlConnectionStringBuilder(connection){Pooling=false}.ConnectionString);
         await db.OpenAsync(token);
         await using var tx=(SqlTransaction)await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
-        var s=await Read(db,tx,schema,owner,present,token);
+        var s=await Read(db,tx,schema,owner,present,token,witnessTables);
         await tx.CommitAsync(token);
         return s is {Native.OrdinaryReader:true,WriterAuthorized:false}?s:null;
     }
@@ -283,8 +328,9 @@ WHERE CONVERT(varbinary(256),p.name)=CONVERT(varbinary(256),@owner)
     {
         if(actual is null||!actual.WriterAuthorized||actual.Owner!=d.Target.Owner||actual.LoginSid!=d.Target.Owner.Sid||
             actual.LoginSid==d.Target.LoginSid||actual.Native.Physical.Identity!=d.Target.Native.Physical.Identity||
-            !actual.Native.Physical.DdlSafe||(actual.Native.SchemaId.HasValue!=schemaExists))return false;
-        var ids=d.Proposal.Graph.Closure.ToHashSet(StringComparer.Ordinal);
+            !actual.Native.Physical.DdlSafe||(actual.Native.SchemaId.HasValue!=schemaExists)||
+            !actual.ExistingRows.SequenceEqual(d.Target.ExistingRows))return false;
+        var ids=d.Proposal.Absent.ToHashSet(StringComparer.Ordinal);
         var a=d.Target.Native.Catalog.Objects.Where(x=>!ids.Contains(x.Id)).ToDictionary(x=>x.Id,StringComparer.Ordinal);
         var b=actual.Native.Catalog.Objects.Where(x=>!ids.Contains(x.Id)).ToDictionary(x=>x.Id,StringComparer.Ordinal);
         return a.Count==b.Count&&a.All(x=>b.TryGetValue(x.Key,out var v)&&x.Value.Definition==v.Definition&&
@@ -296,35 +342,79 @@ WHERE CONVERT(varbinary(256),p.name)=CONVERT(varbinary(256),@owner)
     // Internal qualification only. Review is generated by actual independent
     // native readers, and SQL is regenerated from the bound original graph.
     // There is no endpoint, generic Apply or authorization gate here.
-    internal static async Task<Receipt> Qualify(Draft d,string sourceReader,string targetReader,string writer,bool rollback,CancellationToken token)
+    internal sealed class RecoveryReview
+    {
+        private int used;
+        internal Draft Draft{get;}
+        internal Side Restored{get;}
+        internal string ReviewSha256{get;}
+        internal RecoveryReview(Draft draft,Side restored)
+        {
+            Draft=draft;Restored=restored;
+            ReviewSha256=ModelJson.Hash(ModelJson.Serialize(new{Scope="ordinary_sql_schema_recovery_v1",draft.ReviewSha256,
+                restored.Native.Physical.Identity,restored.Native.SchemaId,RestoredFingerprint=restored.Native.Catalog.Fingerprint,
+                restored.Owner,RestoredReader=restored.LoginSid,restored.Native.Objects,restored.Native.Columns,restored.Native.Indexes,restored.ExistingRows,
+                Physical=restored.Native.Physical.Objects.OrderBy(x=>x.Key,StringComparer.Ordinal).Select(x=>x.Value).ToArray()}));
+        }
+        internal bool Consume()=>Interlocked.CompareExchange(ref used,1,0)==0;
+    }
+    internal static RecoveryReview? BindRecovery(Draft draft,Side restored)
+    {
+        if(!restored.Native.OrdinaryReader||restored.WriterAuthorized||!restored.Native.Physical.DdlSafe||
+           restored.Owner.Name!=draft.Target.Owner.Name||restored.Owner.Sid!=draft.Target.Owner.Sid||
+           restored.Native.Catalog.Fingerprint!=draft.Target.Native.Catalog.Fingerprint||
+           !restored.ExistingRows.SequenceEqual(draft.Target.ExistingRows)||
+           !SqlServerDropExport.Distinct(restored.Native.Physical.Identity,draft.Target.Native.Physical.Identity)||
+           !SqlServerDropExport.Distinct(restored.Native.Physical.Identity,draft.Source.Native.Physical.Identity)||
+           restored.Native.SchemaId.HasValue!=draft.Proposal.ExistingNamespace||
+           (draft.Proposal.ExistingNamespace?!MatchesGraph(draft.Proposal,restored,true):
+             !restored.Native.Objects.IsEmpty||!restored.Native.Columns.IsEmpty||!restored.Native.Indexes.IsEmpty))return null;
+        return new(draft,restored);
+    }
+    internal static Task<Receipt> QualifyWithRecovery(RecoveryReview review,string confirmationHash,bool reviewed,bool backupConfirmed,
+        bool maintenanceConfirmed,string sourceReader,string targetReader,string restoredReader,string writer,bool rollback,CancellationToken token)
+    {
+        if(!review.Consume()||confirmationHash!=review.ReviewSha256||!reviewed||!backupConfirmed||!maintenanceConfirmed||
+            BindRecovery(review.Draft,review.Restored)?.ReviewSha256!=review.ReviewSha256)
+            return Task.FromResult(new Receipt("rejected","ordinary_schema_approval_or_consumed",0));
+        var d=review.Draft;
+        return QualifyCore(d,sourceReader,targetReader,writer,rollback,token,async ct=>Same(review.Restored,
+            await ReadIndependent(restoredReader,d.Proposal.Schema,d.Proposal.Owner,d.Proposal.ExistingNamespace,ct,d.Proposal.ExistingTables),true));
+    }
+    internal static Task<Receipt> Qualify(Draft d,string sourceReader,string targetReader,string writer,bool rollback,CancellationToken token)=>
+        QualifyCore(d,sourceReader,targetReader,writer,rollback,token,null);
+    private static async Task<Receipt> QualifyCore(Draft d,string sourceReader,string targetReader,string writer,bool rollback,CancellationToken token,
+        Func<CancellationToken,Task<bool>>? restore)
     {
         var p=d.Proposal;var schema=p.Schema;var owner=p.Owner;
         if(Bind(schema,d.Source,d.Target) is not {} rebuilt||rebuilt.ReviewSha256!=d.ReviewSha256||
             !rebuilt.Proposal.Commands.SequenceEqual(p.Commands))return new("rejected","ordinary_schema_review",0);
-        async Task<bool> OriginalSource(CancellationToken ct)=>Same(d.Source,await ReadIndependent(sourceReader,schema,owner,true,ct),true);
-        async Task<bool> OriginalTarget(CancellationToken ct)=>Same(d.Target,await ReadIndependent(targetReader,schema,owner,false,ct),true);
+        async Task<bool> OtherEndpoints(CancellationToken ct)=>Same(d.Source,await ReadIndependent(sourceReader,schema,owner,true,ct),true)&&
+            (restore is null||await restore(ct));
+        async Task<bool> OriginalTarget(CancellationToken ct)=>Same(d.Target,await ReadIndependent(targetReader,schema,owner,p.ExistingNamespace,ct,p.ExistingTables),true);
         int count=0;bool sent=false,commitStarted=false;
         try
         {
-            if(!await OriginalSource(token)||!await OriginalTarget(token))return new("rejected","ordinary_schema_stale",0);
+            if(!await OtherEndpoints(token)||!await OriginalTarget(token))return new("rejected","ordinary_schema_stale",0);
             await using var db=new SqlConnection(new SqlConnectionStringBuilder(writer){Pooling=false}.ConnectionString);
             await db.OpenAsync(token);await using var tx=(SqlTransaction)await db.BeginTransactionAsync(IsolationLevel.Serializable,token);
             try
             {
-                var before=await Read(db,tx,schema,owner,false,token);
-                if(!Same(d.Target,before,false)||!Boundary(d,before,false)||!await OriginalSource(token))
+                var before=await Read(db,tx,schema,owner,p.ExistingNamespace,token,p.ExistingTables);
+                if(!Same(d.Target,before,false)||!Boundary(d,before,p.ExistingNamespace)||!await OtherEndpoints(token))
                     throw new PlanBlockedException("ordinary_schema_writer","Ordinary owner or reviewed identity changed.");
                 foreach(var command in rebuilt.Proposal.Commands)
                 {
-                    if(!Boundary(d,await Read(db,tx,schema,owner,count>0,token),count>0))
+                    if(!Boundary(d,await Read(db,tx,schema,owner,p.ExistingNamespace||count>0,token,p.ExistingTables),p.ExistingNamespace||count>0)||
+                        (restore is not null&&!await OtherEndpoints(token)))
                         throw new PlanBlockedException("ordinary_schema_boundary","Reviewed scope changed.");
                     // Separate batches; never run a concatenated script or
                     // accept identifiers/SQL supplied by a caller.
                     await using var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=60;q.CommandText=command.Sql;
                     sent=true;await q.ExecuteNonQueryAsync(token);count++;
                 }
-                var after=await Read(db,tx,schema,owner,true,token);
-                if(!Boundary(d,after,true)||!MatchesAfter(d,after)||!await OriginalSource(token))
+                var after=await Read(db,tx,schema,owner,true,token,p.ExistingTables);
+                if(!Boundary(d,after,true)||!MatchesAfter(d,after)||!await OtherEndpoints(token))
                     throw new PlanBlockedException("ordinary_schema_postcondition","New schema metadata differs from exact review.");
                 await VerifyEmpty(db,tx,p,token);
                 if(rollback)await tx.RollbackAsync(CancellationToken.None);
@@ -335,17 +425,17 @@ WHERE CONVERT(varbinary(256),p.name)=CONVERT(varbinary(256),@owner)
                 if(commitStarted)return new("unknown","ordinary_schema_commit_unconfirmed",count);
                 try{await tx.RollbackAsync(CancellationToken.None);}catch{return new("unknown","ordinary_schema_rollback_unconfirmed",count);}
                 using var verify=new CancellationTokenSource(TimeSpan.FromSeconds(90));
-                if(!await OriginalSource(verify.Token)||!await OriginalTarget(verify.Token))return new("unknown","ordinary_schema_readback",count);
+                if(!await OtherEndpoints(verify.Token)||!await OriginalTarget(verify.Token))return new("unknown","ordinary_schema_readback",count);
                 return new(sent?"rolled_back":"rejected",sent?"ordinary_schema_rollback_verified":"ordinary_schema_preflight",count);
             }
             using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(90));var ct=deadline.Token;
-            if(!await OriginalSource(ct))return new("unknown","ordinary_schema_source_readback",count);
+            if(!await OtherEndpoints(ct))return new("unknown","ordinary_schema_source_readback",count);
             if(rollback)return await OriginalTarget(ct)?new("rolled_back","ordinary_schema_rollback_verified",count):new("unknown","ordinary_schema_rollback_readback",count);
-            var committed=await ReadIndependent(targetReader,schema,owner,true,ct);
+            var committed=await ReadIndependent(targetReader,schema,owner,true,ct,p.ExistingTables);
             if(!MatchesAfter(d,committed)||committed!.LoginSid!=d.Target.LoginSid)return new("unknown","ordinary_schema_commit_readback",count);
             await using var readDb=new SqlConnection(new SqlConnectionStringBuilder(targetReader){Pooling=false}.ConnectionString);await readDb.OpenAsync(ct);
             await using var readTx=(SqlTransaction)await readDb.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);
-            if(!Same(committed,await Read(readDb,readTx,schema,owner,true,ct),true))return new("unknown","ordinary_schema_commit_readback",count);
+            if(!Same(committed,await Read(readDb,readTx,schema,owner,true,ct,p.ExistingTables),true))return new("unknown","ordinary_schema_commit_readback",count);
             await VerifyEmpty(readDb,readTx,p,ct);await readTx.CommitAsync(ct);
             return new("committed","ordinary_schema_commit_verified",count);
         }
@@ -353,7 +443,7 @@ WHERE CONVERT(varbinary(256),p.name)=CONVERT(varbinary(256),@owner)
     }
     private static async Task VerifyEmpty(SqlConnection db,SqlTransaction tx,Proposal p,CancellationToken token)
     {
-        foreach(var table in p.Graph.Nodes.Where(n=>n.Kind==K.Table))
+        foreach(var table in p.Graph.Nodes.Where(n=>n.Kind==K.Table&&p.Absent.Contains(n.Key.Id)))
         {
             await using var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=30;
             q.CommandText="SELECT COUNT_BIG(*) FROM "+Name(table.Key)+";";
