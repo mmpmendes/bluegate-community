@@ -2,6 +2,8 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
 
+if(args is ["--scalar-widen-native-lab"]){Environment.ExitCode=await PgScalarWidenNativeLab.Run();return;}
+if(args is ["--scalar-widen-offline"]){PgScalarWidenOfflineTests.Run();return;}
 if(args is ["--nullable-append-native-lab"]){Environment.ExitCode=await PgNullableAppendNativeLab.Run();return;}
 if(args is ["--nullable-append-offline"]){PgNullableAppendOfflineTests.Run();return;}
 if(args is ["--parameterized-compound-identity-native-lab"]){Environment.ExitCode=await PgParameterizedCompoundIdentityNativeLab.Run();return;}

@@ -1,0 +1,75 @@
+using System.Collections.Immutable;
+using DbCompare.Core;
+using DbCompare.PostgreSql;
+using W=DbCompare.PostgreSql.PostgreSqlNativeWidening;
+using static DbCompare.PostgreSql.PostgreSqlAdapter;
+
+internal static class PgScalarWidenOfflineTests
+{
+    internal static void Run()
+    {
+        var owner="dbcmp_writer";var schema="bg_id_scope";var sk=Schema(schema);
+        var leftEndpoint=new EndpointIdentity("127.0.0.1:5432","dbcmp");var rightEndpoint=new EndpointIdentity("127.0.0.1:5433","dbcmp");
+        var leftEnv=new IdentityEnvironment(new("dbcmp",1,"1234","127.0.0.1",5432),10,owner);
+        var rightEnv=new IdentityEnvironment(new("dbcmp",1,"5678","127.0.0.1",5433),20,owner);
+        var coll=new W.EffectiveCollation(100,"pg_catalog","default","d",-1,true,null,null,null,null,null,null,"UTF8","c","C","C",null,null,null,null);
+        var int2=new W.NativeType(21,"pg_catalog","int2",-1,"smallint",2,true,"p",0,0,null);
+        var int4=new W.NativeType(23,"pg_catalog","int4",-1,"integer",4,true,"p",0,0,null);
+        var varchar8=new W.NativeType(1043,"pg_catalog","varchar",12,"character varying(8)",-1,false,"x",100,100,coll);
+        var varchar32=varchar8 with{Typmod=36,FormatType="character varying(32)"};
+        foreach(var (oldType,newType,rewrite) in new[]{(int2,int4,true),(varchar8,varchar32,false)})
+        {
+            var table=new ObjectKey(ObjectKind.Table,schema,rewrite?"bg_col_widen_int":"bg_col_widen_varchar");
+            var id=new ObjectKey(ObjectKind.Column,schema,"id",table.Name);var payload=new ObjectKey(ObjectKind.Column,schema,"payload",table.Name);
+            W.Observation Obs(ObjectKey key,W.NativeType type,int ordinal,bool nullable,bool left)=>new(key,type,ordinal,nullable,type.Storage,"",-1,null,true,0,false,false,false,false,false,170012,
+                left?1234UL:5678UL,1,left?10U:20U,left?100U:200U,left?101U:201U,10,ModelJson.Hash(key.Id+type.FormatType+(left?"l":"r")));
+            ScalarWidenScope Scope(bool left,W.NativeType type)=>new(left?leftEnv:rightEnv,left?leftEndpoint:rightEndpoint,table,left?100U:200U,left?101U:201U,left?102U:202U,left?103U:203U,
+                [Obs(id,int4,1,false,left),Obs(payload,type,2,true,left)]);
+            CatalogObject Col(W.Observation o)=>Obj(o.Column,new{Position=o.Position,Type=o.Native.FormatType,TypeSchema="pg_catalog",NotNull=!o.Nullable,Default=(string?)null,Identity="",Generated="",CollationSchema=(string?)null,Collation=(string?)null,OwnedSequence=false,Storage=o.Native.Storage,TypeStorage=o.Native.Storage,Compression="",StatisticsTarget=-1,Options=(string?)null,IsLocal=true,InheritanceCount=0},true,table.Id);
+            var source=Scope(true,newType);var target=Scope(false,oldType);
+            var common=new[]{Defaults(version:170012),Roles(),Obj(sk,new{Kind="schema"}),SchemaPermission(schema,owner),PgIndexTable(table),PgIndexPermission(table)};
+            CatalogSnapshot Catalog(ScalarWidenScope scope)=>CatalogSnapshot.Create(Engine.PostgreSql,common.Concat(scope.Columns.Select(Col)),
+                new[]{CheckEnvironmentEvidence,"PostgreSQL independent CHECK table: "+table.Id,DefaultEnvironmentEvidence,ViewEnvironmentEvidence,"PostgreSQL direct view base type context: "+table.Id,UniqueEnvironmentEvidence,"PostgreSQL UNIQUE table outbound context: "+table.Id}.Concat(scope.Columns.Where(c=>c.Native.Oid!=1043).Select(c=>"PostgreSQL independent DEFAULT column: "+c.Column.Id)));
+            var left=Catalog(source);var right=Catalog(target);
+            var report=Compare(left,right) with{SourceEndpoint=leftEndpoint,TargetEndpoint=rightEndpoint};
+            var request=new SelectionRequest(left.Fingerprint,right.Fingerprint,[payload.Id],false,false,leftEndpoint,rightEndpoint);
+            var value=rewrite?NativeScalarValue.Integer(short.MinValue):NativeScalarValue.NativeBytes(System.Text.Encoding.UTF8.GetBytes("Å漢𝄞 ").ToImmutableArray());
+            ImmutableArray<ImmutableArray<NativeScalarValue>> values=[[NativeScalarValue.Integer(9),value],[NativeScalarValue.Integer(9),value],[NativeScalarValue.Integer(10),NativeScalarValue.Null]];
+            NativeScalarRowWitness Witness(ScalarWidenScope scope,ImmutableArray<ImmutableArray<NativeScalarValue>> r)=>NativeScalarWitness.Capture(ScalarWidenColumns(scope),r);
+            var witness=Witness(target,values);
+            var draft=BindScalarWidenDraft(report,request,source,target,witness);
+            Check(draft is not null&&!draft.CanApply&&!ScalarWidenNativeGatePassed&&draft.ExpectedRewrite==rewrite&&draft.ExpectedTarget.Fingerprint==left.Fingerprint,"scalar widen exact typed native closed review "+newType.Name);
+            Check(draft!.Sql.Contains(rewrite?"TYPE pg_catalog.int4":"TYPE pg_catalog.varchar(32)",StringComparison.Ordinal)&&draft.MatchesBefore(left,right,source,target,witness),"scalar widen SQL and exact precondition "+newType.Name);
+            var file=rewrite?999U:target.FileNode;
+            var after=target with{FileNode=file,Columns=target.Columns.Select(c=>c.Column==payload?c with{Native=newType,AttributeVersion=11,NativeEvidenceSha256=ModelJson.Hash("after"),RelationFileNode=file}:c with{RelationFileNode=file}).ToImmutableArray()};
+            var afterWitness=Witness(after,values);
+            Check(draft.MatchesAfter(left,left,source,after,afterWitness),"scalar widen exact physical distinction and value preservation "+newType.Name);
+            var wrongFile=rewrite?target.FileNode:999U;
+            var wrong=after with{FileNode=wrongFile,Columns=after.Columns.Select(c=>c with{RelationFileNode=wrongFile}).ToImmutableArray()};
+            Check(!draft.MatchesAfter(left,left,source,wrong,Witness(wrong,values))&&!draft.MatchesAfter(left,left,source,after,Witness(after,values.RemoveAt(0)))&&
+                !draft.MatchesAfter(left,left,source,after with{RelationOid=999},afterWitness),"scalar widen rewrite mismatch duplicate loss or relation replacement rejected "+newType.Name);
+            Check(BindScalarWidenDraft(report,request with{ObjectIds=[id.Id,payload.Id]},source,target,witness) is null&&
+                BindScalarWidenDraft(report,request,source with{Columns=source.Columns.SetItem(1,source.Columns[1] with{HasMissingValue=true})},target,witness) is null&&
+                BindScalarWidenDraft(report,request,source,target with{Columns=target.Columns.Reverse().ToImmutableArray()},witness) is null,"scalar widen extra selection historical value and ordinal rejected "+newType.Name);
+        }
+    }
+static void Check(bool success,string label)
+{ if(!success)throw new Exception(label);Console.WriteLine("PASS "+label); }
+static CatalogObject Obj(ObjectKey key,object definition,bool supported=true,params string[] deps)=>
+    new(key,ModelJson.Serialize(definition),supported,supported?null:"fixture unsupported",deps.ToImmutableArray());
+static ObjectKey Schema(string s)=>new(ObjectKind.Schema,s,s);
+static CatalogObject SchemaPermission(string s,string owner="postgres",string? acl=null)=>
+    Obj(new(ObjectKind.Permission,s,"Schema:"+s),new{Kind="Schema",Owner=owner,Acl=acl},false,Schema(s).Id);
+static CatalogObject Defaults(bool custom=false,string encoding="UTF8",int max=63,int version=170000,bool eventTriggers=false)=>Obj(new(ObjectKind.Permission,"(engine)","PostgreSQL default type privileges"),new{HasCustomTypeDefaults=custom,ServerEncoding=encoding,MaxIdentifierLength=max,ServerVersionNum=version,HasActiveEventTriggers=eventTriggers},false);
+static CatalogObject Roles(bool observed=true,string name="dbcmp_writer",bool login=true,bool inherit=true,bool superuser=false,bool createRole=false,bool createDb=false,bool replication=false,bool bypassRls=false,int connLimit=-1,bool noExpiry=true,bool membership=false,bool config=false,bool dbOwner=false)=>
+    Obj(new(ObjectKind.Permission,"(engine)","PostgreSQL enum owner role evidence"),new{Observed=observed,Roles=new[]{new{Name=name,CanLogin=login,Inherit=inherit,Superuser=superuser,CreateRole=createRole,CreateDb=createDb,Replication=replication,BypassRls=bypassRls,ConnectionLimit=connLimit,NoPasswordExpiry=noExpiry,HasMembership=membership,HasRoleConfig=config,IsDatabaseOwner=dbOwner}}},false);
+static CatalogObject PgIndexTable(ObjectKey table)=>Obj(table,new{Kind="r",Persistence="p",Partition=false,Rls=false,ForceRls=false,Options=(string?)null,PartitionKey=(string?)null,PartitionBound=(string?)null,AccessMethod="heap",Tablespace=(string?)null,ReplicaIdentity="d",Inheritance=false},true,Schema(table.Schema).Id);
+static CatalogObject PgIndexColumn(ObjectKey table,string name="id",int pos=1,string type="integer")=>Obj(new(ObjectKind.Column,table.Schema,name,table.Name),new
+{Position=pos,Type=type,TypeSchema="pg_catalog",NotNull=false,Default=(string?)null,Identity="",Generated="",CollationSchema=(string?)null,Collation=(string?)null,OwnedSequence=false,Storage="p",TypeStorage="p",Compression="",StatisticsTarget=-1,Options=(string?)null,IsLocal=true,InheritanceCount=0},true,table.Id);
+static CatalogObject PgIndexPermission(ObjectKey table,string owner="dbcmp_writer")=>Obj(new(ObjectKind.Permission,table.Schema,"Table:"+table.Name),new{Kind="Table",Owner=owner,Acl=(string?)null},false,table.Id);
+static CatalogObject WithDefault(CatalogObject c,string? literal,bool nullable)
+{
+    var obj=System.Text.Json.Nodes.JsonNode.Parse(c.Definition)!.AsObject();obj["default"]=literal;obj["notNull"]=!nullable;
+    return c with{Definition=obj.ToJsonString(ModelJson.Options)};
+}
+}
