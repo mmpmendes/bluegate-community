@@ -16,6 +16,7 @@ SELECTOR = 'BLUEGATE_SCHEMA_VARIABLE_NATIVE_ONLY'
 ROOT = Path(__file__).resolve().parents[2]
 CASES = (('bg_compose_n1', 1, False), ('bg_compose_n2', 2, False),
          ('bg_compose_n3', 3, False), ('bg_compose_c2', 2, True), ('bg_compose_c4', 4, True))
+EXISTING_CASES = (('bg_compose_e2', 2, True), ('bg_compose_e4', 4, True))
 OWNER = 'dbcmp_writer'
 TABLES = ('parent', 'child', 'leaf', 'branch')
 
@@ -38,7 +39,7 @@ def inventory(h):
 def graph(engine, case, invalid=False):
     """Fixed AST fixture; create tables in reverse order, keys before dependent FKs."""
     schema,n,chain = case; names=TABLES[:n]; pg=engine=='PostgreSql'
-    assert case in CASES and engine in ('PostgreSql','SqlServer')
+    assert case in (*CASES,*EXISTING_CASES) and engine in ('PostgreSql','SqlServer')
     sep='\n' if pg else '\nGO\n'
     commands=[f'CREATE SCHEMA {schema} AUTHORIZATION {OWNER};']
     for i,t in reversed(list(enumerate(names))):
@@ -94,7 +95,7 @@ class Lab:
         self.h,self.engine=h,engine;self.pg=engine=='PostgreSql'
         self.names=[h.LAB+'-'+engine.lower()+'-'+side for side in ('src','dst')]
         self.restore_name=h.LAB+'-'+engine.lower()+'-restore'
-        self.scopes=('public' if self.pg else 'dbo',)+tuple(x[0] for x in CASES)
+        self.scopes=('public' if self.pg else 'dbo',)+tuple(x[0] for x in (*CASES,*EXISTING_CASES))
 
     def admin(self,node,statement,query=True,db='dbcmp'):
         h=self.h;h.assert_own(node)

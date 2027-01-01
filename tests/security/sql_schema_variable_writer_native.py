@@ -12,9 +12,18 @@ import shutil
 import subprocess
 import tempfile
 
-from schema_composition_variable_native import CASES, OWNER, TABLES, Lab, graph, inventory
+from schema_composition_variable_native import CASES, EXISTING_CASES, OWNER, TABLES, Lab, graph, inventory
 
 SELECTOR='BLUEGATE_SQL_ORDINARY_SCHEMA_NATIVE_ONLY'
+
+def existing_parent_raw(lab,node,schema,db='dbcmp'):
+    return lab.admin(node,f"""SELECT s.schema_id,s.principal_id,t.object_id,t.name,CONVERT(varchar(33),t.create_date,126),CONVERT(varchar(33),t.modify_date,126) FROM sys.schemas s JOIN sys.tables t ON t.schema_id=s.schema_id WHERE s.name=N'{schema}' AND t.name=N'parent';
+SELECT c.column_id,c.name,c.system_type_id,c.user_type_id,c.is_nullable,c.max_length,c.precision,c.scale FROM sys.columns c WHERE c.object_id=OBJECT_ID(N'{schema}.parent') ORDER BY c.column_id;
+SELECT i.name,i.index_id,i.is_unique,i.is_primary_key,i.is_unique_constraint,p.partition_id,p.hobt_id FROM sys.indexes i JOIN sys.partitions p ON p.object_id=i.object_id AND p.index_id=i.index_id WHERE i.object_id=OBJECT_ID(N'{schema}.parent') ORDER BY i.index_id,p.partition_number;
+SELECT object_id,name,type,unique_index_id FROM sys.key_constraints WHERE parent_object_id=OBJECT_ID(N'{schema}.parent') ORDER BY name;
+SELECT major_id,minor_id,grantee_principal_id,grantor_principal_id,type,state FROM sys.database_permissions WHERE class=1 AND major_id=OBJECT_ID(N'{schema}.parent') ORDER BY minor_id,grantee_principal_id,type;
+SELECT id,code FROM {schema}.parent ORDER BY id;""",db=db)
+
 
 
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -36,7 +45,7 @@ def verify_candidate(path,expected):
 def main():
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Explicit dedicated disposable writer selector required')
-    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--schema',choices=[x[0] for x in CASES]);a=p.parse_args();root=a.candidate.resolve()
+    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--schema',choices=[x[0] for x in (*CASES,*EXISTING_CASES)]);a=p.parse_args();root=a.candidate.resolve()
     head,provider,dll,provider_hash,dll_hash=verify_candidate(root,a.src)
     assert shutil.disk_usage(root).free>=120*2**30 and shutil.disk_usage('/').free>=35*2**30
     assert next(int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:'))>=12*1024**2
@@ -44,7 +53,7 @@ def main():
     import run as h
     h.cmd(['docker','image','inspect',h.SQL_IMAGE]);before_inventory=inventory(h)
     out=Path(tempfile.mkdtemp(prefix='schema-variable-writer-evidence.',dir=root.parent));print('Evidence:',out,flush=True)
-    lab=Lab(h,'SqlServer');src,dst=lab.names;cases=tuple(x for x in CASES if a.schema is None or x[0]==a.schema)
+    lab=Lab(h,'SqlServer');src,dst=lab.names;existing=a.schema in {x[0] for x in EXISTING_CASES};cases=tuple(x for x in (EXISTING_CASES if existing else CASES) if a.schema is None or x[0]==a.schema)
     results=[];made=False;failure=None
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
@@ -54,29 +63,40 @@ def main():
             # before taking any observations; no runtime privilege adjustment.
             lab.admin(node,'GRANT VIEW ANY DEFINITION TO dbcmp_reader,dbcmp_writer;',False,'master')
             lab.admin(node,'GRANT SELECT,VIEW DEFINITION TO dbcmp_writer;',False)
+        partial=[]
+        if existing:
+            assert len(cases)==1;s=cases[0][0];partial=[(s,1,True)]
+            lab.tx(dst,f'CREATE SCHEMA {s} AUTHORIZATION {OWNER};\nGO\nCREATE TABLE {s}.parent (id int NOT NULL, code int NOT NULL);\nALTER TABLE {s}.parent ADD CONSTRAINT pk_parent PRIMARY KEY NONCLUSTERED (id);\nALTER TABLE {s}.parent ADD CONSTRAINT uq_parent UNIQUE NONCLUSTERED (code);\nGO\nINSERT {s}.parent VALUES(3,30),(4,40);\nGO\n','COMMIT')
         backup,backup_db,backup_before=lab.backup(dst)
+        if existing:
+            h.check(lab.logical(dst,s)==lab.logical(backup,s,backup_db) and lab.rows(dst,partial[0])==lab.rows(backup,partial[0],backup_db),'actual restored existing parent schema and rows equal before review')
+            backup_before=lab.snapshot(backup,partial,db=backup_db)
         for case in cases:
             schema,n,chain=case;lab.tx(src,graph('SqlServer',case),'COMMIT')
             for i,t in enumerate(TABLES[:n]):
                 values='(1,10),(2,20)' if chain and i==0 else '(1,10,1),(2,20,NULL)' if chain else '(1),(2)'
                 lab.login(src,f'INSERT INTO {schema}.{t} VALUES {values};\nGO\n')
-        source_before=lab.snapshot(src,cases);created=[]
+        source_before=lab.snapshot(src,cases);created=list(partial)
         with h.relay_endpoint('SqlServer',src,h.NETS[0]) as sp,h.relay_endpoint('SqlServer',dst,h.NETS[0]) as tp:
             assert sp!=tp
             for case in cases:
-                schema,n,chain=case;target_before=lab.snapshot(dst,created);assert not lab.raw(dst,schema).strip()
+                schema,n,chain=case;target_before=lab.snapshot(dst,created)
+                if existing:parent_before=existing_parent_raw(lab,dst,schema);existing_rows=lab.rows(dst,partial[0]);assert existing_rows[0]
+                else:assert not lab.raw(dst,schema).strip()
                 payload={'source':h.connection('SqlServer',sp,'dbcmp_reader',h.READ),'target':h.connection('SqlServer',tp,'dbcmp_reader',h.READ),'writer':h.connection('SqlServer',tp,OWNER,h.WRITE),'schema':schema,'owner':OWNER,'commit':True}
+                if existing:payload.update(existingNamespace=True,restored=h.connection('SqlServer',tp,'dbcmp_reader',h.READ).replace('Database=dbcmp;','Database='+backup_db+';'))
                 result=subprocess.run([str(h.DOTNET),str(dll),'--ordinary-schema-composition-native-lab'],input=json.dumps(payload)+'\n',cwd=root,text=True,capture_output=True,timeout=240)
                 safe=(result.stdout+'\n'+result.stderr).replace(h.READ,'[redacted]').replace(h.WRITE,'[redacted]').replace(h.PASSWORD,'[redacted]');log=out/(schema+'.log');log.write_text(safe);print(safe,flush=True)
                 checks=sum(x.startswith('PASS ') for x in safe.splitlines())
-                assert result.returncode==0 and checks==7 and 'Native ordinary SQL schema rollback terminal: rolled_back ordinary_schema_rollback_verified' in safe and 'Native ordinary SQL schema commit terminal: committed ordinary_schema_commit_verified' in safe,'native typed rollback/commit driver not fully qualified'
-                created.append(case);after=lab.snapshot(dst,created);idx=lab.scopes.index(schema)
+                assert result.returncode==0 and checks==(10 if existing else 7) and 'Native ordinary SQL schema rollback terminal: rolled_back ordinary_schema_rollback_verified' in safe and 'Native ordinary SQL schema commit terminal: committed ordinary_schema_commit_verified' in safe,'native typed rollback/commit driver not fully qualified'
+                created=[case] if existing else created+[case];after=lab.snapshot(dst,created);idx=lab.scopes.index(schema)
                 h.check(lab.logical(src,schema)==lab.logical(dst,schema),schema+' independent native normalized graph equals source')
-                h.check(lab.rows(dst,case)==('',)*n,schema+' empty target tables; no source data copied')
-                h.check(after[0][:idx]+after[0][idx+1:]==target_before[0][:idx]+target_before[0][idx+1:] and after[1:3]==target_before[1:3] and after[3][:-1]==target_before[3],schema+' unrelated raw objects/ACL/roles/rows unchanged')
+                h.check(lab.rows(dst,case)==(existing_rows+('',)*(n-1) if existing else ('',)*n),schema+' new tables empty; existing target rows preserved, no source data copied')
+                if existing:h.check(existing_parent_raw(lab,dst,schema)==parent_before,schema+' existing parent physical identity, columns, keys, ACL and rows intact')
+                h.check(after[0][:idx]+after[0][idx+1:]==target_before[0][:idx]+target_before[0][idx+1:] and after[1:3]==target_before[1:3] and (existing or after[3][:-1]==target_before[3]),schema+' unrelated raw objects/ACL/roles/rows unchanged')
                 h.check(lab.snapshot(src,cases)==source_before,schema+' source exact native snapshot preserved')
-                h.check(lab.snapshot(backup,db=backup_db)==backup_before,schema+' actual restored backup raw snapshot preserved')
-                results.append({'schema':schema,'driverChecks':checks,'independentChecks':5,'driverLogSha256':sha(log),'state':'passed'})
+                h.check(lab.snapshot(backup,partial,db=backup_db)==backup_before,schema+' actual restored backup raw snapshot preserved')
+                results.append({'schema':schema,'driverChecks':checks,'independentChecks':6 if existing else 5,'driverLogSha256':sha(log),'state':'passed'})
     except Exception as e:
         failure=str(e).replace(h.READ,'[redacted]').replace(h.WRITE,'[redacted]').replace(h.PASSWORD,'[redacted]')[:500] or type(e).__name__;print('Native driver qualification failed:',failure,flush=True)
     finally:

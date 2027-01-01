@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import urllib.request
 
-from schema_composition_variable_native import CASES, OWNER, TABLES, Lab, graph, inventory
+from schema_composition_variable_native import CASES, EXISTING_CASES, OWNER, TABLES, Lab, graph, inventory
 
 SELECTOR='BLUEGATE_SCHEMA_VARIABLE_NORMAL_PREVIEW_ONLY'
 ROUTE='ddl/ordinary-schema/'
@@ -40,6 +40,18 @@ class ProductLab(Lab):
             self.admin(node,'GRANT VIEW ANY DEFINITION TO dbcmp_reader,dbcmp_writer;',False,'master')
             self.admin(node,'GRANT SELECT,VIEW DEFINITION TO dbcmp_writer;',False)
 
+    def backup(self,dst):
+        node,db,_=super().backup(dst)
+        if self.pg:
+            # The restore is a fresh, synthetic physical lab. pg_dump alone
+            # does not reproduce database-level CREATE or pg_catalog function ACLs.
+            self.admin(node,'GRANT CREATE ON DATABASE dbcmp TO dbcmp_writer; REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM PUBLIC; GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO dbcmp_reader,dbcmp_writer;',False)
+        return node,db,self.snapshot(node,db=db)
+
+    def seed_existing_parent(self,node,case):
+        assert case in EXISTING_CASES and not self.pg
+        schema=case[0];self.tx(node,f'CREATE SCHEMA {schema} AUTHORIZATION {OWNER};\nGO\nCREATE TABLE {schema}.parent (id int NOT NULL, code int NOT NULL);\nALTER TABLE {schema}.parent ADD CONSTRAINT pk_parent PRIMARY KEY NONCLUSTERED (id);\nALTER TABLE {schema}.parent ADD CONSTRAINT uq_parent UNIQUE NONCLUSTERED (code);\nGO\nINSERT {schema}.parent VALUES(3,30),(4,40);\nGO\n','COMMIT')
+
     def seed_source(self,node,cases):
         for case in cases:
             s,n,chain=case;self.tx(node,graph(self.engine,case),'COMMIT')
@@ -51,7 +63,7 @@ class ProductLab(Lab):
         schema,*_=case;status,body=api.req(f'ddl/page?filter=All&offset=0&limit=100&search={schema}')
         assert status==200 and body['total']==len(body['rows'])
         rows=[x['row'] for x in body['rows'] if x['row']['key']['schema']==schema and x['row']['key']['kind']!='Permission']
-        assert rows and all(r['state']=='SourceOnly' for r in rows)
+        assert rows and all(r['state'] in ('SourceOnly','Equal') for r in rows)
         root=[r for r in rows if r['key']['kind']=='Schema' and r['key']['name']==schema];assert len(root)==1
         return root[0]['id'],rows
 
@@ -65,12 +77,13 @@ def validate_preview(envelope,engine,case,root_id,rows):
     ids={r['id'] for r in rows};ordered=p['ordered'];actual={x['id'] for x in ordered}
     assert len(actual)==len(ordered) and actual==ids and p['requested']==[root_id]
     assert len(p['addedDependencies'])==len(ids)-1 and set(p['addedDependencies'])==ids-{root_id}
-    assert all(x['state']=='Absent' and re.fullmatch('[0-9a-f]{64}',x['definitionSha256']) for x in ordered)
+    by_id={r['id']:r for r in rows}
+    assert all(x['state']==('Equivalent' if by_id[x['id']]['state']=='Equal' else 'Absent') and re.fullmatch('[0-9a-f]{64}',x['definitionSha256']) for x in ordered)
     tables=[x['key']['name'] for x in ordered if x['kind']=='Table'];assert set(tables)==set(TABLES[:n])
     seen=set()
     for x in ordered:
         assert x['key']['schema']==s and set(x['dependencies'])<=seen and x['id'] not in x['dependencies'];seen.add(x['id'])
-    completed=set();commands=p['commands'];lookup={x['id']:x for x in ordered}
+    completed={x['id'] for x in ordered if x['state']=='Equivalent'};commands=p['commands'];lookup={x['id']:x for x in ordered}
     assert commands and [c['order'] for c in commands]==list(range(1,len(commands)+1))
     for c in commands:
         group=set(c['nodeIds']);assert group and len(group)==len(c['nodeIds']) and group<=ids and not (completed&group)
