@@ -11,8 +11,8 @@ public sealed partial class PostgreSqlAdapter
 {
     // Independently scoped writer: existing one-parent native table/key group
     // retained physically, new child graph only; ordinary owner, no DB CREATE.
-    public static bool PopulatedRelatedSchemaReaderQualified=>false;
-    public static bool PopulatedRelatedSchemaWriterQualified=>false;
+    public static bool PopulatedRelatedSchemaReaderQualified=>true;
+    public static bool PopulatedRelatedSchemaWriterQualified=>true;
     internal sealed class PopulatedRelatedSchemaExecutionReview
     {
         private int consumed;
