@@ -62,6 +62,8 @@ Este documento é o backlog executável para fechar **todas** as sete tarefas da
 
 ## F1-03 — Tipos nativos e operações sobre colunas
 
+[Plano de implementação detalhado F1-03](F1-03-IMPLEMENTATION-PLAN.md): frentes paralelas, contratos, prioridades por família e critérios de aceitação.
+
 **Estado inicial:** nullable simples funciona para tipos já admitidos; ADD COLUMN NOT NULL/default tem recortes muito estreitos (PG int4 DEFAULT 7); widening sobretudo VARCHAR e nullability/ACL com tipos e estruturas limitados.
 
 ### Tarefas
