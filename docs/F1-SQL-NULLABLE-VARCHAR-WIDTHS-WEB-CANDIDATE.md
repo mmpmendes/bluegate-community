@@ -1,0 +1,13 @@
+# F1 — alargamento finito de VARCHAR nullable SQL Server (candidato em revisão)
+
+Base pública `604a055ad10bbb31d7fdc08ca3279a487ddd7773`; produto testado `35661982e52f3a044004862f69943e87bf8438e9`.
+
+SQL Server 2022, heap ordinária independente de uma coluna native `varchar NULL`, mesmo tipo, collation `SQL_Latin1_General_CP1_CI_AS`, dados/identidade/catálogo existentes preservados. `1 ≤ n < m ≤ 8000`, capacidade original vinculada à revisão; até 10 000 linhas e 8 MiB de bytes originais, multiconjunto completo dos bytes incluindo NULL, vazios, duplicados e espaços finais. Exceder o limite rejeita a operação; nunca amostrar, truncar ou converter o testemunho. O produto mantém comparação/revisão nova, escritor distinto legítimo, locks, transação, verificação de estatísticas vazias, backup e manutenção e guardas de DDL. Não concede permissões nem altera collation, tipo, nullability ou outras colunas. Sem MAX, redução, dependências, ACL explícita ou configurações especiais. O efeito de alargamento observado não prova ausência absoluta de reorganização física em outros casos.
+
+## Evidência focada
+
+- Seis casos representativos `1→2`, `1→8000`, `12→48`, `128→512`, `7999→8000` e controlo `10→40`, **96/96** nativas, rollback e commit com bytes exatos por comprimento/hash nativo, backup efetivamente restaurado, identidade, estatísticas e alocação observadas, ACL, origem, sentinela e limpeza. Recibo SHA256 `a6475be01eaf74fe67437887e4291928e76490fa3de49d7e4d81ddbe7ee48b1e`.
+- Build locked Release sem avisos/erros, **1 153** unidades (21 Core, 90 Data, 404 PostgreSQL, 638 SQL Server), incluindo capacidades inválidas, limites de bytes e collation. A prova anterior `10→40` continua admitida por gate separada.
+- Mesmos seis casos **168/168** pela aplicação normal Web: seleção, SQL e hash exatos, aviso 10 000 linhas/8 MiB, confirmação, commit, recomparação igual, preservação de todos os bytes e NULL, identidade/estatísticas observadas, origem, ACL e backup. Recibo SHA256 `52301af89ba6da53adf2c757afdcb9579a9906739b5e6040ca492d861e572ed3`. As primeiras tentativas Web pararam antes de escrever por diferença textual de identificadores quotados na fixture; não houve mudança de guardas nem do produto para corrigir o oráculo.
+
+Fixtures em `tests/security/sql_nullable_varchar_widths_ordinary_native.py` e `tests/security/sql_nullable_varchar_widths_ordinary_web.py` usam exclusivamente novos contentores próprios descartáveis; selecionar o caso previsto via `BLUEGATE_VARCHAR_WIDTH_CASE` e seguir os pré-requisitos do [guia de testes](TESTING.md). Prova de limites representativos com guardas exatas, não enumeração exaustiva de todos os pares numéricos; não constitui aceitação integral de F1, merge ou lançamento.

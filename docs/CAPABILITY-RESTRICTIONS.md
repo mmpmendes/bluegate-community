@@ -72,7 +72,7 @@ Exige selecionar a diferença, rever o SQL e cumprir as guardas do plano. Não e
 
 ## Alargamento VARCHAR nullable SQL Server
 
-**Recorte validado, candidato em revisão.** SQL Server 2022, heap ordinária independente de uma coluna, `varchar(10) NULL → varchar(40) NULL`, collation SQL_Latin1_General_CP1_CI_AS idêntica, até 10 000 linhas. Sem outros tipos, reduções, conversão, dependências, ACL explícita ou configurações especiais. O SQL exato revisto preserva o multiconjunto binário incluindo NULL, duplicados e espaços finais, identidade e estatísticas observadas, sob as guardas transacionais habituais. A observação de alocação estável não é prova absoluta de ausência de reescrita física. [Escopo e provas](F1-SQL-NULLABLE-VARCHAR-WIDENING-WEB-CANDIDATE.md).
+**Recorte validado, candidato em revisão.** SQL Server 2022, heap ordinária independente de uma coluna, `varchar(n) NULL → varchar(m) NULL` com `1 ≤ n < m ≤ 8000`, collation SQL_Latin1_General_CP1_CI_AS idêntica, até 10 000 linhas e 8 MiB de bytes originais no destino. Sem outros tipos, reduções, conversão, dependências, ACL explícita ou configurações especiais. O SQL exato revisto preserva o multiconjunto binário incluindo NULL, duplicados e espaços finais, identidade e estatísticas observadas, sob as guardas transacionais habituais. A observação de alocação estável não é prova absoluta de ausência de reescrita física. [Escopo e provas dos limites](F1-SQL-NULLABLE-VARCHAR-WIDTHS-WEB-CANDIDATE.md).
 
 ## Alargamento VARCHAR PostgreSQL
 

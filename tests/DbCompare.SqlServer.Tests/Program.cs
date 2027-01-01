@@ -1407,8 +1407,18 @@ static CatalogObject[] VarcharWidenSet(int bytes,bool nullable=true,string type=
 var vwOld=VarcharWidenSet(10);var vwNew=VarcharWidenSet(40);
 Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(vwNew),AutoRelaxSnap(vwOld),vwNew[1],vwOld[1],vwNew[0].Key)==SqlServerFiniteWideningApply.Scope.NullableVarchar&&
     SqlServerFiniteWideningApply.Candidate(AutoRelaxSnap(vwNew),AutoRelaxSnap(vwOld),vwNew[1],vwOld[1],vwNew[0].Key),"nullable varchar precise native scope admitted");
-var vwOther=VarcharWidenSet(41);
-Check(!SqlServerFiniteWideningApply.Candidate(AutoRelaxSnap(vwOther),AutoRelaxSnap(vwOld),vwOther[1],vwOld[1],vwOther[0].Key),"nullable varchar other boundary remains manual");
+foreach(var (oldWidth,newWidth) in new[]{(1,2),(1,8000),(10,41),(12,48),(128,512),(7999,8000)})
+{
+    var oldV=VarcharWidenSet(oldWidth);var newV=VarcharWidenSet(newWidth);
+    Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(newV),AutoRelaxSnap(oldV),newV[1],oldV[1],newV[0].Key)==SqlServerFiniteWideningApply.Scope.NullableVarcharGeneral&&SqlServerFiniteWideningApply.Candidate(AutoRelaxSnap(newV),AutoRelaxSnap(oldV),newV[1],oldV[1],newV[0].Key),$"nullable varchar general native width {oldWidth}->{newWidth}");
+}
+foreach(var (oldWidth,newWidth) in new[]{(0,40),(10,10),(40,10),(10,8001),(-1,40),(40,-1)})
+{
+    var oldV=VarcharWidenSet(oldWidth);var newV=VarcharWidenSet(newWidth);
+    Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(newV),AutoRelaxSnap(oldV),newV[1],oldV[1],newV[0].Key)==SqlServerFiniteWideningApply.Scope.Unsupported,$"nullable varchar invalid or non-widening capacity {oldWidth}->{newWidth}");
+}
+var otherCollation=VarcharWidenSet(40,collation:"Latin1_General_CI_AS");
+Check(!SqlServerFiniteWideningApply.Candidate(AutoRelaxSnap(otherCollation),AutoRelaxSnap(vwOld),otherCollation[1],vwOld[1],vwOld[0].Key),"nullable varchar preserves original exact collation");
 var vrOld=VarcharWidenSet(10,false);var vrNew=VarcharWidenSet(40,false);
 Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(vrNew),AutoRelaxSnap(vrOld),vrNew[1],vrOld[1],vrNew[0].Key)==SqlServerFiniteWideningApply.Scope.FiniteString,"legacy varchar required scope unchanged");
 var vnOld=VarcharWidenSet(20,true,"nvarchar");var vnNew=VarcharWidenSet(80,true,"nvarchar");
@@ -1421,6 +1431,13 @@ Check(!SqlServerNullableVarcharWideningRows.Equivalent(vwValues,vwValues.RemoveA
 Check(!SqlServerNullableVarcharWideningRows.Equivalent(["N","V"],["V","V"]),"nullable varchar null remains distinct from empty bytes");
 Check(!SqlServerNullableVarcharWideningRows.Equivalent(["V"+new string('A',22)],["V"+new string('A',22)]),"nullable varchar old byte-capacity bound");
 Check(SqlServerNullableVarcharWideningRows.Equivalent([],[]),"nullable varchar empty complete multiset");
+var fullV="V"+new string('A',2*7999);
+Check(SqlServerNullableVarcharWideningRows.Equivalent([fullV],[fullV],7999),"nullable varchar full original finite byte capacity");
+Check(!SqlServerNullableVarcharWideningRows.Equivalent([fullV],[fullV],7998),"nullable varchar reviewed original capacity cannot be exceeded");
+Check(!SqlServerNullableVarcharWideningRows.Equivalent(["V"],["V"],0)&&!SqlServerNullableVarcharWideningRows.Equivalent(["V"],["V"],8000),"nullable varchar finite original capacity validated");
+var beyondV=Enumerable.Repeat(fullV,SqlServerNullableVarcharWideningRows.MaximumTotalBytes/7999+1).ToImmutableArray();
+Check(!SqlServerNullableVarcharWideningRows.Equivalent(beyondV,beyondV,7999),"nullable varchar complete byte witness limited to 8 MiB");
+
 // Native-qualified descending named PK and UNIQUE. Keep ordinary ASC PK/UNIQUE
 // policy and review digest layout unchanged; direction is separately bound.
 static CatalogObject[] ClusterDirectionSet(bool pk,bool descending)
