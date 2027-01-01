@@ -50,7 +50,7 @@ public sealed partial class PostgreSqlAdapter
             throw new PlanBlockedException("pg_ordinal_final_preflight","Fresh independent original, source, recovery and helper-name witnesses required.");
         await using var w=new NpgsqlConnection(wb.ConnectionString);await w.OpenAsync(token);
         await using var tx=await w.BeginTransactionAsync(IsolationLevel.Serializable,token);
-        bool sent=false,commitStarted=false;string stage="lock";OrdinalReorderNative? replacementNative=null;
+        bool sent=false;var completion=new TransactionCompletion();string stage="lock";OrdinalReorderNative? replacementNative=null;
         async Task Exec(string sql,CancellationToken ct){await using var q=new NpgsqlCommand(sql,w,tx){CommandTimeout=20};await q.ExecuteNonQueryAsync(ct);}
         async Task<bool> NoEventTriggers()=>await ObserveOrdinalEventTriggerSafety(tb,draft.Target,token);
         async Task<bool> OtherEndpointsUnchanged(CancellationToken ct)=>OrdinalSameState(sourceBefore,await ObserveOrdinalReaderState(a,plan,ct))&&OrdinalSameState(recoveryBefore,await ObserveOrdinalReaderState(c,plan,ct));
@@ -76,7 +76,7 @@ public sealed partial class PostgreSqlAdapter
             if(replacementNative is null||!OrdinalReplacementIdentity(draft,replacementNative)||ModelJson.Hash(ModelJson.Serialize(post.Objects))!=draft.ExpectedLogicalObjectsDigest||
                 !draft.MatchesMappedRows(await ReadOrdinalRows(w,tx,draft.Table,draft.First.Name,draft.Second.Name,token))||await OrdinalUnselectedNative(w,tx,plan,token)!=original.Unselected||!await OrdinalHelperNamesAbsent(w,tx,plan,token)||!await OtherEndpointsUnchanged(token)||!await NoEventTriggers())
                 throw new PlanBlockedException("pg_ordinal_postcondition","Exact reviewed replacement identity, logical catalog, rows and ACL not proven.");
-            token.ThrowIfCancellationRequested();stage="commit";commitStarted=true;await tx.CommitAsync(CancellationToken.None);
+            token.ThrowIfCancellationRequested();stage="commit";await completion.Commit(tx.CommitAsync);
             stage="postcommit";using var afterDeadline=new CancellationTokenSource(TimeSpan.FromSeconds(45));var ct=afterDeadline.Token;
             var after=await ObserveOrdinalReaderState(b,plan,ct);
             if(!OrdinalReplacementMatches(after,draft,replacementNative,original.Unselected)||!await OtherEndpointsUnchanged(ct))
@@ -86,8 +86,9 @@ public sealed partial class PostgreSqlAdapter
         catch(Exception e)
         {
             var diagnostic=e is PostgresException pe?":"+pe.SqlState:e is PlanBlockedException?":guard":e is OperationCanceledException?":cancelled":":provider";
-            if(commitStarted)return new("unknown",0,"pg_ordinal_commit_unconfirmed:"+stage,"Commit or independent confirmation unavailable. Inspect destination; do not retry.");
-            try{await tx.RollbackAsync(CancellationToken.None);}catch{return new("unknown",0,"pg_ordinal_rollback_unconfirmed:"+stage,"Rollback acknowledgement unavailable. Inspect destination; do not retry.");}
+            var disposition=await completion.OnFailure(tx.RollbackAsync);
+            if(disposition==FailedTransactionDisposition.CommitUnconfirmed)return new("unknown",0,"pg_ordinal_commit_unconfirmed:"+stage,"Commit or independent confirmation unavailable. Inspect destination; do not retry.");
+            if(disposition==FailedTransactionDisposition.RollbackUnconfirmed)return new("unknown",0,"pg_ordinal_rollback_unconfirmed:"+stage,"Rollback acknowledgement unavailable. Inspect destination; do not retry.");
             if(!sent)return new("rejected",0,"pg_ordinal_preflight:"+stage+diagnostic,"Reconstruction rejected before creating the replacement. Recompare.");
             try{using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(45));var ct=deadline.Token;
                 if(!OrdinalSameState(original,await ObserveOrdinalReaderState(b,plan,ct))||!await OtherEndpointsUnchanged(ct))throw new InvalidOperationException();}

@@ -143,7 +143,7 @@ public sealed class DataApply
         var principal=await ApplyPreflight.Read(()=>DatabaseGuard.CheckWriterPrincipal(source,target,writer,token));
         await using var session=await ApplyPreflight.Read(()=>DataSession.Open(writer,true,token,write:true));
         if(session.Identity!=approved.TargetEndpoint)throw new PlanBlockedException("destination_identity","Writer endpoint must match reviewed destination");
-        bool sent=false,commitStarted=false;int count=0;
+        bool sent=false;var completion=new TransactionCompletion();int count=0;
         try
         {
             // Check actual writer before locking any table or relying on
@@ -178,12 +178,13 @@ public sealed class DataApply
                 if(shapeA.Fingerprint!=approved.SourceSchemaFingerprint||f.Count!=manifest.SourceRows||f.Fingerprint!=approved.SourceFingerprint)throw new PlanBlockedException("stale_source","Source changed before write");
             }
             foreach(var op in approved.Operations){token.ThrowIfCancellationRequested();sent=true;var affected=await session.ExecuteApproved(op.SqlTemplate,op.Parameters,token);if(affected!=op.ExpectedAffectedRows)throw new PlanBlockedException("row_count","Unexpected affected row count; transaction aborted");count++;}
-            token.ThrowIfCancellationRequested();commitStarted=true;await session.Commit(CancellationToken.None);return new("committed",count,"ok","Committed. Recompare the destination to verify the result.");
+            token.ThrowIfCancellationRequested();await completion.Commit(session.Commit);return new("committed",count,"ok","Committed. Recompare the destination to verify the result.");
         }
         catch(Exception ex)
         {
-            if(commitStarted)return new("unknown",0,"commit_unknown","Commit acknowledgement unavailable. Do not retry; inspect destination and recompare.");
-            try{await session.Rollback(CancellationToken.None);}catch{return new(sent?"unknown":"rejected",0,"rollback_unconfirmed","Rollback acknowledgement unavailable; inspect destination before retrying.");}
+            var disposition=await completion.OnFailure(session.Rollback);
+            if(disposition==FailedTransactionDisposition.CommitUnconfirmed)return new("unknown",0,"commit_unknown","Commit acknowledgement unavailable. Do not retry; inspect destination and recompare.");
+            if(disposition==FailedTransactionDisposition.RollbackUnconfirmed)return new(sent?"unknown":"rejected",0,"rollback_unconfirmed","Rollback acknowledgement unavailable; inspect destination before retrying.");
             return new(sent?"rolled_back":"rejected",0,ex is PlanBlockedException pb?pb.Code:ex is OperationCanceledException?"cancelled":"database_error","Transaction rolled back; no approved mutations committed. Recompare before another attempt.");
         }
     }

@@ -613,7 +613,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         var login=await session.ActualPrincipal(token);var effective=await session.ActualDatabasePrincipal(token);
         if(string.IsNullOrWhiteSpace(login)||string.Equals(login,sourceLogin,StringComparison.OrdinalIgnoreCase)||string.Equals(login,ownerLogin,StringComparison.OrdinalIgnoreCase))
             throw new PlanBlockedException("reorder_final_writer","Separate named destination writer required.");
-        string stage="preflight";bool sent=false,commitStarted=false;
+        string stage="preflight";bool sent=false;var completion=new TransactionCompletion();
         SqlServerReorderPreparation.OwnerReference? owner=null;
         try
         {
@@ -641,7 +641,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             stage="trigger";await session.CheckDdlTriggerSafety(token);DatabaseGuard.Check(a,b,await session.ActualIdentity(token));
             if(await session.ActualPrincipal(token)!=login||await session.ActualDatabasePrincipal(token)!=effective)
                 throw new PlanBlockedException("reorder_final_principal","Writer principal changed.");
-            token.ThrowIfCancellationRequested();stage="commit";commitStarted=true;await session.Commit(CancellationToken.None);
+            token.ThrowIfCancellationRequested();stage="commit";await completion.Commit(session.Commit);
             // Acknowledged commit is independently observed. If verification
             // cannot be confirmed, never auto-retry; it cannot undo the commit.
             stage="postcommit";using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(45));var ct=deadline.Token;
@@ -660,8 +660,9 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         catch(Exception ex)
         {
             var code=stage+":"+RollbackOnlyTrial.FailureKind(ex);
-            if(commitStarted)return new("unknown",0,"reorder_final_commit_unconfirmed:"+code,"Commit or independent confirmation unavailable. Inspect destination; do not retry.");
-            try{await session.Rollback(CancellationToken.None);}catch{return new("unknown",0,"reorder_final_rollback_unconfirmed:"+code,"Rollback acknowledgement unavailable. Inspect destination; do not retry.");}
+            var disposition=await completion.OnFailure(session.Rollback);
+            if(disposition==FailedTransactionDisposition.CommitUnconfirmed)return new("unknown",0,"reorder_final_commit_unconfirmed:"+code,"Commit or independent confirmation unavailable. Inspect destination; do not retry.");
+            if(disposition==FailedTransactionDisposition.RollbackUnconfirmed)return new("unknown",0,"reorder_final_rollback_unconfirmed:"+code,"Rollback acknowledgement unavailable. Inspect destination; do not retry.");
             if(!sent)return new("rejected",0,code,"Final reconstruction rejected before creating the shadow.");
             try
             {
@@ -876,7 +877,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         SqlServerNamedCheckTableExecution.Witness? namedCheckWitness=null;
         SqlServerCompoundTableCreate.Witness? compoundWitness=null;
         SqlServerAddRequiredDefaultExecution.Witness? requiredDefaultWitness=null;
-        bool sent=false,commitStarted=false;string stage="locks";long? addDefaultRows=null;string? removalRows=null;string? dateDefaultRows=null;string? absDefaultRows=null;string? moduloCheckRows=null;
+        bool sent=false;var completion=new TransactionCompletion();string stage="locks";long? addDefaultRows=null;string? removalRows=null;string? dateDefaultRows=null;string? absDefaultRows=null;string? moduloCheckRows=null;
         try {
             // Establish the actual physical destination and principal before
             // taking exclusive table locks, not only before executing DDL.
@@ -1278,7 +1279,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     throw new PlanBlockedException("sql_fill_permissions","Observed destination permission assignments differ before commit.");
             }
             if(explicitAcl is not null){stage="explicit_acl_post";await DdlExplicitAcl.Boundary(explicitAcl,source,target,session,sa,tb,true,token);}
-            token.ThrowIfCancellationRequested();commitStarted=true;await session.Commit(CancellationToken.None);
+            token.ThrowIfCancellationRequested();await completion.Commit(session.Commit);
             if(explicitAcl is not null){stage="explicit_acl_committed";await DdlExplicitAcl.Committed(explicitAcl,target,tb,CancellationToken.None);}
             if(spec.CompoundTable is { } committedCompound)
             {
@@ -1290,6 +1291,6 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 await committedCompound.VerifyCommitted((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
             }
             return new("committed",plan.Included.Length,"ok","Committed. Recompare the destination to verify the result.");
-        }catch(Exception ex){var code=ex is SqlException se?"sql_"+se.Number:ex is PostgresException pg?"pg_"+pg.SqlState:ex is PlanBlockedException pbx?pbx.Code:ex is OperationCanceledException?"cancelled":ex.GetType().Name;code=stage+":"+code;if(commitStarted)return new("unknown",0,"commit_unknown","Commit acknowledgement unavailable. Do not retry; inspect destination and recompare.");try{await session.Rollback(CancellationToken.None);}catch{return new(sent?"unknown":"rejected",0,"rollback_unconfirmed:"+code,"Rollback acknowledgement unavailable; inspect destination before retrying.");}return new(sent?"rolled_back":"rejected",0,code,"Transaction rolled back. Recompare before another attempt.");}
+        }catch(Exception ex){var code=ex is SqlException se?"sql_"+se.Number:ex is PostgresException pg?"pg_"+pg.SqlState:ex is PlanBlockedException pbx?pbx.Code:ex is OperationCanceledException?"cancelled":ex.GetType().Name;code=stage+":"+code;var disposition=await completion.OnFailure(session.Rollback);if(disposition==FailedTransactionDisposition.CommitUnconfirmed)return new("unknown",0,"commit_unknown","Commit acknowledgement unavailable. Do not retry; inspect destination and recompare.");if(disposition==FailedTransactionDisposition.RollbackUnconfirmed)return new(sent?"unknown":"rejected",0,"rollback_unconfirmed:"+code,"Rollback acknowledgement unavailable; inspect destination before retrying.");return new(sent?"rolled_back":"rejected",0,code,"Transaction rolled back. Recompare before another attempt.");}
     }
 }
