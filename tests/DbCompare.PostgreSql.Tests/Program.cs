@@ -728,6 +728,60 @@ foreach(var uqCase in new[]{
     Check(PostgreSqlAdapter.PrepareUniqueApply(PostgreSqlAdapter.Plan(uqCase,Select(uqCase,false,puKey.Id)),uqCase) is null,"PG UNIQUE missing/ambiguous proof, namespace/index/role/nullability or extra constraint stays manual");
 Check(PostgreSqlAdapter.ExplainConstraintApply(puPlan,puReport) is null,"PG UNIQUE eligible no manual-only reason");
 
+// UNIQUE CLUSTER prerequisite deliberately does not depend on a fabricated
+// ordinary reference marker. Physical preference/rewrite is a separate review.
+{
+    var src = puS.Where(o=>o.Id!=pvCode.Id).ToArray();
+    var dst = puT.Where(o=>o.Id!=pvCode.Id).ToArray();
+    var absentCoverage = puRemoved.Where(x=>!x.EndsWith(pvCode.Id,StringComparison.Ordinal)).ToArray();
+    string[] unmarked=[..puContext,puEvidence!];
+    var ordinary = PvReport(src,dst,unmarked,[..puContext,..absentCoverage]);
+    var existing = PvReport(src,src,puContext,unmarked); // source marker not independently observed here
+    var selected = PostgreSqlAdapter.SelectClusterUniqueKey(ordinary,puKey);
+    Check(selected is {TargetState:PostgreSqlAdapter.ClusterUniqueTargetState.MissingConstraint}&&
+        selected.Column==puCol.Key&&selected.Table==pvTable,"PG UNIQUE CLUSTER identifies separate logical prerequisite");
+    Check(PostgreSqlAdapter.SelectClusterUniqueKey(existing,puKey) is
+        {TargetState:PostgreSqlAdapter.ClusterUniqueTargetState.ExistingEquivalentConstraint},"PG UNIQUE CLUSTER recognizes equivalent existing key despite absent ordinary marker");
+    var logical=PostgreSqlAdapter.Plan(ordinary,Select(ordinary,false,puKey.Id));
+    Check(PostgreSqlAdapter.PrepareClusterUniqueOrdinaryPrerequisite(logical,ordinary,puKey) is {Sql:var logicalSql}&&
+        logicalSql.Contains(" UNIQUE (",StringComparison.Ordinal)&&!logicalSql.Contains("CLUSTER",StringComparison.Ordinal)&&
+        !logicalSql.Contains("PRIMARY KEY",StringComparison.Ordinal),"PG UNIQUE logical prerequisite uses existing exact normal apply without physical or PK change");
+    Check(PostgreSqlAdapter.PrepareClusterUniqueOrdinaryPrerequisite(logical,existing,puKey) is null,
+        "PG UNIQUE existing constraint is never recreated");
+    var markerUnknown=PvReport(src,dst,puContext,[..puContext,..absentCoverage]);
+    Check(PostgreSqlAdapter.SelectClusterUniqueKey(markerUnknown,puKey) is
+        {TargetState:PostgreSqlAdapter.ClusterUniqueTargetState.MissingConstraint}&&
+        PostgreSqlAdapter.PrepareClusterUniqueOrdinaryPrerequisite(logical,markerUnknown,puKey) is null,
+        "PG UNIQUE missing source ordinary proof is not forged or interpreted as clustered");
+    Check(PostgreSqlAdapter.PrepareClusterUniqueOrdinaryPrerequisite(logical with {Script=logical.Script.Replace("UNIQUE","PRIMARY KEY")},ordinary,puKey) is null,
+        "PG UNIQUE cannot dispatch a changed reviewed PK statement");
+    Check(PostgreSqlAdapter.PrepareClusterUniqueOrdinaryPrerequisite(logical with {DestructiveAllowed=true},ordinary,puKey) is null,
+        "PG UNIQUE separate logical prerequisite cannot broaden destructive policy");
+    CatalogObject AlterKey(string type,string sql)=>Obj(puKey,new{Type=type,Sql=sql,Valid=true},true,pvTable.Id,puCol.Id);
+    foreach(var wrong in new[]{AlterKey("p","PRIMARY KEY (id)"),AlterKey("u","UNIQUE NULLS NOT DISTINCT (id)"),AlterKey("u","UNIQUE (id) DEFERRABLE")})
+        Check(PostgreSqlAdapter.SelectClusterUniqueKey(PvReport(src.Select(o=>o.Id==puKey.Id?wrong:o).ToArray(),dst,puContext,[..puContext,..absentCoverage]),puKey) is null,
+            "PG UNIQUE CLUSTER refuses PK, NND or deferred semantics");
+    var nullable=WithDefault(puCol,null,true);
+    Check(PostgreSqlAdapter.SelectClusterUniqueKey(PvReport(src.Select(o=>o.Id==puCol.Id?nullable:o).ToArray(),
+        dst.Select(o=>o.Id==puCol.Id?nullable:o).ToArray(),puContext,[..puContext,..absentCoverage]),puKey) is null,
+        "PG UNIQUE CLUSTER refuses nullable-column policy change");
+    var collision=dst.Select(o=>o.Id==puTargetRel.Id?PgRelationNames(true,("vtest","heap","r"),("vtest","uq_id","S")):o).ToArray();
+    Check(PostgreSqlAdapter.SelectClusterUniqueKey(PvReport(src,collision,puContext,[..puContext,..absentCoverage]),puKey) is null,
+        "PG UNIQUE CLUSTER refuses occupied destination namespace");
+    Check(PostgreSqlAdapter.SelectClusterUniqueKey(PvReport(src,[..dst,PgIndex(pvTable,"other_index")],puContext,[..puContext,..absentCoverage]),puKey) is null,
+        "PG UNIQUE CLUSTER refuses additional destination index");
+    Check(PostgreSqlAdapter.SelectClusterUniqueKey(PvReport(src,dst,puContext,[..puContext,absentCoverage[0]]),puKey) is null,
+        "PG UNIQUE CLUSTER requires independently observed destination heap");
+    var wrongIndex=src.Select(o=>o.Id==puIndex.Id?PgIndexEvidence(true,true,("vtest","heap","uq_id","dbcmp_writer",new[]{"id"},true)):o).ToArray();
+    Check(PostgreSqlAdapter.SelectClusterUniqueKey(PvReport(wrongIndex,dst,puContext,[..puContext,..absentCoverage]),puKey) is null,
+        "PG UNIQUE CLUSTER refuses standalone backing-index evidence");
+    Check(PostgreSqlAdapter.SelectClusterUniqueKey(PvReport(src,src.Select(o=>o.Id==puKey.Id?AlterKey("p","PRIMARY KEY (id)"):o).ToArray(),puContext,puContext),puKey) is null,
+        "PG UNIQUE CLUSTER cannot select target PRIMARY KEY even with same name");
+    Check(PostgreSqlAdapter.SelectClusterUniqueKey(PvReport(src,src.Select(o=>o.Id==puIndex.Id?PgIndexEvidence(true,true,("vtest","heap","uq_id","other",new[]{"id"},false)):o).ToArray(),puContext,puContext),puKey) is null,
+        "PG UNIQUE CLUSTER requires exact destination index ownership");
+}
+
+
 var pfParent=new ObjectKey(ObjectKind.Table,"vtest","parent");
 var pfParentId=WithDefault(PgIndexColumn(pfParent,"id",1),null,false);
 var pfUnique=new ObjectKey(ObjectKind.Constraint,"vtest","uq_parent","parent");
