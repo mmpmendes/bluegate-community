@@ -65,11 +65,11 @@ internal static class SqlServerIntegerDefaultContractTests
             var old=existing?Column(column,type,1,nullable,null):Column(seed,"bigint",1,false,null);
             var d=new JsonObject{["name"]=constraint.Name,["type_desc"]="DEFAULT_CONSTRAINT",["constraintColumn"]=column.Name,["definition"]=expr};
             var srcCols=existing?new[]{sc}:new[]{old,sc};
-            var source=new List<CatalogObject>{ns,Obj(table,Parent(srcCols,d).ToJsonString(),schema.Id),Obj(column,sc.ToJsonString(),table.Id),Obj(constraint,d.ToJsonString(),table.Id)};
+            var source=new List<CatalogObject>{ns,Obj(table,Parent(srcCols,d).ToJsonString()),Obj(column,sc.ToJsonString(),table.Id),Obj(constraint,d.ToJsonString(),table.Id)};
             var oldKey=existing?column:seed;
             var oldObj=Obj(oldKey,old.ToJsonString(),table.Id);
             if(!existing)source.Add(oldObj);
-            return(Snap(source.ToArray()),Snap(ns,Obj(table,Parent([old],null).ToJsonString(),schema.Id),oldObj,unrelated));
+            return(Snap(source.ToArray()),Snap(ns,Obj(table,Parent([old],null).ToJsonString()),oldObj,unrelated));
         }
         ComparisonReport Report(Operation op,CatalogSnapshot a,CatalogSnapshot b)
         {
@@ -110,6 +110,7 @@ internal static class SqlServerIntegerDefaultContractTests
                 !HistoricalRowsMatch(expected,rows,after.RemoveAt(0)),"same count but changed row multiplicity/value, or missing row refused "+op);
             var alias=Obj(new(ObjectKind.Constraint,"dbo",constraint.Name.ToUpperInvariant(),"other"),"collision",other.Id);
             Check(Analyze(a,Snap(b.Objects.Append(alias).ToArray()),column,constraint,op) is null,"schema-wide name alias collision blocked "+op);
+            Check(Analyze(Snap(a.Objects.Select(o=>o.Key==table?o with{Dependencies=[schema.Id]}:o).ToArray()),b,column,constraint,op) is null,"unexpected top-level dependency cannot be assumed equivalent "+op);
             var dependency=Obj(new(ObjectKind.View,"dbo","outside"),"external",table.Id);
             Check(Analyze(Snap(a.Objects.Append(dependency).ToArray()),b,column,constraint,op) is null,"incident observed external dependency refused "+op);
             // Atomically change raw child definition without changing nested

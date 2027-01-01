@@ -123,7 +123,7 @@ internal static class SqlServerIntegerDefaultContract
             var newCol=One(source,column);var newDef=One(source,constraint);
             if(a is not {Supported:true}||b is not {Supported:true}||ss is not {Supported:true}||ts is not {Supported:true}||
                 !Same(ss,ts)||!SqlServerNullabilityExport.DboSchema(ss)||!ss.Dependencies.IsEmpty||
-                !a.Dependencies.SequenceEqual([schema.Id])||!b.Dependencies.SequenceEqual([schema.Id])||
+                !a.Dependencies.IsEmpty||!b.Dependencies.IsEmpty||
                 newCol is not {Supported:true}||newDef is not {Supported:true}||
                 source.Objects.Select(o=>o.Id).Distinct(Ordinal).Count()!=source.Objects.Length||
                 target.Objects.Select(o=>o.Id).Distinct(Ordinal).Count()!=target.Objects.Length||
