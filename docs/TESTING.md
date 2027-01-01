@@ -303,3 +303,16 @@ PostgreSQL 17.12 duas variantes (ALWAYS e BY DEFAULT) do [recorte](CAPABILITY-RE
 ## Comparação mista PostgreSQL: preservação da revisão independente
 
 O cenário sintético contém um schema ordinário novo de uma heap e uma tabela composta independente num schema já existente. 37/37 verificações reais: mantém a revisão exata da primeira operação, a seleção prematura da composta não produz plano de execução, Apply legítimo da primeira operação e revisão consumida, nova comparação com primeira operação igual e tabela composta elegível para revisão tipada. Origem, alocador avançado e metadados não selecionados, proprietários, ACL, sentinela e backup restaurado permanecem intactos. Os dois vínculos proprietários esperados no `pg_shdepend` são validados explicitamente; todos os restantes vínculos são comparados sem alteração. Reproduzir com o build Release exato, `BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_MIXED_SCHEMA_COMPOUND_ONLY=1 DB_SECURITY_MIXED_SRC_TREE=$(git rev-parse HEAD:src) python3 -B -u tests/security/pg_mixed_schema_compound_ordinary.py` e os pré-requisitos do laboratório.
+
+
+## Regressão integrada — três recortes F1 de DDL composto
+
+A árvore de produto `e606ce75027e905d18b39329624b00391db74284` passou build Release sem erros/avisos, 1.325 testes unitários, 70 testes focados e 16 ensaios offline de interface. A regressão funcional ordinária completa passou 79/79 casos e 2.245/2.245 verificações reais (quatro executores protegidos; origem do código, build e inventário Docker inalterados). Ensaios adicionais no mesmo código: ADD DEFAULT 24/24; tabela composta PostgreSQL 32/32 de bancada e 18/18 do percurso Web; schema composto SQL Server 73/73; comparação mista 37/37; controlo SET/DROP PostgreSQL 46/46, total de 230 verificações específicas. A qualificação é do âmbito documentado, não prova universal de acesso, concorrência ou equivalência física mantida.
+
+Recibos locais de prova (SHA-256, sem credenciais, caminhos ou dados):
+- ordinary: `f40a0b473b1887702f5118ecb72c84203c2567a89c0c36ab99ba5c463db0923c`
+- add: `fd92baa7205e04d011e7126b0df5a002bc345ad42eb2f7ada6ddf35d17652977`
+- compound: `e370397be527434bbb042266dec211a224e0dde05a2835442edbd8be7529fde7`
+- schema: `b05142bc2b16853d62caf43f11e30dc84f5c2c40ec774167130f09408726303d`
+- set_drop: `ab7441bc348578dfb37d2b082a53919b046bb197908d9d4845dd67209887d991`
+- mixed: `4412b63102070721f298f6167e7e6b2ee630fd9abbf9dab21315aee82d93efea`
