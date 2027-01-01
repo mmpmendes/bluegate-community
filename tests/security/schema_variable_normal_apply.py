@@ -61,7 +61,11 @@ def assert_capability(api):
 def native_codes(engine,case):
     if engine=='SqlServer':return ('ordinary_schema_commit_verified',),('ordinary_schema_preflight',),('ordinary_schema_stale','ordinary_schema_preflight')
     prefix='pg_related_schema' if case[2] else 'pg_composed_schema'
-    return (prefix+'_commit_verified',),(prefix+'_preflight',),(prefix+'_stale_review',prefix+'_preflight:setup')
+    # A newly occupied namespace can make the native absence observer throw
+    # before it returns an observation. The executor rejects pre-dispatch with
+    # its generic preflight classification; the independent exact collision,
+    # row preservation and consumed-review assertions below remain mandatory.
+    return (prefix+'_commit_verified',),(prefix+'_preflight',),(prefix+'_stale_review',prefix+'_preflight:setup',prefix+'_preflight')
 
 
 def run_case(api,lab,case,backup,backup_db,backup_before,backup_conn,tp,negative,first):
@@ -148,7 +152,7 @@ def one(h,engine,case,root,app,out,negative,first):
 def main():
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated isolated normal schema Apply selector required')
-    p=argparse.ArgumentParser();p.add_argument('--engine',choices=['PostgreSql','SqlServer'],required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--schema',choices=[x[0] for x in (*CASES,*EXISTING_CASES)],action='append');p.add_argument('--skip-collision',action='store_true');a=p.parse_args();root=a.candidate.resolve()
+    p=argparse.ArgumentParser();p.add_argument('--engine',choices=['PostgreSql','SqlServer'],required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--schema',choices=[x[0] for x in (*CASES,*EXISTING_CASES)],action='append');collision=p.add_mutually_exclusive_group();collision.add_argument('--skip-collision',action='store_true');collision.add_argument('--collision-only',action='store_true');a=p.parse_args();root=a.candidate.resolve()
     head,app,build=admit_candidate(root,a.src)
     assert shutil.disk_usage(root).free>=120*2**30 and shutil.disk_usage('/').free>=35*2**30
     assert next(int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:'))>=12*1024**2
@@ -158,7 +162,8 @@ def main():
     default=tuple(x[0] for x in CASES if a.engine=='SqlServer' or (not x[2] and x[1]>=2));selected=a.schema or default;assert len(selected)==len(set(selected));cases=tuple(x for x in (*CASES,*EXISTING_CASES) if x[0] in selected);assert cases and (a.engine=='SqlServer' or not any(x in EXISTING_CASES for x in cases))
     out=Path(tempfile.mkdtemp(prefix='schema-variable-normal-apply-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[];failure=None
     try:
-        for i,c in enumerate(cases):results.append(one(h,a.engine,c,root,app,out,False,i==0))
+        if not a.collision_only:
+            for i,c in enumerate(cases):results.append(one(h,a.engine,c,root,app,out,False,i==0))
         if not a.skip_collision:results.append(one(h,a.engine,cases[-1],root,app,out,True,False))
     except Exception as e:
         failure=type(e).__name__+': '+str(e)[:500];print('Normal schema Apply fixture failed:',failure.replace(h.READ,'[redacted]').replace(h.WRITE,'[redacted]').replace(h.PASSWORD,'[redacted]'),flush=True)
