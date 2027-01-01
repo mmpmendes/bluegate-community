@@ -1,6 +1,6 @@
 # F1-02 — tabelas ordinárias compostas e IDENTITY
 
-Evidência de qualificação do candidato em preparação, não de uma release publicada. Os resultados são de árvores exatas distintas; a regressão integral da árvore combinada e o CI são condições separadas. Não somar contagens históricas como se fossem uma única regressão, nem inferir cobertura exaustiva de todos os valores.
+Evidência de qualificação do candidato em preparação, não de uma release publicada. Os resultados são de árvores exatas distintas; a regressão integral da árvore combinada passou 79/79 cenários e 2.245/2.245 verificações; CI é condição de integração separada. Não somar contagens históricas como se fossem uma única regressão, nem inferir cobertura exaustiva de todos os valores.
 
 ## Modelo comum (02.1)
 
