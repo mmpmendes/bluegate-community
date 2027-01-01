@@ -1,4 +1,5 @@
 import unittest,json
+from unittest.mock import patch
 from column_direct_null_normal_web import expected_sql,Bridge,LegacySqlLab,LegacyPgLab,PG_LABEL,PG_EVIDENCE,PG_BASIC,SQL_LABEL,SQL_EVIDENCE,sql_terminal_diagnostic,sql_endpoint_diagnostic,sql_failure_readback
 from column_widen_normal_web import command_matches
 class H:LAB='offline'
@@ -41,6 +42,35 @@ class DirectNullWebTests(unittest.TestCase):
         b=Bridge(SQL_LABEL,SQL_EVIDENCE,'ok')
         self.assertNotEqual(a.evidence,b.evidence)
         self.assertFalse(a.owner_reader);self.assertFalse(b.owner_reader)
+
+class SqlIncompatibleExactTerminalTests(unittest.TestCase):
+    def test_locked_preflight_receipt_and_consumed_retry(self):
+        from column_direct_null_normal_web import negative,SQL_INCOMPATIBLE_CODE
+        class Lab:
+            pg=False
+            def qname(self,n):return 'dbo.'+n
+            class h:
+                @staticmethod
+                def check(ok,message):assert ok,message
+        class Api:
+            def __init__(self,code):self.code=code;self.consumed=0
+            def compare(self,mode):pass
+            def req(self,path,payload):assert path=='apply';return 202,{}
+            def wait(self):return {'applyOutcome':{'state':'rejected','changes':0,'code':self.code}}
+            def assert_consumed(self,r,writer):self.consumed+=1
+        c='bg_sql_null_incompatible';bridge=Bridge(SQL_LABEL,SQL_EVIDENCE,'ok',True)
+        r={'eligible':True,'revisionId':'r','reviewHash':'h','planHash':'p','confirmation':'confirm','ddl':{'sql':expected_sql(Lab(),c,'int',True),SQL_EVIDENCE:'f'*64}}
+        with patch('column_direct_null_normal_web.find',return_value={'state':'Different','differenceId':'id'}),patch('column_direct_null_normal_web.preview',return_value=(202,{}, {'changes':[]},r)):
+            api=Api(SQL_INCOMPATIBLE_CODE);negative(api,Lab(),c,'writer',lambda:('exact-old-data',),True,bridge)
+            self.assertEqual(api.consumed,1)
+            for wrong in ('native_nullability_historical_null','native_direct_nullability_pre:native_nullability_stale','native_direct_nullability_pre:sql_515'):
+                api=Api(wrong)
+                with self.assertRaises(AssertionError):negative(api,Lab(),c,'writer',lambda:('exact-old-data',),True,bridge)
+                self.assertEqual(api.consumed,0)
+    def test_single_incompatible_case_filter(self):
+        from sql_direct_nullability_typed_native import CASES
+        selected=tuple(c for c in CASES if c.name=='bg_sql_null_incompatible')
+        self.assertEqual(len(selected),1);self.assertTrue(selected[0].incompatible)
 
 class SqlDirectFailureTests(unittest.TestCase):
     def snapshot(self,catalog='old',rows=('SECRET-ROW',),physical='id'):

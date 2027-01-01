@@ -25,6 +25,7 @@ PG_LABEL='Independent PostgreSQL direct nullability (typed review)'
 PG_EVIDENCE='pgDirectNullProductEvidenceSha256'
 PG_BASIC='pg_direct_null_commit_verified'
 PG_BROAD='pg_broad_direct_commit_verified'
+SQL_INCOMPATIBLE_CODE='native_direct_nullability_pre:native_nullability_historical_null'
 
 @dataclass(frozen=True)
 class Bridge:
@@ -116,7 +117,7 @@ def negative(api,lab,name,writer,state,allow_engine_rejection=False,bridge=None)
             h.check(command_matches(ddl.get('sql',''),expected_sql(lab,name,'integer' if lab.pg else 'int',True)) and not r.get('existingRowsEffect'),'incompatible NULL reviewed as direct no-fill only')
             h.check(bridge is not None and re.fullmatch('[0-9a-f]{64}',ddl.get(bridge.evidence,'')) is not None,'incompatible direct attempt uses exact typed guard, not generic route')
             code,_=api.req('apply',body(r,writer));h.check(code==202,'incompatible direct guard entered')
-            outcome=api.wait()['applyOutcome'];h.check(outcome['state']=='rejected' and outcome['changes']==0 and outcome['code']==('pg_direct_null_product_preflight' if lab.pg else 'native_nullability_historical_null'),'incompatible existing NULL refuses at exact native preflight; no mutation')
+            outcome=api.wait()['applyOutcome'];h.check(outcome['state']=='rejected' and outcome['changes']==0 and outcome['code']==('pg_direct_null_product_preflight' if lab.pg else SQL_INCOMPATIBLE_CODE),'incompatible existing NULL refuses at exact native preflight; no mutation')
             api.assert_consumed(r,writer)
         elif status==202 and p is None:h.check(res['state']=='blocked' and not res['hasPreview'],'incompatible existing NULL blocked before review')
         elif status!=202:h.check(status in (400,409,422) and isinstance(res.get('code'),str),'incompatible selection denied before dispatch')
@@ -215,7 +216,7 @@ def sql_exercise(api,lab,cases,names,mode,bridge,source,restored,backup,source_c
         outcome=None
         expected_state='committed';expected_code='ok' if legacy else bridge.terminal;expected_count=1
         if c.incompatible:
-            expected_state='rejected';expected_code='native_nullability_historical_null';expected_count=0
+            expected_state='rejected';expected_code=SQL_INCOMPATIBLE_CODE;expected_count=0
         elif c.acl and not legacy and not bridge.owner_reader or mode=='closed' and not legacy:
             expected_state='blocked';expected_code=None;expected_count=0
         try:
