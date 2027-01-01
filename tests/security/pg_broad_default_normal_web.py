@@ -61,6 +61,54 @@ def review(api,lab,name,selected):
     pg_public_metadata_safe(api,lab,('preview','review','status','history'))
     return r
 
+def digest(value):
+    return hashlib.sha256(json.dumps(value,ensure_ascii=True,sort_keys=True,separators=(',',':')).encode('utf-8')).hexdigest()
+def terminal_diagnostic(outcome):
+    value=outcome if isinstance(outcome,dict) else {}
+    state=value.get('state');code=value.get('code');changes=value.get('changes')
+    known={'committed','rejected','rolled_back','unknown'}
+    known_codes={'execution_unconfirmed','execution_cancelled','endpoint_changed','stale_plan','separate_writer','approval_invalid','destination_identity','confirmation_required','apply_unconfirmed','plan_blocked'}
+    safe_code=code if isinstance(code,str) and (code in known_codes or re.fullmatch(r'pg_broad_default_[a-z_]+(?::[a-z_]+)?',code)) and len(code)<=128 else None
+    return {'expected':{'state':'committed','code':TERMINAL,'changes':9},
+            'actual':{'state':state if isinstance(state,str) and state in known else 'unreported','code':safe_code,
+                      'unrecognizedCodeSha256':digest(code) if code is not None and safe_code is None else None,
+                      'changes':changes if type(changes) is int and 0<=changes<=1000000 else None}}
+def logical_columns(columns):
+    return [{k:c[k] for k in ('ordinal','name','type','nullable','default')} for c in columns]
+def endpoint_diagnostic(prior,actual):
+    # Complete native snapshots are compared byte/structure exactly. Export
+    # only digests and booleans/counts; never raw tuples, AST, endpoints or
+    # marker/credential values. This is observation, not terminal admission.
+    return {'observed':True,'fullStateEqual':actual==prior,
+            'rawStateEqual':actual[0]==prior[0],'rawColumnsEqual':actual[1]==prior[1],
+            'toastEqual':actual[2]==prior[2],'completeRowsEqual':actual[3]==prior[3],
+            'beforeStateSha256':digest(prior),'observedStateSha256':digest(actual),
+            'beforeRowsSha256':digest(prior[3]),'observedRowsSha256':digest(actual[3]),
+            'beforeColumnsSha256':digest(prior[1]),'observedColumnsSha256':digest(actual[1]),
+            'observedColumnCount':len(actual[1]),'observedRowCount':len(actual[3])}
+def target_projection(prior,actual,source,expected):
+    wanted=tuple(sorted(row+':'+':'.join(expected) for row in prior[3]))
+    return {'logicalDeclarationMatchesDesiredSource':logical_columns(actual[1])==logical_columns(source[1]),
+            'completeRowsMatchExpectedHistoricalProjection':actual[3]==wanted,
+            'nativePrefixRawEqual':actual[1][:len(prior[1])]==prior[1],
+            'stableMainHeapIdentity':P.stable_main(prior[2],actual[2]),
+            'nativeToastOwned':P.ordinary_toast(actual[2]),
+            'nativeToastAbsent':P.no_toast(actual[2]),
+            'globalSecurityKeepMarkerEqual':actual[0][0][1:]==prior[0][0][1:] and actual[0][1]==prior[0][1]}
+def failure_readback(lab,name,initial,source,restore,backup,expected):
+    result={}
+    for role,node,prior in (('target',lab.names[1],initial),('source',lab.names[0],source),('restore',backup,restore)):
+        try:
+            actual=lab.metadata(node,name)
+            result[role]=endpoint_diagnostic(prior,actual)
+            if role=='target':result[role].update(target_projection(prior,actual,source,expected))
+        except Exception as e:
+            # Preserve the original failed assertion; attempt the remaining
+            # independent endpoints even if one read itself fails. No retry
+            # of DDL and no claim of unchanged state from missing evidence.
+            result[role]={'observed':False,'errorType':type(e).__name__}
+    return result
+
 def exercise(api,lab,name,mode,writer,reader,source,restore,backup,results):
     h=lab.h;src,dst=lab.names;initial=lab.metadata(dst,name);start=h.N
     expected=[lab.literal(src,f) for f in P.FIELDS]
@@ -84,30 +132,39 @@ def exercise(api,lab,name,mode,writer,reader,source,restore,backup,results):
         code,e=api.req('apply',reviewed_body(r,reader));h.check(code==409 and e.get('code')=='separate_writer','same comparison reader refused')
         h.check(api.req('review')[1]['revisionId']==r['revisionId'] and lab.metadata(dst,name)==initial,'predispatch refusal preserves exact review and native target')
         code,_=api.req('apply',reviewed_body(r,writer));h.check(code==202,'normal broad ADD DEFAULT Apply accepted')
-        outcome=api.wait()['applyOutcome'];h.check(outcome['state']=='committed' and outcome['code']==TERMINAL and outcome['changes']==9,'actual native committed nine-column broad typed append')
-        code,e=api.req('apply',reviewed_body(r,writer));h.check(code==409 and e.get('code')=='approval_invalid','consumed exact historical review cannot replay')
-        pg_public_metadata_safe(api,lab,('status','history'))
-        api.compare('ddl');h.check(all(x['state']=='Equal' for x in selected_rows(api,lab,name,cols).values()),'fresh normal compare exact nine declared types/defaults')
-        after=lab.metadata(dst,name)
-        h.check(lab.case_logical(src,name)==lab.case_logical(dst,name) and after[1][:2]==initial[1],'native exact declared ordered type/default/nullability and raw prefix unchanged')
-        h.check(P.stable_main(initial[2],after[2]) and P.ordinary_toast(after[2]),'original main relation/file/owner stable and correct newly owned TOAST/index')
-        wanted=tuple(sorted(row+':'+':'.join(expected) for row in initial[3]))
-        h.check(after[3]==wanted and all(c['ast'].startswith('{CONST ') and c['ast'].count('{')==1 and c['defaultOid'] is not None for c in after[1][2:]),'every original tuple preserved plus all nine current native literals; exact raw current CONSTs, no source copy')
-        h.check(all(missing_payload(column,value) for column,value in zip(after[1][2:],expected)),'every new native missing array contains exactly the current typed default binary bytes, required AND nullable')
-        h.check(all(c['nullable']==(not required(name)) for c in after[1][2:]),'exact native appended NOT NULL or nullable declaration')
-        h.check(lab.omitted_rollback(dst,name)==expected and lab.metadata(dst,name)==after,'future omitted insertion exact native binary literals with complete rollback')
-        n=lab.qname(name)
-        # Nullable ADD DEFAULT differs from SQL Server: historical logical
-        # values are the default, but a future explicit NULL is still NULL.
-        if required(name):
-            lab.reject(dst,f'INSERT INTO {n}(id,old_value,flag) VALUES(9192,NULL,NULL);',OWNER,'null value')
-        else:
-            got=lab.tx(dst,f"INSERT INTO {n}(id,old_value,flag) VALUES(9192,NULL,NULL); SELECT CASE WHEN flag IS NULL THEN 'N' ELSE 'V' END FROM {n} WHERE id=9192;",'ROLLBACK')
-            h.check(got=='N','nullable explicit future NULL remains NULL rather than current DEFAULT')
-        h.check(lab.metadata(dst,name)==after,'future explicit NULL probe leaves native committed state unchanged')
-        h.check(lab.snapshot_exact(dst)[0][1:]==initial[0][0][1:] and lab.marker(dst)==initial[0][1],'unselected native security/keep-sentinel and marker exact')
-        kind='committed'
-    h.check(lab.metadata(src,name)==source and lab.metadata(backup,name)==restore,'source and actual independent restored backup metadata/history/rows/TOAST unchanged')
+        outcome=None
+        try:
+            outcome=api.wait().get('applyOutcome');h.check(isinstance(outcome,dict) and outcome.get('state')=='committed' and outcome.get('code')==TERMINAL and outcome.get('changes')==9,'actual native committed nine-column broad typed append')
+            code,e=api.req('apply',reviewed_body(r,writer));h.check(code==409 and e.get('code')=='approval_invalid','consumed exact historical review cannot replay')
+            pg_public_metadata_safe(api,lab,('status','history'))
+            api.compare('ddl');h.check(all(x['state']=='Equal' for x in selected_rows(api,lab,name,cols).values()),'fresh normal compare exact nine declared types/defaults')
+            after=lab.metadata(dst,name)
+            h.check(lab.case_logical(src,name)==lab.case_logical(dst,name) and after[1][:2]==initial[1],'native exact declared ordered type/default/nullability and raw prefix unchanged')
+            h.check(P.stable_main(initial[2],after[2]) and P.ordinary_toast(after[2]),'original main relation/file/owner stable and correct newly owned TOAST/index')
+            wanted=tuple(sorted(row+':'+':'.join(expected) for row in initial[3]))
+            h.check(after[3]==wanted and all(c['ast'].startswith('{CONST ') and c['ast'].count('{')==1 and c['defaultOid'] is not None for c in after[1][2:]),'every original tuple preserved plus all nine current native literals; exact raw current CONSTs, no source copy')
+            h.check(all(missing_payload(column,value) for column,value in zip(after[1][2:],expected)),'every new native missing array contains exactly the current typed default binary bytes, required AND nullable')
+            h.check(all(c['nullable']==(not required(name)) for c in after[1][2:]),'exact native appended NOT NULL or nullable declaration')
+            h.check(lab.omitted_rollback(dst,name)==expected and lab.metadata(dst,name)==after,'future omitted insertion exact native binary literals with complete rollback')
+            n=lab.qname(name)
+            # Nullable ADD DEFAULT differs from SQL Server: historical logical
+            # values are the default, but a future explicit NULL is still NULL.
+            if required(name):
+                lab.reject(dst,f'INSERT INTO {n}(id,old_value,flag) VALUES(9192,NULL,NULL);',OWNER,'null value')
+            else:
+                got=lab.tx(dst,f"INSERT INTO {n}(id,old_value,flag) VALUES(9192,NULL,NULL); SELECT CASE WHEN flag IS NULL THEN 'N' ELSE 'V' END FROM {n} WHERE id=9192;",'ROLLBACK')
+                h.check(got=='N','nullable explicit future NULL remains NULL rather than current DEFAULT')
+            h.check(lab.metadata(dst,name)==after,'future explicit NULL probe leaves native committed state unchanged')
+            h.check(lab.snapshot_exact(dst)[0][1:]==initial[0][0][1:] and lab.marker(dst)==initial[0][1],'unselected native security/keep-sentinel and marker exact')
+            h.check(lab.metadata(src,name)==source and lab.metadata(backup,name)==restore,'source and actual independent restored backup metadata/history/rows/TOAST unchanged')
+            kind='committed'
+        except Exception as failed:
+            diagnosis={'terminal':terminal_diagnostic(outcome),'nativeReadback':failure_readback(lab,name,initial,source,restore,backup,expected),
+                       'failureType':type(failed).__name__,'qualificationPassed':False}
+            results.append({'case':name,'state':'failed','checks':h.N-start,'diagnostics':diagnosis})
+            print('DIAGNOSTIC broad DEFAULT Apply '+json.dumps(diagnosis,ensure_ascii=True),flush=True)
+            raise
+    if kind=='closed':h.check(lab.metadata(src,name)==source and lab.metadata(backup,name)==restore,'source and actual independent restored backup metadata/history/rows/TOAST unchanged')
     results.append({'case':name,'state':kind,'checks':h.N-start,'nativeOldRows':len(initial[3])})
 
 def one(h,root,frozen,out,name,mode,results):
@@ -162,7 +219,7 @@ def main():
         for name in cases:one(h,root,frozen,out,name,a.mode,results)
     except Exception as e:failure=type(e).__name__;raise
     finally:
-        receipt={'engine':'PostgreSql','candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'failureType':failure,'checks':h.N,'inventoryUnchanged':inventory(h)==before,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
+        receipt={'engine':'PostgreSql','candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'failureType':failure,'completedMatrix':failure is None and len(results)==len(cases),'checks':h.N,'inventoryUnchanged':inventory(h)==before,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==len(cases) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()
