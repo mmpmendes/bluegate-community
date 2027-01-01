@@ -227,7 +227,38 @@ foreach(var engine in new[]{Engine.SqlServer,Engine.PostgreSql})
         await DataApply.LockAndCheckRelation(()=>{actualRelation=approvedRelation with{ObjectId="13"};locked=true;return Task.CompletedTask;},()=>{Check(locked,"Replacement observed after lock");return Task.FromResult<RelationIdentity?>(actualRelation);},approvedRelation);
         throw new Exception("Replacement while waiting for lock accepted");
     }catch(PlanBlockedException e){Check(e.Code=="relation_changed",engine+" replacement while locking rejected");}
+    foreach(var (witness,code) in new (RelationIdentity?,string)[]{
+        (approvedRelation with{Incarnation="26"},"relation_changed"),
+        (approvedRelation with{CatalogVersion="later"},"relation_changed"),
+        (approvedRelation with{CatalogVersion=""},"relation_identity_unavailable"),
+        (null,"relation_identity_unavailable")})
+    {
+        var calls=new List<string>();var continued=false;
+        try{
+            await DataApply.LockAndCheckRelation(()=>{calls.Add("lock");return Task.CompletedTask;},
+                ()=>{calls.Add("observe");return Task.FromResult(witness);},approvedRelation);
+            continued=true;
+        }catch(PlanBlockedException e){Check(e.Code==code,engine+" simulated changed or missing locked identity rejected");}
+        Check(!continued&&calls.SequenceEqual(new[]{"lock","observe"}),engine+" locked observation must pass before continuing");
+    }
+    var observedAfterFailedLock=false;
+    try{
+        await DataApply.LockAndCheckRelation(()=>Task.FromException(new TimeoutException("Synthetic lock unavailable")),
+            ()=>{observedAfterFailedLock=true;return Task.FromResult<RelationIdentity?>(approvedRelation);},approvedRelation);
+        throw new Exception("Unavailable lock accepted");
+    }catch(TimeoutException){Check(!observedAfterFailedLock,engine+" observation not accepted after failed lock");}
 }
+foreach(var (count,code) in new (object?,string)[]{(1L,"ddl_triggers"),(7L,"ddl_triggers"),(null,"ddl_trigger_visibility"),(-1L,"ddl_trigger_visibility"),(0,"ddl_trigger_visibility")})
+{
+    // Pure sequential observations of the actual provider decision. A
+    // reviewed zero count never authorizes reuse of an outdated observation.
+    DataSession.RequireDdlTriggerCount(0L);
+    var continued=false;
+    try{DataSession.RequireDdlTriggerCount(count);continued=true;}
+    catch(PlanBlockedException e){Check(e.Code==code,"Later simulated DDL trigger observation rejected");}
+    Check(!continued,"Unsafe later DDL observation cannot continue");
+}
+DataSession.RequireDdlTriggerCount(0L);Check(true,"Valid bigint zero trigger count accepted");
 BlockIdentity(()=>DatabaseGuard.Check(id1,id1,id1),"same_database");BlockIdentity(()=>DatabaseGuard.Check(id1,id2,id1),"same_database");BlockIdentity(()=>DatabaseGuard.Check(id1,id2,id2 with{Address="127.0.0.2"}),"destination_identity");BlockIdentity(()=>DatabaseGuard.Check(id1,id2 with{Address=""},id2 with{Address=""}),"identity_unavailable");DatabaseGuard.Check(id1,id2,id2);Check(true,"Distinct actual destination accepted");
 BlockIdentity(()=>DatabaseGuard.Check(id1,id1 with{Address="127.0.0.2",Port="51433"},id1 with{Address="127.0.0.2",Port="51433"}),"same_database");
 BlockIdentity(()=>DatabaseGuard.Check(id1,id1 with{Server="SERVER",Address="127.0.0.2"},id1 with{Server="SERVER",Address="127.0.0.2"}),"same_database");
