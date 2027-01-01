@@ -21,7 +21,7 @@ As fases são a ordem de trabalho principal. Melhorias independentes ou validaç
 
 ### F1. DDL essencial — em curso
 
-**Estado após a [PR #50](https://github.com/mmpmendes/bluegate-community/pull/50):** 39 linhas F1, 71 combinações operação/motor com suporte restrito, cinco sem aplicação e duas não aplicáveis. Esta entrega acrescenta três combinações com aplicação restrita: 74/2/2, após 79/79 cenários e 2.245/2.245 verificações reais, além das provas específicas. Ainda não equivale à conclusão da fase. Não é uma percentagem de conclusão. Próximas prioridades de implementação:
+**Estado após a [PR #51](https://github.com/mmpmendes/bluegate-community/pull/51) e lote de clustering nativo:** 39 linhas F1, 76 combinações operação/motor com suporte restrito, zero sem aplicação no recorte nativo esperado e duas não aplicáveis. A alteração aprovada distingue clustering mantido SQL Server de preferência/reorganização pontual PostgreSQL. Isto não equivale à conclusão da fase nem é uma percentagem de conclusão: as restrições de cada família continuam por alargar. Próximas prioridades de implementação:
 
 - [ ] SQL Server: ampliar a criação composta de schema novo além do grafo dbo, duas heaps, PK/UNIQUE/IX ASC e FK NO ACTION já qualificado; outros owners apenas legitimamente autorizados. Não criar contas, copiar direitos ou conceder privilégios.
 - [x] **Recorte validado em bancada:** [schema composto SQL Server](CAPABILITY-RESTRICTIONS.md#criar-schema-composto-sql-server), 73/73 reais. Regressão funcional e ensaios específicos aprovados; sujeito ao CI da PR.
@@ -29,7 +29,8 @@ As fases são a ordem de trabalho principal. Melhorias independentes ou validaç
 - [x] **Recorte validado em bancada:** [tabela composta PostgreSQL](CAPABILITY-RESTRICTIONS.md#criar-tabela-composta-postgresql), 32/32 laboratório e 18/18 Web, dois commits reais. Regressão funcional e ensaios específicos aprovados; sujeito ao CI da PR.
 - [x] **Recorte validado em bancada:** [ADD COLUMN NOT NULL DEFAULT PostgreSQL](CAPABILITY-RESTRICTIONS.md#adicionar-coluna-obrigatória-com-default-postgresql), 24/24 verificações reais pela aplicação normal, com dados e backup preservados. Regressão funcional e ensaios específicos aprovados; sujeito ao CI da PR.
 - [ ] Ampliar variantes restritas de tipos, defaults, chaves/índices, dependências e tabelas.
-- [ ] Resolver a equivalência física das PK e UNIQUE clustered PostgreSQL: não declarar a ordenação pontual de CLUSTER equivalente à manutenção automática no SQL Server.
+- [x] **Recorte nativo validado:** [PK e UNIQUE PostgreSQL](CAPABILITY-RESTRICTIONS.md#clustering-nativo-postgresql) existentes ou em falta, criação lógica, marcação e reorganização pontual distintas; 246 verificações reais pela aplicação. Não se promete a manutenção física que o motor não oferece.
+- [ ] Alargar as variantes de clustering nativo (chaves compostas, tipos e estruturas elegíveis), sem mudar a semântica do motor.
 
 A integração de #48 passou a regressão ordinária do candidato final, os ensaios específicos e CI; ver [histórico e limites da qualificação](F1-DRAFT-REVIEW.md). Os resultados individuais abaixo são históricos, não necessariamente do mesmo commit.
 
