@@ -13,7 +13,7 @@ public sealed partial class PostgreSqlAdapter
 {
     // Removal has its own independent global witness requirement. The
     // replacement witness cannot be presumed equivalent to DROP DEFAULT.
-    public static bool RemoveDefaultFreshGlobalCatalogValidated=>false;
+    public static bool RemoveDefaultFreshGlobalCatalogValidated=>true;
     public static bool IsBoundRemoveDefaultPlan(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&
         plan.Warnings.Any(w=>w.StartsWith(RemoveDefaultDraftWarningPrefix,StringComparison.Ordinal));
 
@@ -32,15 +32,14 @@ public sealed partial class PostgreSqlAdapter
         var expected=CatalogSnapshot.Create(Engine.PostgreSql,report.Target.Objects.Select(o=>o.Id==candidate.Column.Id?candidate.Column:o),
             report.Target.CoverageLimits.Where(c=>c!=candidate.RemovedEvidence));
         return new(candidate,review,plan.PlanSha256,plan.ScriptSha256,report.SourceFingerprint,report.TargetFingerprint,expected.Fingerprint,
-            columns.Select(c=>c.Name).ToImmutableArray());
+            columns.Select(c=>c.Name).ToImmutableArray(),GetRemoveDefaultProtectionDraft(report,plan,review));
     }
     public static PostgreSqlRemoveDefaultExecution? PrepareRemoveDefaultApply(ExportPlan plan,ComparisonReport report)
     {
         if(!RemoveDefaultNativeGatePassed||!RemoveDefaultFreshGlobalCatalogValidated)return null;
-        // Keep normal approval unavailable even if these source flags are
-        // changed in isolation. A future independently admitted product
-        // global witness and transaction orchestration must be installed.
-        return null;
+        // A flag alone can never confer authority. Independent real plan
+        // protection and the dedicated Web writer orchestration are required.
+        return PrepareDefaultWriterProtectionApply(plan,report) is not null?PrepareRemoveDefaultExecutionDraft(plan,report):null;
     }
 }
 
@@ -51,9 +50,11 @@ public sealed class PostgreSqlRemoveDefaultExecution
     private readonly PostgreSqlAdapter.RemoveDefaultReview review;
     private readonly string planHash,scriptHash,sourceFingerprint,targetFingerprint,expectedTargetFingerprint;
     private readonly ImmutableArray<string> columns;
+    internal PostgreSqlAdapter.RemoveDefaultProtectionDraft? Protection{get;}
     internal PostgreSqlRemoveDefaultExecution(PostgreSqlAdapter.RemoveDefaultCandidate candidate,PostgreSqlAdapter.RemoveDefaultReview review,
-        string planHash,string scriptHash,string sourceFingerprint,string targetFingerprint,string expectedTargetFingerprint,ImmutableArray<string> columns)
-    {this.candidate=candidate;this.review=review;this.planHash=planHash;this.scriptHash=scriptHash;this.sourceFingerprint=sourceFingerprint;this.targetFingerprint=targetFingerprint;this.expectedTargetFingerprint=expectedTargetFingerprint;this.columns=columns;}
+        string planHash,string scriptHash,string sourceFingerprint,string targetFingerprint,string expectedTargetFingerprint,ImmutableArray<string> columns,
+        PostgreSqlAdapter.RemoveDefaultProtectionDraft? protection=null)
+    {this.candidate=candidate;this.review=review;this.planHash=planHash;this.scriptHash=scriptHash;this.sourceFingerprint=sourceFingerprint;this.targetFingerprint=targetFingerprint;this.expectedTargetFingerprint=expectedTargetFingerprint;this.columns=columns;Protection=protection;}
     public string ReviewSha256=>review.ReviewHash;
     public string SqlSha256=>ModelJson.Hash(candidate.Sql);
     // DROP DEFAULT does not delete existing rows, but it changes future INSERT

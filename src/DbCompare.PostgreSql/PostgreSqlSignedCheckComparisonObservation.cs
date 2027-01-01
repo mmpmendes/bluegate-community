@@ -86,6 +86,7 @@ JOIN pg_catalog.pg_language l ON l.oid=p.prolang
 WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_'
  AND pg_catalog.strpos(c.conbin::text,'{OPEXPR :opno '||o.oid||' :opfuncid '||p.oid||' :opresulttype 16 ')=1
 """;
+    internal const string CatalogObservationSql=ObservationSqlBase;
     internal const string ObservationSql=ObservationSqlBase+" AND c.oid=@constraint_oid";
 
     // Set-based catalog observation; no per-object network round-trip. A

@@ -24,7 +24,7 @@ As fases são a ordem de trabalho principal. Melhorias independentes ou validaç
 **Estado após a [PR #48](https://github.com/mmpmendes/bluegate-community/pull/48):** 39 linhas F1, 69 combinações operação/motor com suporte restrito, sete sem aplicação e duas não aplicáveis. Não é uma percentagem de conclusão. Próximas prioridades de implementação:
 
 - [ ] SQL Server: criação composta de schema novo e dos objetos suportados que contém, em ordem de dependências; owner existente diferente de dbo apenas quando legitimamente autorizado. Não criar contas, copiar direitos ou conceder privilégios.
-- [ ] PostgreSQL: tabela composta IDENTITY/DEFAULT/CHECK, adição de coluna NOT NULL/DEFAULT e alteração/remoção de DEFAULT existente por revisão tipada.
+- [ ] PostgreSQL: tabela composta IDENTITY/DEFAULT/CHECK, adição de coluna NOT NULL/DEFAULT e extensão da alteração/remoção de DEFAULT além do recorte ordinário já qualificado por revisão tipada.
 - [ ] Ampliar variantes restritas de tipos, defaults, chaves/índices, dependências e tabelas.
 - [ ] Resolver a equivalência física das PK e UNIQUE clustered PostgreSQL: não declarar a ordenação pontual de CLUSTER equivalente à manutenção automática no SQL Server.
 
@@ -142,3 +142,5 @@ Este plano é vivo. Cada PR que altere uma capacidade deve atualizar **no própr
 - Packaging e validação por plataforma pertencem a F4. Releases, publicação de binários/imagens e distribuição/deploy são decisões separadas sujeitas a termos/licenças e autorização; o repositório atual é source-only.
 
 **Documentos próximos:** [matriz de capacidades](CAPABILITY-MATRIX.md) · [detalhe de capacidades](CAPABILITY-DETAILS.md) · [cobertura DDL](DOCKER-CATALOG-SUPPORT.md) · [testes](TESTING.md) · [segurança](SECURITY.md) · [guia ilustrado](USAGE.md) · [distribuição](DISTRIBUTION.md).
+
+- [x] **Recorte local validado:** [alterar e remover DEFAULT PostgreSQL](CAPABILITY-RESTRICTIONS.md#alterar-e-remover-default-postgresql) para seleção única de coluna nullable int4 em heap de duas colunas int4 independentes. Proteção ligada à revisão e execução normal; 46 verificações reais focadas. Regresso à matriz restante depois da regressão integral e CI.

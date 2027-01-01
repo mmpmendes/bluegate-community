@@ -438,7 +438,31 @@ function clearPreparation(){clearFinal();const box=$('preparationFields');if(!bo
 function updatePreparation(){const r=executionReview,b=$('prepareTrial');if(!b)return;b.disabled=busy||invalidating||applyPending||!r?.preparation||r.eligible||Date.parse(r.expiresUtc)<=Date.now()||!$('prepReviewed').checked||!$('prepBackup').checked||!$('prepMaintenance').checked||$('prepConfirm').value!==r.preparation.confirmation||!$('prepWriter').value||!$('prepRestored').value;}
 for(const id of ['prepReviewed','prepBackup','prepMaintenance','prepWriter','prepRestored','prepConfirm'])$(id).oninput=updatePreparation;
 $('prepareTrial').onclick=()=>guard(async()=>{const r=executionReview;updatePreparation();if($('prepareTrial').disabled||!r?.preparation)return;const body={revisionId:r.revisionId,reviewHash:r.reviewHash,planHash:r.planHash,trialHash:r.preparation.trialHash,confirmation:$('prepConfirm').value,backupConfirmed:true,reviewed:true,maintenanceConfirmed:true,preparationConfirmed:true,writer:$('prepWriter').value,restoredBackup:$('prepRestored').value};busy=true;applyPending=true;applyUncertain=false;invalidateLocal();$('results').hidden=$('review').hidden=true;selectionSummary();updateButtons();showApplyResult('pending','Pedido de preparação em curso.');try{await api('reorder/prepare',body);}catch(e){clearComparison();if(!token){applyPending=false;showApplyResult('unknown','Sessão perdida durante preparação. Verifica manualmente o destino antes de qualquer nova operação.');}else{busy=false;applyUncertain=true;showApplyResult('unknown','Não foi possível confirmar o pedido de preparação. Consulta o estado sem reenviar.');}return;}finally{delete body.writer;delete body.restoredBackup;}await poll();});
-function updateApply(){updatePreparation();updateFinal();const r=executionReview;const b=$('apply');if(!b)return;$('reviewed').disabled=!commandsInspected||!r||!r.eligible;$('commandsNotice').hidden=commandsInspected;b.disabled=busy||invalidating||applyPending||!commandsInspected||!r||Date.parse(r.expiresUtc)<=Date.now()||!r.eligible||!$('reviewed').checked||!$('backup').checked||(r.mode==='ddl'&&!$('maintenance').checked)||(r.ddl?.existingRowsDefaultEffect&&!$('existingRowsDefaultConfirmed').checked)||(r.existingRowsEffect&&!$('existingRowsConfirmed').checked)||$('confirm').value!==r.confirmation||(r.destructive&&$('extraConfirm').value!==r.destructiveConfirmation)||!$('writer').value;}
+function updateApply(){
+ updatePreparation();updateFinal();const r=executionReview;const b=$('apply');if(!b)return;
+ $('reviewed').disabled=!commandsInspected||!r||!r.eligible;$('commandsNotice').hidden=commandsInspected;
+ // The server remains authoritative. This list only explains the existing
+ // client-side button conditions; it never changes the reviewed operation.
+ b.disabled=busy||invalidating||applyPending||!commandsInspected||!r||Date.parse(r.expiresUtc)<=Date.now()||!r.eligible||!$('reviewed').checked||!$('backup').checked||(r.mode==='ddl'&&!$('maintenance').checked)||(r.ddl?.existingRowsDefaultEffect&&!$('existingRowsDefaultConfirmed').checked)||(r.existingRowsEffect&&!$('existingRowsConfirmed').checked)||$('confirm').value!==r.confirmation||(r.destructive&&$('extraConfirm').value!==r.destructiveConfirmation)||!$('writer').value;
+ const missing=[];
+ if(busy||invalidating||applyPending)missing.push('aguardar a conclusão do pedido em curso');
+ if(!r)missing.push('gerar uma revisão');
+ else{
+  if(Date.parse(r.expiresUtc)<=Date.now())missing.push('gerar nova revisão porque a anterior expirou');
+  if(!r.eligible)missing.push('obter uma revisão elegível do servidor');
+  if(!commandsInspected)missing.push('abrir Comandos e parâmetros');
+  if(!$('reviewed').checked)missing.push('confirmar a leitura da revisão e dos comandos');
+  if(!$('backup').checked)missing.push('confirmar o backup e o procedimento de restauro');
+  if(r.mode==='ddl'&&!$('maintenance').checked)missing.push('confirmar a janela exclusiva de manutenção');
+  if(r.ddl?.existingRowsDefaultEffect&&!$('existingRowsDefaultConfirmed').checked)missing.push('confirmar o efeito do DEFAULT nas linhas existentes');
+  if(r.existingRowsEffect&&!$('existingRowsConfirmed').checked)missing.push('confirmar o efeito nas linhas existentes');
+  if($('confirm').value!==r.confirmation)missing.push('escrever a confirmação indicada');
+  if(r.destructive&&$('extraConfirm').value!==r.destructiveConfirmation)missing.push('escrever a confirmação destrutiva adicional');
+  if(!$('writer').value)missing.push('indicar a ligação de escrita do destino');
+ }
+ $('applyRequirements').textContent=missing.length?'Para aplicar, falta: '+missing.join('; ')+'.':'Confirmações preenchidas. O servidor continuará a validar a operação antes de aplicar.';
+}
+
 function showExecution(r){clearPreparation();if(r.reconstruction){$('reconstructionFields').hidden=false;$('finalInstruction').textContent=r.reconstruction.confirmation;$('finalCommands').textContent=r.reconstruction.commands||'';$('finalSpaceLabel').hidden=!r.reconstruction.spaceRequired;}if(r.preparation){$('preparationFields').hidden=false;$('prepInstruction').textContent=r.preparation.confirmation;$('prepCommands').textContent=r.preparation.commands||'';}
  $('existingRowsLabel').lastChild.textContent=(r.target?.engine==='PostgreSql'||planText.startsWith('-- Bluegate SQL Server NULL fill review only'))?
  ' Confirmo o preenchimento dos NULL indicados com o DEFAULT revisto e a alteração para NOT NULL.':

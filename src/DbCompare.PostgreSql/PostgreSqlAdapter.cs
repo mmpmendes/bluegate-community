@@ -58,7 +58,7 @@ public sealed partial class PostgreSqlAdapter : IDdlAdapter
     // Observation-only qualification; no plan admission or execution. Normal callers keep existing behavior.
     internal static Task<CatalogSnapshot> ObserveDateCreateCatalog(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken token)
         =>CatalogInTransactionCore(db,tx,token,null,observeDateCreate:true);
-    private static async Task<CatalogSnapshot> CatalogInTransactionCore(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken token,PostgreSqlAddDefaultCatalogWitness.Capture? addDefaultWitness,bool observeDateCreate=false,RemoveDefaultObservation? fillDefault=null)
+    private static async Task<CatalogSnapshot> CatalogInTransactionCore(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken token,PostgreSqlAddDefaultCatalogWitness.Capture? addDefaultWitness,bool observeDateCreate=false,RemoveDefaultObservation? fillDefault=null,ReadOnlyCatalogJournal.Capture? catalogJournal=null)
     {
         var objects=new Dictionary<string,CatalogObject>(StringComparer.Ordinal);
         var relationKeys=new Dictionary<long,ObjectKey>();
@@ -72,6 +72,7 @@ public sealed partial class PostgreSqlAdapter : IDdlAdapter
         async Task Query(string sql,Action<NpgsqlDataReader> row)
         {
             if(addDefaultWitness is not null)await addDefaultWitness.Observe(db,tx,sql,token);
+            if(catalogJournal is not null)await catalogJournal.Observe(db,tx,sql,token);
             await using var c=db.CreateCommand();c.Transaction=tx;c.CommandTimeout=45;c.CommandText=sql;
             if (fillDefault is not null && PostgreSqlAddDefaultCatalogWitness.RawQuery(sql).Index >= 0)
             {
@@ -436,6 +437,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE d.classoid='pg_constraint'::reg
                     await Query("SELECT has_table_privilege('pg_catalog.pg_proc','SELECT') AND has_table_privilege('pg_catalog.pg_language','SELECT')",r=>comparisonVisible=r.GetBoolean(0));
                     if(comparisonVisible)
                     {
+                        if(catalogJournal is not null)await catalogJournal.Observe(db,tx,PostgreSqlCheckComparisonObservation.CatalogObservationSql,token);
                         var observations=await PostgreSqlCheckComparisonObservation.ObserveCatalog(db,tx,token);
                         foreach(var group in observations.GroupBy(o=>new ObjectKey(ObjectKind.Constraint,o.Schema,o.Constraint,o.Table)))
                         {
@@ -451,6 +453,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE d.classoid='pg_constraint'::reg
                     await Query("SELECT has_table_privilege('pg_catalog.pg_proc','SELECT') AND has_table_privilege('pg_catalog.pg_language','SELECT')",r=>comparisonVisible=r.GetBoolean(0));
                     if(comparisonVisible)
                     {
+                        if(catalogJournal is not null)await catalogJournal.Observe(db,tx,PostgreSqlStrictCheckComparisonObservation.CatalogObservationSql,token);
                         var observations=await PostgreSqlStrictCheckComparisonObservation.ObserveCatalog(db,tx,token);
                         foreach(var group in observations.GroupBy(o=>new ObjectKey(ObjectKind.Constraint,o.Schema,o.Constraint,o.Table)))
                         {
@@ -467,6 +470,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE d.classoid='pg_constraint'::reg
                     await Query("SELECT has_table_privilege('pg_catalog.pg_proc','SELECT') AND has_table_privilege('pg_catalog.pg_language','SELECT')",r=>comparisonVisible=r.GetBoolean(0));
                     if(comparisonVisible)
                     {
+                        if(catalogJournal is not null)await catalogJournal.Observe(db,tx,PostgreSqlSignedCheckComparisonObservation.CatalogObservationSql,token);
                         var observations=await PostgreSqlSignedCheckComparisonObservation.ObserveCatalog(db,tx,token);
                         foreach(var group in observations.GroupBy(o=>new ObjectKey(ObjectKind.Constraint,o.Schema,o.Constraint,o.Table)))
                         {
@@ -1253,8 +1257,9 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         var plan=VarcharWideningValidated&&RequestsVarchar(report,selection)
             ?await ExportVarchar(report,selection,source,target,cancellationToken):Plan(report,selection);
         Planning.VerifyUnchanged(report,await Catalog(SecretConnection(source),cancellationToken),await Catalog(SecretConnection(target),cancellationToken));
-        await RevalidateExistingDefaultDraft(report,plan,SecretConnection(source),SecretConnection(target),cancellationToken);
+        await RevalidateExistingDefaultDraft(report,plan,source,target,cancellationToken);
         await RevalidateRemoveDefaultDraft(report,plan,SecretConnection(source),SecretConnection(target),cancellationToken);
+        RememberRemoveDefaultPlanProtection(report,plan);
         return plan;
     }
     internal static ExportPlan Plan(ComparisonReport report,SelectionRequest selection)

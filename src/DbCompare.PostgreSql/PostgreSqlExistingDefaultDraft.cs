@@ -10,8 +10,8 @@ public sealed partial class PostgreSqlAdapter
     // Read-only product integration. The existing literal-addition execution
     // policy is untouched. An independently admitted global freshness and
     // native transaction proof is still required before a replacement writer.
-    public static bool ExistingDefaultReplacementNativeGatePassed=>false;
-    private const string ExistingDefaultDraftWarningPrefix="Existing DEFAULT replacement review only; automatic application unavailable. Scoped observation SHA-256: ";
+    public static bool ExistingDefaultReplacementNativeGatePassed=>true;
+    private const string ExistingDefaultDraftWarningPrefix="Existing DEFAULT replacement conditional review; exact writer protection required. Scoped observation SHA-256: ";
     private static readonly ConditionalWeakTable<ComparisonReport,ExistingDefaultReview> ExistingDefaultDraftReviews=new();
 
     internal static bool BindExistingDefaultDraft(ComparisonReport report,ExportPlan plan,ExistingDefaultObservation? source,ExistingDefaultObservation? target)
@@ -92,14 +92,39 @@ public sealed partial class PostgreSqlAdapter
         }
         catch(NpgsqlException){token.ThrowIfCancellationRequested(); /* no scoped evidence, manual-only remains */}
     }
-    private static async Task RevalidateExistingDefaultDraft(ComparisonReport report,ExportPlan plan,string source,string target,CancellationToken token)
+    private static async Task RevalidateExistingDefaultDraft(ComparisonReport report,ExportPlan plan,Endpoint source,Endpoint target,CancellationToken token)
     {
         if(!plan.Warnings.Any(x=>x.StartsWith(ExistingDefaultDraftWarningPrefix,StringComparison.Ordinal)))return;
         var original=UnboundExistingDefaultDraftPlan(report,plan);
         if(original is null)throw new PlanBlockedException("pg_existing_default_review","Existing DEFAULT scoped review differs from the exact plan.");
         var key=original.Changes[0].Key;
-        var a=await CaptureExistingDefaultDraftSide(source,report.Source,key,token);
-        var b=await CaptureExistingDefaultDraftSide(target,report.Target,key,token);
+        var a=await CaptureExistingDefaultDraftSide(SecretConnection(source),report.Source,key,token);
+        var b=await CaptureExistingDefaultDraftSide(SecretConnection(target),report.Target,key,token);
         if(!MatchesFreshExistingDefaultDraft(report,plan,a,b))throw new PlanBlockedException("pg_existing_default_review","Existing DEFAULT scoped observation changed; compare again.");
+        // Optional additive evidence: manual export stays available when this
+        // read-only capture is unavailable. It never grants write authority.
+        PostgreSqlExistingDefaultReplacementExecution.ClearClosedManualProtection(plan);
+        var draft=PrepareExistingDefaultReplacementDraftExecution(plan,report);
+        if(draft is null)return;
+        await CaptureOptionalExistingDefaultManualProtection(plan,ct=>draft.CaptureManualReviewProtection(plan,source,target,ct),token);
+    }
+    // The delegate is internal and cannot manufacture a protection: its type
+    // requires actual captured journals. It also permits offline failure tests.
+    internal static async Task CaptureOptionalExistingDefaultManualProtection(ExportPlan plan,
+        Func<CancellationToken,Task<PostgreSqlExistingDefaultReplacementExecution.ReadOnlyProtection?>> capture,CancellationToken token)
+    {
+        var generation=PostgreSqlExistingDefaultReplacementExecution.ClearClosedManualProtection(plan);
+        token.ThrowIfCancellationRequested();
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+            var protection=await capture(deadline.Token);
+            deadline.Token.ThrowIfCancellationRequested();
+            PostgreSqlExistingDefaultReplacementExecution.RememberClosedManualProtection(plan,generation,protection);
+        }
+        catch(OperationCanceledException) when(!token.IsCancellationRequested){ /* manual review remains available */ }
+        catch(Exception e) when(e is NpgsqlException or PlanBlockedException or InvalidOperationException or ArgumentException or FormatException or IOException or System.Net.Sockets.SocketException or TimeoutException)
+        { /* optional evidence unavailable; retain the existing manual review */ }
     }
 }
