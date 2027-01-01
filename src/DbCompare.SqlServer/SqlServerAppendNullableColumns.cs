@@ -35,7 +35,8 @@ internal static class SqlServerAppendNullableColumns
     // Decode ordinary finite scalar metadata, retaining actual raw definition
     // identity and defaults/identity for prior columns. New columns must
     // additionally be entirely plain NULL columns.
-    internal static NativeScalarColumn? Column(CatalogObject o,JsonObject j,int ordinal,bool added)
+    internal static NativeScalarColumn? Column(CatalogObject o,JsonObject j,int ordinal,bool added)=>ColumnCore(o,j,ordinal,added,true);
+    static NativeScalarColumn? ColumnCore(CatalogObject o,JsonObject j,int ordinal,bool added,bool addedNullable)
     {
         if(!o.Supported||o.UnsupportedReason is not null||o.Key.Kind!=ObjectKind.Column||!Name(o.Key.Name)||S(j,"name")!=o.Key.Name||I(j,"ordinal")!=ordinal||
             j["is_nullable"] is not JsonValue nullable||!nullable.TryGetValue<bool>(out bool n)||
@@ -51,7 +52,7 @@ internal static class SqlServerAppendNullableColumns
         }
         else if(!B(j,"is_identity",false)||!Null(j,"identitySeed")||!Null(j,"identityIncrement")||!Null(j,"identityNotForReplication"))return null;
         if(!j.ContainsKey("defaultDefinition")||j["defaultDefinition"] is not null&&S(j,"defaultDefinition") is null)return null;
-        if(added&&(!n||!Null(j,"defaultDefinition")||SqlServerAdapter.SafeColumnDefinition(o,true) is null))return null;
+        if(added&&(n!=addedNullable||!Null(j,"defaultDefinition")||SqlServerAdapter.SafeColumnDefinition(o,addedNullable) is null))return null;
         plain["defaultDefinition"]=null;
         if(!SqlServerNullabilityExport.OrdinaryColumn(plain))return null;
         return NativeScalarContract.ValidateColumn(new(o.Key,ordinal,shape.Spec,n,ModelJson.Hash(o.Definition)));
@@ -166,7 +167,11 @@ internal static class SqlServerAppendNullableColumns
     // Logical routing ownership deliberately does not depend on an available
     // physical witness. A recognized exact suffix cannot fall through to the
     // legacy generic writer merely because physical review is unavailable.
-    internal static Proposal? Project(CatalogSnapshot source,CatalogSnapshot target,ObjectKey table,ImmutableArray<string> selection)
+    internal static Proposal? Project(CatalogSnapshot source,CatalogSnapshot target,ObjectKey table,ImmutableArray<string> selection)=>
+        ProjectCore(source,target,table,selection,true);
+    internal static Proposal? ProjectRequiredEmpty(CatalogSnapshot source,CatalogSnapshot target,ObjectKey table,ImmutableArray<string> selection)=>
+        ProjectCore(source,target,table,selection,false);
+    static Proposal? ProjectCore(CatalogSnapshot source,CatalogSnapshot target,ObjectKey table,ImmutableArray<string> selection,bool addedNullable)
     {
         try
         {
@@ -200,7 +205,7 @@ internal static class SqlServerAppendNullableColumns
             for(int i=0;i<sourceCols.Length;i++)
             {
                 var c=sourceCols[i];if(!columnNames.Add(c.Key.Name)||JsonNode.Parse(c.Definition) is not JsonObject cj||
-                    Column(c,cj,i+1,i>=count) is not {} typed)return null;
+                    ColumnCore(c,cj,i+1,i>=count,addedNullable) is not {} typed)return null;
                 complete.Add(typed);
                 if(i<count)
                 {
@@ -211,6 +216,7 @@ internal static class SqlServerAppendNullableColumns
             // Selection must be the first contiguous missing suffix prefix.
             // A middle insertion, gap, or skipped earlier new column cannot
             // masquerade as an equivalent native append.
+            if(!addedNullable&&sourceCols.Length!=count+selection.Length)return null; // exact complete required suffix only
             if(added.Count!=selection.Length||!added.Select(c=>c.Key.Id).ToHashSet(StringComparer.Ordinal).SetEquals(selection))return null;
             var rawA=(JsonObject)ar.DeepClone();var rawB=(JsonObject)br.DeepClone();rawA.Remove("columns");rawB.Remove("columns");
             if(!JsonNode.DeepEquals(rawA,rawB))return null;
@@ -222,11 +228,11 @@ internal static class SqlServerAppendNullableColumns
             if(selectedObjects.Any(c=>target.Objects.Any(o=>o.Id==c.Id))||
                 source.Objects.Any(o=>!Child(o,table)&&o.Dependencies.Any(d=>selection.Contains(d)))||
                 target.Objects.Any(o=>o.Dependencies.Any(d=>selection.Contains(d))))return null;
-            var definitions=selectedObjects.Select(c=>SqlServerAdapter.SafeColumnDefinition(c,true)).ToArray();
+            var definitions=selectedObjects.Select(c=>SqlServerAdapter.SafeColumnDefinition(c,addedNullable)).ToArray();
             if(definitions.Any(x=>x is null))return null;
             var sql="ALTER TABLE "+Q(table.Schema)+"."+Q(table.Name)+" ADD "+string.Join(", ",definitions)+";";
             var rawSelected=ImmutableArray.Create(expectedParent).AddRange(selectedObjects);
-            var review=ModelJson.Hash(ModelJson.Serialize(new{Scope="sql_append_nullable_v1",Table=table,Source=source.Fingerprint,Target=target.Fingerprint,
+            var review=ModelJson.Hash(ModelJson.Serialize(new{Scope=addedNullable?"sql_append_nullable_v1":"sql_append_required_empty_v1",Table=table,Source=source.Fingerprint,Target=target.Fingerprint,
                 Old=old.ToImmutable(),Added=added.ToImmutable(),SourceColumns=complete.ToImmutable(),OldComponents=targetChildren,Expected=expected.Fingerprint,Sql=sql}));
             return new Proposal(table,old.ToImmutable(),added.ToImmutable(),complete.ToImmutable(),targetChildren,rawSelected,expected,sql,review);
         }
@@ -455,6 +461,7 @@ SELECT stats_id,name,user_created,auto_created,no_recompute,is_incremental FROM 
         NativeDigest(source!.Native)==NativeDigest(review.Source.Native)&&NativeDigest(target!.Native)==NativeDigest(review.Before.Native);
     internal static async Task<Review?> CaptureReview(Scope scope,string source,string target,CancellationToken token)
     {
+        if(scope.Proposal.Added.IsDefaultOrEmpty||scope.Proposal.Added.Any(c=>!c.Nullable))return null;
         async Task<Side?> SideRead(string connection,bool src)
         {
             await using var db=new SqlConnection(new SqlConnectionStringBuilder(connection){Pooling=false}.ConnectionString);await db.OpenAsync(token);
@@ -568,7 +575,7 @@ SELECT stats_id,name,user_created,auto_created,no_recompute,is_incremental FROM 
         internal RowWitness Rows{get;}=rows;
         internal Side? After{get;set;}
     }
-    private static async Task Writer(SqlConnection db,SqlTransaction tx,ObjectKey table,CancellationToken token)
+    internal static async Task Writer(SqlConnection db,SqlTransaction tx,ObjectKey table,CancellationToken token)
     {
         if(tx.Connection!=db||tx.IsolationLevel!=IsolationLevel.Serializable)throw new PlanBlockedException("append_nullable_transaction","Active serializable writer required.");
         await using var q=Query(db,tx,"SELECT CASE WHEN ("+SqlServerCatalogVisibility.CompleteMetadataQuery+")=1 AND XACT_STATE()=1"+
@@ -580,6 +587,8 @@ SELECT stats_id,name,user_created,auto_created,no_recompute,is_incremental FROM 
     }
     internal static async Task<Witness> VerifyBefore(Review r,SqlConnection source,SqlTransaction sourceTx,SqlConnection writer,SqlTransaction writerTx,CancellationToken token)
     {
+        if(r.Scope.Proposal.Added.IsDefaultOrEmpty||r.Scope.Proposal.Added.Any(c=>!c.Nullable))
+            throw new PlanBlockedException("append_nullable_scope","Nullable-only native writer cannot execute required append.");
         if(source==writer||sourceTx.Connection!=source)throw new PlanBlockedException("append_nullable_transaction","Distinct active source and writer required.");
         await Writer(writer,writerTx,r.Scope.Proposal.Table,token);
         // Acquires the exclusive table lock and captures all old rows; then

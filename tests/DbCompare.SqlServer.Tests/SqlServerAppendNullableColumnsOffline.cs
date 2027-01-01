@@ -91,6 +91,24 @@ internal static class SqlServerAppendNullableColumnsOffline
             Change(tail,j=>j["is_sparse"]=true),Change(tail,j=>j.Remove("identitySeed")),Change(tail,j=>j["typeSchema"]="custom"),
             Change(unicode,j=>j["max_length"]=33),Change(dc,j=>j["max_length"]=8),Change(dt,j=>j["precision"]=31)})
             Check(Describe(Snap([id,n,Change(bad,j=>j["ordinal"]=3)],components),before,bad) is null,"nonplain column or invalid native length/precision/scale rejected");
+        var required=new[]{tail,unicode,binary,dc,dt,guid,bit}.Select(c=>Change(c,j=>j["is_nullable"]=false)).ToArray();
+        var requiredSource=Snap([id,n,..required],components);
+        var requiredScope=SqlServerRequiredEmptyAppend.Describe(requiredSource,before,Table,required.Select(c=>c.Id).ToImmutableArray(),left,right);
+        Check(requiredScope is not null&&!SqlServerRequiredEmptyAppend.NativeGatePassed&&!requiredScope.Structure.Proposal.CanApply&&
+            requiredScope.Structure.Proposal.Added.All(c=>!c.Nullable)&&requiredScope.Structure.Proposal.ExpectedTarget.Fingerprint==requiredSource.Fingerprint&&
+            requiredScope.Structure.Proposal.Sql.Contains("nvarchar(17) COLLATE Latin1_General_100_CI_AS_SC NOT NULL")&&
+            requiredScope.Structure.Proposal.Sql.Contains("decimal(18,4) NOT NULL")&&
+            !requiredScope.Structure.Proposal.Sql.Contains("DEFAULT"),"closed exact empty required multi-family suffix, no default/fill or source row copy");
+        Check(Describe(requiredSource,before,required) is null&&
+            SqlServerRequiredEmptyAppend.Describe(source,before,Table,required.Select(c=>c.Id).ToImmutableArray(),left,right) is null,
+            "old nullable and new required-empty recognizers disjoint");
+        Check(SqlServerRequiredEmptyAppend.Describe(requiredSource,before,Table,[required[0].Id],left,right) is null&&
+            SqlServerRequiredEmptyAppend.Describe(requiredSource,before,Table,required.Select(c=>c.Id).ToImmutableArray(),left,left) is null&&
+            SqlServerRequiredEmptyAppend.Describe(Snap([id,n,Change(required[0],j=>j["defaultDefinition"]="((7))")],components),before,Table,[required[0].Id],left,right) is null,
+            "partial suffix, same physical database, and explicit default are not required-empty operations");
+        Check(SqlServerRequiredEmptyAppend.CompleteEmpty(0)&&!SqlServerRequiredEmptyAppend.CompleteEmpty(1)&&
+            !SqlServerRequiredEmptyAppend.CompleteEmpty(null)&&!SqlServerRequiredEmptyAppend.CompleteEmpty(-1)&&!SqlServerRequiredEmptyAppend.CompleteEmpty(long.MaxValue),
+            "only observed complete zero row count permits review/locked dispatch");
         var r1=SqlServerAppendNullableColumns.CanonicalRows([new byte[]?[]{[1],null},new byte[]?[]{[1],null},new byte[]?[]{[],[0]}],2);
         var r2=SqlServerAppendNullableColumns.CanonicalRows([new byte[]?[]{[],[0]},new byte[]?[]{[1],null},new byte[]?[]{[1],null}],2);
         var fewer=SqlServerAppendNullableColumns.CanonicalRows([new byte[]?[]{[],[0]},new byte[]?[]{[1],null}],2);

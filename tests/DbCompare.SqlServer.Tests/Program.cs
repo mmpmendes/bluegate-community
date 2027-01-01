@@ -17,6 +17,7 @@ if(args is ["--typed-default-native-offline"])return TypedDefaultNativeOffline.R
 if(args is ["--typed-default-native-lab"])return await TypedDefaultNativeLab.Run();
 if(args is ["--integer-default-contract-offline"])return SqlServerIntegerDefaultContractTests.Run();
 if(args is ["--typed-literal-default-offline"])return SqlServerTypedLiteralDefaultTests.Run();
+if(args is ["--required-empty-append-native-lab"])return await RequiredEmptyAppendNativeLab.Run();
 if(args is ["--append-nullable-native-lab"])return await AppendNullableNativeLab.Run();
 if(args is ["--multi-default-append-native-lab"])return await MultiDefaultAppendNativeLab.Run();
 if(args is ["--append-nullable-offline"])return SqlServerAppendNullableColumnsOffline.Run();
