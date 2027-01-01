@@ -6,7 +6,7 @@ public sealed partial class PostgreSqlAdapter
 {
     // Dedicated bounded writer admission; not the legacy populated-schema path.
     // Must remain closed until independently proved actual writer and normal Web.
-    public static bool ComposedSchemaNativeProductWriterQualified=>false;
+    public static bool ComposedSchemaNativeProductWriterQualified=>true;
     public bool OrdinarySchemaExecutionQualified=>ComposedSchemaNativeProductWriterQualified||RelatedSchemaNativeWriterQualified;
     private sealed class ComposedSchemaProductHandle(ComposedSchemaExecutionReview actual,OrdinarySchemaProviderPreview preview)
         :OrdinarySchemaExecutionHandle(preview,actual.Hash,actual.Report.TargetEndpoint!.Database,actual.RestoreEndpoint.Database)

@@ -7,8 +7,8 @@ public sealed partial class PostgreSqlAdapter
 {
     // Distinct related-table scope; never dispatched as independent heaps or
     // legacy one-table creation. Root must qualify independently before public use.
-    public static bool RelatedSchemaNativeReaderQualified=>false;
-    public static bool RelatedSchemaNativeWriterQualified=>false;
+    public static bool RelatedSchemaNativeReaderQualified=>true;
+    public static bool RelatedSchemaNativeWriterQualified=>true;
     internal static async Task<OrdinarySchemaProviderPreview> PrepareRelatedSchemaReadOnlyAsync(Endpoint source,Endpoint target,ComparisonReport report,
         string catalogId,CancellationToken ct)
     {

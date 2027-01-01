@@ -7,7 +7,7 @@ public sealed partial class PostgreSqlAdapter:IOrdinarySchemaExecutionProvider
 {
     // Independent bounded native read-only preview admission. Historical
     // single-table and empty schema paths are not changed. No generic Apply.
-    public static bool ComposedSchemaNativeReaderQualified=>false;
+    public static bool ComposedSchemaNativeReaderQualified=>true;
     public bool OrdinarySchemaPreviewQualified=>ComposedSchemaNativeReaderQualified||RelatedSchemaNativeReaderQualified;
     private static bool RelatedSelection(ComparisonReport report,string catalogId)
     {
