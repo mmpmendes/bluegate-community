@@ -131,6 +131,66 @@ internal static class SqlServerIntegerDefaultContractTests
         Check(!HistoricalRowsMatch(existing,[new Row(null),new Row(5)],[new Row(0),new Row(5)]),"existing historical NULL must not be filled");
         Check(!HistoricalRowsMatch(existing,[new Row((long)int.MaxValue+1)],[new Row((long)int.MaxValue+1)]),"out-of-type historical value refused");
         Check(!HistoricalRowsMatch(existing with{Historical=HistoricalEffect.NewColumnLiteral},[new Row(5)],[new Row(5)]),"forged effect inconsistent with operation refused");
+        // Native draft replacement is a distinct future-only operation.
+        var (oldSource,_)=Fixture(Operation.ExistingColumn,"((7))");
+        var replacementTarget=Snap(oldSource.Objects.Append(unrelated).ToArray());
+        var replacement=SqlServerIntegerDefaultNative.Describe(existingSource,replacementTarget,column,constraint,Operation.ExistingColumn,true);
+        Check(replacement is {CanApply:false,Replacement:true,ExistingRowsEffect:false,Commands.Length:2,OldLiteral.Value:7,Proposal.Literal.Value:0}&&
+            replacement.Commands[0].Contains("DROP CONSTRAINT")&&replacement.Commands[1].Contains("DEFAULT (0)")&&
+            HistoricalRowsMatch(replacement.Proposal,[new Row(null),new Row(9)],[new Row(9),new Row(null)]),
+            "same-type signed/zero replacement remains future-only exact closed proposal");
+        Check(SqlServerIntegerDefaultNative.Describe(existingSource,replacementTarget,column,constraint,Operation.AppendRequired,true)is null,
+            "replacement must not be interpreted as historical required append");
+        var (oldBig,_2)=Fixture(Operation.ExistingColumn,"((7))","bigint");
+        var (newBig,_3)=Fixture(Operation.ExistingColumn,"((-9223372036854775808.))","bigint");
+        var bigReplacement=SqlServerIntegerDefaultNative.Describe(newBig,oldBig,column,constraint,Operation.ExistingColumn,true);
+        Check(bigReplacement is {OldLiteral.Value:7,Proposal.Literal.Value:long.MinValue,ExistingRowsEffect:false}&&
+            bigReplacement.Proposal.ExpectedTarget.Objects.Single(o=>o.Key==constraint).Definition==newBig.Objects.Single(o=>o.Key==constraint).Definition,
+            "bigint replacement exact new definition and signed boundary");
+        Check(SqlServerIntegerDefaultNative.Describe(existingSource,oldBig,column,constraint,Operation.ExistingColumn,true)is null,
+            "same-type replacement cannot narrow or convert column");
+        Check(SqlServerIntegerDefaultNative.Describe(existingSource,existingSource,column,constraint,Operation.ExistingColumn,true)is null,
+            "unchanged literal is not replacement");
+        var dep=Obj(new(ObjectKind.View,"dbo","outside"),"external",constraint.Id);
+        Check(SqlServerIntegerDefaultNative.Describe(existingSource,Snap(replacementTarget.Objects.Append(dep).ToArray()),column,constraint,Operation.ExistingColumn,true)is null,
+            "temporary structural normalization cannot hide old constraint dependency");
+        var (requiredSource,requiredTarget)=Fixture(Operation.AppendRequired,"((0))");
+        var required=SqlServerIntegerDefaultNative.Describe(requiredSource,requiredTarget,column,constraint,Operation.AppendRequired)!;
+        var rr=Report(Operation.AppendRequired,requiredSource,requiredTarget);
+        var q= Request(rr);
+        var baseCol=new SqlServerIntegerDefaultNative.NativeColumn(1,127,127,8,19,0,false);
+        var newNativeCol=new SqlServerIntegerDefaultNative.NativeColumn(2,56,56,4,10,0,false);
+        SqlServerIntegerDefaultNative.Observation Observation(CatalogSnapshot catalog,bool sourceSide,bool present)
+        {
+            var oid=sourceSide?101:202;
+            var identity=new ObservedSqlDatabase(sourceSide?"src":"dst","db",5,sourceSide?"172.20.0.2":"172.20.0.3",1433);
+            var physical=new DropObservation(identity,true,ImmutableDictionary<string,DropPhysicalObject>.Empty.Add(table.Id,
+                new(table,1,oid,"U","2027-01-01T00:00:00")));
+            var stats=new SqlServerWideningStatistics.Observation(oid,table.Schema,table.Name,[new(null,null,null,null,null,null,null)]);
+            var shape=new SqlServerIntegerDefaultNative.Shape(oid,1,"2027-01-01T00:00:00",present?2:1,baseCol,
+                present?newNativeCol:null,present?303:null,present?"2027-01-01T00:00:00":null,present?"((0))":null);
+            return new(catalog,physical,stats,shape,ModelJson.Hash("security"),ModelJson.Hash("counter"),
+                present? [new Row(-7,0),new Row(-7,0),new Row(9,0)]:[new Row(-7),new Row(-7),new Row(9)]);
+        }
+        var ra=Observation(requiredSource,true,true);var rb=Observation(requiredTarget,false,false);
+        var native=SqlServerIntegerDefaultNative.Bind(rr,q,required,ra,rb);
+        Check(native is {CanApply:false,EffectSha256:not null}&&SqlServerIntegerDefaultNative.Consent(native,native.EffectSha256,true)&&
+            !SqlServerIntegerDefaultNative.Consent(native,null,false)&&!SqlServerIntegerDefaultNative.Consent(native,"wrong",true),
+            "native required review binds exact historical effect consent");
+        Check(SqlServerIntegerDefaultNative.Bind(rr,q,required,ra,rb with{Shape=rb.Shape with{HighWater=2}}) is null&&
+            SqlServerIntegerDefaultNative.Bind(rr,q,required,ra with{Shape=ra.Shape with{Column=newNativeCol with{UserType=57}}},rb) is null,
+            "native high water/alias type cannot match reviewed shape");
+        var committed=Observation(required.Proposal.ExpectedTarget,false,true);
+        Check(SqlServerIntegerDefaultNative.After(native!,committed)&&
+            !SqlServerIntegerDefaultNative.After(native!,committed with{Rows=[new Row(-7,0),new Row(9,0),new Row(9,0)]})&&
+            !SqlServerIntegerDefaultNative.After(native!,committed with{Rows=[new Row(-7,1),new Row(-7,0),new Row(9,0)]}),
+            "native postcondition rejects changed multiplicity or new required value");
+        Check(!SqlServerIntegerDefaultNative.After(native!,committed with{SecuritySha256=ModelJson.Hash("changed ACL")})&&
+            !SqlServerIntegerDefaultNative.After(native!,committed with{CountersSha256=ModelJson.Hash("changed counter")})&&
+            !SqlServerIntegerDefaultNative.After(native!,committed with{Shape=committed.Shape with{Definition="((+0))"}}),
+            "native postcondition rejects ACL/counter/deparser drift");
+        Check(SqlServerIntegerDefaultNative.SameBefore(rb,rb,table)&&!SqlServerIntegerDefaultNative.SameBefore(rb,rb with{Rows=[new Row(99)]},table),
+            "native rollback/locked witness requires exact prior rows");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

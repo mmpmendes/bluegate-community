@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using DbCompare.Core;
 using DbCompare.SqlServer;
+if(args is ["--integer-default-native-lab"])return await IntegerDefaultNativeLab.Run();
 if(args is ["--integer-default-contract-offline"])return SqlServerIntegerDefaultContractTests.Run();
 if(args is ["--append-nullable-native-lab"])return await AppendNullableNativeLab.Run();
 if(args is ["--append-nullable-offline"])return SqlServerAppendNullableColumnsOffline.Run();

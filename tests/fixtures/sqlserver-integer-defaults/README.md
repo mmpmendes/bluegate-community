@@ -95,3 +95,45 @@ ordinary current product routes unchanged by this draft. A raw SQL reference,
 pure tests, preview or gate-closed review does not qualify normal Apply.
 Historical physical effects for nullable `WITH VALUES`, other scalar
 families and nonordinary shapes remain separate tasks.
+
+## Closed native driver and wrapper prepared
+
+The isolated `--integer-default-native-lab` executable and Python wrapper
+now implement the native staged check (not executed by this change; not
+normal Web admission). Build the frozen Release test driver, then in a
+dedicated authorized disposable slot:
+
+```sh
+BLUEGATE_SQL_INTEGER_DEFAULT_NATIVE_ONLY=1 BLUEGATE_LAB_TERMS_ACCEPTED=1 \
+python3 -u tests/security/sql_integer_default_typed_native.py \
+  --candidate /path/to/frozen/checkout --src "$(git -C /path/to/frozen/checkout rev-parse HEAD:src)" \
+  --case bg_df_req_int_zero --case bg_df_req_int_min
+```
+
+Omit case selectors for all fixed cases (ten positive scopes plus collision
+and expression negatives). The wrapper creates one labelled SQL Server
+triple, source markers/target markers, independently restored actual backup,
+ordinary reader/writer with database-level UPDATE initially provisioned,
+duplicate historical rows and an unrelated previously allocated identity
+counter. Required append, nullable append, existing-column ADD, and named
+same-type DROP/ADD replacement remain distinct. Replacement preserves all
+historical values and changes future DEFAULT only; it is not historical
+NULL fill. It records exact native old/new constraint association and
+rejects replacement without a distinct observed new constraint ID.
+
+The native review checks signed canonical literal/raw deparser identity,
+actual column system/user type IDs, length/precision/scale/nullability and
+column high-water ordinal; exact logical and physical table identity,
+empty stats, ACL/roles/principals/counters, bounded old-row multiset and
+separate required historical-effect consent. No arbitrary input SQL.
+For each positive case the fixture requires six PASS lines: independently
+captured native review, incorrect/missing consent refusal, actual rollback
+with independent full postcondition, fresh identical review, commit with
+independent full postcondition, fresh actual recompare. Negative scopes
+require three PASS lines and no dispatch. The wrapper independently
+verifies named constraint/column native declaration, selected table ID,
+historical values and duplicate multiplicity, independent restored backup,
+source, unrelated physical objects/rows/security/identity counters; then
+tests future omitted, explicit DEFAULT, explicit value and NULL in
+separate rolled-back probe transactions. Every fixture result remains
+unqualified until actual native execution and independent receipts exist.
