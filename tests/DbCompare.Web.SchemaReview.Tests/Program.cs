@@ -1,6 +1,8 @@
 using System.Reflection;
 using DbCompare.Core;
 
+if(args is ["--additional-append-web-policy"]){AdditionalAppendClosedWebTests.Run(Assembly.Load("DbCompare.Web"));return;}
+
 if(args is ["--native-existing-fill-web-policy"]){NativeFillClosedWebTests.Run(Assembly.Load("DbCompare.Web"));return;}
 
 if(args is ["--native-direct-nullability-web-policy"]){NativeNullabilityClosedWebTests.Run(Assembly.Load("DbCompare.Web"));return;}
@@ -8,6 +10,8 @@ if(args is ["--native-direct-nullability-web-policy"]){NativeNullabilityClosedWe
 if(args is ["--nullable-append-web-policy"]){PgNullableAppendWebPolicyTests.Run();return;}
 
 if(args is ["--scalar-widen-web-policy"]){PgScalarWidenWebPolicyTests.Run();return;}
+
+if(args is ["--broad-default-web-policy"]){PgBroadDefaultWebPolicyTests.Run();return;}
 
 if(args is ["--fill-product-web-policy"]){PgFillProductWebPolicyTests.Run();return;}
 
@@ -20,6 +24,7 @@ if(args is ["--signed-default-web-policy"]){PgRequiredDefaultProductPolicyTests.
 // Exercises the actual workspace with an in-memory provider. It does not open a database.
 var assembly=Assembly.Load("DbCompare.Web");
 AppendNullableClosedWebTests.Run(assembly);
+AdditionalAppendClosedWebTests.Run(assembly);
 NativeWideningClosedWebTests.Run(assembly);
 IntegerDefaultClosedWebTests.Run(assembly);
 NativeNullabilityClosedWebTests.Run(assembly);
@@ -32,6 +37,7 @@ PgRequiredDefaultProductPolicyTests.Run();
 PgDirectNullProductWebPolicyTests.Run();
 PgBroadAppendWebPolicyTests.Run();
 PgFillProductWebPolicyTests.Run();
+PgBroadDefaultWebPolicyTests.Run();
 var workspaceType=assembly.GetType("Workspace",true)!;
 const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
 var runDir=Path.Combine(Path.GetTempPath(),"bluegate-schema-review-"+Guid.NewGuid().ToString("N"));

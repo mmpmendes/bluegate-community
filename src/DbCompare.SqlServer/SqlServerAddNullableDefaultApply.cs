@@ -14,15 +14,14 @@ public static class SqlServerAddNullableDefaultApply
     // Native same-transaction proof 104af0a: 6/6, receipt SHA18b0fa28e26f5a66b78de8a9d1a7ded35589c12b66cd618dea16a1a128c013db. Local candidate only; full product and regression pending.
     public static bool NativeGatePassed=>true;
     public const string Granularity="Independent reviewed atomic ADD nullable column with named DEFAULT (application only)";
-    private static readonly ConditionalWeakTable<ComparisonReport,SqlServerAddNullableDefaultEvidence.Review> Reviews=new();
-    internal static SqlServerAddNullableDefaultEvidence.Review? For(ComparisonReport report)=>Reviews.TryGetValue(report,out var r)?r:null;
-    internal static void Remember(ComparisonReport report,SqlServerAddNullableDefaultEvidence.Review review)=>Reviews.Add(report,review);
+    internal static void Remember(ComparisonReport report,SqlServerAddNullableDefaultEvidence.Review review)=>SqlServerScopedLegacyReview.Remember(report,review.Proposal.Column.Id,review);
+    internal static SqlServerAddNullableDefaultEvidence.Review? For(ComparisonReport report,string id)=>SqlServerScopedLegacyReview.For<SqlServerAddNullableDefaultEvidence.Review>(report,id);
     internal static string Artifact(SqlServerAddNullableDefaultEvidence.Review review)=>
         "-- Bluegate application-only SQL Server ADD DEFAULT review; NOT a standalone executable export.\n-- Review SHA-256: "+review.Digest+"\n-- Actual command SHA-256: "+ModelJson.Hash(review.Proposal.Sql)+"\nTHROW 50000, 'Application-only review: use the approved Bluegate transaction', 1;\n"+review.Proposal.Sql+"\n";
     internal static ExportPlan Plan(ComparisonReport report,SelectionRequest request,ImmutableArray<string> selected,SqlServerAddNullableDefaultEvidence.Review review)
     {
         Planning.ValidateFingerprints(report,request);var p=review.Proposal;
-        if(report.Engine!=Engine.SqlServer||selected.Length!=1||request.ObjectIds.Length!=1||selected[0]!=p.Column.Id||request.ObjectIds[0]!=p.Column.Id||request.AllowDestructive||For(report)!=review)
+        if(report.Engine!=Engine.SqlServer||selected.Length!=1||request.ObjectIds.Length!=1||selected[0]!=p.Column.Id||request.ObjectIds[0]!=p.Column.Id||request.AllowDestructive||For(report,p.Column.Id)!=review)
             throw new PlanBlockedException("add_default_selection","Review one atomic column and named DEFAULT separately.");
         var d=report.Differences.SingleOrDefault(x=>x.Id==p.Column.Id);
         if(d is not {Action:ChangeAction.Add,ExportSupported:true}||d.SelectionGranularity!=Granularity||d.SourceDefinition!=Artifact(review)||!d.Dependencies.IsEmpty)
@@ -31,7 +30,7 @@ public static class SqlServerAddNullableDefaultApply
     }
     public static SqlServerAddNullableDefaultExecution? Prepare(ExportPlan plan,ComparisonReport report)
     {
-        if(!NativeGatePassed||For(report) is not { } review||plan.Engine!=Engine.SqlServer||plan.Changes.Length!=1||plan.Changes[0].Key!=review.Proposal.Column||!plan.AddedDependencies.IsEmpty)return null;
+        if(!NativeGatePassed||SqlServerScopedLegacyReview.ForSelection<SqlServerAddNullableDefaultEvidence.Review>(report,plan) is not { } review||plan.Engine!=Engine.SqlServer||plan.Changes.Length!=1||plan.Changes[0].Key!=review.Proposal.Column||!plan.AddedDependencies.IsEmpty)return null;
         try
         {
             var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);

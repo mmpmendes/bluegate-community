@@ -64,3 +64,32 @@ typed post-ADD insert/rollback probe (native finite limits and full MAX
 payloads >8000 bytes) against the source oracle, avoiding nontransactional
 identity side effects. This is callable native qualification only, not
 evidence that it has passed or that normal Web Apply is supported.
+
+## Normal Web closed review bridge
+
+The adapter identifies the exact complete additional nullable suffix
+independently of the already admitted finite append and other DEFAULT
+append routes. The comparison labels it
+`Catalog-verified SQL Server additional nullable append (application-only review)`.
+Select every missing additional column; partial selections, gaps and other
+operations cannot enter this route. The review displays the exact ALTER but
+the preview script is application-only and cannot execute independently.
+The native gate is still false, so current public Apply is not eligible.
+
+Once separately qualified, the normal review will bind
+`sqlAdditionalAppendEvidenceSha256`, reflecting exact source/target native
+physical graphs, selected metadata/codepage and complete row witnesses; the
+qualified label is `Independently reviewed SQL Server additional nullable append`.
+No historical data-change approval is appropriate: every appended cell
+must remain NULL for all historical destination rows. Existing ordinary
+review, backup, exclusive maintenance and distinct writer confirmations
+are required; native scope/permission/data and identity are revalidated
+after locks and immediately before one exact command, then before commit
+and on independent destination readback. No finite/default route or gate
+is modified.
+
+Offline selectors:
+```sh
+dotnet run --project tests/DbCompare.SqlServer.Tests -c Release -- --additional-nullable-append-offline
+dotnet run --project tests/DbCompare.Web.SchemaReview.Tests -c Release -- --additional-append-web-policy
+```

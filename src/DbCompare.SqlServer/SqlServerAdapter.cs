@@ -535,6 +535,7 @@ ORDER BY s.name,t.name;
         var am=ac.Objects.ToDictionary(x=>x.Id);var bm=bc.Objects.ToDictionary(x=>x.Id);
         var typed=new Dictionary<string,string>(StringComparer.Ordinal);
         var append=new HashSet<string>(StringComparer.Ordinal);
+        var additionalAppend=new HashSet<string>(StringComparer.Ordinal);
         var explained=new HashSet<string>(StringComparer.Ordinal);
         // The same narrow typed rules formerly used by the fallback are now
         // the entire export engine. Never infer native DDL for an inventory delta.
@@ -567,6 +568,11 @@ ORDER BY s.name,t.name;
             var cols=am.Values.Where(o=>o.Key.Kind==ObjectKind.Column&&o.Key.Schema==table.Key.Schema&&o.Key.Parent==table.Key.Name&&!bm.ContainsKey(o.Id)).ToArray();
             // Recognized exact logical suffix belongs exclusively to the new
             // independently gated route, even if no physical review exists.
+            if(cols.Length!=0&&SqlServerAdditionalNullableAppend.Project(ac,bc,table.Key,cols.Select(c=>c.Id).ToImmutableArray()) is not null)
+            {
+                explained.Add(table.Id);foreach(var col in cols)additionalAppend.Add(col.Id);
+                continue;
+            }
             if(cols.Length!=0&&SqlServerAppendNullableColumns.Project(ac,bc,table.Key,cols.Select(c=>c.Id).ToImmutableArray()) is not null)
             {
                 explained.Add(table.Id);foreach(var col in cols)append.Add(col.Id);
@@ -615,6 +621,12 @@ ORDER BY s.name,t.name;
             {
                 diffs.Add(new(id,key,action,"-- Ordered mixed DEFAULT append: select the contiguous missing suffix from the next native ordinal.",b?.Definition,true,null,[],
                     [Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerMultiDefaultAppendReview.DraftLabel));
+                continue;
+            }
+            if(additionalAppend.Contains(id))
+            {
+                diffs.Add(new(id,key,action,"-- Additional native nullable append: select the complete missing suffix in native ordinal order.",b?.Definition,true,null,[],
+                    [Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerAdditionalAppendReview.DraftLabel));
                 continue;
             }
             if(append.Contains(id))
@@ -706,88 +718,62 @@ ORDER BY s.name,t.name;
         Planning.ValidateEndpoints(Engine,src,dst);
         var a=ConnectionString(src);var b=ConnectionString(dst);
         var ac=await CaptureCatalog(a,token);var bc=await CaptureCatalog(b,token);
-        ExistingDefaultReviewEvidence? review=null;
-        // Observe at most one possible DEFAULT change and keep the evidence in
-        // a separate review fingerprint. Unavailable evidence cannot block or
-        // modify the behavior of other DDL categories.
+        // Every legacy operation retains its original local qualification.
+        // Unrelated differences and missing evidence for another object no
+        // longer make independently valid individual selections disappear.
         var targets=bc.Snapshot.Objects.ToDictionary(x=>x.Id,StringComparer.Ordinal);
+        var state=CatalogOnly(ac.Snapshot,bc.Snapshot,a,b,ac.Drop,bc.Drop);
+        if(!await Revalidate(state,a,b,token,false))return CatalogOnly(ac.Snapshot,bc.Snapshot,a,b);
         var candidates=ac.Snapshot.Objects.Where(x=>x.Key.Kind==ObjectKind.Constraint&&x.Key.Parent is not null&&
             targets.TryGetValue(x.Id,out var old)&&x.Definition!=old.Definition&&
-            x.Definition.Contains("DEFAULT_CONSTRAINT",StringComparison.Ordinal)).Take(2).ToArray();
-        if(candidates.Length==1)
+            x.Definition.Contains("DEFAULT_CONSTRAINT",StringComparison.Ordinal)).ToArray();
+        foreach(var item in candidates)
         {
             try
             {
-                var sa=await CaptureCatalog(a,token,candidates[0].Key);var sb=await CaptureCatalog(b,token,candidates[0].Key);
-                if(sa.Snapshot.Fingerprint==ac.Snapshot.Fingerprint&&sb.Snapshot.Fingerprint==bc.Snapshot.Fingerprint&&
-                    SqlServerDropExport.SameObservation(ac.Drop,sa.Drop)&&SqlServerDropExport.SameObservation(bc.Drop,sb.Drop)&&
-                    sa.DefaultEvidence is not null&&sb.DefaultEvidence is not null)
-                    review=new(ac.Snapshot.Fingerprint,bc.Snapshot.Fingerprint,sa.Drop,sb.Drop,sa.DefaultEvidence,sb.DefaultEvidence);
+                var sa=await CaptureCatalog(a,token,item.Key);var sb=await CaptureCatalog(b,token,item.Key);
+                if(sa.Snapshot.Fingerprint!=ac.Snapshot.Fingerprint||sb.Snapshot.Fingerprint!=bc.Snapshot.Fingerprint||
+                    !SqlServerDropExport.SameObservation(ac.Drop,sa.Drop)||!SqlServerDropExport.SameObservation(bc.Drop,sb.Drop)||
+                    sa.DefaultEvidence is null||sb.DefaultEvidence is null)continue;
+                var review=new ExistingDefaultReviewEvidence(ac.Snapshot.Fingerprint,bc.Snapshot.Fingerprint,sa.Drop,sb.Drop,sa.DefaultEvidence,sb.DefaultEvidence);
+                var blocked=CatalogOnly(ac.Snapshot,bc.Snapshot,a,b,ac.Drop,bc.Drop,review).Report.Differences.SingleOrDefault(d=>d.Id==item.Id);
+                var promoted=PromoteObservedDefault(state,blocked,review);
+                if(SqlServerExistingDefaultApply.For(promoted.Report,item.Id) is not {} candidate)continue;
+                await RevalidateExistingDefault(candidate,a,b,token);
+                state=promoted;
             }
-            catch(SqlException){ /* Unavailable observation is never proof. */ }
+            catch(SqlException){/* unavailable observation is not proof */}
+            catch(PlanBlockedException){/* keep earlier independent reviews */}
         }
-        var state=CatalogOnly(ac.Snapshot,bc.Snapshot,a,b,ac.Drop,bc.Drop,review);
-        if(!await Revalidate(state,a,b,token,false))return CatalogOnly(ac.Snapshot,bc.Snapshot,a,b);
-        if(review is not null)
-        {
-            var promoted=PromoteExistingDefault(state,review);
-            if(promoted.DefaultReplacement is not null)
+        var additions=ac.Snapshot.Objects.Where(c=>c.Key.Kind==ObjectKind.Constraint&&c.Key.Parent is not null&&!targets.ContainsKey(c.Id))
+            .Select(c=>
             {
-                try{await RevalidateExistingDefault(promoted,a,b,token);state=promoted;}
-                catch(PlanBlockedException){ /* Keep the unpromoted state. */ }
-                catch(SqlException){ /* Keep the unpromoted state. */ }
-            }
+                var metadata=JsonNode.Parse(c.Definition) as JsonObject;
+                if(metadata?["type_desc"]?.GetValue<string>()!="DEFAULT_CONSTRAINT"||metadata["constraintColumn"]?.GetValue<string>() is not {Length:>0} name)return null;
+                return SqlServerAddNullableDefaultProposal.Analyze(ac.Snapshot,bc.Snapshot,new ObjectKey(ObjectKind.Column,c.Key.Schema,name,c.Key.Parent),c.Key);
+            }).OfType<SqlServerAddNullableDefaultProposal>().ToArray();
+        foreach(var proposal in additions)
+        {
+            var addReview=await CaptureAddDefaultReview(a,b,proposal,ac.Drop,bc.Drop,token);
+            if(addReview is not null&&addReview.Source.Catalog.Fingerprint==ac.Snapshot.Fingerprint&&addReview.Target.Catalog.Fingerprint==bc.Snapshot.Fingerprint)
+                state=PromoteAddDefault(state,addReview);
         }
-        // The atomic ADD DEFAULT proposal is separate from generic nullable
-        // addition/constraint export. Its review is never standalone executable.
-        if(state.DefaultReplacement is null)
-        {
-            var additions=ac.Snapshot.Objects.Where(c=>c.Key.Kind==ObjectKind.Constraint&&c.Key.Parent is not null&&!targets.ContainsKey(c.Id))
-                .Select(c=>
-                {
-                    var metadata=JsonNode.Parse(c.Definition) as JsonObject;
-                    if(metadata?["type_desc"]?.GetValue<string>()!="DEFAULT_CONSTRAINT"||metadata["constraintColumn"]?.GetValue<string>() is not {Length:>0} name)return null;
-                    var key=new ObjectKey(ObjectKind.Column,c.Key.Schema,name,c.Key.Parent);
-                    return SqlServerAddNullableDefaultProposal.Analyze(ac.Snapshot,bc.Snapshot,key,c.Key);
-                }).Where(x=>x is not null).Take(2).ToArray();
-            if(additions.Length==1&&additions[0] is { } proposal)
+        if(SqlServerRemoveDefaultApply.NativeGatePassed)state=await ObserveRemoveDefault(state,a,b,token);
+        if(SqlServerDateDefaultApply.NativeGatePassed)state=await ObserveDateDefault(state,a,b,token);
+        if(SqlServerAbsDefaultApply.NativeGatePassed)state=await ObserveAbsDefault(state,a,b,token);
+        if(SqlServerModuloCheckApply.NativeGatePassed)state=await ObserveModuloCheck(state,a,b,token);
+        var required=ac.Snapshot.Objects.Where(c=>c.Key.Kind==ObjectKind.Constraint&&c.Key.Parent is not null&&!targets.ContainsKey(c.Id))
+            .Select(c=>
             {
-                var addReview=await CaptureAddDefaultReview(a,b,proposal,ac.Drop,bc.Drop,token);
-                if(addReview is not null&&addReview.Source.Catalog.Fingerprint==ac.Snapshot.Fingerprint&&addReview.Target.Catalog.Fingerprint==bc.Snapshot.Fingerprint)
-                    state=PromoteAddDefault(state,addReview);
-            }
-        }
-        // Initial native validation has not yet authorized this operation.
-        // This independent draft route is not a runtime override.
-        if(SqlServerRemoveDefaultApply.NativeGatePassed&&state.DefaultReplacement is null&&state.AddDefaultReview is null)
-            state=await ObserveRemoveDefault(state,a,b,token);
-        // Separate DATEFROMPARTS review route remains unavailable until native validation.
-        if(SqlServerDateDefaultApply.NativeGatePassed&&state.DefaultReplacement is null&&state.AddDefaultReview is null&&SqlServerRemoveDefaultApply.For(state.Report) is null)
-            state=await ObserveDateDefault(state,a,b,token);
-        // Separate fixed ABS(-7) candidate; independent native evidence is required.
-        if(SqlServerAbsDefaultApply.NativeGatePassed&&state.DefaultReplacement is null&&state.AddDefaultReview is null&&SqlServerRemoveDefaultApply.For(state.Report) is null&&SqlServerDateDefaultApply.For(state.Report) is null)
-            state=await ObserveAbsDefault(state,a,b,token);
-        // Separate modulo CHECK review route remains unavailable until native validation.
-        if(SqlServerModuloCheckApply.NativeGatePassed&&state.DefaultReplacement is null&&state.AddDefaultReview is null&&SqlServerRemoveDefaultApply.For(state.Report) is null&&SqlServerDateDefaultApply.For(state.Report) is null&&SqlServerAbsDefaultApply.For(state.Report) is null)
-            state=await ObserveModuloCheck(state,a,b,token);
-        // The required-column review is independent of the nullable route and
-        // remains export-only while its native execution gate is closed.
-        if(state.DefaultReplacement is null&&state.AddDefaultReview is null&&SqlServerRemoveDefaultApply.For(state.Report) is null&&
-            SqlServerDateDefaultApply.For(state.Report) is null&&SqlServerAbsDefaultApply.For(state.Report) is null&&SqlServerModuloCheckApply.For(state.Report) is null)
+                var metadata=JsonNode.Parse(c.Definition) as JsonObject;
+                if(metadata?["type_desc"]?.GetValue<string>()!="DEFAULT_CONSTRAINT"||metadata["constraintColumn"]?.GetValue<string>() is not {Length:>0} name)return null;
+                return SqlServerAddRequiredDefaultProposal.AnalyzeReviewed(ac.Snapshot,bc.Snapshot,new ObjectKey(ObjectKind.Column,c.Key.Schema,name,c.Key.Parent),c.Key);
+            }).OfType<SqlServerAddRequiredDefaultProposal>().ToArray();
+        foreach(var proposal in required)
         {
-            var required=ac.Snapshot.Objects.Where(c=>c.Key.Kind==ObjectKind.Constraint&&c.Key.Parent is not null&&!targets.ContainsKey(c.Id))
-                .Select(c=>
-                {
-                    var metadata=JsonNode.Parse(c.Definition) as JsonObject;
-                    if(metadata?["type_desc"]?.GetValue<string>()!="DEFAULT_CONSTRAINT"||metadata["constraintColumn"]?.GetValue<string>() is not {Length:>0} name)return null;
-                    return SqlServerAddRequiredDefaultProposal.AnalyzeReviewed(ac.Snapshot,bc.Snapshot,new ObjectKey(ObjectKind.Column,c.Key.Schema,name,c.Key.Parent),c.Key);
-                }).Where(x=>x is not null).Take(2).ToArray();
-            if(required.Length==1&&required[0] is { } proposal)
-            {
-                var requiredReview=await CaptureRequiredDefaultReview(a,b,proposal,ac.Drop,bc.Drop,token);
-                if(requiredReview is not null&&requiredReview.Source.Catalog.Fingerprint==ac.Snapshot.Fingerprint&&requiredReview.Target.Catalog.Fingerprint==bc.Snapshot.Fingerprint)
-                    state=PromoteRequiredDefault(state,requiredReview);
-            }
+            var requiredReview=await CaptureRequiredDefaultReview(a,b,proposal,ac.Drop,bc.Drop,token);
+            if(requiredReview is not null&&requiredReview.Source.Catalog.Fingerprint==ac.Snapshot.Fingerprint&&requiredReview.Target.Catalog.Fingerprint==bc.Snapshot.Fingerprint)
+                state=PromoteRequiredDefault(state,requiredReview);
         }
         // Observe each independent finite widening candidate against the exact full comparison.
         // This is additional evidence, not an authorization to apply the DDL.
@@ -814,10 +800,23 @@ ORDER BY s.name,t.name;
         if(SqlServerNamedCheckTableApply.NativeGatePassed&&
             await SqlServerNamedCheckTableApply.Capture(a,b,state.Report,state.SourceDrop,state.TargetDrop,token) is { } checkedTable)
             SqlServerNamedCheckTableApply.Remember(state.Report,checkedTable);
-        return await PromoteCompositionManualReview(state,a,b,token);
+        var composition=await PromoteCompositionManualReview(state,a,b,token);
+        if(!ReferenceEquals(state.Report,composition.Report))SqlServerScopedLegacyReview.CarryPromotion(state.Report,composition.Report);
+        return composition;
     }
     // Promote only a fully proven server-side review. CatalogOnly remains a
     // pure, nonselectable inventory result; no runtime/test activation flag.
+    internal static State PromoteObservedDefault(State state,Difference? blocked,ExistingDefaultReviewEvidence evidence)
+    {
+        var id=evidence.Source.Constraint.Id;
+        if(blocked is not {ExportSupported:false}||blocked.Id!=id||
+            blocked.UnsupportedReason!=SqlServerExistingDefaultReview.Blocked+". Review fingerprint: "+evidence.Fingerprint||
+            state.Report.Differences.SingleOrDefault(d=>d.Id==id) is not {ExportSupported:false})return state;
+        var observed=state.Report with{Differences=state.Report.Differences.Select(d=>d.Id==id?blocked:d).ToImmutableArray()};
+        SqlServerScopedLegacyReview.CarryPromotion(state.Report,observed);
+        var promoted=PromoteExistingDefault(state with{Report=observed},evidence);
+        return SqlServerExistingDefaultApply.For(promoted.Report,id) is not null?promoted:state;
+    }
     internal static State PromoteExistingDefault(State state,ExistingDefaultReviewEvidence evidence)
     {
         var report=state.Report;
@@ -828,13 +827,13 @@ ORDER BY s.name,t.name;
         var promoted=report with{Differences=report.Differences.Select(d=>d.Id==id?d with{
             ExportSupported=true,SourceDefinition=SqlServerExistingDefaultApply.ReviewArtifact(candidate),UnsupportedReason=null,
             Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerExistingDefaultApply.Granularity}:d).ToImmutableArray()};
+        SqlServerScopedLegacyReview.CarryPromotion(report,promoted);
         SqlServerExistingDefaultApply.Remember(promoted,candidate);
         SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
         return state with{Report=promoted,DefaultReplacement=candidate};
     }
-    private static async Task RevalidateExistingDefault(State state,string a,string b,CancellationToken token)
+    private static async Task RevalidateExistingDefault(SqlServerExistingDefaultReplacementCandidate candidate,string a,string b,CancellationToken token)
     {
-        var candidate=state.DefaultReplacement??throw new PlanBlockedException("default_review","Existing DEFAULT review is unavailable");
         var source=await CaptureCatalog(a,token,candidate.Constraint);var target=await CaptureCatalog(b,token,candidate.Constraint);
         if(source.DefaultEvidence is null||target.DefaultEvidence is null||!candidate.MatchesBefore(source.Snapshot,target.Snapshot,
             new(source.Snapshot.Fingerprint,target.Snapshot.Fingerprint,source.Drop,target.Drop,source.DefaultEvidence,target.DefaultEvidence)))
@@ -867,6 +866,7 @@ ORDER BY s.name,t.name;
         var promoted=old with{Differences=old.Differences.Select(d=>d.Id==p.Column.Id?d with{ExportSupported=true,SourceDefinition=SqlServerAddNullableDefaultApply.Artifact(review),UnsupportedReason=null,
             Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerAddNullableDefaultApply.Granularity,
             Components=[new NativeComponent("Column",p.Column.DisplayName,"Add",false,0),new NativeComponent("Constraint",p.Constraint.DisplayName,"Add",false,1)]}:d).ToImmutableArray()};
+        SqlServerScopedLegacyReview.CarryPromotion(old,promoted);
         SqlServerAddNullableDefaultApply.Remember(promoted,review);SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
         return state with{Report=promoted,AddDefaultReview=review};
     }
@@ -930,69 +930,89 @@ ORDER BY s.name,t.name;
     {
         var report=state.Report;
         var candidates=report.Differences.Where(d=>d.Key.Kind==ObjectKind.Constraint&&d.Action==ChangeAction.Remove&&!d.ExportSupported)
-            .Select(d=>SqlServerExistingDefaultReview.AnalyzeRemoval(report.Source,report.Target,d.Key)).OfType<RemoveDefaultProposal>().Take(2).ToArray();
-        if(candidates.Length!=1)return state;
-        var p=candidates[0];var observed=await CaptureRemoveDefault(a,b,p,token);
-        if(observed is null||!SqlServerDropExport.SameObservation(state.SourceDrop,observed.Source.Physical)||
-            !SqlServerDropExport.SameObservation(state.TargetDrop,observed.Target.Physical))return state;
-        var reviewed=SqlServerRemoveDefaultCandidate.Prepare(report,new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[p.Constraint.Id],false,true,report.SourceEndpoint,report.TargetEndpoint),observed);
-        if(reviewed is null)return state;
-        var promoted=report with{Differences=report.Differences.Select(d=>d.Id==p.Constraint.Id?d with{ExportSupported=true,UnsupportedReason=null,
-            Risks=[Risk.Locking,Risk.Dependency,Risk.Security,Risk.PossibleDataLoss],SelectionGranularity=SqlServerRemoveDefaultApply.Granularity}:d).ToImmutableArray()};
-        SqlServerRemoveDefaultApply.Remember(promoted,reviewed);
-        SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
-        return state with{Report=promoted};
+            .Select(d=>SqlServerExistingDefaultReview.AnalyzeRemoval(report.Source,report.Target,d.Key)).OfType<RemoveDefaultProposal>().ToArray();
+        foreach(var p in candidates)
+        {
+            report=state.Report;
+            var observed=await CaptureRemoveDefault(a,b,p,token);
+            if(observed is null||!SqlServerDropExport.SameObservation(state.SourceDrop,observed.Source.Physical)||
+                !SqlServerDropExport.SameObservation(state.TargetDrop,observed.Target.Physical))continue;
+            var reviewed=SqlServerRemoveDefaultCandidate.Prepare(report,new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[p.Constraint.Id],false,true,report.SourceEndpoint,report.TargetEndpoint),observed);
+            if(reviewed is null)continue;
+            var promoted=report with{Differences=report.Differences.Select(d=>d.Id==p.Constraint.Id?d with{ExportSupported=true,UnsupportedReason=null,
+                Risks=[Risk.Locking,Risk.Dependency,Risk.Security,Risk.PossibleDataLoss],SelectionGranularity=SqlServerRemoveDefaultApply.Granularity}:d).ToImmutableArray()};
+            SqlServerScopedLegacyReview.CarryPromotion(report,promoted);
+            SqlServerRemoveDefaultApply.Remember(promoted,reviewed);
+            SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
+            state=state with{Report=promoted};
+        }
+        return state;
     }
     private static async Task<State> ObserveDateDefault(State state,string a,string b,CancellationToken token)
     {
         var report=state.Report;
         var candidates=report.Differences.Where(d=>d.Key.Kind==ObjectKind.Constraint&&d.Action==ChangeAction.Add&&!d.ExportSupported)
-            .Select(d=>SqlServerExistingDefaultReview.AnalyzeDateDefault(report.Source,report.Target,d.Key)).OfType<DateDefaultProposal>().Take(2).ToArray();
-        if(candidates.Length!=1)return state;
-        var p=candidates[0];var observed=await CaptureDateDefault(a,b,p,token);
-        if(observed is null||!SqlServerDropExport.SameObservation(state.SourceDrop,observed.Source.Physical)||
-            !SqlServerDropExport.SameObservation(state.TargetDrop,observed.Target.Physical))return state;
-        var reviewed=SqlServerDateDefaultCandidate.Prepare(report,new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[p.Constraint.Id],false,false,report.SourceEndpoint,report.TargetEndpoint),observed);
-        if(reviewed is null)return state;
-        var promoted=report with{Differences=report.Differences.Select(d=>d.Id==p.Constraint.Id?d with{ExportSupported=true,UnsupportedReason=null,SourceDefinition=SqlServerDateDefaultApply.Artifact(reviewed),
-            Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerDateDefaultApply.Granularity}:d).ToImmutableArray()};
-        SqlServerDateDefaultApply.Remember(promoted,reviewed);
-        SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
-        return state with{Report=promoted};
+            .Select(d=>SqlServerExistingDefaultReview.AnalyzeDateDefault(report.Source,report.Target,d.Key)).OfType<DateDefaultProposal>().ToArray();
+        foreach(var p in candidates)
+        {
+            report=state.Report;
+            var observed=await CaptureDateDefault(a,b,p,token);
+            if(observed is null||!SqlServerDropExport.SameObservation(state.SourceDrop,observed.Source.Physical)||
+                !SqlServerDropExport.SameObservation(state.TargetDrop,observed.Target.Physical))continue;
+            var reviewed=SqlServerDateDefaultCandidate.Prepare(report,new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[p.Constraint.Id],false,false,report.SourceEndpoint,report.TargetEndpoint),observed);
+            if(reviewed is null)continue;
+            var promoted=report with{Differences=report.Differences.Select(d=>d.Id==p.Constraint.Id?d with{ExportSupported=true,UnsupportedReason=null,SourceDefinition=SqlServerDateDefaultApply.Artifact(reviewed),
+                Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerDateDefaultApply.Granularity}:d).ToImmutableArray()};
+            SqlServerScopedLegacyReview.CarryPromotion(report,promoted);
+            SqlServerDateDefaultApply.Remember(promoted,reviewed);
+            SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
+            state=state with{Report=promoted};
+        }
+        return state;
     }
     private static async Task<State> ObserveAbsDefault(State state,string a,string b,CancellationToken token)
     {
         var report=state.Report;
         var candidates=report.Differences.Where(d=>d.Key.Kind==ObjectKind.Constraint&&d.Action==ChangeAction.Add&&!d.ExportSupported)
-            .Select(d=>SqlServerExistingDefaultReview.AnalyzeAbsDefault(report.Source,report.Target,d.Key)).OfType<AbsDefaultProposal>().Take(2).ToArray();
-        if(candidates.Length!=1)return state;
-        var p=candidates[0];var observed=await CaptureAbsDefault(a,b,p,token);
-        if(observed is null||!SqlServerDropExport.SameObservation(state.SourceDrop,observed.Source.Physical)||
-            !SqlServerDropExport.SameObservation(state.TargetDrop,observed.Target.Physical))return state;
-        var reviewed=SqlServerAbsDefaultCandidate.Prepare(report,new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[p.Constraint.Id],false,false,report.SourceEndpoint,report.TargetEndpoint),observed);
-        if(reviewed is null)return state;
-        var promoted=report with{Differences=report.Differences.Select(d=>d.Id==p.Constraint.Id?d with{ExportSupported=true,UnsupportedReason=null,SourceDefinition=SqlServerAbsDefaultApply.Artifact(reviewed),
-            Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerAbsDefaultApply.Granularity}:d).ToImmutableArray()};
-        SqlServerAbsDefaultApply.Remember(promoted,reviewed);
-        SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
-        return state with{Report=promoted};
+            .Select(d=>SqlServerExistingDefaultReview.AnalyzeAbsDefault(report.Source,report.Target,d.Key)).OfType<AbsDefaultProposal>().ToArray();
+        foreach(var p in candidates)
+        {
+            report=state.Report;
+            var observed=await CaptureAbsDefault(a,b,p,token);
+            if(observed is null||!SqlServerDropExport.SameObservation(state.SourceDrop,observed.Source.Physical)||
+                !SqlServerDropExport.SameObservation(state.TargetDrop,observed.Target.Physical))continue;
+            var reviewed=SqlServerAbsDefaultCandidate.Prepare(report,new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[p.Constraint.Id],false,false,report.SourceEndpoint,report.TargetEndpoint),observed);
+            if(reviewed is null)continue;
+            var promoted=report with{Differences=report.Differences.Select(d=>d.Id==p.Constraint.Id?d with{ExportSupported=true,UnsupportedReason=null,SourceDefinition=SqlServerAbsDefaultApply.Artifact(reviewed),
+                Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerAbsDefaultApply.Granularity}:d).ToImmutableArray()};
+            SqlServerScopedLegacyReview.CarryPromotion(report,promoted);
+            SqlServerAbsDefaultApply.Remember(promoted,reviewed);
+            SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
+            state=state with{Report=promoted};
+        }
+        return state;
     }
     private static async Task<State> ObserveModuloCheck(State state,string a,string b,CancellationToken token)
     {
         var report=state.Report;
         var candidates=report.Differences.Where(d=>d.Key.Kind==ObjectKind.Constraint&&d.Action==ChangeAction.Add&&!d.ExportSupported)
-            .Select(d=>SqlServerExistingDefaultReview.AnalyzeModuloCheck(report.Source,report.Target,d.Key)).OfType<ModuloCheckProposal>().Take(2).ToArray();
-        if(candidates.Length!=1)return state;
-        var p=candidates[0];var observed=await CaptureModuloCheck(a,b,p,token);
-        if(observed is null||!SqlServerDropExport.SameObservation(state.SourceDrop,observed.Source.Physical)||
-            !SqlServerDropExport.SameObservation(state.TargetDrop,observed.Target.Physical))return state;
-        var reviewed=SqlServerModuloCheckCandidate.Prepare(report,new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[p.Constraint.Id],false,false,report.SourceEndpoint,report.TargetEndpoint),observed);
-        if(reviewed is null)return state;
-        var promoted=report with{Differences=report.Differences.Select(d=>d.Id==p.Constraint.Id?d with{ExportSupported=true,UnsupportedReason=null,SourceDefinition=SqlServerModuloCheckApply.Artifact(reviewed),
-            Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerModuloCheckApply.Granularity}:d).ToImmutableArray()};
-        SqlServerModuloCheckApply.Remember(promoted,reviewed);
-        SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
-        return state with{Report=promoted};
+            .Select(d=>SqlServerExistingDefaultReview.AnalyzeModuloCheck(report.Source,report.Target,d.Key)).OfType<ModuloCheckProposal>().ToArray();
+        foreach(var p in candidates)
+        {
+            report=state.Report;
+            var observed=await CaptureModuloCheck(a,b,p,token);
+            if(observed is null||!SqlServerDropExport.SameObservation(state.SourceDrop,observed.Source.Physical)||
+                !SqlServerDropExport.SameObservation(state.TargetDrop,observed.Target.Physical))continue;
+            var reviewed=SqlServerModuloCheckCandidate.Prepare(report,new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[p.Constraint.Id],false,false,report.SourceEndpoint,report.TargetEndpoint),observed);
+            if(reviewed is null)continue;
+            var promoted=report with{Differences=report.Differences.Select(d=>d.Id==p.Constraint.Id?d with{ExportSupported=true,UnsupportedReason=null,SourceDefinition=SqlServerModuloCheckApply.Artifact(reviewed),
+                Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerModuloCheckApply.Granularity}:d).ToImmutableArray()};
+            SqlServerScopedLegacyReview.CarryPromotion(report,promoted);
+            SqlServerModuloCheckApply.Remember(promoted,reviewed);
+            SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
+            state=state with{Report=promoted};
+        }
+        return state;
     }
     private static async Task<SqlServerAddRequiredDefaultEvidence.Review?> CaptureRequiredDefaultReview(string a,string b,SqlServerAddRequiredDefaultProposal proposal,DropObservation? sourceExpected,DropObservation? targetExpected,CancellationToken token)
     {
@@ -1017,8 +1037,6 @@ ORDER BY s.name,t.name;
     internal static State PromoteRequiredDefault(State state,SqlServerAddRequiredDefaultEvidence.Review review)
     {
         var old=state.Report;var p=review.Proposal;
-        if(state.DefaultReplacement is not null||state.AddDefaultReview is not null||state.RequiredDefaultReview is not null||
-            SqlServerRemoveDefaultApply.For(old) is not null||SqlServerDateDefaultApply.For(old) is not null||SqlServerAbsDefaultApply.For(old) is not null||SqlServerModuloCheckApply.For(old) is not null)return state;
         if(old.SourceFingerprint!=review.Source.Catalog.Fingerprint||old.TargetFingerprint!=review.Target.Catalog.Fingerprint||
             old.Differences.SingleOrDefault(x=>x.Id==p.Column.Id) is not {Action:ChangeAction.Add,ExportSupported:false}||
             old.Differences.SingleOrDefault(x=>x.Id==p.Constraint.Id) is not {Action:ChangeAction.Add,ExportSupported:false})return state;
@@ -1027,6 +1045,7 @@ ORDER BY s.name,t.name;
         var promoted=old with{Differences=old.Differences.Select(d=>d.Id==p.Column.Id?d with{ExportSupported=true,SourceDefinition=artifact.Script,UnsupportedReason=null,
             Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=SqlServerAddRequiredDefaultApply.GranularityFor(p.ValueType),
             Components=[new NativeComponent("Column",p.Column.DisplayName,"Add",false,0),new NativeComponent("Constraint",p.Constraint.DisplayName,"Add",false,1)]}:d).ToImmutableArray()};
+        SqlServerScopedLegacyReview.CarryPromotion(old,promoted);
         SqlServerAddRequiredDefaultApply.Remember(promoted,review);SqlServerNullabilityApply.Remember(promoted,state.SourceDrop,state.TargetDrop);
         return state with{Report=promoted,RequiredDefaultReview=review};
     }
@@ -1170,38 +1189,38 @@ ORDER BY s.name,t.name;
         var a=ConnectionString(source);var b=ConnectionString(target);
         await RevalidateCompositionManualReview(state,plan,a,b,cancellationToken);
         var stable=await Revalidate(state,a,b,cancellationToken,plan.Included.Any(id=>state.DropSql.ContainsKey(id)||state.ModuleSql.TryGetValue(id,out var m)&&m.RequiresPhysicalObservation||state.Report.Differences.Any(d=>d.Id==id&&d.SelectionGranularity==SqlServerSchemaTableApply.PreviewLabel)));
-        if(state.DefaultReplacement is { } candidate&&plan.Included.Contains(candidate.Constraint.Id))
-            await RevalidateExistingDefault(state,a,b,cancellationToken);
-        if(state.AddDefaultReview is { } add&&plan.Included.Contains(add.Proposal.Column.Id))
+        if(plan.Included.Select(id=>SqlServerExistingDefaultApply.For(state.Report,id)).FirstOrDefault(x=>x is not null) is { } candidate)
+            await RevalidateExistingDefault(candidate,a,b,cancellationToken);
+        if(plan.Included.Select(id=>SqlServerAddNullableDefaultApply.For(state.Report,id)).FirstOrDefault(x=>x is not null) is { } add)
         {
             var fresh=await CaptureAddDefaultReview(a,b,add.Proposal,state.SourceDrop,state.TargetDrop,cancellationToken);
             if(fresh?.Digest!=add.Digest)throw new PlanBlockedException("stale_add_default_review","ADD DEFAULT catalog or physical evidence changed; compare again");
         }
-        if(SqlServerRemoveDefaultApply.For(state.Report) is { } removal&&plan.Included.Contains(removal.Proposal.Constraint.Id))
+        if(plan.Included.Select(id=>SqlServerRemoveDefaultApply.For(state.Report,id)).FirstOrDefault(x=>x is not null) is { } removal)
         {
             var observed=await CaptureRemoveDefault(a,b,removal.Proposal,cancellationToken);
             if(observed is null||observed.Digest!=removal.Evidence.Digest)
                 throw new PlanBlockedException("stale_remove_default_review","Catalog or physical observation changed; compare again.");
         }
-        if(SqlServerDateDefaultApply.For(state.Report) is { } dateDefault&&plan.Included.Contains(dateDefault.Proposal.Constraint.Id))
+        if(plan.Included.Select(id=>SqlServerDateDefaultApply.For(state.Report,id)).FirstOrDefault(x=>x is not null) is { } dateDefault)
         {
             var observed=await CaptureDateDefault(a,b,dateDefault.Proposal,cancellationToken);
             if(observed is null||observed.Digest!=dateDefault.Evidence.Digest)
                 throw new PlanBlockedException("stale_date_default_review","Catalog or physical observation changed; compare again.");
         }
-        if(SqlServerAbsDefaultApply.For(state.Report) is { } absDefault&&plan.Included.Contains(absDefault.Proposal.Constraint.Id))
+        if(plan.Included.Select(id=>SqlServerAbsDefaultApply.For(state.Report,id)).FirstOrDefault(x=>x is not null) is { } absDefault)
         {
             var observed=await CaptureAbsDefault(a,b,absDefault.Proposal,cancellationToken);
             if(observed is null||observed.Digest!=absDefault.Evidence.Digest)
                 throw new PlanBlockedException("stale_abs_default_review","Catalog or physical observation changed; compare again.");
         }
-        if(SqlServerModuloCheckApply.For(state.Report) is { } moduloCheck&&plan.Included.Contains(moduloCheck.Proposal.Constraint.Id))
+        if(plan.Included.Select(id=>SqlServerModuloCheckApply.For(state.Report,id)).FirstOrDefault(x=>x is not null) is { } moduloCheck)
         {
             var observed=await CaptureModuloCheck(a,b,moduloCheck.Proposal,cancellationToken);
             if(observed is null||observed.Digest!=moduloCheck.Evidence.Digest)
                 throw new PlanBlockedException("stale_modulo_check_review","Catalog or physical observation changed; compare again.");
         }
-        if(state.RequiredDefaultReview is { } required&&plan.Included.Contains(required.Proposal.Column.Id))
+        if(plan.Included.Select(id=>SqlServerAddRequiredDefaultApply.For(state.Report,id)).FirstOrDefault(x=>x is not null) is { } required)
         {
             var fresh=await CaptureRequiredDefaultReview(a,b,required.Proposal,state.SourceDrop,state.TargetDrop,cancellationToken);
             if(fresh?.Digest!=required.Digest)throw new PlanBlockedException("stale_required_default_review","Required DEFAULT catalog or physical evidence changed; compare again");
@@ -1236,6 +1255,8 @@ ORDER BY s.name,t.name;
             return await SqlServerTypedDefaultReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerIntegerDefaultReview.IsScope(plan))
             return await SqlServerIntegerDefaultReview.Qualify(plan,a,b,cancellationToken);
+        if(stable&&SqlServerAdditionalAppendReview.IsScope(plan))
+            return await SqlServerAdditionalAppendReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerAppendNullableReview.IsScope(plan))
             return await SqlServerAppendNullableReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerNativeNullabilityReview.IsScope(plan))
@@ -1257,6 +1278,8 @@ ORDER BY s.name,t.name;
             return SqlServerTypedDefaultReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerIntegerDefaultReview.DraftLabel))
             return SqlServerIntegerDefaultReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
+        if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerAdditionalAppendReview.DraftLabel))
+            return SqlServerAdditionalAppendReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerAppendNullableColumns.DraftLabel))
             return SqlServerAppendNullableReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerNativeNullabilityReview.DraftLabel))
@@ -1279,19 +1302,19 @@ ORDER BY s.name,t.name;
             SqlServerSchemaTableTransaction.RememberStoppedPlan(stopped,state.Report,state.SourceDrop,state.TargetDrop);
             return stopped;
         }
-        if(state.DefaultReplacement is { } replacement&&selected.Contains(replacement.Constraint.Id))
+        if(selected.Select(id=>SqlServerExistingDefaultApply.For(state.Report,id)).FirstOrDefault(x=>x is not null) is { } replacement)
             return SqlServerExistingDefaultApply.Plan(state.Report,selection,selected,replacement);
-        if(state.AddDefaultReview is { } add&&selected.Contains(add.Proposal.Column.Id))
+        if(selected.Select(id=>SqlServerAddNullableDefaultApply.For(state.Report,id)).FirstOrDefault(x=>x is not null) is { } add)
             return SqlServerAddNullableDefaultApply.Plan(state.Report,selection,selected,add);
-        if(SqlServerRemoveDefaultApply.For(state.Report) is { } removal&&selected.Contains(removal.Proposal.Constraint.Id))
+        if(selected.Select(id=>SqlServerRemoveDefaultApply.For(state.Report,id)).FirstOrDefault(x=>x is not null) is { } removal)
             return SqlServerRemoveDefaultApply.Plan(state.Report,selection,selected,removal);
-        if(SqlServerDateDefaultApply.For(state.Report) is { } dateDefault&&selected.Contains(dateDefault.Proposal.Constraint.Id))
+        if(selected.Select(id=>SqlServerDateDefaultApply.For(state.Report,id)).FirstOrDefault(x=>x is not null) is { } dateDefault)
             return SqlServerDateDefaultApply.Plan(state.Report,selection,selected,dateDefault);
-        if(SqlServerAbsDefaultApply.For(state.Report) is { } absDefault&&selected.Contains(absDefault.Proposal.Constraint.Id))
+        if(selected.Select(id=>SqlServerAbsDefaultApply.For(state.Report,id)).FirstOrDefault(x=>x is not null) is { } absDefault)
             return SqlServerAbsDefaultApply.Plan(state.Report,selection,selected,absDefault);
-        if(SqlServerModuloCheckApply.For(state.Report) is { } moduloCheck&&selected.Contains(moduloCheck.Proposal.Constraint.Id))
+        if(selected.Select(id=>SqlServerModuloCheckApply.For(state.Report,id)).FirstOrDefault(x=>x is not null) is { } moduloCheck)
             return SqlServerModuloCheckApply.Plan(state.Report,selection,selected,moduloCheck);
-        if(state.RequiredDefaultReview is { } required&&selected.Contains(required.Proposal.Column.Id))
+        if(selected.Select(id=>SqlServerAddRequiredDefaultApply.For(state.Report,id)).FirstOrDefault(x=>x is not null) is { } required)
             return SqlServerAddRequiredDefaultApply.Plan(state.Report,selection,selected,required);
         string script;
         string[] warnings;

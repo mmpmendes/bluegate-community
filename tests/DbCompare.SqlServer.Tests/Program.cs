@@ -2161,5 +2161,79 @@ var originalIntProposal=SqlServerAddRequiredDefaultProposal.Analyze(intRequiredC
 var reviewedIntProposal=SqlServerAddRequiredDefaultProposal.AnalyzeReviewed(intRequiredCatalog,bigRequiredB,intRequiredOrdinary[2].Key,intRequiredOrdinary[3].Key);
 Check(originalIntProposal is {ValueType:RequiredDefaultValueType.Int32,Literal:7}&&reviewedIntProposal is {ValueType:RequiredDefaultValueType.Int32,Literal:7}&&
     originalIntProposal.Sql==reviewedIntProposal.Sql&&originalIntProposal.ExpectedTarget.Fingerprint==reviewedIntProposal.ExpectedTarget.Fingerprint,"Required int original and reviewed planner preserve exact SQL and catalog");
+// Multiple legacy independently valid selections may coexist in a single full report.
+// Synthetic native evidence exercises actual promotion/plan binding, not a live DB proof.
+static CatalogObject[] RenameLegacyDefaultTable(CatalogObject[] input,string name)
+{
+    var old=input.Single(o=>o.Key.Kind==ObjectKind.Table).Key;
+    var table=old with{Name=name};
+    return input.Select(o=>o with{
+        Key=o.Key.Kind==ObjectKind.Table?table:o.Key with{Parent=name,Name=o.Key.Kind==ObjectKind.Constraint?"DF_"+name:o.Key.Name},
+        Definition=o.Definition.Replace("DF_one","DF_"+name,StringComparison.Ordinal),
+        Dependencies=o.Dependencies.Select(d=>d==old.Id?table.Id:d).ToImmutableArray()
+    }).ToArray();
+}
+var defMultiA=RenameLegacyDefaultTable(BigintDefaultFixture("((2))"),"legacy_one");
+var defMultiB=RenameLegacyDefaultTable(BigintDefaultFixture("((4))"),"legacy_two");
+var defMultiOldA=RenameLegacyDefaultTable(BigintDefaultFixture("((1))"),"legacy_one");
+var defMultiOldB=RenameLegacyDefaultTable(BigintDefaultFixture("((3))"),"legacy_two");
+var legacyRequired=RenameLegacyDefaultTable(BigIntRequiredDraftFixture(true),"legacy_required");
+var legacyRequiredOld=RenameLegacyDefaultTable(BigIntRequiredDraftFixture(false),"legacy_required");
+CatalogObject[] LegacyNullable(bool source)
+{
+    var a=BigIntRequiredDraftFixture(source,"((7))");
+    if(source)
+    {
+        var c=JsonNode.Parse(a[2].Definition)!.AsObject();c["is_nullable"]=true;
+        a[2]=a[2] with{Definition=c.ToJsonString()};
+        var table=JsonNode.Parse(a[0].Definition)!.AsObject();table["columns"]![1]=c.DeepClone();
+        a[0]=a[0] with{Definition=table.ToJsonString()};
+    }
+    return RenameLegacyDefaultTable(a,"legacy_nullable");
+}
+var legacyNullable=LegacyNullable(true);
+var legacyNullableOld=LegacyNullable(false);
+var legacyMultiSrc=VersionSnap(16,[..defMultiA,..defMultiB,..legacyRequired,..legacyNullable]);
+var legacyMultiDst=VersionSnap(16,[..defMultiOldA,..defMultiOldB,..legacyRequiredOld,..legacyNullableOld]);
+var legacyState=AutoRelaxState(legacyMultiSrc,legacyMultiDst);
+foreach(var selected in new[]{defMultiA[^1],defMultiB[^1]})
+{
+    var evidence=DefaultEvidence(legacyMultiSrc,legacyMultiDst,selected);
+    var blocked=SqlServerAdapter.CatalogOnly(legacyMultiSrc,legacyMultiDst,"Server=fixture-src;Database=fixture","Server=fixture-dst;Database=fixture",defaultReview:evidence)
+        .Report.Differences.Single(d=>d.Id==selected.Id);
+    legacyState=SqlServerAdapter.PromoteObservedDefault(legacyState,blocked,evidence);
+}
+SqlServerAddNullableDefaultEvidence.Bound LegacyBound(CatalogSnapshot snapshot,CatalogObject[] selected,bool present)
+{
+    var table=selected[0].Key;var physical=DropObs(present?"source":"target",present?"10.1.1.2":"10.1.1.3",snapshot);
+    var obj=physical.Objects[table.Id];
+    return new(snapshot,physical,new(obj.ObjectId,table.Schema,table.Name,[new(null,null,null,null,null,null,null)]),
+        new(obj.ObjectId,obj.SchemaId,"2026-01-01T00:00:00.000",1,present?2:null,present?601:null,present?"2026-01-01T00:00:00.000":null,
+            present?JsonNode.Parse(selected[^1].Definition)!["definition"]!.GetValue<string>():null));
+}
+var legacyRequiredReview=SqlServerAddRequiredDefaultEvidence.Bind(LegacyBound(legacyMultiSrc,legacyRequired,true),
+    LegacyBound(legacyMultiDst,legacyRequired,false),legacyRequired[2].Key,legacyRequired[^1].Key);
+var legacyNullableReview=SqlServerAddNullableDefaultEvidence.Bind(LegacyBound(legacyMultiSrc,legacyNullable,true),
+    LegacyBound(legacyMultiDst,legacyNullable,false),legacyNullable[2].Key,legacyNullable[^1].Key);
+Check(legacyRequiredReview is not null&&legacyNullableReview is not null,"legacy mixed comparison retains exact independent required and nullable native proposals");
+legacyState=SqlServerAdapter.PromoteRequiredDefault(legacyState,legacyRequiredReview!);
+legacyState=SqlServerAdapter.PromoteAddDefault(legacyState,legacyNullableReview!);
+var legacyMixedReport=legacyState.Report;
+var legacyFirstPlan=SqlServerAdapter.PlanCatalog(legacyState,Selection(legacyMixedReport,defMultiA[^1].Id));
+var legacySecondPlan=SqlServerAdapter.PlanCatalog(legacyState,Selection(legacyMixedReport,defMultiB[^1].Id));
+var legacyRequiredPlan=SqlServerAdapter.PlanCatalog(legacyState,Selection(legacyMixedReport,legacyRequired[2].Id));
+var legacyNullablePlan=SqlServerAdapter.PlanCatalog(legacyState,Selection(legacyMixedReport,legacyNullable[2].Id));
+Check(SqlServerExistingDefaultApply.Prepare(legacyFirstPlan,legacyMixedReport)?.Table==defMultiA[0].Key&&
+    SqlServerExistingDefaultApply.Prepare(legacySecondPlan,legacyMixedReport)?.Table==defMultiB[0].Key,
+    "legacy actual comparison: two distinct DEFAULT replacements retain selected review after other promotions");
+Check(SqlServerAddRequiredDefaultApply.Prepare(legacyRequiredPlan,legacyMixedReport)is not null&&
+    SqlServerAddNullableDefaultApply.Prepare(legacyNullablePlan,legacyMixedReport)is not null,
+    "legacy actual comparison: required and nullable DEFAULT addition remain independently applicable alongside replacements");
+Check(SqlServerExistingDefaultApply.Prepare(legacyFirstPlan,legacyMixedReport with{})is null&&
+    SqlServerExistingDefaultApply.Prepare(legacyFirstPlan with{Included=legacySecondPlan.Included},legacyMixedReport)is null&&
+    SqlServerAddRequiredDefaultApply.Prepare(legacyNullablePlan,legacyMixedReport)is null,
+    "legacy report-copy/cross-selection/operation evidence cannot authorize a writer");
+try{_=SqlServerAdapter.PlanCatalog(legacyState,Selection(legacyMixedReport,defMultiA[^1].Id,legacyRequired[2].Id));throw new Exception("Unexpected grouped legacy DEFAULT");}
+catch(PlanBlockedException){Check(true,"legacy mixed DEFAULT operations still require one exact selected operation");}
 if(AbsDefaultClosedLab.Offline()!=0)return 1;
 return 0;

@@ -15,9 +15,8 @@ public static class SqlServerDateDefaultApply
     // change after native/product validation.
     public static bool NativeGatePassed=>true;
     internal const string Granularity="Independent reviewed named DATEFROMPARTS DEFAULT creation (application only)";
-    private static readonly ConditionalWeakTable<ComparisonReport,SqlServerDateDefaultCandidate> Reviews=new();
-    internal static void Remember(ComparisonReport report,SqlServerDateDefaultCandidate candidate)=>Reviews.Add(report,candidate);
-    internal static SqlServerDateDefaultCandidate? For(ComparisonReport report)=>Reviews.TryGetValue(report,out var c)?c:null;
+    internal static void Remember(ComparisonReport report,SqlServerDateDefaultCandidate candidate)=>SqlServerScopedLegacyReview.Remember(report,candidate.Proposal.Constraint.Id,candidate);
+    internal static SqlServerDateDefaultCandidate? For(ComparisonReport report,string id)=>SqlServerScopedLegacyReview.For<SqlServerDateDefaultCandidate>(report,id);
     internal static string Artifact(SqlServerDateDefaultCandidate c)=>
         "-- Bluegate application-only SQL Server DATEFROMPARTS DEFAULT creation; NOT a standalone executable export.\n-- Review SHA-256: "+c.ReviewSha256+
         "\n-- Actual command SHA-256: "+c.SqlSha256+"\nTHROW 50000, 'Application-only review: use the approved Bluegate transaction', 1;\n"+c.Proposal.Sql+"\n";
@@ -25,7 +24,7 @@ public static class SqlServerDateDefaultApply
     {
         Planning.ValidateFingerprints(report,request);var id=candidate.Proposal.Constraint.Id;
         if(report.Engine!=Engine.SqlServer||selected.Length!=1||request.ObjectIds.Length!=1||selected[0]!=id||request.ObjectIds[0]!=id||
-            request.AllowDestructive||request.IncludeDependencies||!Reviews.TryGetValue(report,out var saved)||!ReferenceEquals(saved,candidate))
+            request.AllowDestructive||request.IncludeDependencies||!ReferenceEquals(For(report,candidate.Proposal.Constraint.Id),candidate))
             throw new PlanBlockedException("date_default_selection","Review a single DATEFROMPARTS DEFAULT creation without destructive or mixed selection.");
         var d=report.Differences.SingleOrDefault(x=>x.Id==id);
         if(d is not {Action:ChangeAction.Add,ExportSupported:true}||d.SelectionGranularity!=Granularity||!d.Dependencies.IsEmpty||
@@ -39,7 +38,7 @@ public static class SqlServerDateDefaultApply
     public static bool IsScope(ExportPlan plan)=>plan.Engine==Engine.SqlServer&&plan.Changes.Any(c=>c.SelectionGranularity==Granularity);
     public static SqlServerDateDefaultExecution? Prepare(ExportPlan plan,ComparisonReport report)
     {
-        if(!NativeGatePassed||!Reviews.TryGetValue(report,out var c)||plan.Engine!=Engine.SqlServer||plan.Changes.Length!=1||
+        if(!NativeGatePassed||SqlServerScopedLegacyReview.ForSelection<SqlServerDateDefaultCandidate>(report,plan) is not { } c||plan.Engine!=Engine.SqlServer||plan.Changes.Length!=1||
             plan.Changes[0].Key!=c.Proposal.Constraint||plan.Changes[0].Action!=ChangeAction.Add||!plan.AddedDependencies.IsEmpty)return null;
         try
         {

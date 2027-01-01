@@ -270,13 +270,23 @@ SELECT stats_id,name,user_created,auto_created,no_recompute,is_incremental FROM 
         Need(Same(r.Source,a)&&Same(r.Target,b),"additional_append_stale");
         return new(r,writer,writerTx,b!);
     }
-    internal static async Task Execute(Witness w,CancellationToken ct)
+    internal static async Task CheckBoundary(Witness w,SqlConnection source,SqlTransaction sourceTx,CancellationToken ct)
+    {
+        Need(!w.Dispatched&&w.After is null&&w.Transaction.Connection==w.Writer&&source!=w.Writer&&sourceTx.Connection==source,"additional_append_tx");
+        await Writer(w.Writer,w.Transaction,w.Review.Scope.Proposal.Table,ct);
+        var a=await Read(source,sourceTx,w.Review.Scope,true,false,false,ct);var b=await Read(w.Writer,w.Transaction,w.Review.Scope,false,false,true,ct);
+        Need(Same(w.Review.Source,a)&&Same(w.Before,b),"additional_append_stale");
+    }
+    internal static string BeginDispatch(Witness w)
     {
         Need(!w.Dispatched&&w.After is null&&w.Transaction.Connection==w.Writer&&
             P.Bind(w.Review.Scope.Proposal,w.Review.Source.Added) is {} bound&&bound.BoundSha256==w.Review.Bound.BoundSha256,
             "additional_append_single_dispatch");
-        w.Dispatched=true;
-        await using var q=Query(w.Writer,w.Transaction,w.Review.Scope.Proposal.Sql);await q.ExecuteNonQueryAsync(ct);
+        w.Dispatched=true;return w.Review.Scope.Proposal.Sql;
+    }
+    internal static async Task Execute(Witness w,CancellationToken ct)
+    {
+        await using var q=Query(w.Writer,w.Transaction,BeginDispatch(w));await q.ExecuteNonQueryAsync(ct);
     }
     internal static async Task VerifyAfter(Witness w,SqlConnection source,SqlTransaction sourceTx,CancellationToken ct)
     {

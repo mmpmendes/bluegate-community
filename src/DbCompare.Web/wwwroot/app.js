@@ -590,6 +590,8 @@ function updateApply(){
 function showExecution(r){clearPreparation();if(r.reconstruction){$('reconstructionFields').hidden=false;$('finalInstruction').textContent=r.reconstruction.confirmation;$('finalCommands').textContent=r.reconstruction.commands||'';$('finalSpaceLabel').hidden=!r.reconstruction.spaceRequired;}if(r.preparation){$('preparationFields').hidden=false;$('prepInstruction').textContent=r.preparation.confirmation;$('prepCommands').textContent=r.preparation.commands||'';}
  $('existingRowsLabel').lastChild.textContent=r.ddl?.sqlNativeFillEffectSha256?
  ' Confirmo o preenchimento de exatamente '+r.ddl.sqlNativeFillNullCount+' NULL com o DEFAULT revisto, seguido de NOT NULL.':
+ r.ddl?.pgBroadDefaultEvidenceSha256?
+ ' Confirmo a adição das colunas com os DEFAULT revistos em todas as linhas existentes, preservando os valores e o histórico anteriores.':
  r.ddl?.pgRequiredDefaultProductEvidenceSha256?
  ' Confirmo a adição das colunas NOT NULL com os DEFAULT revistos em todas as linhas existentes, preservando o histórico anterior.':
  r.ddl?.pgScalarWidenRewrite===true?
@@ -599,6 +601,9 @@ function showExecution(r){clearPreparation();if(r.reconstruction){$('reconstruct
  ' Confirmo o efeito SQL Server acima em todas as linhas existentes do destino.';
 $('existingRowsEffect').textContent=r.existingRowsEffect||'';$('existingRowsEffect').hidden=!r.existingRowsEffect;$('existingRowsLabel').hidden=!r.existingRowsEffect;$('executionReview').hidden=false;$('approvalFields').hidden=!r.eligible;$('planEligibility').className='plan-badge '+(r.eligible?'eligible':'export');$('planEligibility').textContent=r.eligible?'✓ Elegível para aplicação transacional':r.reconstruction?'⚠ Reconstrução: confirmação própria':planText.startsWith('-- Bluegate ordinal rebuild review only;')?'⚠ Apenas revisão não executável':'⚠ Apenas exportação (revisão manual)';
  $('executionInfo').replaceChildren(el('p',r.eligible?'Transação serializável; bloqueios, revalidação e rollback quando confirmado.':'Sem execução automática: '+(safetyTranslation(r.reason)||r.reason)),el('p','Válida até '+new Date(r.expiresUtc).toLocaleString('pt-PT')));
+ if(r.eligible&&r.ddl?.pgBroadDefaultOperation==='setFutureDefault'){
+  $('executionInfo').append(el('p','Aviso · SET DEFAULT altera apenas futuras inserções omissas. As linhas existentes e os valores históricos permanecem intactos. Revê o SQL e confirma um backup restaurável.','warning'));
+ }
  if(r.eligible&&r.ddl?.pgDirectNullProductEvidenceSha256){
   const tighten=r.ddl.pgDirectNullProductTightens===true;
   $('executionInfo').append(el('p','Aviso · '+(tighten?'NULL → NOT NULL: a aplicação é recusada se existir algum NULL no destino; nenhum valor será preenchido.':'NOT NULL → NULL: a coluna passará a aceitar valores nulos; verifica a compatibilidade das aplicações.')+' O PostgreSQL exige bloqueio exclusivo e a autoridade do proprietário. Confirma um backup restaurável e revê o SQL antes de aplicar.','warning'));

@@ -19,13 +19,12 @@ public static class SqlServerAddRequiredDefaultApply
         (value==RequiredDefaultValueType.Int32||value==RequiredDefaultValueType.Int64&&SqlServerAddRequiredDefaultProposal.BigIntDraftNativeGatePassed);
     public static bool ExecutionQualifiedForPlan(ExportPlan plan)=>plan.Changes is [var c]&&IsGranularity(c.SelectionGranularity)&&
         ExecutionQualifiedFor(c.SelectionGranularity==BigIntGranularity?RequiredDefaultValueType.Int64:RequiredDefaultValueType.Int32);
-    private static readonly ConditionalWeakTable<ComparisonReport,SqlServerAddRequiredDefaultEvidence.Review> Reviews=new();
-    internal static void Remember(ComparisonReport report,SqlServerAddRequiredDefaultEvidence.Review review)=>Reviews.Add(report,review);
-    internal static SqlServerAddRequiredDefaultEvidence.Review? For(ComparisonReport report)=>Reviews.TryGetValue(report,out var value)?value:null;
+    internal static void Remember(ComparisonReport report,SqlServerAddRequiredDefaultEvidence.Review review)=>SqlServerScopedLegacyReview.Remember(report,review.Proposal.Column.Id,review);
+    internal static SqlServerAddRequiredDefaultEvidence.Review? For(ComparisonReport report,string id)=>SqlServerScopedLegacyReview.For<SqlServerAddRequiredDefaultEvidence.Review>(report,id);
     internal static ExportPlan Plan(ComparisonReport report,SelectionRequest request,ImmutableArray<string> selected,SqlServerAddRequiredDefaultEvidence.Review review)
     {
         Planning.ValidateFingerprints(report,request);var p=review.Proposal;
-        if(report.Engine!=Engine.SqlServer||selected.Length!=1||request.ObjectIds.Length!=1||selected[0]!=p.Column.Id||request.ObjectIds[0]!=p.Column.Id||request.AllowDestructive||For(report)!=review)
+        if(report.Engine!=Engine.SqlServer||selected.Length!=1||request.ObjectIds.Length!=1||selected[0]!=p.Column.Id||request.ObjectIds[0]!=p.Column.Id||request.AllowDestructive||For(report,p.Column.Id)!=review)
             throw new PlanBlockedException("required_default_selection","Review one NOT NULL column and named DEFAULT separately.");
         var artifact=SqlServerAddRequiredDefaultDraft.SyntheticReview(review,report,request);
         var d=report.Differences.SingleOrDefault(x=>x.Id==p.Column.Id);
@@ -40,7 +39,7 @@ public static class SqlServerAddRequiredDefaultApply
     }
     internal static SqlServerAddRequiredDefaultExecution? PrepareDraft(ExportPlan plan,ComparisonReport report)
     {
-        if(For(report) is not { } review)return null;
+        if(SqlServerScopedLegacyReview.ForSelection<SqlServerAddRequiredDefaultEvidence.Review>(report,plan) is not { } review)return null;
         try
         {
             var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
@@ -55,7 +54,7 @@ public static class SqlServerAddRequiredDefaultApply
     }
     public static string? ExistingRowsEffect(ExportPlan plan,ComparisonReport report)
     {
-        if(For(report) is not { } review)return null;
+        if(SqlServerScopedLegacyReview.ForSelection<SqlServerAddRequiredDefaultEvidence.Review>(report,plan) is not { } review)return null;
         try
         {
             var req=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);

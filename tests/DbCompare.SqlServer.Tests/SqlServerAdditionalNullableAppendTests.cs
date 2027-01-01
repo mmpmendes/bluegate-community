@@ -108,6 +108,27 @@ internal static class SqlServerAdditionalNullableAppendTests
         Check(!Preserves(mutated),"empty MAX is not historical NULL");
         Check(!SqlServerAdditionalNullableAppend.PreservesHistoricalRows(bound! with{BoundSha256=ModelJson.Hash("other")},oldRows,after),"bound digest substitution refused");
         Check(SqlServerAdditionalNullableAppend.Bind(all with{Sql="DROP TABLE dbo.bg_append_test;"},native) is null,"unreviewed command substitution rejected");
+        var srcPhysical=Physical("src","172.18.0.2",101);var dstPhysical=Physical("dst","172.18.0.3",102);
+        var state=SqlServerAdapter.CatalogOnly(source,before,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",srcPhysical,dstPhysical);
+        var report=state.Report;var ids=suffix.Select(c=>c.Id).ToImmutableArray();
+        Check(report.Differences.Count(d=>d.SelectionGranularity==SqlServerAdditionalAppendReview.DraftLabel)==9&&
+            report.Differences.Where(d=>ids.Contains(d.Id)).All(d=>d.ExportSupported)&&!report.Differences.Any(d=>d.Id==Table.Id),
+            "actual adapter owns exact additional suffix, not the parent or finite route");
+        var req=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,ids,SourceEndpoint:report.SourceEndpoint,TargetEndpoint:report.TargetEndpoint);
+        var plan=SqlServerAdapter.PlanCatalog(state,req);
+        Check(plan.Script.Contains(all.Sql)&&plan.Script.Contains("Application-only review")&&SqlServerAdditionalAppendReview.Prepare(plan,report)is null,
+            "actual application-only additional native suffix plan remains closed");
+        bool Blocked(SelectionRequest q){try{SqlServerAdapter.PlanCatalog(state,q);return false;}catch(PlanBlockedException){return true;}}
+        Check(Blocked(req with{ObjectIds=[r.Id]})&&Blocked(req with{ObjectIds=[m.Id]})&&Blocked(req with{AllowDestructive=true}),"partial, gapped or destructive subset native review refused");
+        var fake=plan with{Changes=plan.Changes.Select(c=>c with{SelectionGranularity=SqlServerAdditionalAppendReview.ApplyLabel}).ToImmutableArray()};
+        var oldLabel=plan with{Changes=plan.Changes.Select(c=>c with{SelectionGranularity=SqlServerAppendNullableColumns.DraftLabel}).ToImmutableArray()};
+        Check(SqlServerAdditionalAppendReview.Prepare(fake,report)is null&&SqlServerAdditionalAppendReview.OwnsSelection(oldLabel,report)&&
+            SqlServerAdditionalAppendReview.Prepare(oldLabel,report)is null,"forged admitted or finite label cannot fall through extra native suffix");
+        Check(SqlServerAdditionalAppendReview.OwnsSelection(plan with{Included=[Table.Id]},report),"forged parent table selection cannot bypass additional route");
+        var finite=Col("finite",3,"nvarchar",true,16,0,0,coll);
+        var finiteState=SqlServerAdapter.CatalogOnly(Snap([id,old,finite],components),before,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",srcPhysical,dstPhysical);
+        Check(finiteState.Report.Differences.Single(d=>d.Id==finite.Id).SelectionGranularity==SqlServerAppendNullableColumns.DraftLabel&&
+            !SqlServerAdditionalAppendReview.OwnsDifference(finiteState.Report,finite.Id),"existing admitted finite nullable append route preserved");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

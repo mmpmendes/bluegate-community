@@ -6,6 +6,7 @@ if(args is ["--scalar-widen-native-lab"]){Environment.ExitCode=await PgScalarWid
 if(args is ["--scalar-widen-offline"]){PgScalarWidenOfflineTests.Run();return;}
 if(args is ["--broad-append-native-lab"]){Environment.ExitCode=await PgBroadAppendNativeLab.Run();return;}
 if(args is ["--broad-default-native-lab"]){Environment.ExitCode=await PgBroadDefaultNativeLab.Run();return;}
+if(args is ["--broad-default-web-offline"]){PgBroadDefaultWebOffline.Run();return;}
 if(args is ["--broad-default-offline"]){PgBroadDefaultOfflineTests.Run();return;}
 if(args is ["--broad-append-offline"]){PgBroadAppendOfflineTests.Run();return;}
 if(args is ["--additional-scalar-offline"]){Environment.ExitCode=PgAdditionalScalarOffline.Run();return;}

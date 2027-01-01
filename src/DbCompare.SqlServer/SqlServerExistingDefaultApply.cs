@@ -59,8 +59,8 @@ SELECT CASE WHEN IS_SRVROLEMEMBER('sysadmin')=0 AND IS_MEMBER('db_owner')=0
 public static class SqlServerExistingDefaultApply
 {
     internal const string Granularity="Independent reviewed existing named DEFAULT replacement (application only)";
-    private static readonly ConditionalWeakTable<ComparisonReport,SqlServerExistingDefaultReplacementCandidate> Reviews=new();
-    internal static void Remember(ComparisonReport report,SqlServerExistingDefaultReplacementCandidate candidate)=>Reviews.Add(report,candidate);
+    internal static void Remember(ComparisonReport report,SqlServerExistingDefaultReplacementCandidate candidate)=>SqlServerScopedLegacyReview.Remember(report,candidate.Constraint.Id,candidate);
+    internal static SqlServerExistingDefaultReplacementCandidate? For(ComparisonReport report,string id)=>SqlServerScopedLegacyReview.For<SqlServerExistingDefaultReplacementCandidate>(report,id);
 
     // Deliberately fail-closed standalone artifact. The exact mutation pair
     // remains visible and hash-bound in the preview and in the Commands tab;
@@ -79,7 +79,7 @@ public static class SqlServerExistingDefaultApply
     {
         Planning.ValidateFingerprints(report,request);
         if(report.Engine!=Engine.SqlServer||selected.Length!=1||request.ObjectIds.Length!=1||selected[0]!=candidate.Constraint.Id||request.ObjectIds[0]!=selected[0]||request.AllowDestructive||
-            !Reviews.TryGetValue(report,out var remembered)||!ReferenceEquals(remembered,candidate))
+            !ReferenceEquals(For(report,candidate.Constraint.Id),candidate))
             throw new PlanBlockedException("default_selection","Review one existing DEFAULT replacement separately; no mixed, destructive or additional dependency operation");
         var diff=report.Differences.SingleOrDefault(x=>x.Id==selected[0]);
         if(diff is null||diff.Key!=candidate.Constraint||diff.Action!=ChangeAction.Change||!diff.ExportSupported||!diff.Dependencies.IsEmpty||diff.SelectionGranularity!=Granularity||diff.SourceDefinition!=ReviewArtifact(candidate))
@@ -88,7 +88,7 @@ public static class SqlServerExistingDefaultApply
     }
     public static SqlServerExistingDefaultExecution? Prepare(ExportPlan plan,ComparisonReport report)
     {
-        if(plan.Engine!=Engine.SqlServer||report.Engine!=Engine.SqlServer||!Reviews.TryGetValue(report,out var candidate)||
+        if(plan.Engine!=Engine.SqlServer||report.Engine!=Engine.SqlServer||SqlServerScopedLegacyReview.ForSelection<SqlServerExistingDefaultReplacementCandidate>(report,plan) is not { } candidate||
             plan.Changes.Length!=1||plan.Changes[0].Key!=candidate.Constraint||plan.Changes[0].Action!=ChangeAction.Change||
             plan.Included.Length!=1||plan.Requested.Length!=1||!plan.AddedDependencies.IsEmpty)return null;
         try
