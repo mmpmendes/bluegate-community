@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
 
+if(args is ["--nullable-append-offline"]){PgNullableAppendOfflineTests.Run();return;}
 if(args is ["--parameterized-compound-identity-native-lab"]){Environment.ExitCode=await PgParameterizedCompoundIdentityNativeLab.Run();return;}
 if(args is ["--variable-compound-table-native-lab"]){Environment.ExitCode=await PgVariableCompoundTableNativeLab.Run();return;}
 if(args is ["--variable-compound-table-native-offline"]){Environment.ExitCode=PgVariableCompoundTableNativeLab.Offline();return;}
