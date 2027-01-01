@@ -17,7 +17,7 @@ import urllib.request
 
 from schema_composition_variable_native import CASES, EXISTING_CASES, OWNER, inventory
 from schema_variable_normal_web import ProductLab, ROUTE, admit_candidate, review, validate_preview, sha
-from sql_schema_variable_writer_native import existing_parent_raw
+from sql_schema_variable_writer_native import existing_parent_raw, native_parent_fk_reference, parent_fk_commit_matches
 
 SELECTOR='BLUEGATE_SCHEMA_VARIABLE_NORMAL_APPLY_ONLY'
 
@@ -102,7 +102,7 @@ def run_case(api,lab,case,backup,backup_db,backup_before,backup_conn,tp,negative
     h.check(lab.logical(src,schema)==lab.logical(dst,schema),'fresh independent native catalogue equals selected source graph')
     expected_rows=parent_rows+('',)*(n-1) if existing else ('',)*n
     h.check(lab.rows(dst,case)==expected_rows,'new destination tables empty; prior destination data retained, no source rows copied')
-    if existing:h.check(existing_parent_raw(lab,dst,schema)==parent_before,'existing parent physical identity, key/index/columns, ACL and values retained')
+    if existing:h.check(parent_fk_commit_matches(lab,dst,schema,parent_before),'trusted selected FK only advances existing parent modify_date; physical identity, key/index/columns, ACL and values retained')
     h.check(after[0][:idx]+after[0][idx+1:]==target[0][:idx]+target[0][idx+1:] and after[1:3]==target[1:3],'all unrelated raw catalogue/ACL/roles/sentinel data unchanged')
     h.check(lab.snapshot(src,[case])==source and lab.snapshot(backup,partial,db=backup_db)==backup_before,'exact source and restored backup remain unchanged')
     api.compare('ddl');code,page=api.req(f'ddl/page?filter=All&offset=0&limit=100&search={schema}')
@@ -118,7 +118,9 @@ def one(h,engine,case,root,app,out,negative,first):
         for i,node in enumerate(lab.names):
             actual,_=h.launch(engine,('src','dst')[i]);assert actual==node;lab.initialize(node,i==0)
         lab.seed_source(src,[case]);partial=[(case[0],1,True)] if case in EXISTING_CASES else []
-        if partial:lab.seed_existing_parent(dst,case)
+        if partial:
+            lab.seed_existing_parent(dst,case)
+            native_parent_fk_reference(lab,case,out)
         backup,backup_db,_=lab.backup(dst);backup_before=lab.snapshot(backup,partial,db=backup_db)
         if partial:h.check(lab.logical(dst,case[0])==lab.logical(backup,case[0],backup_db) and lab.rows(dst,partial[0])==lab.rows(backup,partial[0],backup_db),'restored existing schema and distinct target rows match before approval')
         with ExitStack() as stack:
