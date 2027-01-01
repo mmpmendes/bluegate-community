@@ -77,22 +77,30 @@ AND NOT EXISTS(SELECT 1 FROM pg_description p WHERE (p.classoid='pg_class'::regc
 AND NOT EXISTS(SELECT 1 FROM pg_seclabel p WHERE (p.classoid='pg_class'::regclass AND p.objoid=t.oid) OR
  (p.classoid='pg_namespace'::regclass AND p.objoid=n.oid) OR (p.classoid='pg_type'::regclass AND p.objoid IN (rt.oid,ar.oid)))
 """;
-    internal static async Task<ClusterMissingHeapObservation?> ObserveClusterMissingHeap(NpgsqlConnection db,NpgsqlTransaction tx,
-        ObjectKey constraint,string column,CancellationToken token)
+    internal static Task<ClusterMissingHeapObservation?> ObserveClusterMissingHeap(NpgsqlConnection db,NpgsqlTransaction tx,
+        ObjectKey constraint,string column,CancellationToken token)=>ObserveClusterMissingHeapCore(db,tx,constraint,column,null,token);
+
+    private static async Task<ClusterMissingHeapObservation?> ObserveClusterMissingHeapCore(NpgsqlConnection db,NpgsqlTransaction tx,
+        ObjectKey constraint,string column,ClusterMissingHeapObservation? expectedLock,CancellationToken token)
     {
-        if(!ReferenceEquals(tx.Connection,db)||tx.IsolationLevel!=IsolationLevel.RepeatableRead||constraint.Kind!=ObjectKind.Constraint||
+        if(!ReferenceEquals(tx.Connection,db)||tx.IsolationLevel!=(expectedLock is null?IsolationLevel.RepeatableRead:IsolationLevel.ReadCommitted)||constraint.Kind!=ObjectKind.Constraint||
             constraint.Parent is null||new[]{constraint.Schema,constraint.Parent,constraint.Name,column}.Any(n=>!PlainViewName(n)))return null;
         try
         {
             await using(var env=new NpgsqlCommand("""
-SELECT current_setting('transaction_read_only')='on' AND current_setting('search_path')='pg_catalog'
+SELECT current_setting('transaction_read_only')=CASE WHEN @writer THEN 'off' ELSE 'on' END AND current_setting('search_path')='pg_catalog'
+ AND current_setting('standard_conforming_strings')='on'
  AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999 AND current_setting('server_encoding')='UTF8'
  AND current_setting('wal_level') IN ('minimal','replica') AND current_setting('session_replication_role')='origin'
  AND has_function_privilege('pg_catalog.pg_control_system()','EXECUTE')
  AND NOT EXISTS(SELECT 1 FROM unnest(ARRAY['pg_constraint','pg_class','pg_namespace','pg_attribute','pg_index','pg_am','pg_type','pg_depend','pg_inherits','pg_trigger','pg_policy','pg_rewrite','pg_description','pg_seclabel','pg_database','pg_publication','pg_event_trigger']) n
                 WHERE NOT has_table_privilege('pg_catalog.'||n,'SELECT'))
 """,db,tx){CommandTimeout=15})
+                {
+                env.Parameters.AddWithValue("writer",expectedLock is not null);
                 if(await env.ExecuteScalarAsync(token) is not true)return null;
+            }
+            if(expectedLock is not null&&!await CheckMissingClusterWriterIdentity(db,tx,expectedLock,true,token))return null;
             string system,owner;long database,oid,file;
             await using(var command=new NpgsqlCommand(MissingClusterHeapSql,db,tx){CommandTimeout=45})
             {
@@ -117,6 +125,7 @@ SELECT current_setting('transaction_read_only')='on' AND current_setting('search
                 }
             }
             var result=new ClusterMissingHeapObservation(table,column,owner,system,database,oid,file,catalog,rows.ToImmutable());
+            if(expectedLock is not null&&(!SameMissingClusterHeap(expectedLock,result)||!await CheckMissingClusterWriterIdentity(db,tx,expectedLock,true,token)))return null;
             return WellFormedMissingClusterHeap(result,constraint)?result:null;
         }
         catch(Exception e) when(e is PostgresException or InvalidOperationException or InvalidCastException or ArgumentException or JsonException){return null;}

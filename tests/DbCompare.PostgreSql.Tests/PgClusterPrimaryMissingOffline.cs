@@ -59,6 +59,12 @@ internal static class PgClusterPrimaryMissingOffline
         Must(draft.Command=="SET LOCAL default_tablespace = '';\nALTER TABLE ONLY \"lab\".\"scores\" ADD CONSTRAINT \"pk_scores\" PRIMARY KEY (\"id\");",
             "One exact logical PK command; no physical rewrite");
         Must(!draft.Command.Contains("REPLICA IDENTITY")&&!draft.Command.Contains("SET NOT NULL"),"No replica setting or nullability change");
+        var approval=new ClusterMissingKeyApproval(draft.ReviewSha256,true,true,true,true);
+        Must(ClusterMissingKeyApprovalMatches(draft,approval),"Approval explicitly reviews native logical identity effect");
+        Must(!ClusterMissingKeyApprovalMatches(draft,approval with {ReplicaIdentityAcknowledged=false}),"Primary identity acknowledgement mandatory");
+        Must(!ClusterMissingKeyApprovalMatches(draft,approval with {BackupConfirmed=false}),"Backup confirmation mandatory");
+        Must(!ClusterMissingKeyApprovalMatches(draft,approval with {MaintenanceConfirmed=false}),"Maintenance confirmation mandatory");
+        Must(!ClusterMissingKeyApprovalMatches(draft,approval with {ReviewSha256="stale"}),"Exact reviewed digest mandatory");
         var proof=ReferenceKeyEvidence(key,"id","pk_scores","PRIMARY KEY (id)","CREATE UNIQUE INDEX pk_scores ON lab.scores USING btree (id)","p")!;
         Must(!sourceCat.CoverageLimits.Contains(proof)&&!targetCat.CoverageLimits.Contains(proof)&&draft.Expected.CoverageLimits.Contains(proof),
             "Only expected newly created unmarked destination has ordinary marker");
