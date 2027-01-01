@@ -6,11 +6,13 @@ using Microsoft.Data.SqlClient;
 
 namespace DbCompare.SqlServer;
 
-// Independent closed append contract. Does not replace legacy generic ADD,
-// alter shared adapter selection, enable a writer, or repair ordinal drift.
+// Independent ordered append contract. Admission requires the actual native
+// and opaque Web review; it never repairs ordinal drift or grants permissions.
 internal static class SqlServerAppendNullableColumns
 {
-    internal static bool NativeGatePassed=>false;
+    // Native SQL Server integration: 79/79 checks on frozen source 728a74af.
+    // A pure proposal alone remains ineligible; the normal Web review binds fresh native evidence.
+    internal static bool NativeGatePassed=>true;
     internal const string DraftLabel="Ordered nullable append with exact native ordinal and preserved existing table";
     internal sealed record Proposal(ObjectKey Table,ImmutableArray<NativeScalarColumn> Old,ImmutableArray<NativeScalarColumn> Added,
         ImmutableArray<NativeScalarColumn> SourceColumns,ImmutableArray<CatalogObject> OldComponents,

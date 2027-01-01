@@ -70,7 +70,7 @@ internal static class SqlServerAppendNullableColumnsOffline
         Check(one is {Proposal.CanApply:false}&&one.Proposal.Added.Select(c=>c.Key).SequenceEqual([tail.Key])&&
             one.Proposal.ExpectedTarget.Fingerprint==Snap([id,n,tail],components).Fingerprint,"closed exact single prefix append despite additional source suffix");
         Check(multiple is {Proposal.CanApply:false}&&multiple.Proposal.Added.Length==7&&multiple.Proposal.Added.Select(c=>c.Ordinal).SequenceEqual(Enumerable.Range(3,7))&&
-            multiple.Proposal.ExpectedTarget.Fingerprint==source.Fingerprint&&!SqlServerAppendNullableColumns.NativeGatePassed,"multi-column selection ordered by native suffix and preserves old identity/index graph");
+            multiple.Proposal.ExpectedTarget.Fingerprint==source.Fingerprint&&SqlServerAppendNullableColumns.NativeGatePassed&&!multiple.Proposal.CanApply,"admitted native scope still requires an opaque review; pure multi-column proposal preserves old identity/index graph");
         Check(multiple!.Proposal.Sql.Contains("[tail_unicode] nvarchar(17) COLLATE Latin1_General_100_CI_AS_SC NULL")&&
             multiple.Proposal.Sql.Contains("[tail_bytes] varbinary(12) NULL")&&multiple.Proposal.Sql.Contains("[tail_decimal] decimal(18,4) NULL")&&
             multiple.Proposal.Sql.Contains("[tail_offset] datetimeoffset(3) NULL")&&multiple.Proposal.Sql.Contains("[tail_guid] uniqueidentifier NULL")&&
