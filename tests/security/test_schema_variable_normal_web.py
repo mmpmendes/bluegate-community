@@ -12,7 +12,7 @@ class PreviewOracle(unittest.TestCase):
             return {'id':id,'kind':k,'key':{'kind':k,'schema':s,'name':name,'parent':parent},'state':'Absent','definitionSha256':h,'dependencies':list(deps)}
         nodes=[node('s','Schema',s),node('p','Table','parent',('s',)),node('pi','Column','id',('p',),'parent'),node('c','Table','child',('s',)),node('ci','Column','id',('c',),'child')]
         self.rows=[{'id':n['id'],'state':'SourceOnly'} for n in nodes]
-        self.result={'preview':{'mode':'ordinary_schema_group','engine':'PostgreSql','catalogId':'s','schema':{'kind':'Schema','name':s},'canApply':False,'canExport':False,
+        self.result={'preview':{'mode':'ordinary_schema_group','engine':'PostgreSql','catalogId':'s','schema':{'kind':'Schema','name':s},'canApply':False,'canExport':False,'requiresTargetOwnerRead':False,
             **{k:h for k in ('sourceFingerprint','targetFingerprint','graphSha256','nativeEvidenceSha256','reviewSha256')},'ordered':nodes,'requested':['s'],'addedDependencies':['p','pi','c','ci'],
             'commands':[{'order':1,'nodeIds':['s'],'sql':f'CREATE SCHEMA {s};'},{'order':2,'nodeIds':['p','pi'],'sql':f'CREATE TABLE {s}.parent (id int NOT NULL);'},{'order':3,'nodeIds':['c','ci'],'sql':f'CREATE TABLE {s}.child (id int);'}]},'expiresUtc':'2027-01-01T12:00:00Z'}
     def test_exact_graph(self):self.assertIs(validate_preview(self.result,'PostgreSql',self.case,'s',self.rows),self.result['preview'])
@@ -37,6 +37,8 @@ class PreviewOracle(unittest.TestCase):
     def test_scope(self):self.assert_bad(lambda p:p['commands'][1].update(sql='CREATE TABLE different_schema.parent (id int);'))
     def test_readonly(self):self.assert_bad(lambda p:p.update(canApply=True))
     def test_no_export(self):self.assert_bad(lambda p:p.update(canExport=True))
+    def test_owner_scope_cannot_be_forged(self):self.assert_bad(lambda p:p.update(requiresTargetOwnerRead=True))
+    def test_owner_scope_missing_flag(self):self.assert_bad(lambda p:p.pop('requiresTargetOwnerRead'))
     def test_fixture_rejects_arbitrary_names(self):self.assertRaises(AssertionError,graph,'PostgreSql',('public',2,False))
     def test_invalid_fk_uses_exact_late_missing_reference(self):
         self.assertIn('REFERENCES bg_compose_c4.absent_table',graph('SqlServer',CASES[-1],True))

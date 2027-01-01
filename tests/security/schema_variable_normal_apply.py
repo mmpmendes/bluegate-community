@@ -146,7 +146,12 @@ def one(h,engine,case,root,app,out,negative,first):
         if partial:
             lab.seed_existing_parent(dst,case)
             if not lab.pg:native_parent_fk_reference(lab,case,out)
-        backup,backup_db,_=lab.backup(dst);backup_before=lab.snapshot(backup,partial,db=backup_db)
+            else:lab.admin(dst,f'REVOKE CREATE ON DATABASE dbcmp FROM {OWNER};',False)
+        backup,backup_db,_=lab.backup(dst)
+        if lab.pg and partial:
+            lab.admin(backup,f'REVOKE CREATE ON DATABASE dbcmp FROM {OWNER};',False)
+            h.check(lab.login(dst,f"SELECT NOT has_database_privilege(current_database(),'CREATE') AND has_schema_privilege('{case[0]}','CREATE');")=='t','ordinary owner with schema CREATE, without database CREATE')
+        backup_before=lab.snapshot(backup,partial,db=backup_db)
         if partial:h.check(lab.logical(dst,case[0])==lab.logical(backup,case[0],backup_db) and lab.rows(dst,partial[0])==lab.rows(backup,partial[0],backup_db),'restored existing schema and distinct target rows match before approval')
         with ExitStack() as stack:
             sp=stack.enter_context(h.relay_endpoint(engine,src,h.NETS[0]));tp=stack.enter_context(h.relay_endpoint(engine,dst,h.NETS[0]))

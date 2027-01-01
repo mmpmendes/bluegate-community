@@ -58,9 +58,18 @@ class ProductLab(Lab):
 
     def seed_source(self,node,cases):
         for case in cases:
-            s,n,chain=case;self.tx(node,graph(self.engine,case),'COMMIT')
+            s,n,chain=case
+            commands=graph(self.engine,case)
+            # Existing PostgreSQL four-table case uses the parent's actual
+            # UNIQUE key; the two-table case independently uses its PK.
+            unique_parent=self.pg and case==EXISTING_CASES[-1]
+            if unique_parent:
+                old=f'REFERENCES {s}.parent (id)'
+                assert commands.count(old)==1
+                commands=commands.replace(old,f'REFERENCES {s}.parent (code)')
+            self.tx(node,commands,'COMMIT')
             for i,t in enumerate(TABLES[:n]):
-                values='(1,10),(2,20)' if chain and i==0 else '(1,10,1),(2,20,NULL)' if chain else '(1),(2)'
+                values='(1,10),(2,20)' if chain and i==0 else ('(1,10,10),(2,20,NULL)' if unique_parent and i==1 else '(1,10,1),(2,20,NULL)') if chain else '(1),(2)'
                 self.login(node,f'INSERT INTO {s}.{t} VALUES {values};\n'+('' if self.pg else 'GO\n'))
 
     def selected_rows(self,api,case):
@@ -76,7 +85,7 @@ def validate_preview(envelope,engine,case,root_id,rows):
     p=envelope['preview'];s,n,chain=case
     assert p['mode']=='ordinary_schema_group' and p['engine']==engine and p['catalogId']==root_id
     assert p['canApply'] is False and p['canExport'] is False and p['schema']['name']==s and p['schema']['kind']=='Schema'
-    assert p['requiresTargetOwnerRead'] is (engine=='PostgreSql' and case in EXISTING_CASES and chain)
+    assert p.get('requiresTargetOwnerRead') is (engine=='PostgreSql' and case in EXISTING_CASES and chain)
     for k in ('sourceFingerprint','targetFingerprint','graphSha256','nativeEvidenceSha256','reviewSha256'):
         assert re.fullmatch('[0-9a-f]{64}',p[k]),k+' missing typed digest'
     ids={r['id'] for r in rows};ordered=p['ordered'];actual={x['id'] for x in ordered}
