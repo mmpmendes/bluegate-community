@@ -79,7 +79,7 @@ def run_case(lab, protocol):
     """Requires an admitted, exact typed review/Apply protocol adapter.
 
     `protocol` must expose require_admitted, row, review(row,action,backup),
-    apply(review,writer,consented=True), and replay(review,writer). The
+    apply(review,writer,consented=True,expected=...), and replay(review,writer). The
     adapter verifies the server's revision/consent/hash envelope and exact
     terminal/replay error codes. Returns only fixed status categories; a
     network error or absent status is never treated as a verified result.
@@ -114,7 +114,7 @@ def run_case(lab, protocol):
             unchanged(before)
             if not checked_wrong_writer:
                 reviewed=review()
-                outcome=protocol.apply(reviewed,wrong)
+                outcome=protocol.apply(reviewed,wrong,expected='wrong_writer')
                 h.check(outcome in ('rejected','not_dispatched'),'read-only account cannot apply native operation')
                 unchanged(before)
                 if outcome=='rejected':
@@ -129,14 +129,14 @@ def run_case(lab, protocol):
                 stale=lab.snapshot(dst)
                 assert rows(stale,table)==rows(before,table)+[12]
                 try:
-                    outcome=protocol.apply(reviewed,writer)
+                    outcome=protocol.apply(reviewed,writer,expected='stale')
                     h.check(outcome=='rejected','late target row change rejected by native review')
                     unchanged(stale);protocol.replay(reviewed,writer)
                     h.check(True,'late-change rejection leaves rows and catalog intact; review consumed')
                 finally:lab.actual_owner(dst,f'DELETE FROM {SCHEMA}.{table} WHERE id=12;')
                 unchanged(before);checked_stale=True
             reviewed=review()
-            outcome=protocol.apply(reviewed,writer)
+            outcome=protocol.apply(reviewed,writer,expected='committed')
             h.check(outcome=='committed','normal product '+action+' committed')
             protocol.replay(reviewed,writer)
             h.check(True,'normal product '+action+' revision consumed')

@@ -7,8 +7,8 @@ The existing dedicated preview paths are `/api/ddl/postgresql-cluster/preview-ke
 one-time rewrite). Do not invoke the generic Apply path or substitute native
 SQL for product application. The eventual dedicated, qualified wire adapter
 must supply the exact server-issued revision, digest and confirmations and
-verify the specific terminal/replay error codes. No Apply adapter is currently
-included in this scaffold and **normal product results have not been measured**.
+verify the specific terminal/replay error codes. The physical adapter is described below; the missing-key Apply adapter remains pending.
+**Normal product results have not been measured by this fixture yet**.
 
 Only the final exact admitted wire adapter may invoke
 `pg_cluster_normal_runner.run_normal()`, with selector
@@ -46,3 +46,22 @@ python3 -B -m unittest discover -s tests/security -p test_pg_cluster_normal_fixt
 Scope is the same narrow ordinary native case only. Broader supported schema,
 ACL/dependency profiles, concurrent DDL and unknown commit outcomes are not
 inferred from successful ordinary results.
+
+## Existing-key physical Web adapter
+
+The exact physical execution contract has a test-only adapter. Run only on a
+candidate with independent physical Apply admission and its matching Release
+build:
+
+```sh
+BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_CLUSTER_NORMAL_PHYSICAL_APPLY_ONLY=1 \
+  DB_SECURITY_DOTNET=/path/to/dotnet \
+  python3 -B -u tests/security/pg_cluster_normal_physical_apply.py
+```
+
+This selector runs only the existing-key PK and UNIQUE cases. It checks the
+separate `/review-execution` and `/apply` routes, validates required flags,
+refuses closed admission before starting a lab, and confirms exact wrong-writer,
+stale-review, commit and consumed-revision outcomes. Missing-key execution
+remains separate; no result from this selector certifies logical key creation.
+Offline tests: `python3 -B -m unittest discover -s tests/security -p 'test_pg_cluster_normal*.py' -v`.
