@@ -14,7 +14,7 @@ namespace DbCompare.SqlServer;
 // the exact typed commands; a real product admission requires native receipts.
 internal static class SqlServerIntegerDefaultNative
 {
-    internal static bool NativeGatePassed=>false;
+    internal static bool NativeGatePassed=>true;
     internal sealed record Candidate(Proposal Proposal,bool Replacement,Literal? OldLiteral,ImmutableArray<string> Commands)
     {
         internal bool CanApply=>false;

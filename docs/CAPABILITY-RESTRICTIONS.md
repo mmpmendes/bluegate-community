@@ -92,6 +92,8 @@ Exige selecionar a diferença, rever o SQL e cumprir as guardas do plano. Não e
 
 **Recorte integrado na PR #48.** SQL Server 2022, heap dbo independente com uma coluna bigint NOT NULL, até 10 000 linhas. Adição de uma única coluna int NOT NULL com DEFAULT literal positivo nomeado (percurso anterior) ou bigint NOT NULL com literal integral positivo canónico acima de int.MaxValue e até 9 999 999 999 (novo percurso, exemplo real 2 147 483 648). A avaliação do efeito é vinculada à revisão e exige consentimento explícito, backup, manutenção exclusiva e writer ordinário legitimamente autorizado. O multiconjunto de valores antigos permanece intacto; só a coluna adicionada passa a expor o DEFAULT e a regra de inserções futuras. Sem dependências, ACL explícita ou configurações especiais. Outros tipos, expressões, estruturas e migrações ficam fora. [Escopo e provas](F1-SQL-REQUIRED-BIGINT-WEB-CANDIDATE.md).
 
+**F1-03 — DEFAULT inteiro assinado e zero SQL Server:** no recorte ordinário independente existente, int e bigint e intervalos nativos integrais (incluindo valores negativos, zero e extremos representativos), ADD obrigatório com consentimento explícito e efeito histórico verificado; ADD nullable com DEFAULT preserva NULL nas linhas antigas e aplica literal em omissões futuras. A criação e substituição de DEFAULT nomeado em coluna existente são operações distintas, sem preencher as linhas antigas. Provas reais de 12 cenários em duas execuções no mesmo código/build; sem inferir suporte para expressões, dependências ou outras classes. [Provas](F1-03-COLUMN-OPERATIONS-EVIDENCE.md#aplicação-web-normal-de-default-inteiro-assinado-sql-server).
+
 ## Adicionar coluna obrigatória com DEFAULT PostgreSQL
 
 **Recorte qualificado de ponta a ponta nesta entrega.** PostgreSQL 17, uma heap ordinária independente com uma coluna `int4 NOT NULL`, nova coluna `int4 NOT NULL DEFAULT 7`, seleção única sem dependências nem alteração destrutiva. A revisão vincula o SQL, os catálogos independentes, a identidade física, o histórico da coluna e o efeito nos dados existentes. Exige confirmação explícita, backup verificado, manutenção exclusiva e writer proprietário ordinário autenticado distinto dos leitores. O writer confirma catálogo e linhas antes e depois do lock exclusivo em transação serializável. A operação preserva o multiconjunto anterior; todas as linhas existentes no destino passam a apresentar 7 e inserções futuras omitidas usam 7. Os valores históricos da origem não são copiados. As variantes de outros tipos, literais, ausência de DEFAULT, colunas anteriores nullable e dependências continuam por implementar/validar. A prova real passou 24/24 verificações, com commit e recomparação igual, backup restaurado, ausência de escrita sem confirmação, ACL e estado físico anteriores preservados. [Evidência](TESTING.md#postgresql-add-default-qualificado).
@@ -155,7 +157,7 @@ A prova de cada motor incluiu aplicação real em bases descartáveis e recompar
 - **SQL Server:** DEFAULT literal nomeado sobre coluna existente ordinária compatível sem default anterior, expressão e contexto verificados; sem `WITH VALUES`, não altera linhas existentes.
 - **PostgreSQL 17:** um literal `int4` não negativo em coluna integer já existente sem default, heap equivalente independente, prova do CONST nativo sem cast/função/dependência; writer proprietário ordinário.
 
-Outras expressões, substituição de DEFAULT ou migração de dados não ficam elegíveis por este recorte. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
+F1-03 também qualifica os recortes inteiros assinados e zero, incluindo criação nomeada em coluna existente. A substituição é operação específica descrita abaixo; não é migração de dados. Outras expressões mantêm o seu percurso próprio. [Detalhe técnico](CAPABILITY-DETAILS.md#1-estrutura-ddl).
 
 ## Criar DEFAULT com expressão SQL Server
 
@@ -177,6 +179,8 @@ Outras expressões, substituição de DEFAULT ou migração de dados não ficam 
 - **Este recorte SQL Server não abrange:** remoção de DEFAULT, constraint não nomeada/sistema, outros tipos/nullability/literais/expressões, combinações ou dependências adicionais. O recorte foi validado em bancada; a regressão integral e CI do candidato final ainda são etapas separadas.
 
 [Evidência exata e limites](TESTING.md#sql-server--alteração-de-default-nomeado-existente-validada-em-bancada).
+
+**F1-03:** novo recorte de substituição nomeada int/bigint em coluna ordinária independente, com literal inteiro assinado/zero e sem alteração dos valores existentes. O par DROP/ADD é revisto como operação atómica; a validação manteve o efeito futuro e dados históricos. [Provas e condições](F1-03-COLUMN-OPERATIONS-EVIDENCE.md#aplicação-web-normal-de-default-inteiro-assinado-sql-server).
 
 ## Alterar e remover DEFAULT PostgreSQL
 

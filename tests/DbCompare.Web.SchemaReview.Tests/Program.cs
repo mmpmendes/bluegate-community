@@ -21,7 +21,7 @@ if(args is ["--broad-append-web-policy"]){PgBroadAppendWebPolicyTests.Run();retu
 
 if(args is ["--direct-null-web-policy"]){PgDirectNullProductWebPolicyTests.Run();return;}
 
-if(args is ["--signed-default-web-policy"]){PgRequiredDefaultProductPolicyTests.Run();return;}
+if(args is ["--signed-default-web-policy"]){IntegerDefaultClosedWebTests.Run(Assembly.Load("DbCompare.Web"));PgRequiredDefaultProductPolicyTests.Run();return;}
 
 // Exercises the actual workspace with an in-memory provider. It does not open a database.
 var assembly=Assembly.Load("DbCompare.Web");

@@ -195,11 +195,11 @@ internal static class SqlServerIntegerDefaultContractTests
         var state=SqlServerAdapter.CatalogOnly(requiredSource,routeTarget,"Server=fixture-src;Database=db","Server=fixture-dst;Database=db",ra.Physical,rb.Physical);
         var nativeDiff=state.Report.Differences.Single(d=>d.Id==column.Id);
         var routeRequest=new SelectionRequest(state.Report.SourceFingerprint,state.Report.TargetFingerprint,[column.Id],SourceEndpoint:state.Report.SourceEndpoint,TargetEndpoint:state.Report.TargetEndpoint);
-        Check(nativeDiff.SelectionGranularity==SqlServerIntegerDefaultReview.DraftLabel&&nativeDiff.ExportSupported&&
+        Check(SqlServerIntegerDefaultNative.NativeGatePassed&&nativeDiff.SelectionGranularity==SqlServerIntegerDefaultReview.DraftLabel&&nativeDiff.ExportSupported&&
             !state.Report.Differences.Any(d=>d.Id==constraint.Id||d.Id==table.Id),"signed required DEFAULT owns only selected column, hides independent child until atomic review");
         var webPlan=SqlServerAdapter.PlanCatalog(state,routeRequest);
         Check(SqlServerIntegerDefaultReview.IsScope(webPlan)&&webPlan.Script.Contains(required.Sql)&&webPlan.Script.Contains("Application-only review")&&
-            SqlServerIntegerDefaultReview.Prepare(webPlan,state.Report) is null,"closed actual adapter plan shows exact SQL but cannot prepare writer");
+            SqlServerIntegerDefaultReview.Prepare(webPlan,state.Report) is null,"admitted family still requires real native bound review; unqualified synthetic adapter plan cannot prepare writer");
         var fake=webPlan with{Changes=webPlan.Changes.Select(d=>d with{SelectionGranularity=SqlServerIntegerDefaultReview.ApplyLabel}).ToImmutableArray()};
         var forgedLegacy=webPlan with{Changes=webPlan.Changes.Select(d=>d with{SelectionGranularity=SqlServerAddRequiredDefaultApply.Granularity}).ToImmutableArray()};
         Check(SqlServerIntegerDefaultReview.Prepare(fake,state.Report) is null&&SqlServerIntegerDefaultReview.OwnsSelection(forgedLegacy,state.Report)&&
