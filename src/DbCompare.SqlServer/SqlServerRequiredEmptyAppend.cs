@@ -11,9 +11,10 @@ internal static class SqlServerRequiredEmptyAppend
 {
     internal static bool NativeGatePassed=>false;
     internal sealed record Scope(A.Scope Structure);
-    internal sealed class Review(A.Review shape)
+    internal sealed class Review(A.Review shape,long exactRows)
     {
         internal A.Review Shape{get;}=shape;
+        internal long ExactRows{get;}=exactRows;
         internal bool CanApply=>false;
     }
     internal sealed class Witness(Review review,SqlConnection writer,SqlTransaction transaction)
@@ -56,18 +57,18 @@ internal static class SqlServerRequiredEmptyAppend
     internal static async Task<Review?> Capture(Scope scope,SqlConnection source,SqlTransaction st,SqlConnection target,SqlTransaction tt,CancellationToken token)
     {
         var s=scope.Structure;
-        if(source==target||st.Connection!=source||tt.Connection!=target||s.Proposal.Added.IsDefaultOrEmpty||s.Proposal.Added.Any(c=>c.Nullable)||
-            !CompleteEmpty(await Count(target,tt,s.Proposal.Table,false,token)))return null;
+        if(source==target||st.Connection!=source||tt.Connection!=target||s.Proposal.Added.IsDefaultOrEmpty||s.Proposal.Added.Any(c=>c.Nullable))return null;
+        if(await Count(target,tt,s.Proposal.Table,false,token) is not long exactRows||!CompleteEmpty(exactRows))return null;
         var a=await A.Read(source,st,s,true,false,token);var b=await A.Read(target,tt,s,false,false,token);
         if(a is null||b is null)return null;
         var shape=new A.Review(s,a,b);
-        return A.SameReview(shape,a,b)?new(shape):null;
+        return A.SameReview(shape,a,b)?new(shape,exactRows):null;
     }
-    internal static string Digest(Review r)=>ModelJson.Hash(ModelJson.Serialize(new{Scope="sql_append_required_empty_v1",Shape=A.Digest(r.Shape),HistoricalRows=0}));
+    internal static string Digest(Review r)=>ModelJson.Hash(ModelJson.Serialize(new{Scope="sql_append_required_empty_v1",Shape=A.Digest(r.Shape),HistoricalRows=r.ExactRows}));
     internal static async Task<Witness> VerifyBefore(Review r,SqlConnection source,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
     {
         var s=r.Shape.Scope;
-        Need(source!=writer&&st.Connection==source&&s.Proposal.Added.Length>0&&s.Proposal.Added.All(c=>!c.Nullable),"required_empty_transaction");
+        Need(source!=writer&&st.Connection==source&&s.Proposal.Added.Length>0&&s.Proposal.Added.All(c=>!c.Nullable)&&CompleteEmpty(r.ExactRows),"required_empty_transaction");
         await A.Writer(writer,wt,s.Proposal.Table,token);
         Need(CompleteEmpty(await Count(writer,wt,s.Proposal.Table,true,token)),"required_empty_nonempty");
         var a=await A.Read(source,st,s,true,false,token);var b=await A.Read(writer,wt,s,false,false,token);
@@ -96,7 +97,14 @@ internal static class SqlServerRequiredEmptyAppend
     }
     internal static async Task VerifyRolledBack(Review r,Witness w,SqlConnection reader,SqlTransaction tx,CancellationToken token)
     {
-        Need(ReferenceEquals(r,w.Review)&&w.After is not null&&w.Dispatched&&CompleteEmpty(await Count(reader,tx,r.Shape.Scope.Proposal.Table,false,token)),"required_empty_rollback");
+        Need(w.After is not null,"required_empty_rollback");
+        await VerifyRollbackAfterFailure(r,w,reader,tx,token);
+    }
+    // A confirmed rollback after any dispatched failure must be re-observed;
+    // it need not have reached the successful VerifyAfter stage.
+    internal static async Task VerifyRollbackAfterFailure(Review r,Witness w,SqlConnection reader,SqlTransaction tx,CancellationToken token)
+    {
+        Need(ReferenceEquals(r,w.Review)&&w.Dispatched&&CompleteEmpty(await Count(reader,tx,r.Shape.Scope.Proposal.Table,false,token)),"required_empty_rollback");
         var b=await A.Read(reader,tx,r.Shape.Scope,false,false,token);
         Need(A.SameReview(r.Shape,r.Shape.Source,b),"required_empty_rollback");
     }

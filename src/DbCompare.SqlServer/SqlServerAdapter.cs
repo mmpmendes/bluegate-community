@@ -543,6 +543,7 @@ ORDER BY s.name,t.name;
         var typed=new Dictionary<string,string>(StringComparer.Ordinal);
         var append=new HashSet<string>(StringComparer.Ordinal);
         var additionalAppend=new HashSet<string>(StringComparer.Ordinal);
+        var requiredEmptyAppend=new HashSet<string>(StringComparer.Ordinal);
         var explained=new HashSet<string>(StringComparer.Ordinal);
         // The same narrow typed rules formerly used by the fallback are now
         // the entire export engine. Never infer native DDL for an inventory delta.
@@ -582,6 +583,11 @@ ORDER BY s.name,t.name;
             var cols=am.Values.Where(o=>o.Key.Kind==ObjectKind.Column&&o.Key.Schema==table.Key.Schema&&o.Key.Parent==table.Key.Name&&!bm.ContainsKey(o.Id)).ToArray();
             // Recognized exact logical suffix belongs exclusively to the new
             // independently gated route, even if no physical review exists.
+            if(cols.Length!=0&&SqlServerAppendNullableColumns.ProjectRequiredEmpty(ac,bc,table.Key,cols.Select(c=>c.Id).ToImmutableArray()) is not null)
+            {
+                explained.Add(table.Id);foreach(var col in cols)requiredEmptyAppend.Add(col.Id);
+                continue;
+            }
             if(cols.Length!=0&&SqlServerAdditionalNullableAppend.Project(ac,bc,table.Key,cols.Select(c=>c.Id).ToImmutableArray()) is not null)
             {
                 explained.Add(table.Id);foreach(var col in cols)additionalAppend.Add(col.Id);
@@ -635,6 +641,12 @@ ORDER BY s.name,t.name;
             {
                 diffs.Add(new(id,key,action,"-- Ordered mixed DEFAULT append: select the contiguous missing suffix from the next native ordinal.",b?.Definition,true,null,[],
                     [Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerMultiDefaultAppendReview.DraftLabel));
+                continue;
+            }
+            if(requiredEmptyAppend.Contains(id))
+            {
+                diffs.Add(new(id,key,action,"-- Required suffix without DEFAULT: select all missing required columns; exact empty target review required.",b?.Definition,true,null,[],
+                    [Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerRequiredEmptyAppendReview.DraftLabel));
                 continue;
             }
             if(additionalAppend.Contains(id))
@@ -1277,6 +1289,8 @@ ORDER BY s.name,t.name;
             return await SqlServerTypedDefaultReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerIntegerDefaultReview.IsScope(plan))
             return await SqlServerIntegerDefaultReview.Qualify(plan,a,b,cancellationToken);
+        if(stable&&SqlServerRequiredEmptyAppendReview.IsScope(plan))
+            return await SqlServerRequiredEmptyAppendReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerAdditionalAppendReview.IsScope(plan))
             return await SqlServerAdditionalAppendReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerAppendNullableReview.IsScope(plan))
@@ -1302,6 +1316,8 @@ ORDER BY s.name,t.name;
             return SqlServerTypedDefaultReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerIntegerDefaultReview.DraftLabel))
             return SqlServerIntegerDefaultReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
+        if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerRequiredEmptyAppendReview.DraftLabel))
+            return SqlServerRequiredEmptyAppendReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerAdditionalAppendReview.DraftLabel))
             return SqlServerAdditionalAppendReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerAppendNullableColumns.DraftLabel))

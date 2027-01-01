@@ -672,6 +672,9 @@ sealed class Workspace
                 await read.CheckDdlTriggerSafety(token);
                 if(ddlSpec?.SchemaComposition is { } composed&&!DdlApply.MatchesCompositionPhysical((ExportPlan)planValue,composed,a,b,ddlSpec.SchemaCompositionEvidenceSha256))
                     throw new PlanBlockedException("composition_physical","Exact original composed schema review is not bound to physical endpoints.");
+                if(ddlSpec?.SqlRequiredEmptyAppend is { } requiredEmptyAppend&&
+                    !DdlApply.MatchesRequiredEmptyAppendPhysical((ExportPlan)planValue,requiredEmptyAppend,a,b,ddlSpec.SqlRequiredEmptyAppendEvidenceSha256,ddlSpec.SqlRequiredEmptyAppendHistoricalRows))
+                    throw new PlanBlockedException("required_empty_physical","Exact required empty append review is not bound to physical endpoints and zero target rows.");
                 if(ddlSpec?.SqlAdditionalAppend is { } additionalAppend&&
                     !DdlApply.MatchesAdditionalAppendPhysical((ExportPlan)planValue,additionalAppend,a,b,ddlSpec.SqlAdditionalAppendEvidenceSha256))
                     throw new PlanBlockedException("additional_append_physical","Exact native additional nullable append review is not bound to physical endpoints.");

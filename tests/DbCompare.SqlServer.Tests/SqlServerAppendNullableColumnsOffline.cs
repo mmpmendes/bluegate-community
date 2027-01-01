@@ -140,6 +140,43 @@ internal static class SqlServerAppendNullableColumnsOffline
             SqlServerAdapter.CatalogOnly(a,b,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",physical?left:null,physical?right:null);
         SelectionRequest Request(ComparisonReport report,params string[] ids)=>new(report.SourceFingerprint,report.TargetFingerprint,ids.ToImmutableArray(),true,false,report.SourceEndpoint,report.TargetEndpoint);
         bool Blocked(Action action){try{action();return false;}catch(PlanBlockedException){return true;}}
+        var requiredState=State(requiredSource,before);
+        var requiredIds=required.Select(c=>c.Id).ToArray();
+        Check(requiredState.Report.Differences.Where(d=>d.Key.Parent==Table.Name).Count()==required.Length&&
+            requiredState.Report.Differences.Where(d=>d.Key.Parent==Table.Name).All(d=>d.ExportSupported&&d.SelectionGranularity==SqlServerRequiredEmptyAppendReview.DraftLabel)&&
+            !requiredState.Report.Differences.Any(d=>d.Key==Table),"actual adapter owns exact required suffix without DEFAULT; independent route only");
+        var requiredPlan=SqlServerAdapter.PlanCatalog(requiredState,Request(requiredState.Report,requiredIds.Reverse().ToArray()));
+        Check(requiredPlan.Changes.Length==required.Length&&requiredPlan.Changes.All(c=>c.SelectionGranularity==SqlServerRequiredEmptyAppendReview.DraftLabel)&&
+            requiredPlan.Script.Contains("Application-only review")&&requiredPlan.Script.Contains(requiredScope!.Structure.Proposal.Sql)&&
+            requiredPlan.Warnings.Any(w=>w.Contains("genuinely empty"))&&SqlServerRequiredEmptyAppendReview.Prepare(requiredPlan,requiredState.Report)is null,
+            "exact grouped required SQL guarded, target emptiness explained, application remains closed");
+        Check(Blocked(()=>SqlServerAdapter.PlanCatalog(requiredState,Request(requiredState.Report,requiredIds[0])))&&
+            Blocked(()=>SqlServerAdapter.PlanCatalog(requiredState,Request(requiredState.Report,requiredIds.Skip(1).ToArray()))),
+            "partial or gapped required suffix blocked before any generic route");
+        var requiredFake=requiredPlan with{Changes=requiredPlan.Changes.Select(c=>c with{SelectionGranularity=SqlServerRequiredEmptyAppendReview.ApplyLabel}).ToImmutableArray()};
+        var requiredLegacy=requiredPlan with{Changes=requiredPlan.Changes.Select(c=>c with{SelectionGranularity="Independent typed nullable-column addition"}).ToImmutableArray()};
+        Check(SqlServerRequiredEmptyAppendReview.Prepare(requiredFake,requiredState.Report)is null&&SqlServerRequiredEmptyAppendReview.OwnsSelection(requiredLegacy,requiredState.Report)&&
+            SqlServerRequiredEmptyAppendReview.Prepare(requiredLegacy,requiredState.Report)is null&&
+            SqlServerRequiredEmptyAppendReview.OwnsSelection(requiredPlan with{Included=[Table.Id]},requiredState.Report),
+            "forged admitted, nullable or parent selection cannot bypass required-empty review");
+        var requiredNoPhysical=State(requiredSource,before,false);
+        Check(requiredNoPhysical.Report.Differences.Single(d=>d.Id==requiredIds[0]).SelectionGranularity==SqlServerRequiredEmptyAppendReview.DraftLabel&&
+            Blocked(()=>SqlServerAdapter.PlanCatalog(requiredNoPhysical,Request(requiredNoPhysical.Report,requiredIds))),
+            "lack of independent physical observation does not release scope ownership");
+        var requiredOne=Change(newCol,j=>j["is_nullable"]=false);
+        var requiredOneSource=Snap([simpleId,requiredOne]);
+        var requiredOneScope=SqlServerRequiredEmptyAppend.Describe(requiredOneSource,b,Table,[requiredOne.Id],left,right)!;
+        var requiredNativeShape=new SqlServerAppendNullableColumns.Review(requiredOneScope.Structure,
+            new(requiredOneSource,left,NT(101,2,NC(1,"id",false),NC(2,"tail",false))),beforeSide);
+        var zero=new SqlServerRequiredEmptyAppend.Review(requiredNativeShape,0);
+        var nonzero=new SqlServerRequiredEmptyAppend.Review(requiredNativeShape,1);
+        Check(SqlServerRequiredEmptyAppend.Digest(zero)!=SqlServerRequiredEmptyAppend.Digest(nonzero)&&
+            !SqlServerRequiredEmptyAppendReview.Admitted(zero)&&!SqlServerRequiredEmptyAppendReview.Admitted(nonzero),
+            "actual native count is digest-bound, nonzero differs, closed gate cannot admit synthetic zero count");
+        var detached=new SqlServerRequiredEmptyAppendReview.Bound(requiredFake,zero);
+        var execution=new SqlServerRequiredEmptyAppendExecution(detached);
+        Check(!execution.Admitted&&!execution.MatchesFreshPlan(requiredFake)&&detached.Consume()&&!detached.Consume()&&!execution.Admitted,
+            "detached zero-row evidence not authority, consumed scope cannot replay");
         var state=State(source,before);
         Check(state.Report.Differences.Where(d=>d.Key.Parent==Table.Name).Count()==7&&state.Report.Differences.Where(d=>d.Key.Parent==Table.Name).All(
             d=>d.ExportSupported&&d.SelectionGranularity==SqlServerAppendNullableColumns.DraftLabel)&&

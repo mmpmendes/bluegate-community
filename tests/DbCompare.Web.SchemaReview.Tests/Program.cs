@@ -1,6 +1,7 @@
 using System.Reflection;
 using DbCompare.Core;
 
+if(args is ["--required-empty-append-web-policy"]){RequiredEmptyAppendClosedWebTests.Run(Assembly.Load("DbCompare.Web"));return;}
 if(args is ["--additional-append-web-policy"]){AdditionalAppendClosedWebTests.Run(Assembly.Load("DbCompare.Web"));return;}
 
 if(args is ["--native-existing-fill-web-policy"]){NativeFillClosedWebTests.Run(Assembly.Load("DbCompare.Web"));return;}
@@ -27,6 +28,7 @@ if(args is ["--signed-default-web-policy"]){IntegerDefaultClosedWebTests.Run(Ass
 var assembly=Assembly.Load("DbCompare.Web");
 AppendNullableClosedWebTests.Run(assembly);
 AdditionalAppendClosedWebTests.Run(assembly);
+RequiredEmptyAppendClosedWebTests.Run(assembly);
 NativeWideningClosedWebTests.Run(assembly);
 IntegerDefaultClosedWebTests.Run(assembly);
 NativeNullabilityClosedWebTests.Run(assembly);
