@@ -85,7 +85,7 @@ def validate_preview(envelope,engine,case,root_id,rows):
     p=envelope['preview'];s,n,chain=case
     assert p['mode']=='ordinary_schema_group' and p['engine']==engine and p['catalogId']==root_id
     assert p['canApply'] is False and p['canExport'] is False and p['schema']['name']==s and p['schema']['kind']=='Schema'
-    assert p.get('requiresTargetOwnerRead') is (engine=='PostgreSql' and case in EXISTING_CASES and chain)
+    assert p.get('requiresTargetOwnerRead') is (engine=='PostgreSql' and chain and any(x['id']==root_id and x['state']=='Equivalent' for x in p['ordered']))
     for k in ('sourceFingerprint','targetFingerprint','graphSha256','nativeEvidenceSha256','reviewSha256'):
         assert re.fullmatch('[0-9a-f]{64}',p[k]),k+' missing typed digest'
     ids={r['id'] for r in rows};ordered=p['ordered'];actual={x['id'] for x in ordered}

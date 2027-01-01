@@ -29,7 +29,7 @@ def execution_review(api,lab,case,backup_conn,backup_db,target_owner=None):
     h.check(code==409 and error.get('code')=='schema_group_execution_review','mismatching read-only review hash refused')
     code,still=api.req(ROUTE+'preview');h.check(code==200 and still['preview']['reviewSha256']==read['reviewSha256'],'pre-dispatch hash refusal preserves exact read-only review')
     needs=read.get('requiresTargetOwnerRead') is True
-    assert needs==(lab.pg and case in EXISTING_CASES)
+    assert needs==(lab.pg and case[2] and any(x['id']==root_id and x['state']=='Equivalent' for x in read['ordered']))
     payload={'catalogId':root_id,'readReviewSha256':read['reviewSha256'],'restoredBackup':backup_conn}
     if needs:
         code,error=api.req(ROUTE+'review-execution',payload);h.check(code==409 and error.get('code')=='schema_group_owner_read_scope','populated review refuses missing owner input')

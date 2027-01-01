@@ -75,7 +75,7 @@ def run_case(api,lab,case,backup,backup_db,backup_before,backup_conn,tp,negative
     # Must run before execution_review or apply; no capability means no Apply request.
     assert_capability(api)
     def unchanged():return lab.snapshot(src,[case])==source and lab.snapshot(dst,partial)==target and lab.snapshot(backup,partial,db=backup_db)==backup_before
-    r=execution_review(api,lab,case,backup_conn,backup_db)
+    r=execution_review(api,lab,case,backup_conn,backup_db,writer if related else None)
     h.check(unchanged(),'source, target and restored backup unchanged during review')
     committed,wrong,stale=codes(case)
     if not negative:
@@ -83,7 +83,7 @@ def run_case(api,lab,case,backup,backup_db,backup_before,backup_conn,tp,negative
         code,error=api.req(ROUTE+'apply',body);h.check(code==409 and error.get('code')=='schema_group_execution_confirmation','missing group consent rejected before dispatch')
         code,current=api.req(ROUTE+'preview');h.check(code==200 and current['revisionId']==r['revisionId'] and unchanged(),'review and all data retained after consent refusal')
         apply(api,h,payload(r,reader),'rejected',wrong);h.check(unchanged(),'insufficient reader cannot mutate fixture')
-        r=execution_review(api,lab,case,backup_conn,backup_db)
+        r=execution_review(api,lab,case,backup_conn,backup_db,writer if related else None)
     if negative:
         table='child' if related else 'parent'
         lab.tx(dst,f'CREATE TABLE {schema}.{table}(n integer NOT NULL); INSERT INTO {schema}.{table} VALUES(991);','COMMIT')
@@ -125,7 +125,7 @@ def one(h,engine,case,root,app,out,negative,first):
         with ExitStack() as stack:
             sp=stack.enter_context(h.relay_endpoint(engine,src,h.NETS[0]));tp=stack.enter_context(h.relay_endpoint(engine,dst,h.NETS[0]))
             bp=stack.enter_context(h.relay_endpoint(engine,backup,h.NETS[0]))
-            backup_conn=h.connection(engine,bp,'dbcmp_reader',h.READ)
+            backup_conn=h.connection(engine,bp,OWNER if case[2] else 'dbcmp_reader',h.WRITE if case[2] else h.READ)
             assert len({sp,tp,bp})==3 and backup_db=='dbcmp'
             work=stack.enter_context(tempfile.TemporaryDirectory(prefix='web-',dir=out));port=h.freeport()
             env={**os.environ,'DBCOMPARE_WEB_PORT':str(port),'DBCOMPARE_WEB_CONTAINER':'0','DBCOMPARE_WEB_LOCAL_LAB':'1','DBCOMPARE_REVIEW_SECONDS':'120','DBCOMPARE_WEB_WORK':work}
