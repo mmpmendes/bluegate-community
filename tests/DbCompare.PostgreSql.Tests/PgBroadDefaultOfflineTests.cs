@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
+using R=DbCompare.PostgreSql.PostgreSqlCatalogTupleRevision;
 using W=DbCompare.PostgreSql.PostgreSqlNativeWidening;
 using T=DbCompare.PostgreSql.PostgreSqlBroadAppendType;
 using L=DbCompare.PostgreSql.PostgreSqlBroadDefaultLiteral;
@@ -110,15 +111,25 @@ internal static class PgBroadDefaultOfflineTests
         var tk=new ObjectKey(ObjectKind.Column,"bg","value","t");
         L.BoundDefault TextValue(string s,long oid){var v=System.Text.Encoding.UTF8.GetBytes(s);return Bound(text,Raw(text,Var(v)),Convert.ToHexString(v).ToLowerInvariant(),oid);}
         var oldDefault=TextValue("old future",3);var newDefault=TextValue("new future",4);var history=Missing(text,Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes("historical")).ToLowerInvariant(),"old history");
-        var oldColumn=Col(tk,2,text,true,oldDefault,history,"old attr");
-        var newColumn=Col(tk,2,text,true,newDefault,Absent("source history"),"source attr");
+        var oldColumn=Col(tk,2,text,true,oldDefault,history,"old attr") with{TupleRevision=new R(100,1,2),DefaultRevision=new R(101,1,3)};
+        var newColumn=Col(tk,2,text,true,newDefault,Absent("source history"),"source attr") with{TupleRevision=new R(200,1,2),DefaultRevision=new R(201,1,3)};
         var futureSource=Table(true,leftId,newColumn);var futureTarget=Table(false,rightId,oldColumn);
         var oldRows=values.Select(r=>r.Add(NativeScalarValue.NativeBytes(System.Text.Encoding.UTF8.GetBytes("historical").ToImmutableArray()))).ToImmutableArray();
         var future=E.DescribeFuture(futureSource,futureTarget,tk,Rows(futureTarget,oldRows));
-        var futureAfter=futureTarget with{Columns=[rightId,newColumn with{HistoricalMissing=history,AttributeVersion=11,AttributeRawSha256=H("new raw")}],MetadataSha256=H("future meta")};
+        var futureAfter=futureTarget with{Columns=[rightId,newColumn with{HistoricalMissing=history,AttributeVersion=oldColumn.AttributeVersion,AttributeRawSha256=H("new raw"),TupleRevision=new R(102,1,4),DefaultRevision=new R(102,1,5)}],MetadataSha256=H("future meta")};
         Check(future is not null&&!future.CanApply&&!future.ChangesExistingRows&&E.FutureAfter(future,futureSource,futureAfter,Rows(futureAfter,oldRows)),
             "SET DEFAULT future only preserves previous independent historical missing and existing values");
         var corrupted=futureAfter with{Columns=[rightId,futureAfter.Columns[1] with{HistoricalMissing=Missing(text,newDefault.Value.BinaryHex,"wrong replacement")} ]};
         Check(!E.FutureAfter(future!,futureSource,corrupted,Rows(corrupted,oldRows)),"SET DEFAULT cannot rewrite historical missing even when new default is valid");
+        Check(E.FutureAfterFailure(future!,futureSource,corrupted,Rows(corrupted,oldRows))=="historical_missing","future diagnostic classifies historical value drift");
+        Check(E.FutureAfterFailure(future!,futureSource,futureAfter with{RawUnselectedSha256=H("raw drift")},Rows(futureAfter,oldRows))=="raw_ledger","future diagnostic classifies raw ledger drift");
+        var changedToken=futureAfter with{Columns=[rightId,futureAfter.Columns[1] with{AttributeVersion=oldColumn.AttributeVersion+1}]};
+        Check(E.FutureAfterFailure(future!,futureSource,changedToken,Rows(changedToken,oldRows))=="attribute_token","future rejects unexpected attver change");
+        var unchangedTuple=futureAfter with{Columns=[rightId,futureAfter.Columns[1] with{TupleRevision=oldColumn.TupleRevision}]};
+        Check(E.FutureAfterFailure(future!,futureSource,unchangedTuple,Rows(unchangedTuple,oldRows))=="attribute_tuple_revision","future requires revised actual attribute xmin and ctid");
+        var unchangedDefault=futureAfter with{Columns=[rightId,futureAfter.Columns[1] with{DefaultRevision=oldColumn.DefaultRevision}]};
+        Check(E.FutureAfterFailure(future!,futureSource,unchangedDefault,Rows(unchangedDefault,oldRows))=="default_tuple_revision","future requires revised actual attrdef tuple");
+        Check(E.DescribeFuture(futureSource,futureTarget with{Columns=[rightId,oldColumn with{TupleRevision=null}]},tk,Rows(futureTarget,oldRows)) is null,"future missing original tuple proof rejected");
+        Check(E.FutureAfterFailure(future!,futureSource,futureAfter,Rows(futureAfter,oldRows.RemoveAt(0)))=="rows","future diagnostic detects duplicate loss");
     }
 }

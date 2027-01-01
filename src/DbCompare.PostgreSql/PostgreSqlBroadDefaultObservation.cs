@@ -12,8 +12,8 @@ public sealed partial class PostgreSqlAdapter
     // caller still proves full ordinary table/dependency/ACL scope, actual
     // physical identity and fresh transaction. No old or new DDL route uses it.
     internal sealed record BroadDefaultColumnObservation(ObjectKey Key,long TableOid,int Ordinal,bool Nullable,ulong AttributeVersion,
-        T.Observation Type,L.BoundDefault? Current,L.NativeMissing Historical,string AttributeSha256,string Digest);
-    internal static async Task<BroadDefaultColumnObservation?> ObserveBroadDefaultColumn(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey column,T.Observation type,CancellationToken ct)
+        T.Observation Type,L.BoundDefault? Current,L.NativeMissing Historical,string AttributeSha256,string Digest,PostgreSqlCatalogTupleRevision? TupleRevision=null,PostgreSqlCatalogTupleRevision? DefaultRevision=null);
+    internal static async Task<BroadDefaultColumnObservation?> ObserveBroadDefaultColumn(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey column,T.Observation type,CancellationToken ct,bool captureRevision=false)
     {
         if(!ReferenceEquals(db,tx.Connection)||tx.IsolationLevel is not(System.Data.IsolationLevel.RepeatableRead or System.Data.IsolationLevel.Serializable)||
             column.Kind!=ObjectKind.Column||column.Parent is null||!ValidIdentityName(column.Name)||T.Describe(type) is not {} declaration)return null;
@@ -24,11 +24,11 @@ SELECT has_table_privilege('pg_catalog.pg_proc','SELECT') AND has_table_privileg
  AND has_function_privilege('pg_catalog.array_send(anyarray)','EXECUTE')
 """,db,tx){CommandTimeout=10})
             if(await gate.ExecuteScalarAsync(ct) is not true)return null;
-        long relation,defaultOid;int ordinal;bool nullable,present;ulong version;string attrSha;ImmutableArray<byte> missing;string? tree,expression,defaultSha;
+        long relation,defaultOid;int ordinal;bool nullable,present;ulong version;string attrSha;ImmutableArray<byte> missing;string? tree,expression,defaultSha;PostgreSqlCatalogTupleRevision? attributeRevision=null,defaultRevision=null;
         await using(var q=new NpgsqlCommand("""
 SELECT t.oid::bigint,a.attnum::int,a.attnotnull,a.attoptions,to_jsonb(a)::text,a.atthasmissing,
  CASE WHEN a.attmissingval IS NOT NULL THEN pg_catalog.array_send(a.attmissingval) END,
- COALESCE(d.oid,0)::bigint,d.adbin::text,pg_catalog.pg_get_expr(d.adbin,d.adrelid,true),to_jsonb(d)::text
+ COALESCE(d.oid,0)::bigint,d.adbin::text,pg_catalog.pg_get_expr(d.adbin,d.adrelid,true),to_jsonb(d)::text,a.xmin::text,a.ctid::text,d.xmin::text,d.ctid::text
 FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
 JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid JOIN pg_catalog.pg_type p ON p.oid=a.atttypid
 JOIN pg_catalog.pg_proc f ON f.oid=p.typsend JOIN pg_catalog.pg_namespace fn ON fn.oid=f.pronamespace
@@ -69,7 +69,14 @@ WHERE n.nspname=@schema AND t.relname=@table AND a.attname=@column
             if(!await r.ReadAsync(ct)||NativeIdentityAttributeVersion(170012,r.IsDBNull(3)?null:r.GetFieldValue<string[]>(3)) is not {} observedVersion)return null;
             relation=r.GetInt64(0);ordinal=r.GetInt32(1);nullable=!r.GetBoolean(2);version=observedVersion;attrSha=ModelJson.Hash(r.GetString(4));present=r.GetBoolean(5);
             missing=r.IsDBNull(6)?ImmutableArray<byte>.Empty:r.GetFieldValue<byte[]>(6).ToImmutableArray();defaultOid=r.GetInt64(7);tree=r.IsDBNull(8)?null:r.GetString(8);
-            expression=r.IsDBNull(9)?null:r.GetString(9);defaultSha=r.IsDBNull(10)?null:ModelJson.Hash(r.GetString(10));if(await r.ReadAsync(ct))return null;
+            expression=r.IsDBNull(9)?null:r.GetString(9);defaultSha=r.IsDBNull(10)?null:ModelJson.Hash(r.GetString(10));
+            if(captureRevision)
+            {
+                attributeRevision=PostgreSqlCatalogTupleRevision.Parse(r.GetString(11),r.GetString(12));
+                defaultRevision=r.IsDBNull(13)||r.IsDBNull(14)?null:PostgreSqlCatalogTupleRevision.Parse(r.GetString(13),r.GetString(14));
+                if(attributeRevision is null||defaultOid>0&&defaultRevision is null)return null;
+            }
+            if(await r.ReadAsync(ct))return null;
         }
         // Bind same physical attribute and actual historical bytes separately
         // from mutable DEFAULT expression and attribute version. SET DEFAULT
@@ -89,6 +96,7 @@ WHERE n.nspname=@schema AND t.relname=@table AND a.attname=@column
         }
         else if(tree is not null||expression is not null||defaultSha is not null)return null;
         return new(column,relation,ordinal,nullable,version,type,current,rawHistory,attrSha,
-            ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_broad_default_observation_v1",env,column,relation,ordinal,nullable,version,type,current,rawHistory,attrSha})));
+            ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_broad_default_observation_v1",env,column,relation,ordinal,nullable,version,type,current,rawHistory,attrSha,attributeRevision,defaultRevision})),
+            attributeRevision,defaultRevision);
     }
 }

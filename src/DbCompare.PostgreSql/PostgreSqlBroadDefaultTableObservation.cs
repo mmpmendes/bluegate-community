@@ -200,11 +200,11 @@ WHERE n.nspname='pg_toast' AND NOT(c.oid::bigint=ANY(@tables)) AND (EXISTS(
         foreach(var c in scope.Columns)
         {
             if(!objects.TryGetValue(c.Key.Id,out var obj))return null;var def=Parse<ColumnDef>(obj.Definition);
-            var actual=await ObserveBroadDefaultColumn(db,tx,c.Key,c.Native,ct);
+            var actual=await ObserveBroadDefaultColumn(db,tx,c.Key,c.Native,ct,captureRevision:futureOrdinal==c.Ordinal);
             if(actual is null||actual.TableOid!=scope.RelationOid||actual.Ordinal!=c.Ordinal||actual.Nullable!=c.Nullable||actual.AttributeVersion!=c.AttributeVersion||
                def!=new ColumnDef(c.Ordinal,c.Declaration.Canonical,"pg_catalog",!c.Nullable,actual.Current?.Native.DeparsedExpression,"","",null,null,false,c.Native.Native.Storage,c.Native.Native.Storage,"",-1,null,true,0))return null;
             var scalar=NativeScalarContract.ValidateColumn(new NativeScalarColumn(c.Key,c.Ordinal,c.Declaration.Type,c.Nullable,ModelJson.Hash(obj.Definition)));
-            columns.Add(new(scalar,c.Native,actual.Current,actual.Historical,actual.AttributeVersion,actual.AttributeSha256,true,false,false,false,false));
+            columns.Add(new(scalar,c.Native,actual.Current,actual.Historical,actual.AttributeVersion,actual.AttributeSha256,true,false,false,false,false,actual.TupleRevision,actual.DefaultRevision));
             defaults.Add(actual);
         }
         var native=defaults.ToImmutable();var cols=columns.ToImmutable();

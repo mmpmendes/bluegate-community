@@ -12,7 +12,7 @@ internal static class PostgreSqlBroadDefaultEffect
     internal static bool NativeGatePassed=>false;
     internal enum Operation { AddRequiredDefault,AddNullableDefault,SetFutureDefault }
     internal sealed record Column(NativeScalarColumn Scalar,T.Observation Native,L.BoundDefault? CurrentDefault,L.NativeMissing HistoricalMissing,
-        ulong AttributeVersion,string AttributeRawSha256,bool Ordinary,bool Generated,bool Identity,bool OwnedSequence,bool Dropped);
+        ulong AttributeVersion,string AttributeRawSha256,bool Ordinary,bool Generated,bool Identity,bool OwnedSequence,bool Dropped,PostgreSqlCatalogTupleRevision? TupleRevision=null,PostgreSqlCatalogTupleRevision? DefaultRevision=null);
     internal sealed record Table(ObjectKey Key,string Cluster,long DatabaseOid,long NamespaceOid,long RelationOid,long RelationFile,long RowTypeOid,long ArrayTypeOid,
         string Owner,ImmutableArray<Column> Columns,bool OrdinaryCompleteScope,bool EventTriggersActive,int ServerVersion,string NonColumnLogicalSha256,
         string RawUnselectedSha256,string PermissionSha256,string MetadataSha256);
@@ -110,7 +110,8 @@ internal static class PostgreSqlBroadDefaultEffect
         {
             if(!Pair(source,target)||!ValidRows(rows,target)||source.Columns.Length!=target.Columns.Length)return null;
             var a=source.Columns.SingleOrDefault(c=>c.Scalar.Key==selected);var b=target.Columns.SingleOrDefault(c=>c.Scalar.Key==selected);
-            if(a is null||b is null||a.CurrentDefault is null||a.CurrentDefault.Value==b.CurrentDefault?.Value||
+            if(a is null||b is null||a.CurrentDefault is null||b.CurrentDefault is null||a.CurrentDefault.Value==b.CurrentDefault.Value||
+                a.TupleRevision is not {Valid:true}||b.TupleRevision is not {Valid:true}||a.DefaultRevision is not {Valid:true}||b.DefaultRevision is not {Valid:true}||
                 a.Scalar.Key!=b.Scalar.Key||a.Scalar.Ordinal!=b.Scalar.Ordinal||a.Scalar.Type!=b.Scalar.Type||a.Scalar.Nullable!=b.Scalar.Nullable||a.Native!=b.Native||
                 source.Columns.Where(c=>c.Scalar.Key!=selected).Zip(target.Columns.Where(c=>c.Scalar.Key!=selected)).Any(x=>!Logical(x.First,x.Second)))return null;
             var before=Capture(target.Columns,rows.Values);var history=L.DecodeMissing(b.Native,b.HistoricalMissing)!;
@@ -118,23 +119,38 @@ internal static class PostgreSqlBroadDefaultEffect
         }
         catch(Exception e) when(e is PlanBlockedException or ArgumentException or InvalidOperationException or NullReferenceException){return null;}
     }
-    internal static bool FutureAfter(FutureRule rule,Table observedSource,Table target,Rows afterRows)
+    internal static bool FutureAfter(FutureRule rule,Table observedSource,Table target,Rows afterRows)=>
+        FutureAfterFailure(rule,observedSource,target,afterRows) is null;
+
+    // Fixed diagnostic categories only. No native data, identifiers, SQL,
+    // hashes or credential details are emitted.
+    internal static string? FutureAfterFailure(FutureRule rule,Table observedSource,Table target,Rows afterRows)
     {
         try
         {
-            if(rule is null||rule.Digest!=H(new{Scope="pg_broad_default_future_v1",source=rule.Source,target=rule.Target,selected=rule.Column,Future=rule.FutureDefault,history=rule.TargetHistory,before=rule.BeforeRows})||
-                H(observedSource)!=H(rule.Source)||!Good(target)||!ValidRows(afterRows,target)||target.Columns.Length!=rule.Target.Columns.Length||
-                H(target with{Columns=rule.Target.Columns,MetadataSha256=rule.Target.MetadataSha256})!=H(rule.Target))return false;
+            if(rule is null||rule.Digest!=H(new{Scope="pg_broad_default_future_v1",source=rule.Source,target=rule.Target,selected=rule.Column,Future=rule.FutureDefault,history=rule.TargetHistory,before=rule.BeforeRows}))return "rule";
+            if(H(observedSource)!=H(rule.Source))return "source";
+            if(!Good(target)||!ValidRows(afterRows,target)||target.Columns.Length!=rule.Target.Columns.Length)return "observation";
+            if(target.RawUnselectedSha256!=rule.Target.RawUnselectedSha256)return "raw_ledger";
+            if(target.PermissionSha256!=rule.Target.PermissionSha256)return "permissions";
+            if(H(target with{Columns=rule.Target.Columns,MetadataSha256=rule.Target.MetadataSha256})!=H(rule.Target))return "table";
             for(int i=0;i<target.Columns.Length;i++)
             {
                 var old=rule.Target.Columns[i];var actual=target.Columns[i];
-                if(old.Scalar.Key!=rule.Column){if(actual!=old)return false;continue;}
+                if(old.Scalar.Key!=rule.Column){if(actual!=old)return "unselected_column";continue;}
                 var desired=rule.Source.Columns[i];var history=L.DecodeMissing(actual.Native,actual.HistoricalMissing);
-                if(!Logical(desired,actual)||actual.CurrentDefault?.Value!=rule.FutureDefault||history!=rule.TargetHistory||actual.AttributeVersion<=old.AttributeVersion)return false;
+                if(!Logical(desired,actual)||actual.CurrentDefault?.Value!=rule.FutureDefault)return "selected_default";
+                if(history!=rule.TargetHistory)return "historical_missing";
+                // Actual reference: stable pg_attver token and changed native
+                // attribute/attrdef tuples under owner lock; historical data unchanged.
+                if(actual.AttributeVersion!=old.AttributeVersion)return "attribute_token";
+                if(actual.TupleRevision is not {Valid:true} revision||!revision.ChangedFrom(old.TupleRevision))return "attribute_tuple_revision";
+                if(actual.CurrentDefault is null||old.CurrentDefault is null||actual.CurrentDefault.Native.Oid==old.CurrentDefault.Native.Oid||
+                    actual.DefaultRevision is not {Valid:true} defRevision||!defRevision.ChangedFrom(old.DefaultRevision))return "default_tuple_revision";
             }
             var current=Capture(target.Columns,afterRows.Values);
-            return NativeScalarWitness.SameValues(current,rule.BeforeRows);
+            return NativeScalarWitness.SameValues(current,rule.BeforeRows)?null:"rows";
         }
-        catch(Exception e) when(e is PlanBlockedException or ArgumentException or InvalidOperationException or NullReferenceException){return false;}
+        catch(Exception e) when(e is PlanBlockedException or ArgumentException or InvalidOperationException or NullReferenceException){return "invalid_evidence";}
     }
 }

@@ -70,6 +70,23 @@ public sealed partial class PostgreSqlAdapter
         // acquire ACCESS SHARE on the selected table while writer holds X.
         var actual=await ObserveBroadDefaultTableScope(db,tx,scope.Table,ct);
         if(actual is null||!SameBroadAppendScope(scope,actual))return false;
+        // Separate MVCC witness for the one selected future-only
+        // attribute and existing attrdef, without deparsing under X lock.
+        var selected=expected.Native.Defaults.Where(x=>x.TupleRevision is not null).ToArray();
+        if(selected.Length>1)return false;
+        if(selected is [var column])
+        {
+            await using var q=new NpgsqlCommand("""
+SELECT a.xmin::text,a.ctid::text,d.xmin::text,d.ctid::text,d.oid::bigint
+FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+WHERE a.attrelid=@relation::oid AND a.attnum=@ordinal AND a.attname=@name
+""",db,tx){CommandTimeout=10};
+            q.Parameters.AddWithValue("relation",actual.RelationOid);q.Parameters.AddWithValue("ordinal",column.Ordinal);q.Parameters.AddWithValue("name",column.Key.Name);
+            await using var r=await q.ExecuteReaderAsync(ct);
+            if(!await r.ReadAsync(ct)||PostgreSqlCatalogTupleRevision.Parse(r.GetString(0),r.GetString(1))!=column.TupleRevision||
+                PostgreSqlCatalogTupleRevision.Parse(r.GetString(2),r.GetString(3))!=column.DefaultRevision||
+                r.GetInt64(4)!=column.Current?.Native.Oid||await r.ReadAsync(ct))return false;
+        }
         var raw=await BroadDefaultRawDigest(db,tx,actual,actual.Columns.Length,false,false,expected.Native.Defaults,null,ct);
         if(raw!=locked.FullRawDigest)return false;
         await tx.CommitAsync(ct);return true;
@@ -155,6 +172,14 @@ public sealed partial class PostgreSqlAdapter
                 var targetCatalog=await CatalogInTransaction(db,tx,ct);
                 var after=await ReadBroadDefaultTable(db,tx,table,targetCatalog,original,transition,true,future,ct);
                 var finalRows=after is null?null:await ReadBroadDefaultRows(db,tx,after,ct);
+                if(d.Future is {} futureRule)
+                {
+                    stage="postcondition_future_catalog";
+                    RequireBroadDefault(targetCatalog.Fingerprint==d.ExpectedTarget.Fingerprint,"pg_broad_default_future_catalog");
+                    stage="postcondition_future_observation";
+                    RequireBroadDefault(after is not null&&finalRows is not null,"pg_broad_default_future_observation");
+                    stage="postcondition_future_"+(E.FutureAfterFailure(futureRule,d.Source.Effect,after!.Effect,finalRows!)??"scope");
+                }
                 RequireBroadDefault(after is not null&&finalRows is not null&&d.After(review.Source.Catalog,targetCatalog,d.Source,after,finalRows)&&
                     await ParameterizedCompoundWriterPrincipal(db,tx,d.Target.Scope.Environment,table.Schema,ct)==d.Owner&&await MissingKeyTransaction(db,tx,ct)==transaction&&
                     await SourceUnchanged(ct),"pg_broad_default_postcondition");
