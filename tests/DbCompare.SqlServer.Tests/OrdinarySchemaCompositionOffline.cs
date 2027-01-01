@@ -63,6 +63,59 @@ internal static class OrdinarySchemaCompositionOffline
         var bad=all.Where(x=>x.Key.Parent!="parent"&&x.Key.Name!="parent").Concat(SchemaCompositionGraphOffline.Table("parent",true)).ToArray();
         Check(SqlServerOrdinarySchemaComposition.Build(Snap(bad),Snap([]),s) is null,"ambiguous native FK backing key rejected");
         Check(SqlServerSchemaCompositionGraph.Build(Snap(all),Snap([]),s) is null,"old dbo-only graph remains unchanged");
+        // Composite source FK/key ordering is preserved, not inferred from set equality.
+        var compositeParent=Rewrite(parent,j=>{
+            if(j["name"]?.GetValue<string>()=="PK_parent"&&j["columns"] is JsonArray a)
+            {
+                var second=a[0]!.DeepClone().AsObject();second["name"]="code";second["key_ordinal"]=2;second["is_descending_key"]=true;a.Add(second);
+            }
+            return j;});
+        var compositeChild=Rewrite(child,j=>{
+            if(j["name"]?.GetValue<string>()=="FK_child"&&j["fkColumns"] is JsonArray a)
+                a.Add(new JsonObject{["parentColumn"]="code",["referenceColumn"]="code"});
+            return j;});
+        var childTable=compositeChild[0];var childJson=JsonNode.Parse(childTable.Definition)!.AsObject();var childCode=SchemaCompositionGraphOffline.Column("code",true);
+        childCode["ordinal"]=2;childJson["columns"]!.AsArray().Add(childCode.DeepClone());
+        compositeChild[0]=childTable with{Definition=childJson.ToJsonString()};
+        compositeChild=[..compositeChild,new CatalogObject(new(ObjectKind.Column,s.Name,"code","child"),childCode.ToJsonString(),true,null,[childTable.Id])];
+        var composite=SqlServerOrdinarySchemaComposition.Build(Snap([schema,..compositeParent,..compositeChild]),Snap([]),s);
+        Check(composite is not null&&composite.Commands.Any(c=>c.Sql.Contains("PRIMARY KEY NONCLUSTERED ([id] ASC, [code] DESC)"))&&
+            composite.Commands.Any(c=>c.Sql.Contains("FOREIGN KEY ([id], [code]) REFERENCES [sample].[parent] ([id], [code])")),"composite key direction and referenced column order retained");
+        var wrongFk=Rewrite(compositeChild,j=>{
+            if(j["name"]?.GetValue<string>()=="FK_child"&&j["fkColumns"] is JsonArray a)
+            {var first=a[0]!.DeepClone();var second=a[1]!.DeepClone();a[0]=second;a[1]=first;}
+            return j;});
+        Check(SqlServerOrdinarySchemaComposition.Build(Snap([schema,..compositeParent,..wrongFk]),Snap([]),s) is null,"wrong native FK key order rejects proposal");
+        // Independent restored backup shape and existing row equality are both
+        // necessary. These synthetic checks do not establish actual native proof.
+        var existingProposal=existingTables!;
+        var existingCatalog=Snap([schema,..parent]);
+        var parentKey=parent[0].Key;
+        SqlServerOrdinarySchemaComposition.Side NativeSide(string server,int db,string digest)
+        {
+            var physical=new DropObservation(new ObservedSqlDatabase(server,"dbcmp",db,server,1433),true,
+                ImmutableDictionary<string,DropPhysicalObject>.Empty.Add(s.Id,new(s,5,0,"SCHEMA",null)).Add(parentKey.Id,new(parentKey,5,99,"U","version")));
+            var native=new SqlServerSchemaCompositionObservation.Side(existingCatalog,physical,5,null,
+                [new("parent","U",99,0),new("PK_parent","PK",101,99),new("UQ_parent","UQ",102,99)],
+                [new("parent",99,"id",1),new("parent",99,"code",2)],
+                [new("parent",99,"PK_parent",2),new("parent",99,"UQ_parent",3),new("parent",99,"IX_parent",4)],
+                "0102","0304",true);
+            return new(native,new("ordinary_owner","0506",6),"0304",false,[new(parentKey,2,digest)]);
+        }
+        var rowDigest=new string('a',64);
+        var targetSide=NativeSide("target",5,rowDigest);var sourceSide=NativeSide("source",5,rowDigest);
+        var draft=new SqlServerOrdinarySchemaComposition.Draft(existingProposal,sourceSide,targetSide,Snap(all),new string('b',64));
+        var restored=NativeSide("restored",5,rowDigest);
+        var recovery=SqlServerOrdinarySchemaComposition.BindRecovery(draft,restored);
+        Check(recovery is not null&&recovery.ReviewSha256.Length==64,"restored logical baseline and existing row digest bound");
+        Check(SqlServerOrdinarySchemaComposition.BindRecovery(draft,targetSide) is null,"same physical target cannot be backup");
+        Check(SqlServerOrdinarySchemaComposition.BindRecovery(draft,NativeSide("restored",5,new string('b',64))) is null,"different restored selected rows rejected");
+        Check(SqlServerOrdinarySchemaComposition.BindRecovery(draft,restored with{Owner=new("ordinary_owner","dead",6)}) is null,"changed restored owner identity rejected");
+        var rejected=SqlServerOrdinarySchemaComposition.QualifyWithRecovery(recovery!,recovery!.ReviewSha256,true,false,true,"","","","",true,CancellationToken.None).GetAwaiter().GetResult();
+        var replay=SqlServerOrdinarySchemaComposition.QualifyWithRecovery(recovery!,recovery.ReviewSha256,true,true,true,"","","","",true,CancellationToken.None).GetAwaiter().GetResult();
+        Check(rejected.State=="rejected"&&replay.State=="rejected"&&replay.Acknowledged==0,"missing backup consent consumes opaque review before connection");
+        var adapter=new SqlServerAdapter();
+        Check(!adapter.OrdinarySchemaPreviewQualified&&!adapter.OrdinarySchemaExecutionQualified,"public variable reader/writer gates remain independently closed");
         Console.WriteLine($"Ordinary schema composition offline: {passes} checks passed.");return 0;
     }
 }
