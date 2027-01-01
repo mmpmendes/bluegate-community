@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
 
+if (args is ["--cluster-native-execution-lab"]){Environment.ExitCode=await PgClusterNativeExecutionLab.Run();return;}
 if (args is ["--cluster-product-readonly-lab"]){Environment.ExitCode=await PgClusterProductReadOnlyLab.Run();return;}
 if (args is ["--cluster-primary-missing-offline"]){Environment.ExitCode=PgClusterPrimaryMissingOffline.Run();return;}
 if (args is ["--cluster-missing-key-rollback-lab"]){Environment.ExitCode=await PgClusterMissingKeyRollbackLab.Run();return;}
