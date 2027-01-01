@@ -11,9 +11,9 @@ This isolated contract covers a marked source index owned by exactly one ordinar
 3. Predict the exact logical catalog change: selected constraint, one implicit index and namespace evidence. Retain every unrelated destination catalog object and row.
 4. Bind the exact endpoint, native identities, report fingerprints, source and destination value digests, and projected catalog to the typed review. The operator confirms backup and maintenance; PRIMARY KEY additionally requires explicit acknowledgment that the effective DEFAULT replica identity becomes the primary key.
 5. Under the ordinary owner transaction, obtain the selected heap's actual ACCESS EXCLUSIVE lock; repeat the destination and source observations. Execute only the regenerated reviewed logical command.
-6. Observe the new actual constraint and owned index OIDs; require the unmarked postcondition, unchanged heap OID/file and exact destination values, and exact projected catalog. The initial local lab always rolls back. Independently re-observe both databases.
+6. Observe the new actual constraint and owned index OIDs; require the unmarked postcondition, unchanged heap OID/file and exact destination values, and exact projected catalog. The initial local lab always rolls back; a separate native execution lab proves both commit and rollback. Independently re-observe both databases.
 
-A separate new comparison is required before the operator reviews preference marking or one-time physical rewrite. No generic DDL policy or ordinary existing-PK/UNIQUE proof is relaxed. An unqualified result must not be called automatic support. No standalone executable export is admitted by this draft.
+A separate new comparison is required before the operator reviews preference marking or one-time physical rewrite. No generic DDL policy or ordinary existing-PK/UNIQUE proof is relaxed. An unqualified result must not be called automatic support. No standalone executable export is admitted. See the [qualified product pathway](POSTGRESQL-CLUSTER-PREFERENCE.md) and [normal Web selectors](F1-PG-CLUSTER-NORMAL-WEB-FIXTURE.md).
 
 ## Running the typed rollback lab
 

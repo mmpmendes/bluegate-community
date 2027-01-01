@@ -34,3 +34,5 @@ jobs:
       - run: dotnet run --project tests/DbCompare.PostgreSql.Tests --configuration Release --no-build --no-restore -- --add-default-writer-protection-offline
       - run: dotnet run --project tests/DbCompare.PostgreSql.Tests --configuration Release --no-build --no-restore -- --compound-identity-offline
       - run: dotnet run --project tests/DbCompare.SqlServer.Tests --configuration Release --no-build --no-restore -- --schema-composition-observation-offline
+      - run: dotnet run --project tests/DbCompare.PostgreSql.Tests --configuration Release --no-build --no-restore -- --cluster-primary-missing-offline
+      - run: python3 -B -m unittest discover -s tests/security -p 'test_pg_cluster_normal*.py'

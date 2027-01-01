@@ -36,6 +36,4 @@ The logical classifier makes no assertion about native marker or physical
 ordering. Additional identity, transaction, row and metadata preservation
 proof is necessary for any physical application.
 
-The focused offline cases are part of the PostgreSQL test executable. They
-do not certify real engine execution. The native and Web application results
-must be recorded separately against the exact integrated source.
+The focused offline cases are auxiliary to the shared product contract; they do not certify its active execution path. Real native and normal Web proofs of the separately qualified shared path are documented in [native scope and evidence](POSTGRESQL-CLUSTER-PREFERENCE.md).

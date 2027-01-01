@@ -1,22 +1,6 @@
 # PostgreSQL native clustering — normal product acceptance fixture
 
-Work in progress: the native-only 67-check fixture documents actual PostgreSQL
-semantics, while this test-only scaffold targets the normal Web entry point.
-The existing dedicated preview paths are `/api/ddl/postgresql-cluster/preview-key`
-(logical creation only) and `/api/ddl/postgresql-cluster/preview` (preference or
-one-time rewrite). Do not invoke the generic Apply path or substitute native
-SQL for product application. The eventual dedicated, qualified wire adapter
-must supply the exact server-issued revision, digest and confirmations and
-verify the specific terminal/replay error codes. The separate physical and logical adapters are described below.
-**Normal product results have not been measured by this fixture yet**.
-
-Only the final exact admitted wire adapter may invoke
-`pg_cluster_normal_runner.run_normal()`, with selector
-`BLUEGATE_PG_CLUSTER_NORMAL_APPLY_ONLY=1` and the explicit local lab terms flag.
-The runner rejects closed/missing capability before creating any disposable
-container; the admitted product source/build must be clean and exact. A
-separate backup cluster with the same local-lab database name is restored
-from the real target dump before each operation and independently verified.
+The native-only 67-check fixture establishes PostgreSQL semantics; the normal Web adapters below passed 106/106 existing-key and 140/140 missing-key checks on their respective frozen development candidates. See [native scope and evidence](POSTGRESQL-CLUSTER-PREFERENCE.md). These results are not a claim of maintained physical equivalence. The runner requires the dedicated admissions before starting any disposable container, a clean exact Release build, distinct target backup restored before each operation and the corresponding independent typed revision. It never uses generic Apply or native SQL as a substitute for product application.
 
 Four synthetic cases are prepared: missing and existing one-column ordinary
 PRIMARY KEY and UNIQUE keys. The source key is marked; the selected target
