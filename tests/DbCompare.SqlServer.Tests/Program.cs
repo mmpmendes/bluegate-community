@@ -3,6 +3,8 @@ using System.Text.Json.Nodes;
 using DbCompare.Core;
 using DbCompare.SqlServer;
 if(args is ["--integer-default-contract-offline"])return SqlServerIntegerDefaultContractTests.Run();
+if(args is ["--append-nullable-native-lab"])return await AppendNullableNativeLab.Run();
+if(args is ["--append-nullable-offline"])return SqlServerAppendNullableColumnsOffline.Run();
 if(args is ["--ordinary-table-commands-offline"])return SqlServerOrdinaryTableCommandsTests.Run();
 if(args is ["--new-table-components-offline"])return SqlServerNewTableComponentContractTests.Run();
 if(args is ["--schema-composition-observation-readonly"])return await SchemaCompositionReadOnlyLab.Run();
