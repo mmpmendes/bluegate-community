@@ -668,6 +668,8 @@ sealed class Workspace
                 if(ddlSpec?.SchemaComposition is { } composed&&!DdlApply.MatchesCompositionPhysical((ExportPlan)planValue,composed,a,b,ddlSpec.SchemaCompositionEvidenceSha256))
                     throw new PlanBlockedException("composition_physical","Exact original composed schema review is not bound to physical endpoints.");
                 if(ddlSpec?.ExistingRowsDefaultEffect is not null)ddlSpec=await DdlApply.BindAddDefaultHistory(ddlSpec,(ExportPlan)planValue,source!,read,a,b,token);
+                if(ddlSpec?.PgNullableAppend is {} append&&!append.Bind((ExportPlan)planValue,DdlApply.DatePhysical(a),DdlApply.DatePhysical(b),ddlSpec.PgNullableAppendEvidenceSha256))
+                    throw new PlanBlockedException("pg_nullable_append_review","Exact reviewed append metadata is not bound to physical endpoints.");
                 if(ddlSpec?.PgCompoundCreate is { } pgCompound)
                 {
                     var captured=await PostgreSqlAdapter.CaptureClosedCompoundWebBinding((ExportPlan)planValue,(ComparisonReport)report,source!,target!,

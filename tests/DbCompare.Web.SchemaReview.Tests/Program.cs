@@ -1,9 +1,12 @@
 using System.Reflection;
 using DbCompare.Core;
 
+if(args is ["--nullable-append-web-policy"]){PgNullableAppendWebPolicyTests.Run();return;}
+
 // Exercises the actual workspace with an in-memory provider. It does not open a database.
 var assembly=Assembly.Load("DbCompare.Web");
 AppendNullableClosedWebTests.Run(assembly);
+PgNullableAppendWebPolicyTests.Run();
 var workspaceType=assembly.GetType("Workspace",true)!;
 const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
 var runDir=Path.Combine(Path.GetTempPath(),"bluegate-schema-review-"+Guid.NewGuid().ToString("N"));

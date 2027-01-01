@@ -29,7 +29,9 @@ sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,Immuta
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.CompoundWriterExecution? PgCompoundCreate=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgCompoundEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore] SqlServerSchemaCompositionClosedReview.Execution? SchemaComposition=null,
-    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SchemaCompositionEvidenceSha256=null);
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SchemaCompositionEvidenceSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.NullableAppendWebExecution? PgNullableAppend=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgNullableAppendEvidenceSha256=null);
 static class DdlApply
 {
     static DdlExecutionSpec AddDefaultJournalSpec(PostgreSqlAdapter.AddDefaultWriterProtection protection)
@@ -40,6 +42,11 @@ static class DdlApply
             ExistingRowsDefaultEffect:new(new TableRef(a.Table.Schema,a.Table.Name),a.Expected.Key.Name,a.Literal),
             PgAddDefaultJournalWriter:protection,PgAddDefaultJournalWriterSha256:protection.Digest);
     }
+
+    internal static DdlExecutionSpec NullableAppendSpec(PostgreSqlAdapter.NullableAppendWebExecution value)=>
+        new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
+            RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:value.AddedCoverage,RequiredDatabasePrincipal:value.Owner,ExpectedRemovedCoverage:value.RemovedCoverage,
+            PgNullableAppend:value,PgNullableAppendEvidenceSha256:value.EvidenceSha256);
 
     static DdlExecutionSpec VarcharSpec(PostgreSqlAdapter.VarcharExecution value)=>
         new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],
@@ -82,6 +89,9 @@ static class DdlApply
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report,bool allowNullableGuidApply=true,
         PostgreSqlAdapter.NullFillReview? fill=null,SqlServerNullFillExecution? sqlFill=null,SqlServerExplicitAclNullability? explicitAcl=null)
     {
+        if(PostgreSqlAdapter.IsNullableAppendWebReview(plan))
+            return fill is null&&sqlFill is null&&explicitAcl is null&&PostgreSqlAdapter.PrepareNullableAppendWebExecution(plan,report) is {} pgAppend?NullableAppendSpec(pgAppend):null;
+        if(!PostgreSqlAdapter.LegacyNullableAppendOrderAllowed(plan,report))return null;
         // Dedicated typed path only. Historical gate stays closed; no generic fallback.
         if(PostgreSqlAdapter.IsCompoundManualReview(plan))
             return PostgreSqlAdapter.PrepareCompoundWriterApply(plan,report) is { } compoundPg?CompoundCreateSpec(compoundPg):null;
@@ -345,7 +355,7 @@ static class DdlApply
         if(tables.Any(t=>!report.Target.Objects.Any(o=>o.Key.Kind==ObjectKind.Table&&o.Key.Schema==t.Schema&&o.Key.Name==t.Table&&o.Supported)))return null;
         var expected=ImmutableArray.CreateBuilder<ExpectedDefinition>();
         foreach(var c in plan.Changes.Where(c=>c.Key.Kind is ObjectKind.Table or ObjectKind.Schema or ObjectKind.Constraint or ObjectKind.Column))
-        {var o=report.Source.Objects.SingleOrDefault(x=>x.Id==c.Id);if(o is null||!o.Supported)return null;expected.Add(new(o.Id,o.Definition,plan.Engine!=Engine.SqlServer&&c.Key.Kind==ObjectKind.Column&&!newTables.Contains(new(c.Key.Schema,c.Key.Parent!))));}
+        {var o=report.Source.Objects.SingleOrDefault(x=>x.Id==c.Id);if(o is null||!o.Supported)return null;expected.Add(new(o.Id,o.Definition));}
         string prefix;
         if(plan.Engine==Engine.SqlServer)
         {
@@ -788,6 +798,50 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         // Every DDL execution requires reviewed consent and an exclusive maintenance
         // window. The HTTP check remains mandatory; do not rely on it alone.
         DdlMaintenanceConsent.Require(requiredReviewed,requiredBackupConfirmed,requiredMaintenanceConfirmed);
+        // This scope reuses the independently qualified native writer instead
+        // of sending reviewed text through the generic DDL transaction.
+        if(PostgreSqlAdapter.IsNullableAppendWebReview(plan)!=(spec.PgNullableAppend is not null)||
+            (spec.PgNullableAppend is null)!=(spec.PgNullableAppendEvidenceSha256 is null))
+            throw new PlanBlockedException("pg_nullable_append_review","Ordered nullable append requires its exact independent native review.");
+        if(spec.PgNullableAppend is {} pgAppend)
+        {
+            var expected=NullableAppendSpec(pgAppend);
+            if(!PostgreSqlAdapter.NullableAppendWebQualified||!pgAppend.MatchesPlan(plan)||
+                !pgAppend.Bind(plan,DatePhysical(reviewedSource),DatePhysical(reviewedTarget),spec.PgNullableAppendEvidenceSha256)||
+                spec with{Tables=expected.Tables,ExpectedDefinitions=expected.ExpectedDefinitions,ExpectedAddedCoverage=expected.ExpectedAddedCoverage,ExpectedRemovedCoverage=expected.ExpectedRemovedCoverage}!=expected||
+                !spec.Tables.SequenceEqual(expected.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions)||
+                !spec.ExpectedAddedCoverage.SequenceEqual(expected.ExpectedAddedCoverage)||!spec.ExpectedRemovedCoverage.SequenceEqual(expected.ExpectedRemovedCoverage))
+                throw new PlanBlockedException("pg_nullable_append_review","Exact approved append specification or physical evidence unavailable.");
+            var appendRequest=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
+            var appendFresh=await ApplyPreflight.Read(()=>adapter.ExportAsync(source,target,appendRequest,token));
+            if(!pgAppend.MatchesFreshPlan(appendFresh))throw new PlanBlockedException("pg_nullable_append_stale_review","Fresh native append plan differs. Recompare.");
+            var actualSource=await ApplyPreflight.Read(()=>DatabaseGuard.Read(source,token));
+            var actualTarget=await ApplyPreflight.Read(()=>DatabaseGuard.Read(target,token));
+            if(actualSource!=reviewedSource||actualTarget!=reviewedTarget)throw new PlanBlockedException("endpoint_changed","Actual source/destination changed since review.");
+            DatabaseGuard.Check(actualSource,actualTarget,await ApplyPreflight.Read(()=>DatabaseGuard.Read(writer,token)));
+            var appendPrincipal=await ApplyPreflight.Read(()=>DatabaseGuard.CheckWriterPrincipal(source,target,writer,token));
+            if(appendPrincipal!=pgAppend.Owner)throw new PlanBlockedException("pg_nullable_append_owner","The distinct writer must be the reviewed table owner.");
+            await using(var readable=await ApplyPreflight.Read(()=>DataSession.Open(target,true,token)))
+            {
+                if(await readable.ActualIdentity(token)!=actualTarget)throw new PlanBlockedException("endpoint_changed","Actual destination changed since review.");
+                await readable.CheckDdlTriggerSafety(token);
+            }
+            await using(var ownerRead=await ApplyPreflight.Read(()=>DataSession.Open(writer,true,token)))
+            {
+                if(await ownerRead.ActualIdentity(token)!=actualTarget||await ownerRead.ActualPrincipal(token)!=appendPrincipal||await ownerRead.ActualDatabasePrincipal(token)!=pgAppend.Owner)
+                    throw new PlanBlockedException("pg_nullable_append_owner","Actual destination writer changed since review.");
+                await ownerRead.CheckDdlTriggerSafety(token);
+            }
+            // Native executor obtains a new owner-read witness, then acquires
+            // ACCESS EXCLUSIVE before the writer snapshot; it consumes its own
+            // revision and verifies the same raw catalog/data before and after.
+            var result=await pgAppend.ExecuteApproved(plan,appendFresh,source,target,writer,DatePhysical(actualSource),DatePhysical(actualTarget),
+                spec.PgNullableAppendEvidenceSha256!,requiredReviewed,requiredBackupConfirmed,requiredMaintenanceConfirmed,token);
+            return new(result.State,result.State=="committed"?plan.Included.Length:0,result.Code,
+                result.State=="committed"?"Committed and independently verified.":result.State=="unknown"?"Completion unavailable. Inspect destination; do not retry.":"Not committed. Recompare before any new review.");
+        }
+        if(plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.Action==ChangeAction.Add&&c.Key.Kind==ObjectKind.Column)&&spec.ExpectedDefinitions.Any(c=>c.IgnoreOrdinal))
+            throw new PlanBlockedException("pg_nullable_append_ordinal","PostgreSQL column addition requires exact reviewed ordinal.");
         // Independent fail-closed admission at the executor boundary, not just UI or preparation.
         if(SqlServerAdapter.IsReorderPreview(plan))
             throw new PlanBlockedException("reorder_not_validated","Rebuild review is non-executable.");
