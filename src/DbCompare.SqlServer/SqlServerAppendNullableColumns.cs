@@ -154,13 +154,22 @@ internal static class SqlServerAppendNullableColumns
     }
     internal static Scope? Describe(CatalogSnapshot source,CatalogSnapshot target,ObjectKey table,ImmutableArray<string> selection,DropObservation? left,DropObservation? right)
     {
+        if(left is not {DdlSafe:true,Identity:not null}||right is not {DdlSafe:true,Identity:not null}||!SqlServerDropExport.Distinct(left.Identity,right.Identity)||
+            !left.Objects.TryGetValue(table.Id,out var lp)||!right.Objects.TryGetValue(table.Id,out var rp)||
+            lp.Type!="U"||rp.Type!="U"||lp.ObjectId<=0||rp.ObjectId<=0||lp.SchemaId<=0||rp.SchemaId<=0||
+            Project(source,target,table,selection) is not {} proposal)return null;
+        return new(proposal,source,target,left,right);
+    }
+
+    // Logical routing ownership deliberately does not depend on an available
+    // physical witness. A recognized exact suffix cannot fall through to the
+    // legacy generic writer merely because physical review is unavailable.
+    internal static Proposal? Project(CatalogSnapshot source,CatalogSnapshot target,ObjectKey table,ImmutableArray<string> selection)
+    {
         try
         {
             if(source.Engine!=Engine.SqlServer||target.Engine!=Engine.SqlServer||table is not {Kind:ObjectKind.Table,Schema:"dbo",Parent:null}||!Name(table.Name)||
-                selection.IsDefaultOrEmpty||selection.Distinct(StringComparer.Ordinal).Count()!=selection.Length||
-                left is not {DdlSafe:true,Identity:not null}||right is not {DdlSafe:true,Identity:not null}||!SqlServerDropExport.Distinct(left.Identity,right.Identity)||
-                !left.Objects.TryGetValue(table.Id,out var lp)||!right.Objects.TryGetValue(table.Id,out var rp)||
-                lp.Type!="U"||rp.Type!="U"||lp.ObjectId<=0||rp.ObjectId<=0||lp.SchemaId<=0||rp.SchemaId<=0)return null;
+                selection.IsDefaultOrEmpty||selection.Distinct(StringComparer.Ordinal).Count()!=selection.Length)return null;
             var marker=SqlServerSimpleIndexApply.UniqueTableEvidence(table);
             if(!new[]{source,target}.All(c=>c.CoverageLimits.Contains("SQL Server catalog major version: 16")&&
                 c.CoverageLimits.Contains(SqlServerEmptySchemaApply.DboPrincipalEvidence)&&c.CoverageLimits.Contains(marker)))return null;
@@ -217,8 +226,7 @@ internal static class SqlServerAppendNullableColumns
             var rawSelected=ImmutableArray.Create(expectedParent).AddRange(selectedObjects);
             var review=ModelJson.Hash(ModelJson.Serialize(new{Scope="sql_append_nullable_v1",Table=table,Source=source.Fingerprint,Target=target.Fingerprint,
                 Old=old.ToImmutable(),Added=added.ToImmutable(),SourceColumns=complete.ToImmutable(),OldComponents=targetChildren,Expected=expected.Fingerprint,Sql=sql}));
-            var proposal=new Proposal(table,old.ToImmutable(),added.ToImmutable(),complete.ToImmutable(),targetChildren,rawSelected,expected,sql,review);
-            return new(proposal,source,target,left,right);
+            return new Proposal(table,old.ToImmutable(),added.ToImmutable(),complete.ToImmutable(),targetChildren,rawSelected,expected,sql,review);
         }
         catch(Exception e) when(e is PlanBlockedException or InvalidOperationException or ArgumentException or System.Text.Json.JsonException or KeyNotFoundException or FormatException or OverflowException){return null;}
     }

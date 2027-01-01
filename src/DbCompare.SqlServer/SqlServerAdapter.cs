@@ -534,6 +534,7 @@ ORDER BY s.name,t.name;
     {
         var am=ac.Objects.ToDictionary(x=>x.Id);var bm=bc.Objects.ToDictionary(x=>x.Id);
         var typed=new Dictionary<string,string>(StringComparer.Ordinal);
+        var append=new HashSet<string>(StringComparer.Ordinal);
         var explained=new HashSet<string>(StringComparer.Ordinal);
         // The same narrow typed rules formerly used by the fallback are now
         // the entire export engine. Never infer native DDL for an inventory delta.
@@ -542,6 +543,13 @@ ORDER BY s.name,t.name;
         foreach(var table in am.Values.Where(o=>proven&&o.Key.Kind==ObjectKind.Table&&bm.ContainsKey(o.Id)))
         {
             var cols=am.Values.Where(o=>o.Key.Kind==ObjectKind.Column&&o.Key.Schema==table.Key.Schema&&o.Key.Parent==table.Key.Name&&!bm.ContainsKey(o.Id)).ToArray();
+            // Recognized exact logical suffix belongs exclusively to the new
+            // independently gated route, even if no physical review exists.
+            if(cols.Length!=0&&SqlServerAppendNullableColumns.Project(ac,bc,table.Key,cols.Select(c=>c.Id).ToImmutableArray()) is not null)
+            {
+                explained.Add(table.Id);foreach(var col in cols)append.Add(col.Id);
+                continue;
+            }
             if(cols.Length==0||cols.Any(c=>SafeNullableColumnSql(c) is null)||!TableDiffOnlySafeAdditions(table,bm[table.Id],cols.Select(c=>c.Key.Name).ToArray()))continue;
             explained.Add(table.Id);
             foreach(var col in cols)typed.Add(col.Id,SafeNullableColumnSql(col)!);
@@ -581,6 +589,12 @@ ORDER BY s.name,t.name;
             am.TryGetValue(id,out var a);bm.TryGetValue(id,out var b);
             if(a?.Definition==b?.Definition)continue;
             var key=(a??b!).Key;var action=a is null?ChangeAction.Remove:b is null?ChangeAction.Add:ChangeAction.Change;
+            if(append.Contains(id))
+            {
+                diffs.Add(new(id,key,action,"-- Ordered nullable append: select the contiguous missing suffix beginning at the next native ordinal.",b?.Definition,true,null,[],
+                    [Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerAppendNullableColumns.DraftLabel));
+                continue;
+            }
             if(variable.Contains(id))
             {
                 diffs.Add(new(id,key,action,"-- Exact ordinary variable table; select the whole table for typed review.",b?.Definition,true,null,[],
@@ -1167,6 +1181,8 @@ ORDER BY s.name,t.name;
             var fresh=await SqlServerNamedCheckTableApply.Capture(a,b,state.Report,state.SourceDrop,state.TargetDrop,cancellationToken);
             if(SqlServerNamedCheckTableApply.SameReview(checkedTable,fresh))SqlServerNamedCheckTableApply.RememberPlan(plan,checkedTable);
         }
+        if(stable&&SqlServerAppendNullableReview.IsScope(plan))
+            return await SqlServerAppendNullableReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerVariableTableCreate.For(plan) is not null)
             return await SqlServerVariableTableCreate.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerCompoundTableCreate.For(plan) is not null)
@@ -1176,6 +1192,8 @@ ORDER BY s.name,t.name;
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)
     {
         var selected=Planning.CloseSelection(state.Report,selection);
+        if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerAppendNullableColumns.DraftLabel))
+            return SqlServerAppendNullableReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerVariableTableCreate.DraftLabel))
             return SqlServerVariableTableCreate.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(PlanCompositionManualReview(state,selection,selected) is { } composition)return composition;

@@ -116,6 +116,46 @@ internal static class SqlServerAppendNullableColumnsOffline
         Check(!SqlServerAppendNullableColumns.MatchesAfter(review,post with{Physical=Physical("dst","10.0.0.3",900),Native=post.Native with{Id=900}})&&
             !SqlServerAppendNullableColumns.MatchesAfter(review,post with{Native=post.Native with{Partitions=[new(0,1,55,99,0)]}}),
             "replacement table or changed heap allocation never accepted as equivalent append");
+        // Actual adapter comparison/plan ownership: a recognizably typed
+        // logical suffix remains owned even when physical evidence is absent.
+        SqlServerAdapter.State State(CatalogSnapshot a,CatalogSnapshot b,bool physical=true)=>
+            SqlServerAdapter.CatalogOnly(a,b,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",physical?left:null,physical?right:null);
+        SelectionRequest Request(ComparisonReport report,params string[] ids)=>new(report.SourceFingerprint,report.TargetFingerprint,ids.ToImmutableArray(),true,false,report.SourceEndpoint,report.TargetEndpoint);
+        bool Blocked(Action action){try{action();return false;}catch(PlanBlockedException){return true;}}
+        var state=State(source,before);
+        Check(state.Report.Differences.Where(d=>d.Key.Parent==Table.Name).Count()==7&&state.Report.Differences.Where(d=>d.Key.Parent==Table.Name).All(
+            d=>d.ExportSupported&&d.SelectionGranularity==SqlServerAppendNullableColumns.DraftLabel)&&
+            !state.Report.Differences.Any(d=>d.Key==Table),"adapter routes exact candidate suffix only through new closed selected column differences");
+        var webPlan=SqlServerAdapter.PlanCatalog(state,Request(state.Report,unicode.Id,tail.Id));
+        Check(webPlan.Changes.All(c=>c.SelectionGranularity==SqlServerAppendNullableColumns.DraftLabel)&&
+            webPlan.Included.ToHashSet().SetEquals([tail.Id,unicode.Id])&&
+            webPlan.Script.Contains("Application-only review")&&webPlan.Script.Contains("ADD [tail] int NULL, [tail_unicode]")&&
+            SqlServerAppendNullableReview.IsScope(webPlan)&&SqlServerAppendNullableReview.Prepare(webPlan,state.Report) is null,
+            "actual adapter prefix plan uses exact ordered grouped SQL and guarded closed artifact");
+        var fakeAdmitted=webPlan with{Changes=webPlan.Changes.Select(c=>c with{SelectionGranularity=SqlServerAppendNullableReview.ApplyLabel}).ToImmutableArray()};
+        var fakeLegacy=webPlan with{Changes=webPlan.Changes.Select(c=>c with{SelectionGranularity="Independent typed nullable-column addition"}).ToImmutableArray()};
+        Check(SqlServerAppendNullableReview.Prepare(fakeAdmitted,state.Report) is null&&SqlServerAppendNullableReview.OwnsSelection(fakeLegacy,state.Report)&&
+            SqlServerAppendNullableReview.Prepare(fakeLegacy,state.Report) is null,
+            "forged admitted or legacy label cannot escape exact owned report scope or fabricate an opaque review");
+        Check(Blocked(()=>SqlServerAdapter.PlanCatalog(state,Request(state.Report,unicode.Id)))&&
+            Blocked(()=>SqlServerAdapter.PlanCatalog(state,Request(state.Report,tail.Id,binary.Id))),
+            "actual adapter rejects skipped/gapped selected suffix before any generic fallback");
+        var noPhysical=State(source,before,false);
+        Check(noPhysical.Report.Differences.Single(d=>d.Id==tail.Id).SelectionGranularity==SqlServerAppendNullableColumns.DraftLabel&&
+            Blocked(()=>SqlServerAdapter.PlanCatalog(noPhysical,Request(noPhysical.Report,tail.Id))),
+            "missing physical evidence does not release logical owned suffix to prior generic route");
+        // Outside the exact new recut, retain legacy manual/selectable routes,
+        // but enforce actual equivalent ordinal before offering generic Apply.
+        var legacy=State(Snap([id,n,tail,unicode],components,marker:false),Snap([id,n],components));
+        var manual=SqlServerAdapter.PlanCatalog(legacy,Request(legacy.Report,tail.Id));
+        var skipped=SqlServerAdapter.PlanCatalog(legacy,Request(legacy.Report,unicode.Id));
+        Check(manual.Changes.All(c=>c.SelectionGranularity=="Independent typed nullable-column addition")&&
+            !SqlServerAppendNullableReview.OwnsSelection(manual,legacy.Report)&&SqlServerAppendNullableReview.LegacyOrdinalProjection(legacy.Report,manual),
+            "previous route outside exact new recut remains available with equivalent ordinal");
+        Check(!SqlServerAppendNullableReview.LegacyOrdinalProjection(legacy.Report,skipped),
+            "legacy manual export remains visible but non-equivalent ordinal is not generic Apply eligible");
+        var held=new SqlServerAppendNullableReview.Bound(webPlan,review);
+        Check(!held.Consumed&&held.Consume()&&held.Consumed&&!held.Consume(),"server-held opaque native review is consumed only once");
         Console.WriteLine($"Append nullable offline: {checks} checks passed.");return 0;
     }
 }
