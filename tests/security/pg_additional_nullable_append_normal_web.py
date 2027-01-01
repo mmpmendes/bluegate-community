@@ -18,11 +18,47 @@ EVIDENCE='pgAdditionalAppendEvidenceSha256'
 TERMINAL='pg_additional_nullable_append_commit_verified'
 LEGACY=Case('bg_col_append_legacy',(PG_INTS[1],))
 TYPES={'real':'pg_catalog.float4','double precision':'pg_catalog.float8','time(3) with time zone':'time(3) with time zone','interval day to second(3)':'interval day to second(3)','interval year to month':'interval year to month','text':'pg_catalog.text'}
+# Opt-in only: the original default two-case/legacy matrix remains intact.
+VARIABLE_CASES=('bg_col_append_extra_pair','bg_col_append_extra_mixed')
+ALL_CASES=P.CASES+VARIABLE_CASES
+VARIABLE={
+ VARIABLE_CASES[0]:{
+  'base':(('sentinel','integer','int4send'),('old_d','double precision','float8send'),('old_span','interval','interval_send')),
+  'tail':(('next_span','interval year to month','interval_send'),('next_clock','time(3) with time zone','timetz_send')),
+  'old':"(1,'-0','infinity'),(2,'Infinity','-infinity'),(3,'NaN','1 month -2 days'),(NULL,NULL,NULL),(1,'-0','infinity')",
+  'source':"(501,'3.25','7 days')",'probe':("'2 years 3 months'","'23:59:59.321+05:30'"),'toast':False},
+ VARIABLE_CASES[1]:{
+  'base':(('old_r','real','float4send'),('old_clock','time with time zone','timetz_send'),('sentinel','integer','int4send'),('old_small','smallint','int2send')),
+  'tail':(('new_interval','interval day to second(3)','interval_send'),('new_text','text','textsend'),('new_double','double precision','float8send')),
+  'old':"('-0','24:00:00+05:45',1,-32768),('Infinity','03:00:00-04',NULL,32767),('NaN','12:00:00+00',2,NULL),(NULL,NULL,NULL,NULL),('-0','24:00:00+05:45',1,-32768)",
+  'source':"('4.25','05:00:00+00',501,8)",'probe':("'2 days -1.234 seconds'","'native variable TOAST é'","'-0'"),'toast':True}
+}
+
 
 class WebLab(P.Lab):
     def qname(self,name):
-        assert name in (*P.CASES,P.SENTINEL,LEGACY.name)
+        assert name in (*ALL_CASES,P.SENTINEL,LEGACY.name)
         return self.schema+'.'+name
+    def base(self,name):return VARIABLE[name]['base'] if name in VARIABLE else P.BASE
+    def tail(self,name):return VARIABLE[name]['tail'] if name in VARIABLE else super().tail(name)
+    def creates_toast(self,name):return VARIABLE[name]['toast'] if name in VARIABLE else name==P.CASES[1]
+    def seed(self,name):
+        if name not in VARIABLE:return super().seed(name)
+        v=VARIABLE[name];n=self.qname(name);prefix=self.base(name)
+        for node,source in ((self.names[0],True),(self.names[1],False)):
+            fields=prefix+(self.tail(name) if source else ())
+            self.tx(node,f"CREATE TABLE {n}("+','.join(f'{c} {t} NULL' for c,t,_ in fields)+");",'COMMIT')
+            self.tx(node,f"INSERT INTO {n}("+','.join(c for c,_,_ in prefix)+") VALUES "+(v['source'] if source else v['old'])+";",'COMMIT')
+            self.tx(node,f"CREATE TABLE {self.qname(P.SENTINEL)}(value integer NULL); INSERT INTO {self.qname(P.SENTINEL)} VALUES (7),(7),(NULL);",'COMMIT')
+            if source:self.tx(node,self.probe_insert(name),'COMMIT')
+    def probe_insert(self,name):
+        if name not in VARIABLE:return super().probe_insert(name)
+        return f"INSERT INTO {self.qname(name)}(sentinel,"+','.join(c for c,_,_ in self.tail(name))+") VALUES(9191,"+','.join(VARIABLE[name]['probe'])+");"
+    def prefix_raw(self,node,name):
+        n=self.qname(name)
+        return self.admin(node,f"""SELECT to_jsonb(a)::text FROM pg_attribute a WHERE a.attrelid='{n}'::regclass AND a.attnum>0 AND a.attnum<={len(self.base(name))} ORDER BY a.attnum;
+SELECT c.oid,c.relowner,c.relacl,ns.nspowner,ns.nspacl FROM pg_class c JOIN pg_namespace ns ON ns.oid=c.relnamespace WHERE c.oid='{n}'::regclass;
+SELECT to_jsonb(s)::text FROM pg_shdepend s WHERE s.classid='pg_class'::regclass AND s.objid='{n}'::regclass ORDER BY s.objsubid,s.refobjid,s.deptype;""")
     def exact_expected_sql(self,c,legacy):
         assert c==LEGACY and legacy
         return f'ALTER TABLE {self.qname(c.name)} ADD COLUMN {c.columns[0].name} integer NULL;'
@@ -46,14 +82,15 @@ def review(api,lab,name,selected,mode):
     return r
 
 def exercise(api,lab,name,mode,legacy,writer,reader,source,restored,backup,results):
-    h=lab.h;src,dst=lab.names;desired=P.BASE+lab.tail(name);old=lab.web_state(dst,name,P.BASE,legacy);start=h.N
-    h.check(P.no_toast(old[4]) and P.no_toast(restored[4]) and (P.ordinary_toast(source[4]) if name==P.CASES[1] else P.no_toast(source[4])),'native exact TOAST before state')
-    h.check(len(old[3])==5 and len(set(old[3]))==4 and any('80000000' in row for row in old[3]) and any('7f800000' in row for row in old[3]),'actual signed zero/infinity native bytes and duplicate historical tuple witness')
+    h=lab.h;src,dst=lab.names;base=lab.base(name);desired=base+lab.tail(name);old=lab.web_state(dst,name,base,legacy);start=h.N
+    raw_prefix={node:lab.prefix_raw(node,name) for node in (src,dst,backup)} if name in VARIABLE else None
+    h.check(P.no_toast(old[4]) and P.no_toast(restored[4]) and (P.ordinary_toast(source[4]) if lab.creates_toast(name) else P.no_toast(source[4])),'native exact TOAST before state')
+    h.check(len(old[3])==5 and len(set(old[3]))==4 and any('80000000' in row for row in old[3]) and any(('7f800000' in row or '7ff0000000000000' in row) for row in old[3]),'actual signed zero/infinity native bytes and duplicate historical tuple witness')
     cols=[c for c,_,_ in lab.tail(name)]
     api.compare('ddl');rp=selected_rows(api,lab,name,cols);assert all(x['state']=='SourceOnly' for x in rp.values())
     ids=[rp[c]['differenceId'] or rp[c]['id'] for c in reversed(cols)]
     refused(api,h,ids[:-1],writer,'skipped first additional native ordinal')
-    h.check(lab.web_state(dst,name,P.BASE,legacy)==old,'skipped ordinal no mutation')
+    h.check(lab.web_state(dst,name,base,legacy)==old,'skipped ordinal no mutation')
     api.compare('ddl')
     if mode=='closed' and any(not x['selectable'] for x in rp.values()):
         refused(api,h,ids,writer,'gate closed additional append');kind='closed'
@@ -63,35 +100,53 @@ def exercise(api,lab,name,mode,legacy,writer,reader,source,restored,backup,resul
         else:
             code,e=api.req('apply',body(r,writer,backupConfirmed=False));h.check(code==409 and e.get('code')=='confirmation_required','backup consent refused')
             code,e=api.req('apply',body(r,reader));h.check(code==409 and e.get('code')=='separate_writer','same reader refused')
-            h.check(api.req('review')[1]['revisionId']==r['revisionId'] and lab.web_state(dst,name,P.BASE,legacy)==old,'predispatch rejection retains review and old raw data')
-            outcome=api.apply(r,writer,'committed')
-            h.check(outcome['code']==TERMINAL and outcome['changes']==len(ids),'actual additional commit and selected count')
+            h.check(api.req('review')[1]['revisionId']==r['revisionId'] and lab.web_state(dst,name,base,legacy)==old,'predispatch rejection retains review and old raw data')
+            outcome=None
+            try:
+                status,_=api.req('apply',body(r,writer));h.check(status==202,'additional Apply accepted')
+                outcome=api.wait().get('applyOutcome')
+                h.check(isinstance(outcome,dict) and outcome.get('state')=='committed','apply terminal committed')
+                h.check(outcome.get('code')==TERMINAL and outcome.get('changes')==len(ids),'actual additional commit and selected count')
+            except Exception as failed:
+                state=(outcome or {}).get('state');code=(outcome or {}).get('code');changes=(outcome or {}).get('changes')
+                diagnostic={'state':state if state in ('committed','rejected','rolled_back','unknown') else 'unreported',
+                            'code':code if isinstance(code,str) and re.fullmatch(r'pg_additional_[a-z_]+(?::[a-z_]+)?',code) else None,
+                            'changes':changes if type(changes) is int and 0<=changes<=100000 else None,'failureType':type(failed).__name__}
+                for role,node,prior,fields in (('target',dst,old,base),('source',src,source,desired),('restore',backup,restored,base)):
+                    try:
+                        actual=lab.web_state(node,name,fields,legacy)
+                        diagnostic[role]={'observed':True,'rawEqual':actual==prior,'rowsEqual':actual[3]==prior[3],
+                                          'declarationEqual':actual[2]==prior[2],'physicalEqual':actual[4]==prior[4]}
+                    except Exception as e:diagnostic[role]={'observed':False,'errorType':type(e).__name__}
+                results.append({'case':name,'state':'failed','checks':h.N-start,'diagnostics':diagnostic})
+                print('DIAGNOSTIC additional Apply '+json.dumps(diagnostic),flush=True);raise
             api.assert_consumed(r,writer);api.compare('ddl');h.check(all(x['state']=='Equal' for x in selected_rows(api,lab,name,cols).values()),'fresh normal exact additional suffix compare equal')
             after=lab.web_state(dst,name,desired,legacy)
             h.check(after[2]==source[2] and lab.ordinal(dst,name)==lab.ordinal(src,name),'exact native declaration and appended order')
-            h.check(P.stable_main(old[4],after[4]) and old[1]==after[1] and (P.ordinary_toast(after[4]) if name==P.CASES[1] else after[4]==old[4]),'original main heap physical IDs and exact native TOAST transition')
+            h.check(P.stable_main(old[4],after[4]) and old[1]==after[1] and (P.ordinary_toast(after[4]) if lab.creates_toast(name) else after[4]==old[4]),'original main heap physical IDs and exact native TOAST transition')
             canonical=lambda rows:tuple(sorted(json.dumps(json.loads(row),separators=(',',':')) for row in rows))
             expected=tuple(sorted(json.dumps(json.loads(row)+[None]*len(cols),separators=(',',':')) for row in old[3]))
-            h.check(expected==canonical(after[3]) and lab.rows(dst,name,P.BASE)==old[3],'every old native bit/duplicate/NULL exact; new historical cells NULL')
+            h.check(expected==canonical(after[3]) and lab.rows(dst,name,base)==old[3],'every old native bit/duplicate/NULL exact; new historical cells NULL')
             ref=lab.admin(src,lab.binary_query(name,lab.tail(name),True)).strip()
             observed=lab.tx(dst,lab.probe_insert(name)+lab.binary_query(name,lab.tail(name),True),'ROLLBACK')
             h.check(observed.splitlines()==[ref] and lab.web_state(dst,name,desired,legacy)==after,'independent future native binary probe exact and rolled back')
             h.check(after[5:]==old[5:] and after[0][0][1:3]==old[0][0][1:3] and after[0][1]==old[0][1],'unselected native table, ACL/data/marker unchanged')
             kind='committed'
-    if kind=='closed':h.check(lab.web_state(dst,name,P.BASE,legacy)==old,'closed native target unchanged')
-    h.check(lab.web_state(src,name,desired,legacy)==source and lab.web_state(backup,name,P.BASE,legacy)==restored,'source and actual independent restore exact')
+    if kind=='closed':h.check(lab.web_state(dst,name,base,legacy)==old,'closed native target unchanged')
+    h.check(lab.web_state(src,name,desired,legacy)==source and lab.web_state(backup,name,base,legacy)==restored,'source and actual independent restore exact')
+    if raw_prefix is not None:h.check(all(lab.prefix_raw(node,name)==value for node,value in raw_prefix.items()),'exact retained raw native prefix attributes, selected table/schema ACLs, grants/dependency ownership and source/restore unchanged')
     results.append({'case':name,'state':kind,'checks':h.N-start})
     if legacy:
         start=h.N;api.compare('ddl');c=LEGACY;row=selected_rows(api,lab,c.name,[c.columns[0].name])[c.columns[0].name];assert row['state']=='SourceOnly'
         names=(c.name,P.SENTINEL,name);initial=lab.state_columns(dst,names);old_rows=lab.old_rows(dst,c);old_physical=lab.physical(dst,c.name);ordinal=lab.ordinal(dst,c.name);unrelated=lab.unrelated(dst,c.name,names)
-        main_fields=desired if kind=='committed' else P.BASE;main_before=lab.rows(dst,name,main_fields);toast_before=P.toast(lab,dst,name)
+        main_fields=desired if kind=='committed' else base;main_before=lab.rows(dst,name,main_fields);toast_before=P.toast(lab,dst,name)
         r=exact_review(api,h,lab,c,[row['differenceId'] or row['id']],True,True)
         h.check(not r['ddl'].get(EVIDENCE),'legacy int4 not relabelled as additional')
         outcome=api.apply(r,writer,'committed');h.check(outcome['code']=='ok' and outcome['changes']==1,'legacy normal terminal preserved')
         api.assert_consumed(r,writer);api.compare('ddl');h.check(selected_rows(api,lab,c.name,[c.columns[0].name])[c.columns[0].name]['state']=='Equal','legacy fresh comparison equal')
         h.check(lab.ordinal(dst,c.name)[:len(ordinal)]==ordinal and lab.catalog(dst,c.name)==lab.catalog(src,c.name) and lab.old_rows(dst,c)==old_rows and lab.physical(dst,c.name)==old_physical and lab.admin(dst,f'SELECT count(*) FROM {lab.qname(c.name)} WHERE {c.columns[0].name} IS NOT NULL;')=='0','legacy native old rows and new NULL exact')
         h.check(lab.unrelated(dst,c.name,names)==unrelated and lab.snapshot_exact(dst)[0][1:3]==initial[0][0][1:3] and lab.rows(dst,name,main_fields)==main_before and P.toast(lab,dst,name)==toast_before,'legacy leaves additional native bytes/TOAST/ACL untouched')
-        h.check(lab.web_state(src,name,desired,legacy)==source and lab.web_state(backup,name,P.BASE,legacy)==restored,'legacy source and restore exact')
+        h.check(lab.web_state(src,name,desired,legacy)==source and lab.web_state(backup,name,base,legacy)==restored,'legacy source and restore exact')
         results.append({'case':c.name,'state':'committed','checks':h.N-start})
 
 
@@ -105,7 +160,7 @@ def one(h,root,frozen,out,name,legacy,mode,results):
         lab.seed(name)
         if legacy:seed_ordinary(lab,(LEGACY,),())
         backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
-        source=lab.web_state(src,name,P.BASE+lab.tail(name),legacy);restored=lab.web_state(backup,name,P.BASE,legacy);old=lab.web_state(dst,name,P.BASE,legacy)
+        base=lab.base(name);source=lab.web_state(src,name,base+lab.tail(name),legacy);restored=lab.web_state(backup,name,base,legacy);old=lab.web_state(dst,name,base,legacy)
         h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and old[2:4]==restored[2:4],'actual restored target old declaration and exact binary tuple bytes')
         if legacy:h.check(lab.catalog(dst,LEGACY.name)==lab.catalog(backup,LEGACY.name) and lab.all_rows(dst,LEGACY.name)==lab.all_rows(backup,LEGACY.name),'legacy original restored shape/data')
         with ExitStack() as stack:
@@ -134,11 +189,16 @@ def one(h,root,frozen,out,name,legacy,mode,results):
             assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB
             h.cmd(['docker','network','rm',h.NETS[0]])
         h.check(inventory(h)==before,'exact owned Docker inventory restored')
+def chosen_cases(requested):
+    cases=tuple(c for c in ALL_CASES if c in requested) if requested else P.CASES
+    assert cases and (not requested or len(cases)==len(requested))
+    return cases,any(name in P.CASES for name in cases)
+
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',choices=P.CASES);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',choices=ALL_CASES);a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated PG additional append normal Web selector required')
-    cases=tuple(c for c in P.CASES if not a.case or c in a.case);assert cases and (not a.case or len(cases)==len(a.case))
+    cases,legacy=chosen_cases(a.case)
     root=a.candidate.resolve();frozen=exact_build(root,a.src)
     assert shutil.disk_usage(root).free>=120*2**30 and shutil.disk_usage('/').free>=35*2**30
     assert next(int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:'))>=12*1024**2
@@ -147,10 +207,10 @@ def main():
     h.cmd(['docker','image','inspect',h.PG_IMAGE]);before=inventory(h)
     out=Path(tempfile.mkdtemp(prefix='f103-pg-additional-append-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[];failure=None
     try:
-        for i,name in enumerate(cases):one(h,root,frozen,out,name,i==0,a.mode,results)
+        for i,name in enumerate(cases):one(h,root,frozen,out,name,legacy and i==0,a.mode,results)
     except Exception as e:failure=type(e).__name__;raise
     finally:
         receipt={'engine':'PostgreSql','candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'failureType':failure,'checks':h.N,'inventoryUnchanged':inventory(h)==before,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
-    assert len(results)==len(cases)+1 and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
+    assert len(results)==len(cases)+int(legacy) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()
