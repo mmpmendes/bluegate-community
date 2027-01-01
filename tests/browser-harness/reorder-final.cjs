@@ -39,8 +39,8 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),path
   assert.equal(observed.restoredBackup,testSecret);
   assert.equal(await p.inputValue('#restoredBackup'),'');
   assert(!(await p.innerText('#plan')).includes(testSecret));
-  assert.match(await p.innerText('#planEligibility'),/Apenas revisão não executável/);
-  assert.match(await p.innerText('#planSqlDescription'),/apenas comentários/);
+  assert.match(await p.innerText('#planEligibility'),/Reconstrução: confirmação própria/);
+  assert.match(await p.innerText('#planSqlDescription'),/A revisão não é um script executável.*apenas para revisão.*aplicação permanece indisponível quando não qualificada/);
   assert.equal(await p.textContent('#sql'),script);
   assert(await p.isHidden('#approvalFields'));
   assert(await p.isDisabled('#apply'));

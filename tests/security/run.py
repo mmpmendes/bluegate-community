@@ -59,7 +59,7 @@ def assert_own(name):
 def freeport():
     with socket.socket() as s:s.bind(("127.0.0.1",0));return s.getsockname()[1]
 def cleanup_container(name):
-    try:assert_own(name);cmd(["docker","rm","-f",name])
+    try:assert_own(name);cmd(["docker","rm","-f","-v",name])
     except Exception:pass
 def waitfor(fn,seconds=120):
     until=time.monotonic()+seconds
