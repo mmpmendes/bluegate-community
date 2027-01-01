@@ -29,7 +29,7 @@ internal static void Run(){
     ImmutableArray<ImmutableArray<long?>> values=[[9],[9],[int.MinValue],[int.MaxValue]];
     var rows=PostgreSqlAdapter.MakeNullableAppendRows(values,prefix,0)!;
     var draft=PostgreSqlAdapter.BindNullableAppendDraft(appendReport,selection,src,dst,rows);
-    Check(draft is not null&&!draft.CanApply&&!PostgreSqlAdapter.NullableAppendNativeGatePassed,"nullable append exact closed draft");
+    Check(draft is not null&&!draft.CanApply&&PostgreSqlAdapter.NullableAppendNativeGatePassed,"nullable append native admitted but standalone draft non-executable");
     Check(draft!.Selected.SequenceEqual([b.Id,c.Id,d.Id])&&draft.Commands.SequenceEqual([
       "ALTER TABLE \"bg_columns\".\"bg_col_append_ints\" ADD COLUMN \"tail_small\" pg_catalog.int2 NULL;",
       "ALTER TABLE \"bg_columns\".\"bg_col_append_ints\" ADD COLUMN \"tail_int\" pg_catalog.int4 NULL;",
@@ -81,8 +81,8 @@ internal static void Run(){
     var middleReport=PostgreSqlAdapter.Compare(middleSource,right) with{SourceEndpoint=se,TargetEndpoint=te};
     Check(StaticPlanBlocked(middleReport,singleRequest with{SourceFingerprint=middleSource.Fingerprint}),"nullable append Web rejects incompatible native visible ordinal");
     var forged=synthetic with{Changes=synthetic.Changes.Select(c=>c with{SelectionGranularity="Independent ordered PostgreSQL nullable append (typed review)"}).ToImmutableArray()};
-    Check(PostgreSqlAdapter.IsNullableAppendWebReview(forged)&&!PostgreSqlAdapter.NullableAppendWebQualified&&
-        PostgreSqlAdapter.PrepareNullableAppendWebExecution(forged,appendReport) is null,"nullable append Web closed typed gate and detached metadata cannot dispatch");
+    Check(PostgreSqlAdapter.IsNullableAppendWebReview(forged)&&PostgreSqlAdapter.NullableAppendWebQualified&&
+        PostgreSqlAdapter.PrepareNullableAppendWebExecution(forged,appendReport) is null,"nullable append Web admitted typed gate still refuses detached metadata");
     return;
 }
 

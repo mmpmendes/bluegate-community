@@ -8,7 +8,11 @@ public sealed partial class PostgreSqlAdapter
 {
     // Dedicated F1-03.2 candidate. No existing generic ADD path is altered.
     // This describes only native independent heap append operations, not writer authority.
-    internal static bool NullableAppendNativeGatePassed=>false;
+    // Native lab 5abb550 (9 typed +16 independent checks), receipt
+    // a619e0d1b27b1ac255819baf83c1a6490376bc34156f7f5d4886ce0f7fec7359.
+    // Admits only the exact ordinary int2/int4/int8 appended suffix to the
+    // opaque reviewed Web route. The broad type families remain unqualified.
+    internal static bool NullableAppendNativeGatePassed=>true;
     internal sealed record NullableAppendColumn(string Name,int Position,long TypeOid,string NativeType,bool NotNull,ulong Version);
     internal sealed record NullableAppendNative(IdentityEnvironment Environment,EndpointIdentity Endpoint,ObjectKey Table,long RelationOid,long FileNode,long RowTypeOid,long ArrayTypeOid,
         ImmutableArray<NullableAppendColumn> Columns);

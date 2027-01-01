@@ -36,7 +36,7 @@ internal static class PgNullableAppendWebPolicyTests
         var multi=Report(a,b);var generic=Plan(multi);
         Check(Prepare(generic,multi) is null,"Web DdlApply blocks detached generic multi-column append");
         var forged=generic with{Changes=generic.Changes.Select(c=>c with{SelectionGranularity="Independent ordered PostgreSQL nullable append (typed review)"}).ToImmutableArray()};
-        Check(Prepare(forged,multi) is null,"Web DdlApply blocks forged typed append and closed gate");
+        Check(Prepare(forged,multi) is null,"Web DdlApply blocks forged typed append without captured review");
         var gap=Report(Column("gap",3));Check(Prepare(Plan(gap),gap) is null,"Web DdlApply rejects skipped ordinal rather than ignoring it");
     }
 }
