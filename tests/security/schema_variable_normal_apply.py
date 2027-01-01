@@ -24,6 +24,10 @@ SELECTOR='BLUEGATE_SCHEMA_VARIABLE_NORMAL_APPLY_ONLY'
 
 def execution_review(api,lab,case,backup_conn,backup_db):
     h=lab.h;api.compare('ddl');root_id,read=review(api,lab,case)
+    wrong_hash='0'*64 if read['reviewSha256']!='0'*64 else '1'*64
+    code,error=api.req(ROUTE+'review-execution',{'catalogId':root_id,'readReviewSha256':wrong_hash,'restoredBackup':backup_conn})
+    h.check(code==409 and error.get('code')=='schema_group_execution_review','mismatching read-only review hash refused')
+    code,still=api.req(ROUTE+'preview');h.check(code==200 and still['preview']['reviewSha256']==read['reviewSha256'],'pre-dispatch hash refusal preserves exact read-only review')
     code,_=api.req(ROUTE+'review-execution',{'catalogId':root_id,'readReviewSha256':read['reviewSha256'],'restoredBackup':backup_conn})
     h.check(code==202,'dedicated opaque execution review accepted with actual restored backup')
     h.check(api.wait()['state']=='complete','native execution review completed')
@@ -40,12 +44,12 @@ def payload(envelope,writer):
             'reviewed':True,'backupConfirmed':True,'maintenanceConfirmed':True,'wholeGroupConfirmed':True,'writer':writer}
 
 
-def apply(api,h,body,expected,expected_codes):
+def apply(api,h,body,expected,expected_codes,expected_changes=0):
     code,_=api.req(ROUTE+'apply',body);h.check(code==202,'dedicated typed Apply dispatch accepted')
     result=api.wait().get('applyOutcome',{});state=result.get('state');reason=result.get('code','')
     safe_reason=reason if isinstance(reason,str) and re.fullmatch('[a-zA-Z0-9_:.-]{1,128}',reason) else 'redacted'
     print('Ordinary group terminal:',state if state in ('committed','rejected','rolled_back','unknown') else 'unrecognised',safe_reason,flush=True)
-    h.check(state==expected and reason in expected_codes and (type(result.get('changes')) is int and result['changes']>0 if expected=='committed' else result.get('changes')==0),'typed ordinary group terminal '+expected)
+    h.check(state==expected and reason in expected_codes and type(result.get('changes')) is int and result['changes']==expected_changes and (expected_changes>0 if expected=='committed' else expected_changes==0),'typed ordinary group terminal '+expected)
     code,error=api.req(ROUTE+'apply',body);h.check(code==409 and error.get('code')=='schema_group_execution_confirmation','accepted execution revision consumed; replay refused')
     return result
 
@@ -89,7 +93,7 @@ def run_case(api,lab,case,backup,backup_db,backup_before,backup_conn,tp,negative
         h.check(lab.snapshot(dst,partial)==collision and lab.admin(dst,f'SELECT n FROM {schema}.{table};')=='991','late collision rejection preserves exact conflicting object and data')
         h.check(lab.snapshot(src,[case])==source and lab.snapshot(backup,partial,db=backup_db)==backup_before,'late rejection preserves source and independent restore')
         return
-    apply(api,h,payload(r,writer),'committed',committed)
+    apply(api,h,payload(r,writer),'committed',committed,sum(x['state']=='Absent' for x in r['preview']['ordered']))
     after=lab.snapshot(dst,[case]);idx=lab.scopes.index(schema)
     h.check(lab.logical(src,schema)==lab.logical(dst,schema),'fresh independent native catalogue equals selected source graph')
     expected_rows=parent_rows+('',)*(n-1) if existing else ('',)*n
