@@ -36,10 +36,20 @@ class WidenWebTests(unittest.TestCase):
         self.assertFalse(apply_body(r,'writer',b,True,SQL_CASES[3],False)['rewriteConfirmed'])
         self.assertFalse(apply_body(r,'writer',b,True,SQL_CASES[0])['rewriteConfirmed'])
         self.assertNotIn('rewriteConfirmed',apply_body(r,'writer',b,False,SQL_CASES[0]))
+    def test_pg_canonical_numeric_temporal_sql(self):
+        lab=WebWidenLab(H(),'PostgreSql')
+        expected={'bg_col_widen_numeric':'pg_catalog.numeric(14,4)','bg_col_widen_numeric_neg':'pg_catalog.numeric(8,1)','bg_col_widen_numeric_pos':'pg_catalog.numeric(5,6)','bg_col_widen_time':'pg_catalog.time(6)','bg_col_widen_timestamp':'pg_catalog.timestamp(6)','bg_col_widen_timestamptz':'pg_catalog.timestamptz(6)'}
+        for c in lab.cases:
+            if c.name in expected:self.assertTrue(lab.expected_sql(c).endswith('TYPE '+expected[c.name]+';'))
     def test_cases_match_native_reference(self):
         a=WebWidenLab(H(),'SqlServer');b=WebWidenLab(H(),'PostgreSql')
-        self.assertEqual(a.cases[:5],SQL_CASES[:5])
-        self.assertEqual(b.cases[:2],PG_CASES[:2])
+        self.assertEqual(a.cases[:-3],SQL_CASES)
+        self.assertEqual(b.cases[:-3],tuple(c for c in PG_CASES if c.name!='bg_col_widen_bigint'))
+        self.assertEqual(len(a.cases[:-3]),10)
+        self.assertEqual(len(b.cases[:-3]),8)
+        self.assertTrue(rewrite(SQL_CASES[-1]))
+        self.assertTrue(rewrite(PG_CASES[3]))
+        self.assertFalse(rewrite(PG_CASES[-1]))
         for lab in (a,b):
             self.assertEqual([c.name for c in lab.cases[-3:]],[LEGACY,REVERSE,STALE])
             self.assertFalse(rewrite(lab.legacy))

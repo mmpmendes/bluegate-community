@@ -60,7 +60,7 @@ class Bridge:
 class WebWidenLab(WidenLab):
     def __init__(self,h,engine):
         super().__init__(h,engine)
-        selected=PG_CASES[:2] if self.pg else SQL_CASES[:5]
+        selected=tuple(c for c in PG_CASES if c.name!='bg_col_widen_bigint') if self.pg else SQL_CASES
         base=selected[0]
         if self.pg:
             self.legacy=replace(base,name=LEGACY,old_type='character varying(12)',new_type='character varying(48)',nullable=False,with_id=False)
@@ -75,8 +75,15 @@ class WebWidenLab(WidenLab):
         if self.pg:
             t={'integer':'pg_catalog.int4','bigint':'pg_catalog.int8'}.get(c.new_type)
             if t is None:
-                m=re.fullmatch(r'character varying\((\d+)\)',c.new_type);assert m
-                t='pg_catalog.varchar('+m.group(1)+')'
+                if m:=re.fullmatch(r'character varying\((\d+)\)',c.new_type):
+                    t='pg_catalog.varchar('+m.group(1)+')'
+                elif m:=re.fullmatch(r'numeric\((\d+),(-?\d+)\)',c.new_type):
+                    t='pg_catalog.numeric('+m.group(1)+','+m.group(2)+')'
+                elif m:=re.fullmatch(r'(time|timestamp)\((\d+)\) (without|with) time zone',c.new_type):
+                    kind,scale,zone=m.groups()
+                    assert kind=='timestamp' or zone=='without'
+                    t='pg_catalog.'+('timestamptz' if zone=='with' else kind)+'('+scale+')'
+                else:raise AssertionError('unqualified PostgreSQL widening type')
             return f'ALTER TABLE {n} ALTER COLUMN payload TYPE {t};'
         typ=c.new_type
         if c.family in ('character','unicode'):
@@ -85,7 +92,11 @@ class WebWidenLab(WidenLab):
             typ+=' COLLATE '+coll
         return f'ALTER TABLE {n} ALTER COLUMN payload {typ}'+(' NULL' if c.nullable else ' NOT NULL')+';'
 
-def rewrite(case):return case.family in ('integer','numeric','temporal')
+def rewrite(case):
+    # All proved SQL native integer/numeric/temporal recuts require explicit
+    # may-rewrite consent. PG same-zone time/timestamp precision preserves
+    # representation; PG scale and integer changes require native rewrite.
+    return case.family in ('integer','numeric') or case.family=='temporal' and not case.with_id
 
 def row(api,lab,c):
     code,page=api.req(f'ddl/page?filter=All&offset=0&limit=100&search={c.name}')
