@@ -779,6 +779,47 @@ Check(PostgreSqlAdapter.ExplainConstraintApply(puPlan,puReport) is null,"PG UNIQ
         "PG UNIQUE CLUSTER cannot select target PRIMARY KEY even with same name");
     Check(PostgreSqlAdapter.SelectClusterUniqueKey(PvReport(src,src.Select(o=>o.Id==puIndex.Id?PgIndexEvidence(true,true,("vtest","heap","uq_id","other",new[]{"id"},false)):o).ToArray(),puContext,puContext),puKey) is null,
         "PG UNIQUE CLUSTER requires exact destination index ownership");
+
+    // Complete synthetic native shape; source is truly marked as observed
+    // in this model, never assigned ordinary-key evidence to enable Apply.
+    string[] nativeContext=[..puContext,PostgreSqlAdapter.PrimaryCreationEnvironmentEvidence];
+    var missingNative=PvReport(src,dst,nativeContext,[..nativeContext,..absentCoverage]) with
+        {SourceEndpoint=new("source","lab"),TargetEndpoint=new("target","lab")};
+    var left=new PostgreSqlAdapter.ClusterPreferenceObservation(pvTable,puKey,puCol.Key.Name,"dbcmp_writer",
+        "UNIQUE (id)","CREATE UNIQUE INDEX uq_id ON vtest.heap USING btree (id)",true,
+        new("100",10,11,12,13,14,15),missingNative.Source,[-8,2,4],PostgreSqlAdapter.ClusterKeyKind.UniqueConstraint);
+    var right=new PostgreSqlAdapter.ClusterMissingHeapObservation(pvTable,puCol.Key.Name,"dbcmp_writer",
+        "200",20,21,22,missingNative.Target,[-7,6,9]);
+    var draft=PostgreSqlAdapter.PrepareClusterUniqueMissingDraft(missingNative,left,right);
+    Check(draft is not null&&draft.KeyKind==PostgreSqlAdapter.ClusterKeyKind.UniqueConstraint&&
+        draft.Command=="SET LOCAL default_tablespace = '';\nALTER TABLE ONLY \"vtest\".\"heap\" ADD CONSTRAINT \"uq_id\" UNIQUE (\"id\");"&&
+        !draft.CanApply,"PG marked-source missing UNIQUE distinct closed logical draft");
+    Check(draft!.Expected.Objects.Single(o=>o.Id==pvTable.Id).Definition==missingNative.Target.Objects.Single(o=>o.Id==pvTable.Id).Definition&&
+        draft.Expected.Objects.Single(o=>o.Id==puCol.Id).Definition==missingNative.Target.Objects.Single(o=>o.Id==puCol.Id).Definition,
+        "PG marked-source missing UNIQUE preserves table effective default replica identity and NOT NULL");
+    Check(draft.Expected.CoverageLimits.Contains(puEvidence!)&&!missingNative.Source.CoverageLimits.Contains(puEvidence!)&&
+        !missingNative.Target.CoverageLimits.Contains(puEvidence!), "PG marked-source missing UNIQUE only expects new unmarked target ordinary proof");
+    Check(PostgreSqlAdapter.PrepareClusterUniqueMissingDraft(missingNative,left with{KeyKind=PostgreSqlAdapter.ClusterKeyKind.PrimaryKey},right) is null,
+        "PG marked-source missing UNIQUE rejects PK substitution");
+    Check(PostgreSqlAdapter.PrepareClusterUniqueMissingDraft(missingNative,left,right with{Rows=[1,1]}) is null,
+        "PG marked-source missing UNIQUE duplicate rows rejected");
+    var created=left with {Clustered=false,Catalog=draft.Expected,Physical=new("200",20,21,31,32,22,33),Rows=right.Rows};
+    Check(PostgreSqlAdapter.CheckClusterKeyCreated(draft,right,created),"PG marked-source UNIQUE exact separate logical result");
+    Check(!PostgreSqlAdapter.CheckClusterKeyCreated(draft,right,created with{KeyKind=PostgreSqlAdapter.ClusterKeyKind.PrimaryKey}),
+        "PG marked-source UNIQUE result cannot introduce PK");
+    Check(!PostgreSqlAdapter.CheckClusterKeyCreated(draft,right,created with{Rows=left.Rows}),
+        "PG marked-source UNIQUE preserves destination data, not source data");
+    Check(PostgreSqlAdapter.PrepareClusterUniqueExistingDraft(missingNative,left,created,PostgreSqlAdapter.ClusterPreferenceAction.MarkPreference) is null,
+        "PG physical review impossible before fresh comparison of logical key");
+    var equivalent=PostgreSqlAdapter.Compare(left.Catalog,created.Catalog) with
+        {SourceEndpoint=missingNative.SourceEndpoint,TargetEndpoint=missingNative.TargetEndpoint};
+    var mark=PostgreSqlAdapter.PrepareClusterUniqueExistingDraft(equivalent,left,created,PostgreSqlAdapter.ClusterPreferenceAction.MarkPreference);
+    var rewrite=PostgreSqlAdapter.PrepareClusterUniqueExistingDraft(equivalent,left,created,PostgreSqlAdapter.ClusterPreferenceAction.RewriteHeapOnce);
+    Check(mark?.Command=="ALTER TABLE \"vtest\".\"heap\" CLUSTER ON \"uq_id\";"&&
+        rewrite?.Command=="CLUSTER \"vtest\".\"heap\" USING \"uq_id\";"&&mark.ReviewSha256!=rewrite.ReviewSha256,
+        "PG fresh equivalent UNIQUE separate native marker and physical rewrite reviews");
+    Check(PostgreSqlAdapter.PrepareClusterUniqueExistingDraft(equivalent,left,created with{KeyKind=PostgreSqlAdapter.ClusterKeyKind.PrimaryKey},
+        PostgreSqlAdapter.ClusterPreferenceAction.MarkPreference) is null,"PG physical UNIQUE review rejects target PK substitution");
 }
 
 

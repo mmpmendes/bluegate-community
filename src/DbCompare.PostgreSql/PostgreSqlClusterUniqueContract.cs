@@ -110,4 +110,29 @@ public sealed partial class PostgreSqlAdapter
             PrepareUniqueApply(plan,report) is not {} spec||spec.Table!=selection.Table||spec.RequiredOwner!=selection.Owner)return null;
         return spec;
     }
+
+    // Native marked-source missing-key case: the shared observer provides the
+    // real source flag/identity and independent target absence/row witness.
+    // This wrapper prevents a PRIMARY KEY from entering the UNIQUE route and
+    // keeps the exact logical draft distinct from subsequent physical actions.
+    internal static ClusterKeyCreationDraft? PrepareClusterUniqueMissingDraft(ComparisonReport report,
+        ClusterPreferenceObservation source,ClusterMissingHeapObservation target)
+    {
+        if(source.KeyKind!=ClusterKeyKind.UniqueConstraint||
+            SelectClusterUniqueKey(report,source.Constraint) is not {TargetState:ClusterUniqueTargetState.MissingConstraint} selection||
+            selection.Table!=source.Table||selection.Column.Name!=source.Column||selection.Owner!=source.Owner)return null;
+        return PrepareClusterKeyCreationDraft(report,source,target,ClusterKeyKind.UniqueConstraint);
+    }
+
+    // The already-equivalent case cannot return SQL to recreate a key. The
+    // shared native contract requires a fresh identity and exact action digest
+    // for each distinct metadata preference or one-time physical rewrite.
+    internal static ClusterPreferenceDraft? PrepareClusterUniqueExistingDraft(ComparisonReport report,
+        ClusterPreferenceObservation source,ClusterPreferenceObservation target,ClusterPreferenceAction action)
+    {
+        if(source.KeyKind!=ClusterKeyKind.UniqueConstraint||target.KeyKind!=ClusterKeyKind.UniqueConstraint||
+            SelectClusterUniqueKey(report,source.Constraint) is not {TargetState:ClusterUniqueTargetState.ExistingEquivalentConstraint} selection||
+            selection.Table!=source.Table||selection.Column.Name!=source.Column||selection.Owner!=source.Owner)return null;
+        return PrepareClusterPreferenceDraft(report,source,target,action);
+    }
 }
