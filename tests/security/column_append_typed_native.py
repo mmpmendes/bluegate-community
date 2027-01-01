@@ -54,7 +54,7 @@ def run_batch(h,engine,positives,negative,root,driver,out,results,pg_pass):
         with ExitStack() as stack:
             sp,tp,rp=(stack.enter_context(h.relay_endpoint(engine,node,h.NETS[0])) for node in (src,dst,backup));assert len({sp,tp,rp})==3
             source_conn=h.connection(engine,sp,'dbcmp_reader',h.READ);target_conn=h.connection(engine,tp,'dbcmp_reader',h.READ);owner=h.connection(engine,tp,OWNER,h.WRITE)
-            for name in (*negative,*(c.name for c in positives)):
+            for name in (*(negative if not lab.pg else ()),*(c.name for c in positives)):
                 n0=h.N;case=next((c for c in positives if c.name==name),None);is_negative=case is None
                 initial=lab.state_columns(dst,names);unselected=lab.unrelated(dst,name,names)
                 params={'source':source_conn,'target':target_conn,'table':name}
@@ -101,16 +101,16 @@ def main():
     h.cmd(['docker','image','inspect',h.PG_IMAGE if a.engine=='PostgreSql' else h.SQL_IMAGE]);before=inventory(h)
     eligible=PG_CASES[:1] if a.engine=='PostgreSql' else SQL_CASES
     positives=tuple(c for c in eligible if not a.case or c.name in a.case)
-    # PG first qualified positive isolated; ordinal negatives remain native
-    # references until its test-driver contract explicitly binds them.
-    negative=() if a.engine=='PostgreSql' else tuple(x for x in NEGATIVE if not a.case or x in a.case)
-    assert positives or negative
-    assert not a.case or len(positives)+len(negative)==len(a.case)
+    # PG driver itself checks all three optional independent negative
+    # scopes in the same frozen comparison, never separate mutations.
+    negative=NEGATIVE if a.engine=='PostgreSql' else tuple(x for x in NEGATIVE if not a.case or x in a.case)
+    assert positives or (negative and a.engine=='SqlServer')
+    assert not a.case or len(positives)+(0 if a.engine=='PostgreSql' else len(negative))==len(a.case)
     out=Path(tempfile.mkdtemp(prefix='f1-column-typed-driver-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[]
     try:
         run_batch(h,a.engine,positives,negative,root,frozen[1],out,results,a.pg_pass)
     finally:
         receipt={'engine':a.engine,'candidateCommit':frozen[0],'src':a.src,'driverSha256':frozen[2],'providerSha256':frozen[3],'fixtureSha256':sha(Path(__file__)),'results':results,'harnessChecks':h.N,'inventoryUnchanged':inventory(h)==before,'sourceAndBuildUnchanged':exact_candidate(root,a.src,a.engine)==frozen,'scope':'Closed native typed driver and independent restore only, not Web admission'}
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
-    assert len(results)==len(positives)+len(negative) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
+    assert len(results)==len(positives)+(0 if a.engine=='PostgreSql' else len(negative)) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()
