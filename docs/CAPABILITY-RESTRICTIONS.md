@@ -81,6 +81,8 @@ Não equivale a criar uma PK/UNIQUE em tabela existente ou reorganizar índices 
 
 ## Adicionar coluna nullable simples
 
+**F1-03 — adição ordinal de várias colunas:** a seleção deve corresponder a um prefixo contíguo do sufixo em falta, preservando a ordem real. SQL Server admite os tipos ordinários finitos comprovados no recorte; PostgreSQL admite o recorte inteiro tipado e conserva o percurso legado simples. O Apply não trata uma posição intermédia ou um salto como igual; estes casos exigem reconstrução separada. 253 verificações Web reais (161 SQL Server + 92 PostgreSQL) aprovadas no candidato. [Âmbito, limites e recibos](F1-03-COLUMN-OPERATIONS-EVIDENCE.md#add-nullable-com-ordem-exata--recorte-web-qualificado).
+
 - **SQL Server:** **Sim, aplica** uma coluna nova independente que aceita `NULL`, de tipo nativo comprovado, a tabela ordinária compatível. Sem default, computed, identity, geração, metadata especial ou efeitos indiretos não comprovados. A adição pode deixar diferença de ordinal; o motor acrescenta a coluna, não reconstrói a tabela.
 - **PostgreSQL:** **Sim, aplica** uma coluna nova independente que aceita `NULL`, de tipo nativo comprovado (`pg_catalog`), sem default, identity, expressão generated ou sequence owned, a tabela ordinária compatível.
 
