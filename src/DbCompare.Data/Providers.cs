@@ -143,7 +143,12 @@ SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL,NULL,'VIEW ANY DEFINITION')=1
             "SELECT count(*) FROM pg_catalog.pg_event_trigger WHERE evtenabled <> 'D'");
         // COUNT_BIG/count(*) both return bigint. Missing or unexpected
         // scalar values are uncertainty, not evidence that no trigger exists.
-        var observed=await q.ExecuteScalarAsync(token);
+        RequireDdlTriggerCount(await q.ExecuteScalarAsync(token));
+    }
+    // Shared typed decision used by every actual observation. This is not a
+    // permission grant, and a zero count alone does not prove global exclusion.
+    internal static void RequireDdlTriggerCount(object? observed)
+    {
         if(observed is not long count||count<0)
             throw new PlanBlockedException("ddl_trigger_visibility","Complete DDL trigger observation is required; export only if unavailable.");
         if(count!=0)

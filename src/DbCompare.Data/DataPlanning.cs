@@ -17,6 +17,8 @@ public sealed class DataPlanning
         var (manifest,store)=RowStore.Open(job,true);using var ownedStore=store;
         if(manifest.Engine!=source.Engine)throw new PlanBlockedException("cross_engine","Data comparison engine differs");
         if(manifest.ReportOnly)throw new PlanBlockedException("report_only",manifest.ReportOnlyReason??"Data comparison is report-only");
+        if(!RelationIdentityGuard.ManifestIdentitiesComplete(manifest))
+            throw new PlanBlockedException("relation_identity_unavailable","Table identity cannot be established; recompare with sufficient metadata visibility.");
         if(selected.IsEmpty)throw new PlanBlockedException("empty_selection","Select at least one row or cell difference");
         var selectedIds=selected.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
         if(selectedIds.Length>100_000)throw new PlanBlockedException("selection_limit","Data preview selection exceeds 100,000 differences; create reviewed batches");

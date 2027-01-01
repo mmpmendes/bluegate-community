@@ -13,6 +13,23 @@ public sealed record NullabilityExecution(string Sql,ObjectKey Table,ImmutableAr
 // from that observation; never execute arbitrary SQL from a report or plan.
 public static class SqlServerNullabilityApply
 {
+    // Expected JSON covers the new definitions. The two selected objects are
+    // excluded from the generic unchanged-object check, including their edges.
+    public static bool PreservesSelectedMetadata(ObjectKey column,
+        IReadOnlyDictionary<string, CatalogObject> before, IReadOnlyDictionary<string, CatalogObject> after)
+    {
+        if (column.Kind != ObjectKind.Column || string.IsNullOrEmpty(column.Parent)) return false;
+        var table = new ObjectKey(ObjectKind.Table, column.Schema, column.Parent);
+        return Matches(table, []) && Matches(column, [table.Id]);
+
+        bool Matches(ObjectKey key, ImmutableArray<string> dependencies) =>
+            before.TryGetValue(key.Id, out var previous) && after.TryGetValue(key.Id, out var current) &&
+            previous.Key == key && current.Key == key && previous.Supported && current.Supported &&
+            previous.UnsupportedReason is null && current.UnsupportedReason is null &&
+            !previous.Dependencies.IsDefault && !current.Dependencies.IsDefault &&
+            previous.Dependencies.SequenceEqual(dependencies) && current.Dependencies.SequenceEqual(dependencies);
+    }
+
     private sealed record Observation(DropObservation Source,DropObservation Target);
     private static readonly ConditionalWeakTable<ComparisonReport,Observation> Observations=new();
     internal static void Remember(ComparisonReport report,DropObservation? source,DropObservation? target)

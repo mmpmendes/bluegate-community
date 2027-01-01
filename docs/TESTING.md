@@ -2,6 +2,30 @@
 
 As suites executáveis `DbCompare.Core.Tests`, `DbCompare.Data.Tests`, `DbCompare.SqlServer.Tests` e `DbCompare.PostgreSql.Tests` usam dados sintéticos e não necessitam de BD. Ver os comandos de build/execução no README.
 
+## Preencher NULL com DEFAULT existente
+
+**Recortes funcionais validados localmente, em revisão.** As duas provas foram efetuadas em candidatos locais distintos, usando exclusivamente bases descartáveis; não são um resultado de CI, uma regressão integral do candidato combinado ou uma prova universal de suporte a DEFAULT.
+
+| Motor e recorte | Prova funcional real | Preservação observada |
+|---|---|---|
+| PostgreSQL 17, única coluna `int4`, mesmo DEFAULT inteiro literal não negativo existente | Comparação e revisão pela interface normal, consentimento explícito, aplicação confirmada e nova comparação igual. Dois NULL foram preenchidos com o literal 7 e a coluna passou a NOT NULL. | Origem, valores não nulos e objetos não selecionados intactos; DEFAULT e identidades físicas observadas preservados. |
+| SQL Server 2022, única coluna `int`, mesma constraint DEFAULT nomeada e literal determinístico existente | Comparação e revisão normal, escritor distinto ordinário já elegível, efeito exato aprovado e backup/restauro verificado, commit real e nova comparação igual. Dois NULL foram preenchidos com o literal 7 e a coluna passou a NOT NULL. | Origem, valores não nulos, catálogo e objetos não selecionados intactos; identidade da tabela e da constraint DEFAULT e atribuições de permissões observadas preservadas. |
+
+Os dois caminhos são operações tipadas separadas do aperto de NOT NULL sem preencher valores. São necessários seleção única, limite de 10 000 linhas, autorização nativa, confirmação explícita da alteração dos dados e todas as guardas de identidade, catálogo, bloqueio, revisão e transação. A prova SQL Server não qualifica um perfil de aperto direto com ACL explícita relevante nem certifica cobertura integral de direitos efetivos. As provas de commit não substituem testes negativos, rollback, concorrência, regressão integral e CI do candidato final. [Recorte e restrições](CAPABILITY-RESTRICTIONS.md#preencher-null-com-default-existente).
+
+## Reconstrução ordinal SQL Server (recorte em revisão)
+
+Ensaios reais locais distintos em bases descartáveis: preparação de cópia tipada com reversão obrigatória (`rolled_back:trial_preparation_verified`, zero alterações); e substituição definitiva de uma heap dbo de duas colunas int NOT NULL em ordem inversa (`committed:reorder_final_verified`, uma alteração), com leitor proprietário real, writer separado ordinário, backup restaurado com cópia independente verificada e confirmação específica. O ensaio de substituição confirmou recomparação igual, ordem e identidade física nova, preservação do multiconjunto dos dados por nome (incluindo duplicados), metadados e atribuições de permissões observadas, origem, cópia restaurada e objetos não selecionados intactos, sem auxiliar. Requer seleção e escopo exatos; não qualifica ACL explícita aplicável nem outras estruturas. [Limites](SQLSERVER-REORDER-DRAFT.md). A prova não substitui validação de integração nem regressão integral do candidato final.
+
+
+## Reconstrução ordinal PostgreSQL (recorte em revisão)
+
+Prova funcional local através da comparação, revisão e rota dedicada de reconstrução, com três novas bases PostgreSQL 17.12 descartáveis e independentes, backup efetivamente restaurado, leitor ordinário e proprietário distinto. `committed:pg_ordinal_final_verified`, uma alteração; recomparação igual, nova identidade e ordem física, multiconjunto original (duplicados e extremos) preservado, mesma ACL e proprietário, objetos não selecionados, origem e cópia restaurada intactos, nenhuma auxiliar. Comandos apresentados separadamente e export deliberadamente bloqueado; sem Apply genérico. Seletor positivo independente: `BLUEGATE_PG_ORDINAL_PRODUCT_FINAL_ONLY=1 python3 -u tests/security/pg_ordinal_product_final.py` após os pré-requisitos do laboratório. A fixture exige recursos descartáveis e não usa bases existentes. [Limites](CAPABILITY-RESTRICTIONS.md#reconstrucao-ordinal-postgresql). A prova funcional não substitui a regressão integral e a qualificação de concorrência/rollback do candidato final.
+
+## Alteração direta de nullability com ACL explícita
+
+**Recorte funcional local, candidato em revisão.** Em SQL Server 2022 Developer, três bases sintéticas independentes e descartáveis: comparação, seleção única, revisão de SQL exato e execução do fluxo normal com writer ordinário separado e referência independente do proprietário real. As duas direções `NULL → NOT NULL` e `NOT NULL → NULL` produziram `committed:ok`, uma alteração cada, e nova comparação igual. Backups verificados, origem, tabela não selecionada, multiconjunto de valores, identidade física, ACL, roles e principals observados ficaram intactos, com igualdade entre as observações independentes e limpeza dos contentores. Build Release sem erros/avisos e 982 testes unitários aprovados no candidato combinado. [Limites](SQLSERVER-EXPLICIT-ACL-NULLABILITY.md). Não certifica outros perfis de permissões, concorrência adversa ou a regressão integral.
+
 ## Laboratório defensivo opcional (Linux x64)
 
 O laboratório cria instâncias descartáveis e aleatórias de PostgreSQL 17 e SQL Server 2022 Developer, em redes próprias, sem publicar portas de BD. Usa relays locais, verifica os rótulos dos contentores e elimina somente os recursos próprios. Nunca ligar o harness a bases reais.

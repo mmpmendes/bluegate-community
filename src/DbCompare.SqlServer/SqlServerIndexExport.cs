@@ -15,7 +15,7 @@ internal static class SqlServerIndexExport
             i.GetProperty("defaultFilegroup").ValueKind==JsonValueKind.String&&i.GetProperty("partitionCount").GetInt32()==1&&Flag("compressed",false);
     }
     private static string Q(string value)=>"["+value.Replace("]","]]")+"]";
-    internal static Dictionary<string,ModuleExport> Build(CatalogSnapshot source,CatalogSnapshot target)
+    internal static Dictionary<string,ModuleExport> Build(CatalogSnapshot source,CatalogSnapshot target,bool allowNullableGuidApply=true)
     {
         var a=source.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);var b=target.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
         var answers=new Dictionary<string,ModuleExport>(StringComparer.Ordinal);
@@ -41,9 +41,10 @@ internal static class SqlServerIndexExport
             var keys=columns.Where(c=>!c.GetProperty("is_included_column").GetBoolean()).OrderBy(c=>c.GetProperty("key_ordinal").GetInt32()).ToArray();
             var include=columns.Where(c=>c.GetProperty("is_included_column").GetBoolean()).ToArray();
             if(keys.Length==0||keys.Where((c,n)=>c.GetProperty("key_ordinal").GetInt32()!=n+1).Any()||include.Any(c=>c.GetProperty("key_ordinal").GetInt32()!=0))continue;
-            var automatic=SqlServerSimpleIndexApply.IsAutomatic(source,target,o,parent,dest);
+            var nullableGuid=allowNullableGuidApply&&SqlServerSimpleIndexApply.IsNullableGuidCandidate(source,target,o,parent,dest);
+            var automatic=nullableGuid||SqlServerSimpleIndexApply.IsAutomatic(source,target,o,parent,dest);
             var autoUnique=automatic&&i.GetProperty("is_unique").GetBoolean();
-            var autoUniqueGuid=autoUnique&&SqlServerSimpleIndexApply.IsGuidCandidate(source,target,o,parent,dest);
+            var autoUniqueGuid=autoUnique&&(nullableGuid||SqlServerSimpleIndexApply.IsGuidCandidate(source,target,o,parent,dest));
             // Single-column nullable uses its own native NULL policy.
             // The compound candidate requires two NOT NULL keys. Surface both
             // restrictions in the reviewed/downloadable plan without changing the execution SQL.

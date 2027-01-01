@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <InternalsVisibleTo Include="DbCompare.SqlServer.Tests" />
+    <InternalsVisibleTo Include="DbCompare.Web" />
     <ProjectReference Include="../DbCompare.Core/DbCompare.Core.csproj" />
     <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.154.0" />
     <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />

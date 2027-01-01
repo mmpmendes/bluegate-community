@@ -11,24 +11,30 @@ public sealed partial class PostgreSqlAdapter
 {
     private const string StandaloneUniqueIndexProofPrefix="PostgreSQL independent standalone UNIQUE index proof: ";
     private static string StandaloneUuidIndexTargetEvidence(ObjectKey k)=>"PostgreSQL independent standalone UUID index column: "+k.Id;
+    private static string StandaloneNullableUuidIndexTargetEvidence(ObjectKey k)=>"PostgreSQL independent standalone nullable UUID index column: "+k.Id;
+    private static string StandaloneNullableUuidIndexSourceEvidence(ObjectKey k)=>"PostgreSQL standalone nullable UUID NULLS DISTINCT index: "+k.Id;
+    // Source and target observation/preview are implemented; automatic apply
+    // remains closed until the exact PostgreSQL 17 approval/rollback gate passes.
+    public static bool StandaloneNullableUuidIndexNativeGatePassed=>false;
     internal sealed record StandaloneUniqueIndexKey(string Name,int Options);
     private sealed record StandaloneUniqueIndexProof(string Id,ImmutableArray<StandaloneUniqueIndexKey> Keys,string IndexSql,bool NullsNotDistinct);
-    private sealed record StandaloneUniqueIndexCandidate(string Sql,ObjectKey Table,string Owner,ImmutableArray<CatalogObject> Expected,string Evidence,ImmutableArray<string> RemovedCoverage);
+    private sealed record StandaloneUniqueIndexCandidate(string Sql,ObjectKey Table,string Owner,ImmutableArray<CatalogObject> Expected,ImmutableArray<string> Evidence,ImmutableArray<string> RemovedCoverage,bool NullableUuid);
 
     // Independent PG17 standalone unique btree: unlike a named UNIQUE/PK,
     // the index owns no constraint and depends automatically on each key
     // attribute. The only other incoming table edge is its row type.
     // Scope includes all outgoing/incoming dependencies on index/table/types.
     private const string StandaloneUniqueIndexObservationSql="""
-SELECT x.oid::bigint,keys.columns,pg_get_indexdef(x.oid),i.indnullsnotdistinct
+SELECT x.oid::bigint,keys.columns,pg_get_indexdef(x.oid),i.indnullsnotdistinct,keys.nullable_uuid
 FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_class t ON t.oid=i.indrelid
 JOIN pg_namespace n ON n.oid=t.relnamespace
 JOIN pg_am am ON am.oid=x.relam
 JOIN LATERAL (
  SELECT jsonb_agg(jsonb_build_object('name',a.attname::text,'options',i.indoption[k.ordinal]) ORDER BY k.ordinal)::text AS columns,
         count(*) AS observed, count(DISTINCT a.attnum) AS distinct_columns,
+        bool_and(a.atttypid='pg_catalog.uuid'::regtype AND NOT a.attnotnull) AS nullable_uuid,
         bool_and((a.attnum>0 AND NOT a.attisdropped AND (a.atttypid IN ('int2'::regtype,'int4'::regtype,'int8'::regtype) OR
-          (a.atttypid='pg_catalog.uuid'::regtype AND a.atttypid<16384 AND a.attnotnull AND a.attcollation=0::oid
+          (a.atttypid='pg_catalog.uuid'::regtype AND a.atttypid<16384 AND a.attcollation=0::oid
            AND i.indnkeyatts=1 AND i.indoption[k.ordinal]=0 AND NOT i.indnullsnotdistinct)) AND a.atttypmod=-1
           AND quote_ident(a.attname)=a.attname::text
           AND op.opcname=CASE a.atttypid WHEN 'int2'::regtype THEN 'int2_ops' WHEN 'int4'::regtype THEN 'int4_ops' WHEN 'int8'::regtype THEN 'int8_ops' WHEN 'pg_catalog.uuid'::regtype THEN 'uuid_ops' END AND op.oid<16384 AND ons.nspname='pg_catalog'
@@ -52,7 +58,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_constraint k WHERE k.conrelid=t.oid OR k.confrel
 AND NOT EXISTS(SELECT 1 FROM pg_index q WHERE q.indrelid=t.oid AND q.indexrelid<>x.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_attribute z WHERE z.attrelid=t.oid AND z.attnum>0 AND
  (z.attisdropped OR (z.atttypid NOT IN ('int2'::regtype,'int4'::regtype,'int8'::regtype) AND
-  NOT (z.atttypid='pg_catalog.uuid'::regtype AND z.atttypid<16384 AND z.attnotnull AND z.attcollation=0::oid
+  NOT (z.atttypid='pg_catalog.uuid'::regtype AND z.atttypid<16384 AND z.attcollation=0::oid
        AND i.indnkeyatts=1 AND z.attnum=i.indkey[0] AND i.indoption[0]=0 AND NOT i.indnullsnotdistinct)) OR z.atttypmod<>-1 OR z.attacl IS NOT NULL OR z.attidentity<>'' OR z.attgenerated<>'' OR z.atthasdef))
 AND x.relkind='i' AND x.relpersistence='p' AND x.relnamespace=t.relnamespace AND x.relowner=t.relowner
 AND x.relacl IS NULL AND x.reloptions IS NULL AND x.reltablespace=0 AND x.relreplident='n' AND NOT x.relispartition AND NOT x.relhasrules AND NOT x.relhastriggers
@@ -84,7 +90,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
     // The full dependency multiset is the same as the source index proof,
     // minus the new index and its own single automatic attribute edge.
     private const string StandaloneUuidIndexTargetObservationSql="""
-SELECT t.oid::bigint,a.attnum::int
+SELECT t.oid::bigint,a.attnum::int,a.attnotnull
 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
 JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum>0 AND NOT a.attisdropped
 JOIN pg_type rt ON rt.oid=t.reltype JOIN pg_type ar ON ar.oid=rt.typarray
@@ -92,7 +98,7 @@ WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg
 AND quote_ident(n.nspname)=n.nspname::text AND quote_ident(t.relname)=t.relname::text AND quote_ident(a.attname)=a.attname::text
 AND t.relkind='r' AND t.relpersistence='p' AND NOT t.relispartition AND NOT t.relrowsecurity AND NOT t.relforcerowsecurity AND NOT t.relhasrules AND NOT t.relhastriggers
 AND t.relreplident='d' AND t.reloptions IS NULL AND t.reltablespace=0 AND t.relam=(SELECT oid FROM pg_am WHERE amname='heap' AND oid<16384)
-AND a.atttypid='pg_catalog.uuid'::regtype AND a.atttypid<16384 AND a.atttypmod=-1 AND a.attnotnull AND a.attcollation=0::oid
+AND a.atttypid='pg_catalog.uuid'::regtype AND a.atttypid<16384 AND a.atttypmod=-1 AND a.attcollation=0::oid
 -- The destination must already have the pinned B-tree default opclass, not
 -- merely a source index that deparses without an explicit opclass.
 AND EXISTS(SELECT 1 FROM pg_opclass op JOIN pg_namespace ons ON ons.oid=op.opcnamespace JOIN pg_am am ON am.oid=op.opcmethod
@@ -122,7 +128,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
  OR (d.classoid='pg_namespace'::regclass AND d.objoid=n.oid) OR (d.classoid='pg_type'::regclass AND d.objoid IN(rt.oid,ar.oid)))
 """;
     private static bool OrdinaryStandaloneUuidColumn(ColumnDef c)=>
-        c.TypeSchema=="pg_catalog"&&c.Type=="uuid"&&c.NotNull&&c.Identity==""&&c.Generated==""&&!c.OwnedSequence&&
+        c.TypeSchema=="pg_catalog"&&c.Type=="uuid"&&c.Identity==""&&c.Generated==""&&!c.OwnedSequence&&
         c.Collation is null&&c.CollationSchema is null&&c.Options is null&&c.StatisticsTarget==-1&&c.IsLocal&&c.InheritanceCount==0&&
         c.Storage==c.TypeStorage&&c.Compression=="";
 
@@ -195,6 +201,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
             var bc=b.Values.Where(o=>Child(o)&&o.Key.Kind==ObjectKind.Column).ToDictionary(o=>o.Id,StringComparer.Ordinal);
             if(ac.Count==0||ac.Count!=bc.Count||ac.Values.Any(o=>!o.Supported||!bc.TryGetValue(o.Id,out var c)||!c.Supported||o.Definition!=c.Definition||!o.Dependencies.SequenceEqual(c.Dependencies)))return null;
             var removed=ImmutableArray.CreateBuilder<string>();
+            var nullableUuid=false;
             var tableMarker=CheckTableEvidence(tk);
             if(!report.Target.CoverageLimits.Contains(tableMarker,StringComparer.Ordinal)||report.Source.CoverageLimits.Contains(tableMarker,StringComparer.Ordinal))return null;
             removed.Add(tableMarker);
@@ -205,10 +212,19 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
                     proof.Keys[0].Options==0&&!proof.NullsNotDistinct;
                 if((!OrdinaryIntegerIndexColumn(c)&&!uuid)||c.Default is not null||
                     !o.Dependencies.ToHashSet(StringComparer.Ordinal).SetEquals([tk.Id]))return null;
-                var marker=uuid?StandaloneUuidIndexTargetEvidence(o.Key):IndependentDefaultColumnEvidence(o.Key);
+                if(uuid&&!c.NotNull)nullableUuid=true;
+                var marker=uuid?(c.NotNull?StandaloneUuidIndexTargetEvidence(o.Key):StandaloneNullableUuidIndexTargetEvidence(o.Key)):IndependentDefaultColumnEvidence(o.Key);
+                if(uuid)
+                {
+                    var alternate=c.NotNull?StandaloneNullableUuidIndexTargetEvidence(o.Key):StandaloneUuidIndexTargetEvidence(o.Key);
+                    if(report.Target.CoverageLimits.Contains(alternate,StringComparer.Ordinal)||report.Source.CoverageLimits.Contains(alternate,StringComparer.Ordinal))return null;
+                }
                 if(!report.Target.CoverageLimits.Contains(marker,StringComparer.Ordinal)||report.Source.CoverageLimits.Contains(marker,StringComparer.Ordinal))return null;
                 removed.Add(marker);
             }
+            var nullableSourceEvidence=StandaloneNullableUuidIndexSourceEvidence(k);
+            if(report.Source.CoverageLimits.Contains(nullableSourceEvidence,StringComparer.Ordinal)!=nullableUuid||
+                report.Target.CoverageLimits.Contains(nullableSourceEvidence,StringComparer.Ordinal))return null;
             var columns=keyNames.Select(n=>new ObjectKey(ObjectKind.Column,k.Schema,n,k.Parent).Id).ToArray();
             if(columns.Any(id=>!ac.ContainsKey(id))||
                 !ix.Dependencies.ToHashSet(StringComparer.Ordinal).SetEquals([tk.Id,..columns]))return null;
@@ -226,7 +242,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
             var expectedProof=b[IndexProofKey.Id] with{Definition=ModelJson.Serialize(be with{Indexes=OrderIndexProof(be.Indexes.Add(entry))})};
             var expectedNames=b[RelationNamespaceKey.Id] with{Definition=ModelJson.Serialize(bn with{Names=OrderRelationNamespace(bn.Names.Add(new RelationNamespaceName(k.Schema,k.Name,"i")))})};
             return new("SET LOCAL default_tablespace = '';\nCREATE UNIQUE INDEX "+Q(k.Name)+" ON "+Name(tk)+" USING btree ("+string.Join(", ",proof.Keys.Select(key=>Q(key.Name)+IndexOrderClause(key.Options)))+")"+NullsNotDistinctClause(proof.NullsNotDistinct)+";",
-                tk,owner,[ix,expectedProof,expectedNames],evidence,removed.ToImmutable());
+                tk,owner,[ix,expectedProof,expectedNames],nullableUuid?[evidence,nullableSourceEvidence]:[evidence],removed.ToImmutable(),nullableUuid);
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return null;}
     }
@@ -242,15 +258,15 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclas
     }
     public static bool IsStandaloneUniqueIndexScope(ExportPlan plan,ComparisonReport report)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&IsStandaloneUniqueIndexChange(plan.Changes[0],report);
     public static string? ExplainStandaloneUniqueIndexApply(ExportPlan plan,ComparisonReport report)=>PrepareStandaloneUniqueIndexApply(plan,report) is not null?null:
-        "pg_unique_index_proof: Only a new standalone ordinary UNIQUE btree on existing integer columns with verified key order and NULL handling or one existing NOT NULL uuid ASC key with default NULL handling, with independent heap, owner, namespace and exact native dependency proof may apply automatically.";
+        "pg_unique_index_proof: Only a new standalone ordinary UNIQUE btree on existing integer columns with verified key order and NULL handling or one existing NOT NULL uuid ASC key with default NULL handling (nullable uuid preview only until native gate), with independent heap, owner, namespace and exact native dependency proof may apply automatically.";
     public static PostgreSqlStandaloneUniqueIndexExecution? PrepareStandaloneUniqueIndexApply(ExportPlan plan,ComparisonReport report)
     {
         if(!IsStandaloneUniqueIndexScope(plan,report)||report.Engine!=Engine.PostgreSql||plan.SourceFingerprint!=report.SourceFingerprint||plan.TargetFingerprint!=report.TargetFingerprint||
             plan.SourceEndpoint!=report.SourceEndpoint||plan.TargetEndpoint!=report.TargetEndpoint||plan.Requested.Length!=1||plan.Included.Length!=1||!plan.AddedDependencies.IsEmpty)return null;
         var d=plan.Changes[0];if(d.Id!=d.Key.Id||plan.Requested[0]!=d.Id||plan.Included[0]!=d.Id||d.Risks.Contains(Risk.PossibleDataLoss))return null;
         var candidate=TryStandaloneUniqueIndex(report,d.Key);var actual=report.Differences.SingleOrDefault(x=>x.Id==d.Id);
-        if(candidate is null||actual is null||!actual.ExportSupported||actual.Action!=ChangeAction.Add||actual.SourceDefinition!=candidate.Expected[0].Definition||actual.TargetDefinition is not null||
+        if(candidate is null||candidate.NullableUuid&&!StandaloneNullableUuidIndexNativeGatePassed||actual is null||!actual.ExportSupported||actual.Action!=ChangeAction.Add||actual.SourceDefinition!=candidate.Expected[0].Definition||actual.TargetDefinition is not null||
             plan.Script!=new StringBuilder(DdlExportHeader).AppendLine(candidate.Sql).AppendLine("COMMIT;").ToString())return null;
-        return new(candidate.Sql,candidate.Table,candidate.Owner,candidate.Expected,[candidate.Evidence],candidate.RemovedCoverage);
+        return new(candidate.Sql,candidate.Table,candidate.Owner,candidate.Expected,candidate.Evidence,candidate.RemovedCoverage);
     }
 }

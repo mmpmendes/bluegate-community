@@ -53,6 +53,8 @@ public sealed partial class PostgreSqlAdapter
     public static string? ExplainSchemaApply(ExportPlan plan,ComparisonReport report)
     {
         if(PrepareSchemaApply(plan,report) is not null)return null;
+        if(plan.Changes.Any(c=>c.Key.Kind==ObjectKind.Schema)&&plan.Changes.Any(c=>c.Key.Kind==ObjectKind.Table))
+            return PrepareSingleTableSchemaApply(plan,report) is not null?null:"pg_schema_table_scope: The independent new populated-schema draft remains manual unless the exact one-table native proof, closure and approval are validated.";
         if(plan.Changes.Length!=1||plan.Changes[0].Key.Kind!=ObjectKind.Schema||plan.Changes[0].Action!=ChangeAction.Add||!plan.AddedDependencies.IsEmpty)
             return "pg_schema_scope: Automatic application requires a single new independently empty schema.";
         return TryEmptySchema(report,plan.Changes[0].Key) is null?

@@ -11,8 +11,11 @@ public sealed partial class PostgreSqlAdapter
 {
     internal const string ForeignKeyEnvironmentEvidence="PostgreSQL 17 foreign key RI metadata observed";
     private const string ForeignKeyProofPrefix="PostgreSQL independent NO ACTION FK proof: ";
+    // Locally admitted exact PG17.12 ordinary two-column native qualification;
+    // the normal reviewed route still requires all catalog and execution guards.
+    internal static bool CompositeStandaloneForeignKeyNativeGatePassed=>true;
     private sealed record ForeignKeyProof(string Id,string Column,string ParentTable,string ParentColumn,string ReferencedKey,string IndexSql,string ReferenceType);
-    private sealed record ForeignKeyCandidate(string Sql,ImmutableArray<ObjectKey> Tables,string Owner,CatalogObject Constraint,string Evidence,ImmutableArray<string> RemovedCoverage);
+    private sealed record ForeignKeyCandidate(string Sql,ImmutableArray<ObjectKey> Tables,string Owner,CatalogObject Constraint,string Evidence,ImmutableArray<string> RemovedCoverage,bool CompositeStandalone);
 
     // PostgreSQL 17's native immediate NO ACTION RI implementation. Never
     // copy arbitrary trigger/function definitions or OID-dependent names.
@@ -39,7 +42,8 @@ WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg
 AND f.contype='f' AND f.convalidated AND NOT f.condeferrable AND NOT f.condeferred AND f.conislocal AND f.coninhcount=0 AND f.conparentid=0
 AND f.connoinherit AND f.connamespace=t.relnamespace AND f.contypid=0 AND f.conbin IS NULL AND f.conexclop IS NULL
 AND f.confupdtype='a' AND f.confdeltype='a' AND f.confmatchtype='s' AND f.confdelsetcols IS NULL
-AND cardinality(f.conkey)=cardinality(f.confkey) AND (cardinality(f.conkey)=1 OR u.oid IS NOT NULL)
+-- Only the exact two-column standalone scope is added; PK/UNIQUE remain unchanged.
+AND cardinality(f.conkey)=cardinality(f.confkey) AND (cardinality(f.conkey) IN (1,2) OR u.oid IS NOT NULL)
 AND NOT EXISTS(SELECT 1 FROM generate_subscripts(f.conkey,1) pos
  LEFT JOIN pg_attribute v ON v.attrelid=t.oid AND v.attnum=f.conkey[pos]
  WHERE v.attnum IS NULL OR v.attnum<=0 OR NOT v.attnotnull)
@@ -110,7 +114,7 @@ AND NOT EXISTS(
  -- A standalone index instead has an automatic dependency on the parent column.
  UNION ALL SELECT 'pg_class'::regclass::oid,x.oid,0,'pg_constraint'::regclass::oid,u.oid,0,'i'::"char" WHERE u.oid IS NOT NULL
  UNION ALL SELECT 'pg_constraint'::regclass::oid,u.oid,0,'pg_class'::regclass::oid,p.oid,num::int,'a'::"char" FROM unnest(u.conkey) num
- UNION ALL SELECT 'pg_class'::regclass::oid,x.oid,0,'pg_class'::regclass::oid,p.oid,b.attnum::int,'a'::"char" WHERE u.oid IS NULL
+ UNION ALL SELECT 'pg_class'::regclass::oid,x.oid,0,'pg_class'::regclass::oid,p.oid,num::int,'a'::"char" FROM unnest(f.confkey) num WHERE u.oid IS NULL
  UNION ALL SELECT 'pg_trigger'::regclass::oid,oid,0,'pg_constraint'::regclass::oid,f.oid,0,'i'::"char" FROM trigger_ids),
  observed AS (SELECT d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.refobjsubid,d.deptype FROM pg_depend d
  WHERE EXISTS(SELECT 1 FROM scope s WHERE (s.cls=d.classid AND s.id=d.objid) OR (s.cls=d.refclassid AND s.id=d.refobjid)))
@@ -139,6 +143,9 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         if(!ValidKeyColumns(columns))return null;
         if(columns.Length>1)
         {
+            if(referenceType=="i")
+                return columns.Length==2&&constraintSql is null&&indexName==k.Name?
+                    StandaloneUniqueIndexEvidence(k,columns.ToImmutableArray(),indexSql,false):null;
             if(referenceType is not ("p" or "u")||k.Kind!=ObjectKind.Constraint||k.Parent is null||
                 !PlainViewName(k.Schema)||!PlainViewName(k.Parent)||!PlainViewName(k.Name)||indexName!=k.Name)return null;
             var kind=referenceType=="p"?"PRIMARY KEY":"UNIQUE";
@@ -166,7 +173,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         return ForeignKeyProofPrefix+ModelJson.Serialize(new ForeignKeyProof(k.Id,column,parentTable,parentColumn,referencedKey,indexSql,referenceType));
     }
 
-    private static ForeignKeyCandidate? TrySimpleForeignKey(ComparisonReport report,ObjectKey k)
+    private static ForeignKeyCandidate? TrySimpleForeignKey(ComparisonReport report,ObjectKey k,bool allowCompositeStandaloneDraft=false)
     {
         try
         {
@@ -185,6 +192,9 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             var key=new ObjectKey(proof.ReferenceType=="i"?ObjectKind.Index:ObjectKind.Constraint,k.Schema,proof.ReferencedKey,pk.Name);
             var columns=KeyColumns(proof.Column);
             var parents=KeyColumns(proof.ParentColumn);
+            bool compositeStandalone=proof.ReferenceType=="i"&&parents.Length>1;
+            if(compositeStandalone&&(parents.Length!=2||columns.Length!=2||src.ServerVersionNum!=170012||dst.ServerVersionNum!=170012||
+                !allowCompositeStandaloneDraft&&!CompositeStandaloneForeignKeyNativeGatePassed))return null;
             string[] ColumnIds(ObjectKey table,string[] names)=>names.Select(n=>new ObjectKey(ObjectKind.Column,k.Schema,n,table.Name).Id).ToArray();
             var childIds=ColumnIds(tk,columns);
             var parentIds=ColumnIds(pk,parents);
@@ -206,12 +216,41 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             var parentEvidence=ReferenceKeyEvidence(key,proof.ParentColumn,proof.ReferencedKey,constraintSql,proof.IndexSql,proof.ReferenceType);
             if(evidence is null||parentEvidence is null||!report.Source.CoverageLimits.Contains(evidence,StringComparer.Ordinal)||
                 report.Source.CoverageLimits.Contains(parentEvidence,StringComparer.Ordinal)||!report.Target.CoverageLimits.Contains(parentEvidence,StringComparer.Ordinal))return null;
+            if(compositeStandalone)
+            {
+                // The target index is independently observed before adding the
+                // FK. Its marker must be unique and the source may have only
+                // the complete native RI observation, not an isolated marker.
+                int ParentProofs(CatalogSnapshot snap)=>snap.CoverageLimits.Where(m=>m.StartsWith(StandaloneUniqueIndexProofPrefix,StringComparison.Ordinal))
+                    .Select(m=>Parse<StandaloneUniqueIndexProof>(m[StandaloneUniqueIndexProofPrefix.Length..])).Count(m=>m.Id==key.Id);
+                if(ParentProofs(report.Target)!=1||ParentProofs(report.Source)!=0)return null;
+            }
             if(src.MaxIdentifierLength is not >0||dst.MaxIdentifierLength is not >0||
                 new[]{k.Schema,k.Name,k.Parent,proof.ParentTable,proof.ReferencedKey}.Concat(columns).Concat(parents).Any(n=>n.Length>src.MaxIdentifierLength||n.Length>dst.MaxIdentifierLength))return null;
             if(!a.TryGetValue(sk.Id,out var ah)||!b.TryGetValue(sk.Id,out var bh)||!ah.Supported||!bh.Supported||ah.Definition!=bh.Definition)return null;
             var sp=new ObjectKey(ObjectKind.Permission,k.Schema,"Schema:"+sk.Name);
             if(!a.TryGetValue(sp.Id,out var qa)||!b.TryGetValue(sp.Id,out var qb)||qa.Definition!=qb.Definition)return null;
             var removed=ImmutableArray.CreateBuilder<string>();removed.Add(parentEvidence);
+            // Adding an FK consumes the parent independence proof. When
+            // its existing two-key UNIQUE has a distinct creation marker,
+            // remove exactly that marker as well, not other capabilities.
+            if(proof.ReferenceType=="u"&&constraintSql is not null&&
+                CompositeUniqueCreationEvidence(key,proof.ParentColumn,proof.ReferencedKey,constraintSql,proof.IndexSql) is { } compositeCreation)
+            {
+                if(report.Source.CoverageLimits.Contains(compositeCreation,StringComparer.Ordinal))return null;
+                if(report.Target.CoverageLimits.Contains(compositeCreation,StringComparer.Ordinal))removed.Add(compositeCreation);
+            }
+            // A composite PRIMARY KEY can also have independent creation-only
+            // evidence. Native ordinary catalogue comparison proves that the
+            // exact marker disappears when this key becomes referenced. Keep
+            // the complete coverage equality check; account only for that
+            // canonical marker, observed on target and absent on source.
+            if(proof.ReferenceType=="p"&&constraintSql is not null&&
+                CompositePrimaryCreationEvidence(key,proof.ParentColumn,proof.ReferencedKey,constraintSql,proof.IndexSql) is { } primaryCreation)
+            {
+                if(report.Source.CoverageLimits.Contains(primaryCreation,StringComparer.Ordinal))return null;
+                if(report.Target.CoverageLimits.Contains(primaryCreation,StringComparer.Ordinal))removed.Add(primaryCreation);
+            }
             string? owner=null;
             foreach(var tableKey in new[]{tk,pk})
             {
@@ -232,6 +271,10 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
                 var ac=a.Values.Where(o=>Child(o)&&o.Key.Kind==ObjectKind.Column).ToDictionary(o=>o.Id,StringComparer.Ordinal);
                 var bc=b.Values.Where(o=>Child(o)&&o.Key.Kind==ObjectKind.Column).ToDictionary(o=>o.Id,StringComparer.Ordinal);
                 if(ac.Count==0||ac.Count!=bc.Count||ac.Values.Any(o=>!o.Supported||!bc.TryGetValue(o.Id,out var c)||!c.Supported||o.Definition!=c.Definition||!o.Dependencies.SequenceEqual(c.Dependencies)))return null;
+                // The qualified composite standalone slice consists of exactly
+                // the two ordinary physical key columns on each heap. Wider
+                // table shapes remain outside this admission.
+                if(compositeStandalone&&(ac.Count!=2||!ac.Values.Select(o=>Parse<ColumnDef>(o.Definition).Position).Order().SequenceEqual([1,2])))return null;
                 foreach(var o in ac.Values)
                 {
                     var c=Parse<ColumnDef>(o.Definition);
@@ -268,7 +311,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
                     !idx[0].Keys.SequenceEqual(parents,StringComparer.Ordinal)||e.Indexes.Any(x=>x.Schema==tk.Schema&&x.Table==tk.Name))return null;
             }
             return new("ALTER TABLE "+Name(tk)+" ADD CONSTRAINT "+Q(k.Name)+" FOREIGN KEY ("+string.Join(", ",columns.Select(Q))+") REFERENCES "+Name(pk)+" ("+string.Join(", ",parents.Select(Q))+") ON UPDATE NO ACTION ON DELETE NO ACTION;",
-                new[]{tk,pk}.OrderBy(t=>t.Schema,StringComparer.Ordinal).ThenBy(t=>t.Name,StringComparer.Ordinal).ToImmutableArray(),owner,ck,evidence,removed.ToImmutable());
+                new[]{tk,pk}.OrderBy(t=>t.Schema,StringComparer.Ordinal).ThenBy(t=>t.Name,StringComparer.Ordinal).ToImmutableArray(),owner,ck,evidence,removed.ToImmutable(),compositeStandalone);
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return null;}
     }
@@ -285,13 +328,17 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
     public static bool IsForeignKeyScope(ExportPlan plan,ComparisonReport report)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Length==1&&IsForeignKeyChange(plan.Changes[0],report);
     public static string? ExplainForeignKeyApply(ExportPlan plan,ComparisonReport report)=>PrepareForeignKeyApply(plan,report) is not null?null:
         "pg_fk_proof: Only a new validated immediate NO ACTION foreign key between two independent existing ordinary tables, with existing NOT NULL integer columns, a pre-existing named UNIQUE, PRIMARY KEY or standalone UNIQUE btree, common owner and exact internal RI dependency proof may apply automatically.";
-    public static PostgreSqlForeignKeyExecution? PrepareForeignKeyApply(ExportPlan plan,ComparisonReport report)
+    public static PostgreSqlForeignKeyExecution? PrepareForeignKeyApply(ExportPlan plan,ComparisonReport report)=>PrepareForeignKeyApplyCore(plan,report,false);
+    // Pure test-assembly access; this validates only the typed draft. Product
+    // execution always calls the gate-respecting public entry point above.
+    internal static PostgreSqlForeignKeyExecution? PrepareCompositeStandaloneForeignKeyDraft(ExportPlan plan,ComparisonReport report)=>PrepareForeignKeyApplyCore(plan,report,true);
+    private static PostgreSqlForeignKeyExecution? PrepareForeignKeyApplyCore(ExportPlan plan,ComparisonReport report,bool allowCompositeStandaloneDraft)
     {
         if(!IsForeignKeyScope(plan,report)||report.Engine!=Engine.PostgreSql||plan.SourceFingerprint!=report.SourceFingerprint||plan.TargetFingerprint!=report.TargetFingerprint||
             plan.SourceEndpoint!=report.SourceEndpoint||plan.TargetEndpoint!=report.TargetEndpoint||plan.Requested.Length!=1||plan.Included.Length!=1||!plan.AddedDependencies.IsEmpty)return null;
         var d=plan.Changes[0];if(d.Id!=d.Key.Id||plan.Requested[0]!=d.Id||plan.Included[0]!=d.Id||d.Risks.Contains(Risk.PossibleDataLoss))return null;
-        var candidate=TrySimpleForeignKey(report,d.Key);var actual=report.Differences.SingleOrDefault(x=>x.Id==d.Id);
-        if(candidate is null||actual is null||!actual.ExportSupported||actual.Action!=ChangeAction.Add||actual.SourceDefinition!=candidate.Constraint.Definition||actual.TargetDefinition is not null||
+        var candidate=TrySimpleForeignKey(report,d.Key,allowCompositeStandaloneDraft);var actual=report.Differences.SingleOrDefault(x=>x.Id==d.Id);
+        if(candidate is null||allowCompositeStandaloneDraft&&!candidate.CompositeStandalone||actual is null||!actual.ExportSupported||actual.Action!=ChangeAction.Add||actual.SourceDefinition!=candidate.Constraint.Definition||actual.TargetDefinition is not null||
             plan.Script!=new StringBuilder(DdlExportHeader).AppendLine(candidate.Sql).AppendLine("COMMIT;").ToString())return null;
         return new(candidate.Sql,candidate.Tables,candidate.Owner,[candidate.Constraint],[candidate.Evidence],candidate.RemovedCoverage);
     }

@@ -1,4 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <InternalsVisibleTo Include="DbCompare.Data" />
+    <InternalsVisibleTo Include="DbCompare.Web" />
+    <InternalsVisibleTo Include="DbCompare.PostgreSql" />
+    <InternalsVisibleTo Include="DbCompare.Core.Tests" />
+  </ItemGroup>
   <PropertyGroup>
     <OutputType>Library</OutputType>
   </PropertyGroup>

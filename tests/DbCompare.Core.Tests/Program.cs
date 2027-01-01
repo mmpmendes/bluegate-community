@@ -2,6 +2,13 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 static void Check(bool success,string label){if(!success)throw new Exception(label);Console.WriteLine("PASS "+label);}
 static void Block(string code,Action action){try{action();}catch(PlanBlockedException e)when(e.Code==code){Check(true,code);return;}throw new Exception("Expected block "+code);}
+await TransactionCompletionTests.Run(Check);
+foreach(var consent in Enumerable.Range(0,8))
+{
+    bool approvedReview=(consent&1)!=0,approvedBackup=(consent&2)!=0,approvedMaintenance=(consent&4)!=0;
+    if(approvedReview&&approvedBackup&&approvedMaintenance){DdlMaintenanceConsent.Require(approvedReview,approvedBackup,approvedMaintenance);Check(true,"DDL executor explicit maintenance consent accepted");}
+    else Block("confirmation_required",()=>DdlMaintenanceConsent.Require(approvedReview,approvedBackup,approvedMaintenance));
+}
 var a=new ObjectKey(ObjectKind.Table,"a.b","x");var b=new ObjectKey(ObjectKind.Table,"a","b.x");
 Check(a.Id!=b.Id,"Object identity collision-resistant for dotted names");
 var x=new ObjectKey(ObjectKind.Column,"a.b","col","x");var z=new ObjectKey(ObjectKind.Table,"a","remove");
@@ -48,3 +55,35 @@ var exportOnly=new Difference(u.Id,u.Key,ChangeAction.Change,"reviewed SQL",u.De
 var selectableCatalog=align with{Differences=[exportOnly]};
 var exportRow=selectableCatalog.Rows.Single(r=>r.Id==u.Id);
 Check(exportRow.Selectable&&exportRow.UnsupportedReason is null&&exportRow.Source?.CatalogSupported==false,"verified manual export does not display contradictory inventory-only denial");
+
+
+// Exact catalog/plan binding checks use plain independent synthetic values.
+// They prove logical staleness rejection, not continuity of physical objects.
+foreach(var engine in new[]{Engine.SqlServer,Engine.PostgreSql})
+{
+    var key=new ObjectKey(ObjectKind.Table,"s","t");
+    var beforeObject=new CatalogObject(key,"column int",true,null,[]);
+    var afterObject=beforeObject with{Definition="column bigint"};
+    var catalog=CatalogSnapshot.Create(engine,[beforeObject],["observed"]);
+    var changedCatalog=CatalogSnapshot.Create(engine,[afterObject],["observed"]);
+    var changedCoverage=CatalogSnapshot.Create(engine,[beforeObject],["different-coverage"]);
+    var destination=CatalogSnapshot.Create(engine,[],["observed"]);
+    var delta=new Difference(key.Id,key,ChangeAction.Add,beforeObject.Definition,null,true,null,[],[]);
+    var compared=new ComparisonReport(engine,catalog,destination,[delta],[],SourceEndpoint:new("source","db"),TargetEndpoint:new("target","db"));
+    var request=new SelectionRequest(compared.SourceFingerprint,compared.TargetFingerprint,[key.Id],SourceEndpoint:compared.SourceEndpoint,TargetEndpoint:compared.TargetEndpoint);
+    Planning.ValidateFingerprints(compared,request);
+    Planning.VerifyUnchanged(compared,catalog,destination);
+    Check(true,engine+" exact catalog review accepted");
+    Block("stale_comparison",()=>Planning.ValidateFingerprints(compared with{Source=changedCatalog},request));
+    Block("stale_comparison",()=>Planning.ValidateFingerprints(compared with{Target=catalog},request));
+    Block("stale_comparison",()=>Planning.ValidateFingerprints(compared with{Source=changedCoverage},request));
+    Block("endpoint_changed",()=>Planning.ValidateFingerprints(compared with{SourceEndpoint=new("other","db")},request));
+    Block("endpoint_changed",()=>Planning.ValidateFingerprints(compared with{TargetEndpoint=new("other","db")},request));
+    Block("catalog_changed_during_export",()=>Planning.VerifyUnchanged(compared,changedCatalog,destination));
+    Block("catalog_changed_during_export",()=>Planning.VerifyUnchanged(compared,catalog,changedCoverage));
+    var reviewedPlan=Planning.CreatePlan(compared,request,[key.Id],"reviewed SQL",[]);
+    Check(reviewedPlan.PlanSha256!=(reviewedPlan with{SourceFingerprint=changedCatalog.Fingerprint}).PlanSha256,engine+" source catalog committed to plan");
+    Check(reviewedPlan.PlanSha256!=(reviewedPlan with{TargetFingerprint=catalog.Fingerprint}).PlanSha256,engine+" target catalog committed to plan");
+    Check(reviewedPlan.PlanSha256!=(reviewedPlan with{SourceEndpoint=new("other","db")}).PlanSha256,engine+" source endpoint committed to plan");
+    Check(reviewedPlan.PlanSha256!=(reviewedPlan with{TargetEndpoint=new("other","db")}).PlanSha256,engine+" target endpoint committed to plan");
+}

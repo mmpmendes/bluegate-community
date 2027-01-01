@@ -105,3 +105,26 @@ transacionais. A janela de manutenção exclusiva até ao termo da operação é
 uma condição operacional obrigatória; o produto não deve afirmar uma
 garantia absoluta, nem ampliar o âmbito de automatização por causa desta
 mitigação.
+
+## Reforço defensivo da execução e reconstrução PostgreSQL
+
+O executor DDL comum exige sempre revisão, backup e confirmação da janela
+exclusiva, além da validação na API. A reconstrução ordinal dedicada PostgreSQL
+continua a exigir a confirmação específica. Em cada uma das suas três
+observações de triggers (antes da preparação, antes da substituição e antes do
+commit), a leitura independente usa uma ligação física nova, transação read-only
+READ COMMITTED e prazo de observação de 10 segundos. A prova tem de corresponder
+à base/cluster revistos e ao login e utilizador efetivo do leitor independente
+qualificado; visibilidade do catálogo e uma contagem inteira de zero são
+obrigatórias. Ausência de evidência, divergência ou falha bloqueia o progresso.
+Não há leitura da tabela bloqueada nem concessão adicional de permissões nesta
+observação. As observações não são locks de catálogo nem substituem manutenção
+exclusiva real.
+
+Qualificação offline: 29 verificações Core e 420 PostgreSQL passaram em testes
+unitários, incluindo as oito combinações de consentimento e 16 verificações
+tipadas do observador. Build Release Web/Core/PostgreSQL sem avisos ou erros.
+Não foram ensaiados motores ou concorrência nesta alteração, nem interrompidas
+ligações. A semântica do motor para as observações e a qualificação real integral
+permanecem pendentes; não interpretar estes resultados como garantia de
+exclusividade perante administradores concorrentes.

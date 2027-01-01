@@ -2,6 +2,178 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
 
+
+if (args is ["--null-fill-pipeline"] or ["--null-fill-observe"] or ["--null-fill-draft"] or ["--null-fill-read"] or ["--null-fill-review"] or ["--null-fill-boundary"])
+{
+    var heap = new ObjectKey(ObjectKind.Table, "lab", "scores");
+    var field = PgIndexColumn(heap, "score");
+    CatalogSnapshot Side(bool required, string? literal = "7", bool proof = true)
+    {
+        var evidence = new List<string> { PostgreSqlAdapter.ViewEnvironmentEvidence,
+            PostgreSqlAdapter.UniqueEnvironmentEvidence, "PostgreSQL direct view base type context: " + heap.Id,
+            "PostgreSQL UNIQUE table outbound context: " + heap.Id };
+        if (proof) evidence.Add(PdEvidence(field));
+        return PdSnap([Obj(Schema("lab"), new { Kind = "schema" }), SchemaPermission("lab"), Defaults(), Roles(),
+            PgIndexTable(heap), PgIndexPermission(heap), WithDefault(field, literal, !required)],
+            heap, field.Key, true, true, evidence.ToArray());
+    }
+    ComparisonReport Pair(CatalogSnapshot source, CatalogSnapshot target) =>
+        PostgreSqlAdapter.Compare(source, target) with { SourceEndpoint = new("left","lab"), TargetEndpoint = new("right","lab") };
+    SelectionRequest Request(ComparisonReport r) => Select(r, false, field.Id) with
+        { SourceEndpoint = r.SourceEndpoint, TargetEndpoint = r.TargetEndpoint };
+    var pair = Pair(Side(true), Side(false));
+    var selection = Request(pair);
+    ImmutableArray<int?> rows = [null, -2, 7, null, 0];
+    ImmutableArray<int?> filled = [7, 0, 7, -2, 7];
+    if (args[0] is "--null-fill-observe" or "--null-fill-pipeline")
+    {
+        PostgreSqlAdapter.RemoveDefaultObservation SideProof(string cluster) =>
+            new(field.Id, cluster, 21, "lab", "reader", "dbcmp_writer", 32, "123:(0,1)", "124:(1,1)", 7,
+                new(field.Id, 31, 1, PostgreSqlAdapter.MissingValueKind.Absent, null), new(null, null), new(30, 31, 33, 34));
+        var left = SideProof("101");
+        var right = SideProof("102");
+        var proof = PostgreSqlAdapter.MatchFillDefaults(pair, selection, left, right);
+        if (args[0] == "--null-fill-pipeline")
+        {
+            var classified = PostgreSqlAdapter.NullFillReview.Classify(pair, selection, "physical", proof!);
+            Check(classified.Rows.Single(r=>r.Id==field.Id).Selectable, "Qualified difference selected");
+            Check(!pair.Rows.Single(r=>r.Id==field.Id).Selectable, "Raw comparison unchanged");
+            Check(Planning.CloseSelection(classified, selection).SequenceEqual([field.Id]), "Normal exact selection");
+            var refusedGeneric = false;
+            try { PostgreSqlAdapter.Plan(classified, selection); }
+            catch (PlanBlockedException e) { refusedGeneric = e.Code == "pg_fill_review"; }
+            Check(refusedGeneric, "Generic export refused");
+            var reviewed = PostgreSqlAdapter.NullFillReview.Bind(classified,selection,"physical",rows,proof)!;
+            var fillPlan = reviewed.Plan();
+            Check(fillPlan.Script == "-- Bluegate PostgreSQL NULL fill review only\n-- " + reviewed.Update + "\n-- " + reviewed.Tighten + "\n", "Ordered review only");
+            Check(fillPlan.Warnings.Contains(reviewed.Effect) && reviewed.Affected==2,"Explicit reviewed effect");
+            Check(fillPlan.PlanSha256==PostgreSqlAdapter.NullFillReview.Bind(classified,selection,"physical",rows.Reverse().ToImmutableArray(),proof)!.Plan().PlanSha256,"Stable review");
+            Check(fillPlan.PlanSha256!=PostgreSqlAdapter.NullFillReview.Bind(classified,selection,"physical",[null,null,1,7,0],proof)!.Plan().PlanSha256,"Same counts with different values invalidate approval");
+            Check(reviewed.Accepts(fillPlan, reviewed.Effect, true), "Exact effect and approval");
+            Check(!reviewed.Accepts(fillPlan, reviewed.Effect, false),"Explicit consent required");
+            Check(!reviewed.Accepts(fillPlan, null, true),"Missing effect refused");
+            Check(!PostgreSqlAdapter.NullFillReview.Bind(pair,selection,"physical",rows)!.Accepts(fillPlan,reviewed.Effect,true),
+                "Draft without evidence cannot dispatch");
+            Check(reviewed.Preserved("physical",pair.Source,Side(true),2,filled),"Exact after state");
+            Check(!reviewed.Preserved("physical",pair.Source,Side(true),2,[7,7,7,7,0]),"Unrelated values preserved");
+            return;
+        }
+        Check(proof is not null, "Typed pair with matching literal");
+        Check(proof == PostgreSqlAdapter.MatchFillDefaults(pair, selection, left, right with { }), "Stable evidence");
+        Check(proof != PostgreSqlAdapter.MatchFillDefaults(pair, selection, left, right with { DefaultOid = 40 }), "Identity retained");
+        Check(PostgreSqlAdapter.MatchFillDefaults(pair, selection, left, right with { Literal = 8 }) is null, "Same literal required");
+        Check(PostgreSqlAdapter.MatchFillDefaults(pair, selection, left, null) is null, "Both observations required");
+        Check(PostgreSqlAdapter.MatchFillDefaults(pair, selection, left, right with { Historical = right.Historical with { AttributeNumber = 2 } }) is null, "Column association required");
+        Check(PostgreSqlAdapter.MatchFillDefaults(pair, selection, left, right with { Owner = "other" }) is null, "Owner bound");
+        Check(!pair.Rows.Single(r=>r.Id==field.Id).Selectable && !PostgreSqlAdapter.AddDefaultCatalogWitnessNativeGatePassed, "Observation alone cannot select");
+        return;
+    }
+    if (args[0] == "--null-fill-boundary")
+    {
+        Check(PostgreSqlAdapter.NullFillReview.Candidate(pair, selection) == field.Key,
+            "Strict fill accepts the synthetic pair with both literal proofs");
+        var absent = Pair(Side(true), Side(false, null, false));
+        Check(PostgreSqlAdapter.NullFillReview.Candidate(absent, Request(absent)) is null,
+            "Fill requires an existing destination DEFAULT");
+        using var definition = System.Text.Json.JsonDocument.Parse(pair.Target.Objects.Single(o => o.Id == field.Id).Definition);
+        var expression = definition.RootElement.GetProperty("default").GetString();
+        Check(expression == "7", "Destination expression comes from the selected column");
+        // Exercise the two expression slots checked by Capture.Complete. Identical
+        // projections isolate the absence requirement from any representation change.
+        foreach (var index in new[] { 6, 2 })
+        {
+            var projection = Enumerable.Repeat(new PostgreSqlAddDefaultCatalogWitness.Cell("text", null), index + 1).ToArray();
+            Check(PostgreSqlAddDefaultCatalogWitness.SameProjection([projection], [projection], index),
+                $"No-default control at expression slot {index}");
+            projection[index] = new("text", expression);
+            Check(!PostgreSqlAddDefaultCatalogWitness.SameProjection([projection], [projection], index) &&
+                !PostgreSqlAddDefaultCatalogWitness.NoDefaults([projection], index),
+                $"ADD DEFAULT capture and replay exclude the fill literal at slot {index}");
+        }
+        Check(!PostgreSqlAdapter.AddDefaultCatalogWitnessNativeGatePassed && !pair.Rows.Single(r=>r.Id==field.Id).Selectable,
+            "Unqualified fill and ADD DEFAULT remain closed");
+        return;
+    }
+    if (args[0] == "--null-fill-review")
+    {
+        async Task<ImmutableArray<int?>> Collect(IEnumerable<int?> values)
+        {
+            using var table = new System.Data.DataTable();
+            table.Columns.Add("score", typeof(int));
+            foreach (var value in values) table.Rows.Add((object?)value ?? DBNull.Value);
+            using var reader = table.CreateDataReader();
+            return await PostgreSqlAdapter.NullFillReview.Collect(reader, "score", default);
+        }
+        var acquired = await Collect(rows);
+        Check(acquired.SequenceEqual(rows), "Complete typed acquisition");
+        Check((await Collect(Enumerable.Repeat<int?>(null, 10001))).IsDefault, "No partial acquisition");
+        var review = PostgreSqlAdapter.NullFillReview.Bind(pair, selection, "physical", acquired)!;
+        Check(review.Commands == "UPDATE ONLY \"lab\".\"scores\" SET \"score\" = DEFAULT WHERE \"score\" IS NULL;\n" +
+            "ALTER TABLE ONLY \"lab\".\"scores\" ALTER COLUMN \"score\" SET NOT NULL;" && review.Affected == 2, "Exact ordered commands");
+        Check(review.MatchesConfirmation(review.Digest, true) && !review.MatchesConfirmation(review.Digest, false),
+            "Explicit data consent");
+        foreach (var other in new[] { PostgreSqlAdapter.NullFillReview.Bind(pair, selection, "other", acquired)!,
+            PostgreSqlAdapter.NullFillReview.Bind(pair, selection, "physical", [null, 0, 7, null, 1])! })
+            Check(!review.MatchesConfirmation(other.Digest, true), "Identity and destination values bound");
+        Check(review.Preserved("physical", pair.Source, Side(true), 2, filled), "Expected catalog and multiset");
+        Check(!review.Preserved("physical", pair.Source, Side(true), 2, [7, 7, 0, -2, 0]), "Exact duplicate counts");
+        Check(!review.Preserved("physical", pair.Source, pair.Target, 2, filled), "NOT NULL required");
+        Check(!review.Preserved("physical", pair.Source, Side(true), 1, filled), "Affected rows required");
+        bool blocked = false;
+        try { Planning.CloseSelection(pair, selection); } catch (PlanBlockedException) { blocked = true; }
+        Check(blocked && !pair.Rows.Single(r=>r.Id==field.Id).Selectable, "Unqualified selection stays closed");
+        return;
+    }
+    if (args[0] == "--null-fill-read")
+    {
+        var observed = Pair(CatalogSnapshot.Create(Engine.PostgreSql, pair.Source.Objects,
+            pair.Source.CoverageLimits.Where(x => x != PostgreSqlAdapter.UniqueEnvironmentEvidence)), pair.Target);
+        var read = Request(observed);
+        Check(PostgreSqlAdapter.NullFillColumn(observed, read) == field.Key, "Read without UNIQUE write evidence");
+        Check(!pair.Rows.Single(r=>r.Id==field.Id).Selectable && !observed.Rows.Single(r => r.Id == field.Id).Selectable &&
+            PostgreSqlAdapter.PreviewNullFill(observed, read, rows) is null, "Write remains blocked");
+        Check(PostgreSqlAdapter.NullFillColumn(observed, read with { TargetFingerprint = "changed" }) is null, "Fresh target required");
+        foreach (var other in new[] { Pair(Side(true), Side(false, proof:false)), Pair(Side(true, proof:false), Side(false)),
+            Pair(Side(true), Side(false, "8")), Pair(Side(false), Side(true)) })
+            Check(PostgreSqlAdapter.NullFillColumn(other, Request(other)) is null, "Requires both literals and direction");
+        var summary = PostgreSqlAdapter.SummarizeNullFill(rows.Length, rows.Count(v => v is null));
+        Check(summary.Contains("destino: 5. Com NULL: 2.") && summary.Contains("Cobertura limitada") &&
+            summary.Contains("não executável") && !summary.Contains("7"), "Only observable aggregates");
+        Check(PostgreSqlAdapter.SummarizeNullFill(0, 0).Contains("destino: 0. Com NULL: 0."), "Empty");
+        Check(PostgreSqlAdapter.SummarizeNullFill(10000, 0).Contains("destino: 10000."), "Exact limit");
+        Check(PostgreSqlAdapter.SummarizeNullFill(10001, 2).Contains("ultrapassa"), "No sampling");
+        Check(PostgreSqlAdapter.SummarizeNullFill(1, 2).Contains("indisponível"), "Invalid counts");
+        return;
+    }
+    var draft = PostgreSqlAdapter.PreviewNullFill(pair, selection, rows) ?? throw new Exception("Missing draft");
+    Check(!pair.Rows.Single(r=>r.Id==field.Id).Selectable && draft.Preview.Contains("não executável"), "Closed preview");
+    bool refused = false;
+    try { _ = PostgreSqlAdapter.Plan(pair, selection); }
+    catch (PlanBlockedException) { refused = true; }
+    Check(refused, "Normal export remains blocked");
+    Check(draft.EstimatedRows == 2 && draft.Literal == 7, "Count NULL only");
+    Check(!draft.MatchesConsent(draft.ReviewHash, false) && !draft.MatchesConsent("old", true), "Explicit bound consent");
+    Check(PostgreSqlAdapter.PreviewNullFill(pair, selection, [0, null, 7, -2, null]) == draft, "Heap order independent");
+    Check(PostgreSqlAdapter.PreviewNullFill(pair, selection, [null, -1, 7, null, 0])?.ReviewHash != draft.ReviewHash, "Values bound");
+    bool Outcome(ImmutableArray<int?> values, CatalogSnapshot target, bool rollback = false, int count = 2) =>
+        PostgreSqlAdapter.MatchesNullFillOutcome(pair, selection, rows, draft.ReviewHash, true,
+            pair.Source, target, values, count, rollback);
+    Check(Outcome(filled, Side(true)), "Only NULL transformed, duplicates preserved");
+    Check(!Outcome([7, 0, 7, -1, 7], Side(true)), "Changed non-null rejected");
+    Check(!Outcome(filled, Side(true), count: 1), "Affected count mismatch");
+    Check(!Outcome(filled, Side(false)), "Missing NOT NULL rejected");
+    var unrelated = CatalogSnapshot.Create(Engine.PostgreSql, Side(true).Objects.Append(Table(new(ObjectKind.Table,"lab","other"))), Side(true).CoverageLimits);
+    Check(!Outcome(filled, unrelated), "Unexpected catalog change rejected");
+    Check(!PostgreSqlAdapter.MatchesNullFillOutcome(pair, selection, rows, draft.ReviewHash, true,
+        unrelated, Side(true), filled, 2, false), "Source catalog preserved");
+    Check(Outcome(rows, Side(false), true) && !Outcome(filled, Side(false), true), "Rollback restores catalog and rows");
+    Check(PostgreSqlAdapter.PreviewNullFill(pair, selection, filled) is null, "No data change");
+    Check(PostgreSqlAdapter.PreviewNullFill(pair, selection with { ObjectIds = [field.Id, heap.Id] }, rows) is null, "Single selection");
+    foreach (var other in new[] { Pair(Side(true), Side(false, "8")), Pair(Side(true), Side(false, proof:false)),
+        Pair(Side(false), Side(true)), Pair(Side(true, null), Side(false, null)), Pair(Side(true,"now()"), Side(false,"now()")) })
+        Check(PostgreSqlAdapter.PreviewNullFill(other, Request(other), rows) is null, "Outside draft scope");
+    return;
+}
 if(args is ["--check-comparison-observer-lab"])
 { Environment.ExitCode=await PgCheckComparisonObserverLab.Run();return; }
 
@@ -540,7 +712,8 @@ string? CompositeEvidence(string child,string parent,string index,string kind="u
 foreach(var kind in new[]{"u","p"})
     Check(CompositeEvidence("region, account, item","zone, id, sku","zone, id, sku",kind) is not null,"PG three-column FK retains positional mapping");
 Check(CompositeEvidence("a, b","x, y","y, x") is null,"PG composite FK reversed index");
-Check(CompositeEvidence("a, b","x, y","x, y","i") is null,"PG composite FK standalone index excluded");
+Check(CompositeEvidence("a, b","x, y","x, y","i") is not null,"PG two-column composite FK standalone index observation prepared");
+Check(CompositeEvidence("a, b, c","x, y, z","x, y, z","i") is null,"PG standalone composite FK remains limited to two columns");
 Check(CompositeEvidence("a","x, y","x, y") is null,"PG composite FK arity mismatch");
 Check(CompositeEvidence("a, a","x, y","x, y") is null,"PG composite FK repeated child");
 Check(CompositeEvidence("a, b","x, x","x, x") is null,"PG composite FK repeated parent");
@@ -865,3 +1038,51 @@ foreach(var pcCase in new[]{
     PvReport([..pcSource,PgCheck(pvTable,"another_check")],puT,[..pcContext,pcEvidence],[..pcContext,..puRemoved])
 })
     Check(PostgreSqlAdapter.PreparePrimaryKeyApply(PostgreSqlAdapter.Plan(pcCase,Select(pcCase,false,pcKey.Id)),pcCase) is null,"PG PK incomplete replication/dependency/index/nullability proof remains manual");
+
+// Ordinal reconstruction pure review contract; no actual database writes.
+
+var ordTable=new ObjectKey(ObjectKind.Table,"ord_rebuild","items");
+CatalogObject[] OrdObjects(bool reverse)=>
+ [Obj(Schema(ordTable.Schema),new{Kind="schema"}),SchemaPermission(ordTable.Schema,"dbcmp_writer"),Defaults(version:170012),Roles(),PgIndexTable(ordTable),PgIndexPermission(ordTable),
+  WithDefault(PgIndexColumn(ordTable,"a",reverse?2:1),null,false),WithDefault(PgIndexColumn(ordTable,"b",reverse?1:2),null,false)];
+string[] ordCoverage=[PostgreSqlAdapter.CheckEnvironmentEvidence,PostgreSqlAdapter.ViewEnvironmentEvidence,PostgreSqlAdapter.UniqueEnvironmentEvidence,
+    "PostgreSQL independent CHECK table: "+ordTable.Id,"PostgreSQL direct view base type context: "+ordTable.Id,"PostgreSQL UNIQUE table outbound context: "+ordTable.Id];
+var ordSource=CatalogSnapshot.Create(Engine.PostgreSql,OrdObjects(false),ordCoverage);
+var ordTarget=CatalogSnapshot.Create(Engine.PostgreSql,OrdObjects(true),ordCoverage);
+var ordSe=new EndpointIdentity("source","dbcmp");var ordTe=new EndpointIdentity("target","dbcmp");
+var ordNativeS=new PostgreSqlAdapter.OrdinalReorderNative(ordSe,ordTable,"dbcmp_writer",1,100,200,300,400,500,600,700,["a","b"],ordSource.Fingerprint,true,true,170012,new string('a',64),AttributeVersions:[]);
+var ordNativeT=new PostgreSqlAdapter.OrdinalReorderNative(ordTe,ordTable,"dbcmp_writer",2,100,200,300,400,500,600,700,["b","a"],ordTarget.Fingerprint,true,true,170012,new string('a',64),AttributeVersions:[]);
+var ordinalTriggerTarget=ordNativeT with{ReaderAcl=new("review_reader","table-acl","schema-acl",true)};
+var ordinalTriggerEvidence=new PostgreSqlAdapter.OrdinalEventTriggerEvidence(2,100,"dbcmp","review_reader","review_reader",true,true,true,0);
+bool OrdinalTriggerSafe(PostgreSqlAdapter.OrdinalEventTriggerEvidence? evidence)=>PostgreSqlAdapter.MatchesOrdinalEventTriggerEvidence(ordinalTriggerTarget,evidence);
+Check(OrdinalTriggerSafe(ordinalTriggerEvidence),"PG ordinal current zero-trigger proof bound to exact reviewed independent reader");
+Check(!OrdinalTriggerSafe(null),"PG ordinal absent observation denied");
+foreach(var evidence in new[]{ordinalTriggerEvidence with{SystemIdentifier=0},ordinalTriggerEvidence with{SystemIdentifier=3},
+    ordinalTriggerEvidence with{DatabaseOid=0},ordinalTriggerEvidence with{DatabaseOid=101},ordinalTriggerEvidence with{Database="other"},
+    ordinalTriggerEvidence with{Login="other_reader"},ordinalTriggerEvidence with{EffectiveUser="other_reader"},
+    ordinalTriggerEvidence with{ReadOnly=false},ordinalTriggerEvidence with{ReadCommitted=false},ordinalTriggerEvidence with{CatalogReadable=false},
+    ordinalTriggerEvidence with{EnabledCount=-1},ordinalTriggerEvidence with{EnabledCount=1}})
+    Check(!OrdinalTriggerSafe(evidence),"PG ordinal incomplete or mismatching zero-trigger evidence denied");
+Check(!PostgreSqlAdapter.MatchesOrdinalEventTriggerEvidence(ordNativeT,ordinalTriggerEvidence),"PG ordinal missing reviewed reader denied");
+Check(!PostgreSqlAdapter.MatchesOrdinalEventTriggerEvidence(ordinalTriggerTarget with{ReaderAcl=ordinalTriggerTarget.ReaderAcl! with{ExactOrdinaryReadOnlyAssignment=false}},ordinalTriggerEvidence),"PG ordinal unqualified reviewed reader denied");
+var ordRequest=new SelectionRequest(ordSource.Fingerprint,ordTarget.Fingerprint,[ordTable.Id],false,false,ordSe,ordTe);
+ImmutableArray<PostgreSqlAdapter.OrdinalIntRow> ordRows=[new(int.MaxValue,int.MinValue),new(8,2),new(8,2),new(int.MinValue,int.MaxValue)];
+var ordDraft=PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordTarget,ordRequest,ordTable,ordNativeS,ordNativeT,ordRows);
+Check(ordDraft is {Count:4}&&ordDraft.First.Name=="a"&&ordDraft.First.From==2&&ordDraft.Second.Name=="b"&&ordDraft.Second.From==1,"PG ordinal pure draft maps by name and native order");
+Check(ordDraft!.Map(ordRows[0])==new PostgreSqlAdapter.OrdinalIntRow(int.MinValue,int.MaxValue)&&ordDraft.MatchesMappedRows([new(int.MinValue,int.MaxValue),new(2,8),new(2,8),new(int.MaxValue,int.MinValue)]),"PG ordinal pure expected destination multiset retains duplicates and signed extremes");
+Check(!ordDraft.MatchesMappedRows([new(int.MinValue,int.MaxValue),new(2,8),new(int.MaxValue,int.MinValue)]),"PG ordinal pure expected multiset retains count");
+Check(ordDraft.Preview.Contains("Non-executable review only")&&ordDraft.Preview.Contains("New OID/file"),"PG ordinal pure draft is explicitly non-executable and describes identity change");
+Check(ordDraft.ExpectedCatalogFingerprint==ordSource.Fingerprint,"PG ordinal pure expected logical catalog changes only reversed columns");
+Check(PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordTarget,ordRequest,ordTable,ordNativeS,ordNativeT,ordRows.Reverse().ToImmutableArray())?.ReviewDigest==ordDraft.ReviewDigest,"PG ordinal pure review is stable across row iteration order");
+Check(PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordTarget,ordRequest,ordTable,ordNativeS,ordNativeT with{CompleteReadObservation=false},ordRows) is null,"PG ordinal pure draft refuses incomplete observation");
+Check(PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordTarget,ordRequest,ordTable,ordNativeS,ordNativeT with{Columns=["a","b"]},ordRows) is null,"PG ordinal pure draft checks observed target order");
+Check(PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordTarget,ordRequest,ordTable,ordNativeS,ordNativeT with{SystemIdentifier=ordNativeS.SystemIdentifier},ordRows) is null,"PG ordinal pure draft requires distinct physical databases");
+var ordTargetExtra=CatalogSnapshot.Create(Engine.PostgreSql,[..OrdObjects(true),PgIndex(ordTable,"extra","a")],ordCoverage);
+Check(PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordTargetExtra,ordRequest with{TargetFingerprint=ordTargetExtra.Fingerprint},ordTable,ordNativeS,ordNativeT with{CatalogFingerprint=ordTargetExtra.Fingerprint},ordRows) is null,"PG ordinal pure draft excludes dependent objects");
+var ordAcl=CatalogSnapshot.Create(Engine.PostgreSql,OrdObjects(true).Select(o=>o.Key==new ObjectKey(ObjectKind.Permission,ordTable.Schema,"Table:"+ordTable.Name)?Obj(o.Key,new{Kind="Table",Owner="dbcmp_writer",Acl="{reader=r/dbcmp_writer}"},false,ordTable.Id):o),ordCoverage);
+Check(PostgreSqlAdapter.DescribeOrdinalReorderDraft(ordSource,ordAcl,ordRequest with{TargetFingerprint=ordAcl.Fingerprint},ordTable,ordNativeS,ordNativeT with{CatalogFingerprint=ordAcl.Fingerprint},ordRows) is null,"PG ordinal pure draft excludes an explicit ACL without matching native witness");
+var ordCommands=PostgreSqlAdapter.DescribeOrdinalCommands(ordDraft);
+Check(ordCommands is {Commands.Length:5}&&ordCommands.Commands[0].Contains("\"a\" pg_catalog.int4 NOT NULL, \"b\" pg_catalog.int4 NOT NULL")&&ordCommands.Commands[1].Contains("SELECT \"a\", \"b\" FROM ONLY \"ord_rebuild\".\"items\"")&&ordCommands.Commands[^1].EndsWith(" RESTRICT;"),"PG ordinal closed command review uses generic typed names, exact mapping, RESTRICT");
+Check(ordCommands!.StoppedArtifact.Contains("RAISE EXCEPTION")&&ordCommands.StoppedArtifact.Split('\n').Skip(2).All(x=>x.StartsWith("-- ")),"PG ordinal closed command artifact is non-executable and cannot serve as execution SQL");
+Check(ordCommands.Confirmed(ordDraft.ReviewDigest,ordCommands.PlanDigest,true,true,true)&&!ordCommands.Confirmed(ordDraft.ReviewDigest,ordCommands.PlanDigest,true,true,false),"PG ordinal closed command hash and specific replacement consent");
+Check(PostgreSqlAdapter.DescribeOrdinalCommands(ordDraft with{First=ordDraft.First with{Name="invalid name"}}) is null,"PG ordinal closed plan excludes unsupported identifiers");

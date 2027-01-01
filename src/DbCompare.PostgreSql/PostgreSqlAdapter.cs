@@ -53,7 +53,12 @@ public sealed partial class PostgreSqlAdapter : IDdlAdapter
         await using(var c=db.CreateCommand()) {c.Transaction=tx;c.CommandText="SET TRANSACTION READ ONLY; SET LOCAL search_path TO pg_catalog;";await c.ExecuteNonQueryAsync(token);}
         var result=await CatalogInTransaction(db,tx,token);await tx.CommitAsync(token);return result;
     }
-    public static async Task<CatalogSnapshot> CatalogInTransaction(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken token)
+    public static Task<CatalogSnapshot> CatalogInTransaction(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken token)
+        =>CatalogInTransactionCore(db,tx,token,null);
+    // Observation-only qualification; no plan admission or execution. Normal callers keep existing behavior.
+    internal static Task<CatalogSnapshot> ObserveDateCreateCatalog(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken token)
+        =>CatalogInTransactionCore(db,tx,token,null,observeDateCreate:true);
+    private static async Task<CatalogSnapshot> CatalogInTransactionCore(NpgsqlConnection db,NpgsqlTransaction tx,CancellationToken token,PostgreSqlAddDefaultCatalogWitness.Capture? addDefaultWitness,bool observeDateCreate=false,RemoveDefaultObservation? fillDefault=null)
     {
         var objects=new Dictionary<string,CatalogObject>(StringComparer.Ordinal);
         var relationKeys=new Dictionary<long,ObjectKey>();
@@ -66,7 +71,19 @@ public sealed partial class PostgreSqlAdapter : IDdlAdapter
         var defaultKeys=new Dictionary<long,ObjectKey>();
         async Task Query(string sql,Action<NpgsqlDataReader> row)
         {
+            if(addDefaultWitness is not null)await addDefaultWitness.Observe(db,tx,sql,token);
             await using var c=db.CreateCommand();c.Transaction=tx;c.CommandTimeout=45;c.CommandText=sql;
+            if (fillDefault is not null && PostgreSqlAddDefaultCatalogWitness.RawQuery(sql).Index >= 0)
+            {
+                // Both native DEFAULT projections retain every row and every predicate.
+                // Only the already verified constant in this same snapshot has no Var.
+                c.CommandText = sql.Replace("pg_get_expr(ad.adbin,ad.adrelid,true)",
+                    "pg_get_expr(ad.adbin,CASE WHEN ad.oid::bigint=@fillOid AND ad.adrelid::bigint=@fillTable AND ad.adnum=@fillPosition THEN 0::oid ELSE ad.adrelid END,true)",
+                    StringComparison.Ordinal);
+                c.Parameters.AddWithValue("fillOid", fillDefault.DefaultOid!.Value);
+                c.Parameters.AddWithValue("fillTable", fillDefault.Historical.RelationOid);
+                c.Parameters.AddWithValue("fillPosition", fillDefault.Historical.AttributeNumber);
+            }
             await using var r=await c.ExecuteReaderAsync(token);
             while(await r.ReadAsync(token)) row(r);
         }
@@ -410,6 +427,91 @@ AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_constraint'::regcla
 AND NOT EXISTS(SELECT 1 FROM pg_description d WHERE d.classoid='pg_constraint'::regclass AND d.objoid=c.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE d.classoid='pg_constraint'::regclass AND d.objoid=c.oid)
 """,r=>{if(constraints.TryGetValue(r.GetInt64(0),out var key)&&CheckEvidence(key,r.GetString(1),r.GetString(2),S(r,3),r.GetString(4)) is { } proof)checkCoverage.Add(proof);});
+                // The additional native comparisons use a separate observer and
+                // stay off until the exact native + product gate is completed.
+                // No new proof/coverage is introduced while the gate is closed.
+                if(AdditionalCheckComparisonsValidated)
+                {
+                    bool comparisonVisible=false;
+                    await Query("SELECT has_table_privilege('pg_catalog.pg_proc','SELECT') AND has_table_privilege('pg_catalog.pg_language','SELECT')",r=>comparisonVisible=r.GetBoolean(0));
+                    if(comparisonVisible)
+                    {
+                        var observations=await PostgreSqlCheckComparisonObservation.ObserveCatalog(db,tx,token);
+                        foreach(var group in observations.GroupBy(o=>new ObjectKey(ObjectKind.Constraint,o.Schema,o.Constraint,o.Table)))
+                        {
+                            var key=group.Key;
+                            if(group.Count()==1&&objects.ContainsKey(key.Id)&&AdditionalCheckEvidence(key,group.Single()) is { } proof)checkCoverage.Add(proof);
+                        }
+                    }
+                }
+                // Strict < and > require their own independently validated gate.
+                if(StrictCheckComparisonsValidated)
+                {
+                    bool comparisonVisible=false;
+                    await Query("SELECT has_table_privilege('pg_catalog.pg_proc','SELECT') AND has_table_privilege('pg_catalog.pg_language','SELECT')",r=>comparisonVisible=r.GetBoolean(0));
+                    if(comparisonVisible)
+                    {
+                        var observations=await PostgreSqlStrictCheckComparisonObservation.ObserveCatalog(db,tx,token);
+                        foreach(var group in observations.GroupBy(o=>new ObjectKey(ObjectKind.Constraint,o.Schema,o.Constraint,o.Table)))
+                        {
+                            var key=group.Key;
+                            if(group.Count()==1&&objects.ContainsKey(key.Id)&&StrictCheckEvidence(key,group.Single()) is { } proof)checkCoverage.Add(proof);
+                        }
+                    }
+                }
+                // The signed/inequality observer emits new proof bytes only
+                // after its independent ordinary native + product validation.
+                if(SignedCheckComparisonsValidated)
+                {
+                    bool comparisonVisible=false;
+                    await Query("SELECT has_table_privilege('pg_catalog.pg_proc','SELECT') AND has_table_privilege('pg_catalog.pg_language','SELECT')",r=>comparisonVisible=r.GetBoolean(0));
+                    if(comparisonVisible)
+                    {
+                        var observations=await PostgreSqlSignedCheckComparisonObservation.ObserveCatalog(db,tx,token);
+                        foreach(var group in observations.GroupBy(o=>new ObjectKey(ObjectKind.Constraint,o.Schema,o.Constraint,o.Table)))
+                        {
+                            var key=group.Key;
+                            if(group.Count()==1&&objects.ContainsKey(key.Id)&&SignedCheckEvidence(key,group.Single()) is { } proof)checkCoverage.Add(proof);
+                        }
+                    }
+                }
+                if(RangeCheckComparisonsValidated)
+                {
+                    bool comparisonVisible=false;
+                    await Query("SELECT has_table_privilege('pg_catalog.pg_proc','SELECT') AND has_table_privilege('pg_catalog.pg_language','SELECT')",r=>comparisonVisible=r.GetBoolean(0));
+                    if(comparisonVisible)
+                        await Query("""
+SELECT c.oid::bigint,a.attname,pg_get_expr(c.conbin,t.oid,true),pg_get_constraintdef(c.oid,true)
+FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid
+JOIN pg_namespace s ON s.oid=t.relnamespace AND s.oid=c.connamespace
+JOIN pg_attribute a ON a.attrelid=t.oid AND c.conkey=ARRAY[a.attnum]
+CROSS JOIN LATERAL (SELECT c.conbin::text AS tree,
+ '{VAR :varno 1 :varattno '||a.attnum||' :vartype 23 :vartypmod -1 :varcollid 0 ' AS v,
+ '{CONST :consttype 23 :consttypmod -1 :constcollid 0 :constlen 4 :constbyval true :constisnull false ' AS k) x
+WHERE s.nspname NOT IN ('pg_catalog','information_schema') AND s.nspname !~ '^pg_'
+ AND current_setting('server_version_num')::int=170012
+ AND current_setting('search_path')='pg_catalog' AND t.relkind='r' AND t.relpersistence='p'
+ AND c.contype='c' AND c.convalidated AND c.conislocal AND c.coninhcount=0 AND c.conparentid=0
+ AND NOT c.connoinherit AND NOT c.condeferrable AND NOT c.condeferred
+ AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid=23 AND a.atttypmod=-1
+ AND quote_ident(a.attname)=a.attname::text
+ AND NOT EXISTS (SELECT FROM pg_depend WHERE refclassid='pg_constraint'::regclass AND refobjid=c.oid)
+ AND (SELECT count(*)=2 AND count(DISTINCT deptype)=2 AND
+      bool_and(objsubid=0 AND refclassid='pg_class'::regclass AND refobjid=t.oid
+               AND refobjsubid=a.attnum AND deptype IN ('a','n'))
+      FROM pg_depend WHERE classid='pg_constraint'::regclass AND objid=c.oid)
+ AND NOT EXISTS (SELECT FROM pg_description WHERE classoid='pg_constraint'::regclass AND objoid=c.oid)
+ AND NOT EXISTS (SELECT FROM pg_seclabel WHERE classoid='pg_constraint'::regclass AND objoid=c.oid)
+ AND length(tree)-length(replace(tree,'{',''))=7
+ AND tree LIKE ('{BOOLEXPR :boolop and :args ({OPEXPR :opno '||
+   'pg_catalog.>=(integer,integer)'::regoperator::oid||' :opfuncid '||
+   'pg_catalog.int4ge(integer,integer)'::regprocedure::oid||' :opresulttype 16 :opretset false %:args ('||
+   v||'%} '||k||'%}) :location %} {OPEXPR :opno '||
+   'pg_catalog.<=(integer,integer)'::regoperator::oid||' :opfuncid '||
+   'pg_catalog.int4le(integer,integer)'::regprocedure::oid||' :opresulttype 16 :opretset false %:args ('||
+   v||'%} '||k||'%}) :location %}) :location %}')
+""",r=>{if(constraints.TryGetValue(r.GetInt64(0),out var key)&&RangeCheckEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3)) is { } proof)checkCoverage.Add(proof);});
+                }
             }
         }
         // A separate proof for a primitive int4 DEFAULT on an existing
@@ -467,6 +569,21 @@ AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_attrdef'::regcla
 AND NOT EXISTS(SELECT 1 FROM pg_description d WHERE d.classoid='pg_attrdef'::regclass AND d.objoid=ad.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE d.classoid='pg_attrdef'::regclass AND d.objoid=ad.oid)
 """,r=>{if(columnKeys.TryGetValue((r.GetInt64(0),r.GetInt32(1)),out var key)&&DefaultEvidence(key,S(r,2)) is { } proof)checkCoverage.Add(proof);});
+                // Additional date expression proof is entirely separate from
+                // the established int4 inventory/coverage and closed pending
+                // exact native and approved Apply validation.
+                if(DateFunctionDefaultValidated||observeDateCreate)
+                {
+                    bool functionVisible=false,dateEnvironment=false;
+                    await Query("SELECT has_table_privilege('pg_catalog.pg_proc','SELECT') AND has_table_privilege('pg_catalog.pg_language','SELECT')",r=>functionVisible=r.GetBoolean(0));
+                    if(functionVisible)await Query(DateFunctionEnvironmentSql,r=>dateEnvironment=r.GetBoolean(0));
+                    if(dateEnvironment)
+                    {
+                        checkCoverage.Add(DateFunctionDefaultEnvironmentEvidence);
+                        await Query(DateColumnIdentitySql,r=>{if(columnKeys.TryGetValue((r.GetInt64(0),r.GetInt32(1)),out var key)&&DateDefaultIdentityEvidence(key,r.GetInt64(0),r.GetInt64(2),r.GetInt64(3),r.GetInt64(4),r.GetInt64(5),r.GetInt32(1),r.GetInt32(6),r.IsDBNull(7)?null:r.GetFieldValue<string[]>(7)) is { } proof)checkCoverage.Add(proof);});
+                        await Query(DateFunctionDefaultObservationSql,r=>{if(columnKeys.TryGetValue((r.GetInt64(0),r.GetInt32(1)),out var key)&&DateFunctionDefaultEvidence(key,S(r,2)) is { } proof)checkCoverage.Add(proof);});
+                    }
+                }
             }
         }
         // Separate PostgreSQL 17 proof for automatic ordinary index creation;
@@ -691,7 +808,11 @@ AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_type'::regclass AND
 """,r=>{if(relationKeys.TryGetValue(r.GetInt64(0),out var tableKey))uniqueCoverage.Add(UniqueTableEvidence(tableKey));});
             await Query("""
 SELECT c.oid::bigint,(SELECT string_agg(quote_ident(v.attname),', ' ORDER BY pos)
- FROM generate_subscripts(c.conkey,1) pos JOIN pg_attribute v ON v.attrelid=t.oid AND v.attnum=c.conkey[pos]),x.relname,pg_get_constraintdef(c.oid,true),pg_get_indexdef(c.conindid),c.contype::text
+ FROM generate_subscripts(c.conkey,1) pos JOIN pg_attribute v ON v.attrelid=t.oid AND v.attnum=c.conkey[pos]),x.relname,pg_get_constraintdef(c.oid,true),pg_get_indexdef(c.conindid),c.contype::text,
+ (c.contype='u' AND cardinality(c.conkey)=2 AND NOT i.indcheckxmin AND t.relreplident='d'),
+ (c.contype='u' AND cardinality(c.conkey)=3 AND NOT i.indcheckxmin AND t.relreplident='d'),
+ (c.contype='p' AND cardinality(c.conkey) IN (2,3) AND NOT i.indcheckxmin AND t.relreplident='d'),
+ (a.atttypid='int8'::regtype)
 FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace
 JOIN pg_index i ON i.indexrelid=c.conindid AND i.indrelid=t.oid JOIN pg_class x ON x.oid=i.indexrelid
 JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=c.conkey[1]
@@ -701,7 +822,8 @@ WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg
 AND quote_ident(n.nspname)=n.nspname::text AND quote_ident(t.relname)=t.relname::text AND quote_ident(c.conname)=c.conname::text AND quote_ident(a.attname)=a.attname::text
 AND c.contype IN ('u','p') AND c.convalidated AND NOT c.condeferrable AND NOT c.condeferred AND c.conislocal AND c.coninhcount=0 AND c.conparentid=0
 AND c.connoinherit AND c.connamespace=t.relnamespace AND c.contypid=0 AND c.confrelid=0 AND c.conbin IS NULL AND c.conexclop IS NULL
-AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid='int4'::regtype AND a.atttypmod=-1 AND a.attnotnull
+AND a.attnum>0 AND NOT a.attisdropped AND a.atttypmod=-1 AND a.attnotnull
+AND (a.atttypid='int4'::regtype OR (a.atttypid='int8'::regtype AND cardinality(c.conkey)=1 AND NOT i.indcheckxmin AND t.relreplident='d'))
 AND NOT t.relispartition AND NOT t.relrowsecurity AND NOT t.relforcerowsecurity AND NOT t.relhasrules AND NOT t.relhastriggers
 AND NOT EXISTS(SELECT 1 FROM pg_inherits h WHERE h.inhrelid=t.oid OR h.inhparent=t.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_trigger g WHERE g.tgrelid=t.oid)
@@ -710,13 +832,13 @@ AND NOT EXISTS(SELECT 1 FROM pg_rewrite w WHERE w.ev_class=t.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_constraint k WHERE (k.conrelid=t.oid AND k.oid<>c.oid) OR k.confrelid=t.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_index q WHERE q.indrelid=t.oid AND q.indexrelid<>x.oid)
 AND NOT EXISTS(SELECT 1 FROM pg_attribute z WHERE z.attrelid=t.oid AND z.attnum>0 AND
- (z.attisdropped OR z.atttypid<>'int4'::regtype OR z.atttypmod<>-1 OR z.attacl IS NOT NULL OR z.attidentity<>'' OR z.attgenerated<>'' OR z.atthasdef))
+ (z.attisdropped OR z.atttypid<>a.atttypid OR z.atttypmod<>-1 OR z.attacl IS NOT NULL OR z.attidentity<>'' OR z.attgenerated<>'' OR z.atthasdef))
 AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_class'::regclass AND d.objoid=t.oid) OR (d.classoid='pg_namespace'::regclass AND d.objoid=n.oid))
 AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_extension'::regclass
  AND ((d.classid='pg_class'::regclass AND d.objid=t.oid) OR (d.classid='pg_namespace'::regclass AND d.objid=n.oid)))
 AND x.relkind='i' AND x.relpersistence='p' AND x.relnamespace=t.relnamespace AND x.relname=c.conname AND x.relowner=t.relowner
 AND x.relacl IS NULL AND x.reloptions IS NULL AND x.reltablespace=0 AND x.relreplident='n' AND NOT x.relispartition AND NOT x.relhasrules AND NOT x.relhastriggers
-AND am.amname='btree' AND am.oid<16384 AND op.opcname='int4_ops' AND op.oid<16384 AND ons.nspname='pg_catalog'
+AND am.amname='btree' AND am.oid<16384 AND op.opcname=(CASE WHEN a.atttypid='int8'::regtype THEN 'int8_ops' ELSE 'int4_ops' END) AND op.oid<16384 AND ons.nspname='pg_catalog'
 AND op.opcdefault AND op.opcintype=a.atttypid AND op.opcmethod=x.relam
 AND i.indisunique AND i.indisprimary=(c.contype='p') AND NOT i.indisexclusion AND NOT i.indnullsnotdistinct AND NOT i.indisclustered AND NOT i.indisreplident
 AND (c.contype='u' OR (NOT i.indcheckxmin AND t.relreplident='d'))
@@ -750,8 +872,25 @@ AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_type'::regclass 
 AND NOT EXISTS(SELECT 1 FROM pg_description d WHERE (d.classoid='pg_constraint'::regclass AND d.objoid=c.oid) OR (d.classoid='pg_class'::regclass AND d.objoid=x.oid))
 AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::regclass AND d.objoid=c.oid) OR (d.classoid='pg_class'::regclass AND d.objoid=x.oid))
 """,r=>{
-                if(constraints.TryGetValue(r.GetInt64(0),out var key)&&ReferenceKeyEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5)) is { } proof)
+                if(!constraints.TryGetValue(r.GetInt64(0),out var key))return;
+                // Bigint creation evidence is deliberately distinct; the existing
+                // int4 key-reference and FK policy does not consume this observation.
+                if(r.GetBoolean(9))
+                {
+                    if(BigintKeyCreationEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5)) is { } bigintCreation)
+                        uniqueCoverage.Add(bigintCreation);
+                    return;
+                }
+                if(ReferenceKeyEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5)) is { } proof)
+                {
                     uniqueCoverage.Add(proof);
+                    if(r.GetBoolean(6)&&CompositeUniqueCreationEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4)) is { } creation)
+                        uniqueCoverage.Add(creation);
+                    if(r.GetBoolean(7)&&TripleUniqueCreationEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4)) is { } tripleCreation)
+                        uniqueCoverage.Add(tripleCreation);
+                    if(r.GetBoolean(8)&&CompositePrimaryCreationEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4)) is { } primaryCreation)
+                        uniqueCoverage.Add(primaryCreation);
+                }
             });
         }
         // A standalone UNIQUE index has its own attribute dependency, not
@@ -761,11 +900,14 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         {
             await Query(StandaloneUuidIndexTargetObservationSql,r=>{
                 if(columnKeys.TryGetValue((r.GetInt64(0),r.GetInt32(1)),out var columnKey))
-                    uniqueCoverage.Add(StandaloneUuidIndexTargetEvidence(columnKey));
+                    uniqueCoverage.Add(r.GetBoolean(2)?StandaloneUuidIndexTargetEvidence(columnKey):StandaloneNullableUuidIndexTargetEvidence(columnKey));
             });
             await Query(StandaloneUniqueIndexObservationSql,r=>{
                 if(indexKeys.TryGetValue(r.GetInt64(0),out var key)&&StandaloneUniqueIndexEvidence(key,Parse<ImmutableArray<StandaloneUniqueIndexKey>>(r.GetString(1)),r.GetString(2),r.GetBoolean(3)) is { } proof)
+                {
                     uniqueCoverage.Add(proof);
+                    if(r.GetBoolean(4))uniqueCoverage.Add(StandaloneNullableUuidIndexSourceEvidence(key));
+                }
             });
         }
         var fkCoverage=new List<string>();
@@ -779,6 +921,25 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
                 await Query(ForeignKeyObservationSql,r=>{
                     if(constraints.TryGetValue(r.GetInt64(0),out var key)&&ForeignKeyEvidence(key,r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5),S(r,6),r.GetString(7),r.GetString(8)) is { } proof)
                         fkCoverage.Add(proof);
+                });
+            }
+        }
+        // A populated schema is a distinct native proof; closed until exact
+        // native and approved application validation. Never weaken empty-schema evidence.
+        if(SingleTableSchemaValidated&&schemaCoverage.Contains(SchemaEnvironmentEvidence,StringComparer.Ordinal)&&
+            checkObserved&&defaultObserved&&viewObserved&&indexProofObserved&&defaultIndexTablespace&&uniqueCoverage.Contains(UniqueEnvironmentEvidence,StringComparer.Ordinal))
+        {
+            bool systemIdentityVisible=false;
+            await Query("SELECT pg_catalog.has_function_privilege('pg_catalog.pg_control_system()','EXECUTE') AND pg_catalog.current_setting('server_version_num')::int=170012",r=>systemIdentityVisible=r.GetBoolean(0));
+            if(systemIdentityVisible)
+            {
+                schemaCoverage.Add(SingleTableSchemaEnvironmentEvidence);
+                // Attribute version is physical, not logical coverage. Require the
+                // exact known native token before admitting this logical shape.
+                // The gate stays false until same-endpoint writer/creation proof.
+                await Query(SingleTableSchemaObservationSql,r=>{
+                    if(NativeIdentityAttributeVersion(r.GetInt32(4),r.IsDBNull(5)?null:r.GetFieldValue<string[]>(5)) is not null)
+                        schemaCoverage.Add(SingleTableSchemaEvidence(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3)));
                 });
             }
         }
@@ -944,6 +1105,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             if(src?.Definition==dst?.Definition)continue;
             var item=src??dst!;var action=src is null?ChangeAction.Remove:dst is null?ChangeAction.Add:ChangeAction.Change;
             var supported=CanExport(src,dst,out var why);
+            if(VarcharWideningValidated&&VarcharCandidate(item.Key,src,dst)){supported=true;why=null;}
             if(!supported&&item.Key.Kind==ObjectKind.Column&&src is {Supported:true}&&dst is {Supported:true}&&
                 Parse<ColumnDef>(src.Definition).NotNull&&!Parse<ColumnDef>(dst.Definition).NotNull&&
                 TryVerifiedNullability(context,item.Key) is {SetsNotNull:true})
@@ -994,6 +1156,26 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             if(item.Key.Kind is ObjectKind.Permission or ObjectKind.Type or ObjectKind.Function||item.Key.Kind==ObjectKind.Column&&Parse<ColumnDef>(item.Definition).TypeSchema!="pg_catalog")risk.Add(Risk.Security);
             differences.Add(id,new(id,item.Key,action,src?.Definition,dst?.Definition,supported,why,deps,risk.ToImmutable()));
         }
+        // A new ordinary table is a single physical dependency closure. A
+        // sibling may have been individually exportable when inspected above,
+        // even though the whole table (or another required child) was not.
+        // Expose the blocked closure before review; selecting one child cannot
+        // avoid the table/other children required by the existing planner.
+        // The separately reviewed single-column IDENTITY route is unchanged.
+        var newTableChildren=differences.Values.Where(x=>x.Action==ChangeAction.Add&&x.Key.Parent is not null&&
+            x.Key.Kind is ObjectKind.Column or ObjectKind.Constraint or ObjectKind.Index).ToLookup(x=>(x.Key.Schema,x.Key.Parent));
+        foreach(var table in differences.Values.Where(x=>x.Key.Kind==ObjectKind.Table&&x.Action==ChangeAction.Add).ToArray())
+        {
+            var children=newTableChildren[(table.Key.Schema,table.Key.Name)];
+            if(table.ExportSupported&&children.All(x=>x.ExportSupported))continue;
+            foreach(var member in children.Append(table).Where(x=>x.ExportSupported))
+            {
+                differences[member.Id]=member with{
+                    ExportSupported=false,
+                    UnsupportedReason="The complete new-table preview is unavailable because the table or a required physical child is unsupported",
+                    Risks=member.Risks.Contains(Risk.Unsupported)?member.Risks:member.Risks.Add(Risk.Unsupported)};
+            }
+        }
         // View output-column changes are transparently shown but covered by new-view creation
         // (never emitted as ALTER TABLE). Ordinary view columns are dependent on view.
         foreach(var diff in differences.Values.ToArray())
@@ -1032,7 +1214,11 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         var sa=new NpgsqlConnectionStringBuilder(SecretConnection(source));var sb=new NpgsqlConnectionStringBuilder(SecretConnection(target));
         var r=Compare(a,b) with {SourceEndpoint=new(sa.Host+":"+sa.Port,sa.Database!),TargetEndpoint=new(sb.Host+":"+sb.Port,sb.Database!)};
         Planning.VerifyUnchanged(r,await Catalog(SecretConnection(source),cancellationToken),await Catalog(SecretConnection(target),cancellationToken));
-        return r;
+        r=await ReviewIdentityCreate(r,source,target,cancellationToken);
+        await ObserveSingleTableSchemaReviews(r,source,target,cancellationToken);
+        await ObserveExistingDefaultDraft(r,SecretConnection(source),SecretConnection(target),cancellationToken);
+        await ObserveRemoveDefaultDraft(r,SecretConnection(source),SecretConnection(target),cancellationToken);
+        return await PromoteOrdinalReviewAsync(r,source,target,cancellationToken);
     }
     private static string ColumnSql(ObjectKey k,ColumnDef d)=>Q(k.Name)+" "+d.Type+(d.Default is null?"":" DEFAULT "+d.Default)+(d.NotNull?" NOT NULL":"");
     private static int Level(Difference d)
@@ -1062,15 +1248,29 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
     public async Task<ExportPlan> ExportAsync(Endpoint source,Endpoint target,SelectionRequest selection,CancellationToken cancellationToken)
     {
         var report=await CompareAsync(source,target,cancellationToken);
-        var plan=Plan(report,selection);
+        if(report.Differences.Any(d=>selection.ObjectIds.Contains(d.Id)&&d.SelectionGranularity==OrdinalReviewLabel))
+            return await ReviewOrdinalPlan(report,source,target,selection,cancellationToken);
+        var plan=VarcharWideningValidated&&RequestsVarchar(report,selection)
+            ?await ExportVarchar(report,selection,source,target,cancellationToken):Plan(report,selection);
         Planning.VerifyUnchanged(report,await Catalog(SecretConnection(source),cancellationToken),await Catalog(SecretConnection(target),cancellationToken));
+        await RevalidateExistingDefaultDraft(report,plan,SecretConnection(source),SecretConnection(target),cancellationToken);
+        await RevalidateRemoveDefaultDraft(report,plan,SecretConnection(source),SecretConnection(target),cancellationToken);
         return plan;
     }
     internal static ExportPlan Plan(ComparisonReport report,SelectionRequest selection)
     {
         var included=Planning.CloseSelection(report,selection);
+        if(report.Differences.Any(d=>included.Contains(d.Id)&&d.SelectionGranularity==OrdinalReviewLabel))
+            throw new PlanBlockedException("pg_ordinal_review","A dedicated fresh ordinal reconstruction review is required.");
+        if(VarcharWideningValidated&&RequestsVarchar(report,selection with {ObjectIds=included}))
+            throw new PlanBlockedException("pg_varchar_review","Native VARCHAR review required.");
+        if(report.Differences.Any(d=>included.Contains(d.Id)&&NullFillReview.Marked(d.SelectionGranularity)))
+            throw new PlanBlockedException("pg_fill_review","Review the complete destination data before generating commands.");
+        if(PlanIdentityCreate(report,selection,included) is { } identityPlan)return identityPlan;
+        if(PlanSingleTableSchemaReview(report,selection,included) is { } schemaTablePlan)return schemaTablePlan;
         var set=included.ToHashSet(StringComparer.Ordinal);
         var changes=report.Differences.Where(x=>set.Contains(x.Id)).ToArray();
+        if(changes.Any(IsNewIntegerDefaultPreview))return PlanNewIntegerDefaultPreview(report,selection);
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Function)&&changes.Any(x=>x.Key.Kind!=ObjectKind.Function))
             throw new PlanBlockedException("routine_separate_plan","Review new SQL functions separately and recompare before using them in other DDL");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Type&&x.Action==ChangeAction.Change)&&changes.Any(x=>x.Key.Kind!=ObjectKind.Type||x.Action!=ChangeAction.Change))
@@ -1080,6 +1280,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         var addedViews=changes.Where(x=>x.Key.Kind==ObjectKind.View&&x.Action==ChangeAction.Add).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
         var removedViews=changes.Where(x=>x.Key.Kind==ObjectKind.View&&x.Action==ChangeAction.Remove).Select(x=>(x.Key.Schema,x.Key.Name)).ToHashSet();
         var text=new StringBuilder(DdlExportHeader);
+        var manualCheckSelected=false;
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Function))foreach(var sql in RoutinePlanGuards(report,changes))text.AppendLine(sql);
         foreach(var d in Order(changes.Where(x=>x.Key.Kind!=ObjectKind.Function)))
         {
@@ -1114,7 +1315,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
                 {
                     var a=Parse<ColumnDef>(d.SourceDefinition!);var b=Parse<ColumnDef>(d.TargetDefinition!);
                     var prefix="ALTER TABLE "+Parent(k)+" ALTER COLUMN "+Q(k.Name)+" ";
-                    if(a.Default!=b.Default)text.AppendLine(TryIntegerDefault(report,k)?.Sql??(prefix+(a.Default is null?"DROP DEFAULT":"SET DEFAULT "+a.Default)+";"));
+                    if(a.Default!=b.Default)text.AppendLine(TryIntegerDefault(report,k)?.Sql??(DateFunctionDefaultValidated?TryDateFunctionDefault(report,k)?.Sql:null)??(prefix+(a.Default is null?"DROP DEFAULT":"SET DEFAULT "+a.Default)+";"));
                     if(!a.NotNull&&b.NotNull)text.AppendLine(prefix+"DROP NOT NULL;");
                     if(a.NotNull&&!b.NotNull)
                     {
@@ -1143,7 +1344,10 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
                 case ObjectKind.Column:
                     if(!addedTables.Contains(parent)&&!addedViews.Contains(parent))text.AppendLine("ALTER TABLE "+Parent(k)+" ADD COLUMN "+ColumnSql(k,Parse<ColumnDef>(definition))+";");break;
                 case ObjectKind.Constraint:
-                    text.AppendLine(TrySimpleCheck(report,k)?.Sql??TrySimpleUnique(report,k)?.Sql??TrySimpleUnique(report,k,true)?.Sql??TrySimpleForeignKey(report,k)?.Sql??("ALTER TABLE "+Parent(k)+" ADD CONSTRAINT "+Q(k.Name)+" "+Parse<ConstraintDef>(definition).Sql+";"));break;
+                    var constraint=Parse<ConstraintDef>(definition);
+                    var checkSql=TrySimpleCheck(report,k)?.Sql;
+                    if(constraint.Type=="c"&&checkSql is null)manualCheckSelected=true;
+                    text.AppendLine(checkSql??TrySimpleUnique(report,k)?.Sql??TrySimpleUnique(report,k,true)?.Sql??TrySimpleForeignKey(report,k)?.Sql??(constraint.Type=="c"?ManualIntegerCheckPreview(report,k):null)??("ALTER TABLE "+Parent(k)+" ADD CONSTRAINT "+Q(k.Name)+" "+constraint.Sql+";"));break;
                 case ObjectKind.Index:
                     text.AppendLine(TryStandaloneUniqueIndex(report,k)?.Sql??TryOrdinaryIndex(report,k)?.Sql??(Parse<IndexDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
                 case ObjectKind.View:text.AppendLine(TryDirectView(report,k)?.Sql??("CREATE VIEW "+Name(k)+" AS "+Parse<ViewDef>(definition).Sql.TrimEnd().TrimEnd(';')+";"));break;
@@ -1152,6 +1356,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         }
         text.AppendLine("COMMIT;");
         var warnings=new List<string>{"Review the script; no changes have been applied.","Ordinary DDL transaction only. Locking, privileges and preconditions require review.","Selecting appended columns out of source ordinal order can leave ordinal drift; no rebuild is attempted."};
+        if(changes.Any(IsDateCreateDifference))warnings.Add(DateCreateScopeWarning);
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Type||x.Key.Kind==ObjectKind.Column&&x.SourceDefinition is not null&&Parse<ColumnDef>(x.SourceDefinition).TypeSchema!="pg_catalog"))
             warnings.Add("Independent new enum creation may qualify for approved transactional application only when the exact ordinary type, implicit array and owner can be reproduced by the distinct writer. Other enum creation, additive labels and direct enum columns remain manual. Owners/ACLs are not copied; verify the destination identity/principal and backup, use an exclusive maintenance window, and verify resulting definitions. New labels cannot be used until the ALTER TYPE transaction commits.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Schema))
@@ -1162,17 +1367,35 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Constraint&&x.Action==ChangeAction.Add&&x.SourceDefinition is not null&&Parse<ConstraintDef>(x.SourceDefinition).Type=="u"))
             warnings.Add("Only one proven independent PostgreSQL 17 UNIQUE addition on an already NOT NULL ordinary integer column may qualify for automatic application. The backing btree index is part of the constraint, with exact namespace and ownership. Duplicate rows cause transaction rollback; no data or nullability changes. Other UNIQUE constraints remain manual.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Constraint&&x.Action==ChangeAction.Add&&x.SourceDefinition is not null&&Parse<ConstraintDef>(x.SourceDefinition).Type=="p"&&!addedTables.Contains((x.Key.Schema,x.Key.Parent!))))
-            warnings.Add("Adding a PostgreSQL PRIMARY KEY activates the key under DEFAULT replica identity even without changing the configured identity flag. For an existing table, automatic application requires the single ordinary NOT NULL integer column, proven ownership/dependencies, no publications and nonlogical WAL on both endpoints. No replica identity or WAL setting is changed. Review future logical replication setup, backup and exclusive maintenance. Duplicate rows cause rollback.");
-        if(changes.Any(x=>x.Key.Kind==ObjectKind.Constraint&&x.Action==ChangeAction.Add&&x.SourceDefinition is not null&&Parse<ConstraintDef>(x.SourceDefinition).Type=="c"))
-            warnings.Add("Only explicitly selected proven independent PostgreSQL 17 CHECK additions comparing an ordinary integer column >= a nonnegative integer literal may qualify for automatic application. Existing rows are validated under exclusive table locks; a violation rolls back all changes. Verify backup, exact writer owner and maintenance window. Other CHECKs remain manual.");
+            warnings.Add("Adding a PostgreSQL PRIMARY KEY activates the key under DEFAULT replica identity even without changing the configured identity flag. For an existing table, automatic application requires one, two or three distinct ordinary NOT NULL int4 columns or one ordinary NOT NULL bigint column, proven ownership/dependencies, no publications and nonlogical WAL on both endpoints. No replica identity or WAL setting is changed. Review future logical replication setup, backup and exclusive maintenance. Duplicate rows cause rollback.");
+        if(changes.Any(x=>x.Action==ChangeAction.Add&&addedTables.Contains((x.Key.Schema,x.Key.Parent??""))&&
+            (x.Key.Kind==ObjectKind.Column&&Parse<ColumnDef>(x.SourceDefinition!).Default is not null||
+             x.Key.Kind==ObjectKind.Constraint&&Parse<ConstraintDef>(x.SourceDefinition!).Type=="c")))
+            warnings.Add("A new PostgreSQL table with DEFAULT or CHECK is an export-only dependency group. The reviewed CREATE TABLE and named constraints do not copy source rows. This group cannot use the existing-table DEFAULT or CHECK Apply paths.");
+        var checkChanges=changes.Where(x=>x.Key.Kind==ObjectKind.Constraint&&x.Action==ChangeAction.Add&&x.SourceDefinition is not null&&Parse<ConstraintDef>(x.SourceDefinition).Type=="c").ToArray();
+        if(checkChanges.Length!=0)
+        {
+            var operators=new List<string>{">="};
+            if(AdditionalCheckComparisonsValidated)operators.AddRange(["<=","="]);
+            if(StrictCheckComparisonsValidated)operators.AddRange(["<",">"]);
+            if(SignedCheckComparisonsValidated)operators.Add("<>");
+            var literalScope=SignedCheckComparisonsValidated?" an int4 literal":" a nonnegative integer literal";
+            warnings.Add("Only explicitly selected proven independent PostgreSQL 17 CHECK additions comparing an ordinary integer column "+string.Join(", ",operators)+literalScope+" may qualify for automatic application. A separately proven single-column inclusive range can also qualify. Existing rows are validated under exclusive table locks; a violation rolls back all changes. Verify backup, exact writer owner and maintenance window. Other CHECKs remain manual.");
+            if(manualCheckSelected)
+                warnings.Add("One or more selected CHECK additions are manual SQL export only. The current plan cannot apply these CHECKs automatically; review the resulting predicates and existing destination rows.");
+        }
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Column&&x.Action==ChangeAction.Change))
-            warnings.Add("Only a single proven independent PostgreSQL 17 nonnegative int4 literal DEFAULT addition to an existing equivalent ordinary column may qualify for automatic application. Existing values are not changed; the default affects future INSERTs which omit the column or specify DEFAULT. Other column modifications remain manual. Verify writer owner, backup and maintenance window.");
+            warnings.Add(DateFunctionDefaultValidated
+                ?"Only a single proven independent PostgreSQL 17 nonnegative int4 literal DEFAULT or pinned make_date of valid positive Gregorian literals on an existing ordinary nullable date column may qualify for automatic application. Existing rows are unchanged; the default affects future INSERTs which omit the column or specify DEFAULT. Other column modifications remain manual. Verify writer owner, backup and maintenance window."
+                :"Only a single proven independent PostgreSQL 17 nonnegative int4 literal DEFAULT addition to an existing equivalent ordinary column may qualify for automatic application. Existing values are not changed; the default affects future INSERTs which omit the column or specify DEFAULT. Other column modifications remain manual. Verify writer owner, backup and maintenance window.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.View&&x.Action==ChangeAction.Add))
             warnings.Add("Only one proven independent PostgreSQL 17 direct integer projection view on an existing equivalent ordinary heap may qualify for automatic application. The view output columns are included as a dependency closure. No grants/owners are copied, no replacement, expressions or joins. Verify distinct writer owner, backup, maintenance window and exact namespaces.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Column&&x.Action==ChangeAction.Change&&
             Parse<ColumnDef>(x.SourceDefinition!).NotNull&&!Parse<ColumnDef>(x.TargetDefinition!).NotNull))
             warnings.Add("SET NOT NULL validates existing destination rows under an exclusive lock. PostgreSQL rolls back if any row contains NULL.");
         if(changes.Any(x=>x.Key.Kind==ObjectKind.Function))warnings.Add("SQL-standard function creation is manual only; definitions may have effects when called. Review complete definitions, verified target identity, backup, owner/default execute privileges, and exclusive maintenance window. No function is executed by Bluegate.");
-        return Planning.CreatePlan(report,selection,included,text.ToString(),warnings);
+        if(changes.Any(x=>x.Key.Kind==ObjectKind.Column&&x.Action==ChangeAction.Change&&Parse<ColumnDef>(x.SourceDefinition!).Default is null&&Parse<ColumnDef>(x.TargetDefinition!).Default is not null))
+            warnings.Add("DROP DEFAULT does not rewrite existing rows; it changes future omitted/default INSERT values and may cause NOT NULL violations. Automatic application remains unavailable pending independently validated review and rollback. Review dependencies, backup and exclusive maintenance.");
+        return BindExistingDefaultDraftPlan(report,BindRemoveDefaultDraftPlan(report,Planning.CreatePlan(report,selection,included,text.ToString(),warnings)));
     }
 }

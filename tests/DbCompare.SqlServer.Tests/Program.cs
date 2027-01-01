@@ -2,6 +2,340 @@ using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using DbCompare.Core;
 using DbCompare.SqlServer;
+if(args is ["--abs-default-closed-offline"])return AbsDefaultClosedLab.Offline();
+if (args is ["--reorder-draft"])
+{
+    static CatalogSnapshot Side(bool reverse, bool nullable = false, bool indexed = false)
+    {
+        var set = RelaxSet("items", false);
+        var root = JsonNode.Parse(set[0].Definition)!.AsObject();
+        var left = root["columns"]![0]!.DeepClone().AsObject();
+        var right = left.DeepClone().AsObject();
+        left["name"] = reverse ? "code" : "id";
+        right["name"] = reverse ? "id" : "code";
+        right["ordinal"] = 2;
+        right["is_nullable"] = nullable;
+        root["columns"] = new JsonArray(left, right);
+        if (indexed) root["indexes"] = new JsonArray(new JsonObject());
+        var objects = TypedTable("items", left, right);
+        objects[0] = objects[0] with { Definition = root.ToJsonString() };
+        return AutoRelaxSnap(objects);
+    }
+    var table = new ObjectKey(ObjectKind.Table, "dbo", "items");
+    var source = Side(true);
+    var target = Side(false);
+    var src = DropObs("source","10.1.1.2",source);
+    var dst = DropObs("destination","10.1.1.3",target);
+    var selection = new SelectionRequest(source.Fingerprint,target.Fingerprint,[table.Id],false,false,
+        new("source","fixture"),new("destination","fixture"));
+    var data = new SqlServerReorderDraft.Destination(table,dst.Identity!,dst.Objects[table.Id].ObjectId,
+        target.Fingerprint,3,[new(1,7),new(1,7),new(int.MinValue,int.MaxValue)],8192);
+    SqlServerReorderDraft.Review? Plan(SqlServerReorderDraft.Destination d) =>
+        SqlServerReorderDraft.Plan(source,target,src,dst,selection,d);
+    var review = Plan(data) ?? throw new Exception("Missing draft");
+    Check(review.First.Name=="code" && review.Second.Name=="id" && review.PayloadBytes==24, "Ordinal mapping and payload");
+    Check(SqlServerReorderDraft.PreservesRows(review,data.Rows,[new(int.MaxValue,int.MinValue),new(7,1),new(7,1)]), "Tuple multiset");
+    Check(!SqlServerReorderDraft.PreservesRows(review,data.Rows,[new(7,1),new(7,1),new(7,1)]), "Duplicate drift");
+    Check(!SqlServerReorderDraft.PreservesRows(review,data.Rows,data.Rows), "Wrong order");
+    Check(!SqlServerReorderDraft.PreservesRows(review,[new(1,8),new(1,8),new(1,8)],[new(8,1),new(8,1),new(8,1)]), "Unreviewed initial data");
+    var expectedRows = ImmutableArray.Create(new SqlServerReorderDraft.Row(7,1),new(7,1),new(int.MaxValue,int.MinValue));
+    var originalPhysical = dst.Objects[table.Id];
+    var replacement = originalPhysical with { ObjectId = originalPhysical.ObjectId + 1000, Modified="2026-12-31T19:00:00" };
+    var post = dst with { Objects=dst.Objects.SetItem(table.Id,replacement) };
+    Check(review.Postcondition.Matches(source,post,expectedRows), "Expected observed reconstructed catalog and duplicate multiset");
+    Check(!review.Postcondition.Matches(source,dst,expectedRows), "Physical replacement required");
+    Check(!review.Postcondition.Matches(target,post,expectedRows), "Exact selected ordinals required");
+    Check(!review.Postcondition.Matches(source,post,[new(7,1),new(7,1),new(7,1)]), "Expected duplicate multiset required");
+    Check(!review.Postcondition.Matches(source,post with { Identity=src.Identity },expectedRows), "Destination physical identity required");
+    Check(!review.Postcondition.Matches(source,post with { DdlSafe=false },expectedRows), "Observed DDL safety required");
+    var schemaEntry = dst.Objects.Values.Single(o=>o.Key.Kind==ObjectKind.Schema);
+    Check(!review.Postcondition.Matches(source,post with { Objects=post.Objects.SetItem(schemaEntry.Key.Id,schemaEntry with {SchemaId=schemaEntry.SchemaId+99}) },expectedRows), "Unselected physical schema preserved");
+    var alteredPost = CatalogSnapshot.Create(Engine.SqlServer,source.Objects.Select(o=>o.Key.Kind==ObjectKind.Schema?o with {Supported=false}:o),source.CoverageLimits);
+    Check(!review.Postcondition.Matches(alteredPost,post,expectedRows), "Unselected logical objects preserved");
+    Check(!review.Postcondition.Matches(CatalogSnapshot.Create(Engine.SqlServer,source.Objects,source.CoverageLimits.Add("unknown")),post,expectedRows), "Observed coverage preserved");
+    Check(!review.MatchesConsent("old",true,true,true) && !review.MatchesConsent(review.ReviewHash,true,false,true), "Review and maintenance");
+    Check(Plan(data with { Rows = data.Rows.Reverse().ToImmutableArray() }) == review, "Stable heap order");
+    Check(Plan(data with { ObjectId = 999 }) is null, "Physical binding");
+    Check(SqlServerReorderDraft.Plan(source,target,src,dst,selection with { ObjectIds = [] },data) is null, "Explicit table selection");
+    Check(review.MatchesConsent(review.ReviewHash,true,true,true) && !review.MatchesConsent(review.ReviewHash,false,true,true)
+        && !review.MatchesConsent(review.ReviewHash,true,true,false), "Backup and specific consent");
+    Check(Plan(data with { Rows = [new(1,8),new(1,7),new(int.MinValue,int.MaxValue)] })?.ReviewHash != review.ReviewHash, "Destination values bound");
+    Check(Plan(data with { TotalRows = 4 }) is null, "Partial data");
+    Check(Plan(data with { Database = src.Identity! }) is null, "Source rows excluded");
+    Check(Plan(data with { ReservedBytes = null })?.Preview.Contains("desconhecida")==true, "Unknown storage");
+    var state=SqlServerAdapter.CatalogOnly(source,target,
+        "Server=source;Database=fixture;Integrated Security=true",
+        "Server=destination;Database=fixture;Integrated Security=true",src,dst);
+    var diff=state.Report.Differences.Single(c=>c.Id==table.Id);
+    Check(diff.ExportSupported && diff.SelectionGranularity==SqlServerReorderDraft.PreviewLabel &&
+        state.Report.Rows.Single(r=>r.Key==table).Selectable,"Ordinary reorder visible for explicit review");
+    Check(state.Report.Differences.Where(c=>c.Key.Kind==ObjectKind.Column).All(c=>!c.ExportSupported),
+        "Columns cannot be individually applied or exported");
+    var preview=SqlServerReorderDraft.PreviewPlan(state.Report,selection,review);
+    Check(SqlServerAdapter.IsReorderPreview(preview) && preview.Included.SequenceEqual([table.Id]) &&
+        preview.Script.Split('\n',StringSplitOptions.RemoveEmptyEntries).All(l=>l.StartsWith("--")),
+        "Only non-executable comments through normal export model");
+    Check(preview.Script.Contains("3 linhas")&&!preview.Script.Contains(int.MinValue.ToString()) &&
+        preview.Script.Contains(review.ReviewHash) && preview.Script.Contains(review.Postcondition.Fingerprint), "Review binds count, mapping and expected observed postcondition without exposing row values");
+    Check(preview.PlanSha256 != SqlServerReorderDraft.PreviewPlan(state.Report,selection,
+        Plan(data with { Rows=[new(1,8),new(1,7),new(int.MinValue,int.MaxValue)] })!).PlanSha256,
+        "Changed reviewed pairs change plan hash");
+    var restored = DropObs("restored-copy","10.1.1.4",target);
+    SqlServerReorderDraft.Review? Recovery(CatalogSnapshot catalog,DropObservation observation,ImmutableArray<SqlServerReorderDraft.Row> values) =>
+        SqlServerReorderDraft.BindRecovery(review,target,src,dst,catalog,observation,values);
+    var withRecovery=Recovery(target,restored,data.Rows)??throw new Exception("Matching independent copy unavailable");
+    Check(withRecovery.RecoveryHash?.Length==64&&withRecovery.ReviewHash!=review.ReviewHash,"Independent matching copy binds a different review");
+    Check(Recovery(target,restored,data.Rows.Reverse().ToImmutableArray())==withRecovery,"Copy row order irrelevant and duplicates preserved");
+    Check(Recovery(target,dst,data.Rows) is null&&Recovery(target,src,data.Rows) is null,"Source and target rejected as recovery copy");
+    Check(Recovery(target,restored with {Identity=dst.Identity! with {Address="10.1.1.99"}},data.Rows) is null,"Same database identity via another interface rejected");
+    Check(Recovery(source,restored,data.Rows) is null&&Recovery(Side(false,true),restored,data.Rows) is null,"Copy must match original target ordinal and nullability");
+    Check(Recovery(target,restored,[]) is null&&Recovery(target,restored,[new(1,7),new(1,7),new(1,7)]) is null,"Copy row count and complete duplicate multiset must match");
+    Check(Recovery(target,restored with {DdlSafe=false},data.Rows) is null,"Unqualified observed catalog rejected");
+    Check(SqlServerReorderDraft.BindRecovery(review,source,src,dst,target,restored,data.Rows) is null,"Copy cannot bind different original review catalog");
+    var recoveryPlan=SqlServerReorderDraft.PreviewPlan(state.Report,selection,withRecovery);
+    var trial=SqlServerReorderPreparation.Bind(recoveryPlan,recoveryPlan,withRecovery)??throw new Exception("Missing typed trial");
+    Check(!SqlServerReorderPreparation.SpaceQualified(3,null,8L*1024*1024)&&!SqlServerReorderPreparation.SpaceQualified(3,8L*1024*1024,1)&&SqlServerReorderPreparation.SpaceQualified(10000,8L*1024*1024,8L*1024*1024)&&!SqlServerReorderPreparation.SpaceQualified(10001,long.MaxValue,long.MaxValue),"Native capacity evidence required, bounded reserve");
+    Check(trial.CreateShadow=="CREATE TABLE [dbo].[__bluegate_reorder_trial] ([code] int NOT NULL, [id] int NOT NULL);"&&
+        trial.CopyRows=="INSERT INTO [dbo].[__bluegate_reorder_trial] ([code], [id]) SELECT [code], [id] FROM [dbo].[items];",
+        "Fixed shadow and named bounded copy only");
+    Check(SqlServerReorderPreparation.Bind(preview,preview,review) is null,"Preparation requires recovered copy");
+    Check(SqlServerReorderPreparation.Bind(recoveryPlan,preview,withRecovery) is null,"Preparation requires unchanged reviewed plan");
+    Check(SqlServerReorderPreparation.Bind(recoveryPlan,recoveryPlan,withRecovery with {ReviewHash="different"}) is null,"Preparation binds exact review evidence");
+    Check(trial.Accepts(recoveryPlan,trial.ConsentHash,trial.Consent,true,true,true,true),"Separate preparation approval binds exact evidence");
+    Check(trial.FinalConsentHash.Length==64&&trial.FinalConsentHash!=trial.ConsentHash&&trial.FinalConsent!=trial.Consent,"Final approval distinct from rollback trial");
+    Check(trial.AcceptsFinal(recoveryPlan,trial.FinalConsentHash,trial.FinalConsent,true,true,true,true),"Final approval exact recovery plan, typed operation and distinct identity confirmation");
+    Check(!trial.AcceptsFinal(recoveryPlan,trial.ConsentHash,trial.Consent,true,true,true,true)&&!trial.AcceptsFinal(recoveryPlan,trial.FinalConsentHash,trial.FinalConsent,true,true,true,false)&&!trial.AcceptsFinal(recoveryPlan,trial.FinalConsentHash,trial.FinalConsent,true,false,true,true),"Trial or missing destructive/backup confirmation cannot authorize replacement");
+    Check(!trial.AcceptsFinal(preview,trial.FinalConsentHash,trial.FinalConsent,true,true,true,true),"Final rejects plan without reviewed recovery");
+    Check(trial.FinalCommands==trial.CreateShadow+"\n"+trial.CopyRows+"\nDROP TABLE [dbo].[items];\nEXEC sys.sp_rename @objname=N'[dbo].[__bluegate_reorder_trial]', @newname=N'items', @objtype=N'OBJECT';", "Exact bounded final typed commands");
+
+    var trialShadow=new ObjectKey(ObjectKind.Table,"dbo","__bluegate_reorder_trial");
+    var shadowObjects=source.Objects.Where(o=>o.Key==table||o.Key.Kind==ObjectKind.Column&&o.Key.Parent==table.Name&&o.Key.Schema==table.Schema)
+        .Select(o=>o.Key==table?o with {Key=trialShadow}:o with {Key=new(ObjectKind.Column,trialShadow.Schema,o.Key.Name,trialShadow.Name),Dependencies=[trialShadow.Id]});
+    var shadowSnapshot=CatalogSnapshot.Create(Engine.SqlServer,target.Objects.Concat(shadowObjects),target.CoverageLimits.Append(SqlServerSimpleIndexApply.UniqueTableEvidence(trialShadow)));
+    var shadowObservation=dst with {Objects=dst.Objects.Add(trialShadow.Id,originalPhysical with {Key=trialShadow,ObjectId=originalPhysical.ObjectId+1000,Modified="trial-only"})};
+    var sourceObserved=new SqlServerAdapter.ObservedCatalog(source,src,null);var originalObserved=new SqlServerAdapter.ObservedCatalog(target,dst,null);
+    var shadowObserved=new SqlServerAdapter.ObservedCatalog(shadowSnapshot,shadowObservation,null);
+    Check(trial.Baseline(sourceObserved,originalObserved),"Exact original independent baseline");
+    Check(trial.FinalSource(sourceObserved),"Final source physical identity matches exact review");
+    Check(!trial.FinalSource(sourceObserved with {Drop=src with {Objects=src.Objects.SetItem(table.Id,src.Objects[table.Id] with {ObjectId=src.Objects[table.Id].ObjectId+1000})}}),"Replaced source physical identity is refused even with equal logical catalog");
+
+    Check(!trial.Baseline(sourceObserved,shadowObserved),"Shadow must be absent before trial and after rollback");
+    Check(trial.OnlyShadowAdded(originalObserved,shadowObserved,sourceObserved),"Only expected typed shadow differs, original retained");
+    Check(!trial.OnlyShadowAdded(originalObserved,shadowObserved with { Drop=shadowObservation with {Objects=shadowObservation.Objects.SetItem(table.Id,originalPhysical with {Modified="unexpected"})}},sourceObserved),"Original physical drift rejected");
+    Check(!trial.OnlyShadowAdded(originalObserved,shadowObserved with { Snapshot=CatalogSnapshot.Create(Engine.SqlServer,shadowSnapshot.Objects,shadowSnapshot.CoverageLimits.Append("unexpected scope"))},sourceObserved),"Unselected coverage drift rejected");
+
+    Check(!trial.Accepts(recoveryPlan,trial.ConsentHash,"APLICAR fixture",true,true,true,true),"Ordinary Apply confirmation cannot authorize trial");
+    Check(!trial.Accepts(recoveryPlan,"different",trial.Consent,true,true,true,true)&&
+        !trial.Accepts(recoveryPlan,trial.ConsentHash,trial.Consent,true,true,true,false)&&
+        !trial.Accepts(recoveryPlan,trial.ConsentHash,trial.Consent,true,false,true,true),"Missing evidence or separate consent refused");
+
+    Check(recoveryPlan.PlanSha256!=preview.PlanSha256&&recoveryPlan.Script.Contains(withRecovery.RecoveryHash!)&&
+        !recoveryPlan.Script.Contains("restored-copy")&&!recoveryPlan.Script.Contains("10.1.1.4")&&
+        recoveryPlan.Script.Split('\n',StringSplitOptions.RemoveEmptyEntries).All(l=>l.StartsWith("--"))&&
+        SqlServerAdapter.IsReorderPreview(recoveryPlan),"Recovery proof in normal review without connection or executable SQL");
+    var mixedBlocked=false;
+    try { SqlServerReorderDraft.PreviewPlan(state.Report,selection with { AllowDestructive=true },review); }
+    catch(PlanBlockedException) { mixedBlocked=true; }
+    Check(mixedBlocked,"Destructive opt-in is not accepted in read-only review");
+    var catalogBlocked=false;
+    try { SqlServerAdapter.PlanCatalog(state,selection); }
+    catch(PlanBlockedException e) { catalogBlocked=e.Code=="reorder_read_scope"; }
+    Check(catalogBlocked,"Generic catalog planner cannot manufacture reorder preview without read");
+
+    foreach (var other in new[] { target, Side(true,true), Side(true,indexed:true), CatalogSnapshot.Create(Engine.SqlServer,source.Objects,[]) })
+        Check(SqlServerReorderDraft.Plan(other,target,src,dst,selection with { SourceFingerprint=other.Fingerprint },data) is null,
+            "No reorder, conversion, index or missing proof excluded");
+    return 0;
+}
+static void PermissionColumns(System.Data.DataTable table)
+{
+    foreach (var name in new[] { "class_id", "major_id", "minor_id" }) table.Columns.Add(name, typeof(int));
+    table.Columns.Add("grantee_principal_id", typeof(int)).DefaultValue = 0;
+    table.Columns.Add("grantor_principal_id", typeof(int)).DefaultValue = 1;
+    table.Columns.Add("type", typeof(string)).DefaultValue = "SL  ";
+    table.Columns.Add("permission_name", typeof(string)).DefaultValue = "SELECT";
+    table.Columns.Add("state", typeof(string)).DefaultValue = "G";
+}
+if (args is ["--permission-rows"])
+{
+    static SqlServerAdapter.NullabilityPermissionEvidence Evidence(params SqlServerAdapter.PermissionRow[] rows)
+        => new([.. rows], new(true, true));
+    static bool Missing(SqlServerAdapter.PermissionRow row)
+    {
+        try { Evidence(row); return false; }
+        catch (PlanBlockedException) { return true; }
+    }
+    using var table = new System.Data.DataTable();
+    PermissionColumns(table);
+    table.Rows.Add(1, 42, 2, 7, 3, "UP  ", "UPDATE", "W");
+    using var reader = table.CreateDataReader();
+    var snapshot = CatalogSnapshot.Create(Engine.SqlServer, [], []);
+    var capture = await SqlServerAdapter.ReadPermissionTargets(snapshot, reader, default);
+    var a = capture.Rows.Single();
+    Check(a == new SqlServerAdapter.PermissionRow(new(1, 42, 2), 7, 3, "UP  ", "UPDATE", "W"), "Native mapping");
+    var b = a with { GranteeId = 0 };
+    var prior = Evidence(a, a, b);
+    Check(prior.PreservedBy(Evidence(b, a, a)), "Same assignments reordered");
+    Check(!prior.PreservedBy(Evidence(a, b, b)), "Multiplicity per assignment");
+    Check(!Evidence(a).PreservedBy(Evidence(b)), "Grantee");
+    Check(!Evidence(a).PreservedBy(Evidence(a with { GrantorId = 4 })), "Grantor");
+    Check(!Evidence(a).PreservedBy(Evidence(a with { State = "G" })), "State");
+    Check(!Evidence(a).PreservedBy(Evidence(a with { TypeCode = "SL  ", PermissionName = "SELECT" })), "Permission");
+    var c = a with { Target = new(1, 42, 3) };
+    Check(!Evidence(a, c with { GranteeId = 0 }).PreservedBy(Evidence(b, c)), "Assignments bound to columns");
+    Check(Missing(a with { State = "?" }), "Unknown state");
+    Check(Missing(a with { TypeCode = "" }), "Missing type");
+    Check(Missing(a with { GrantorId = -1 }), "Missing principal");
+    Check(capture.PermissionCoverageComplete is null, "No coverage assertion");
+    return 0;
+}
+if (args is ["--nullability-policy"])
+{
+    var key = new ObjectKey(ObjectKind.Table, "lab", "items");
+    void Profile(string? rows, SqlServerNullabilityExport.NullabilityProfile expected, bool indexed = false)
+    {
+        List<CatalogObject> objects = [new(key, "{}", true, null, [])];
+        if (rows != null) objects.Add(new(new(ObjectKind.Permission, "dbo", "database_permissions"), rows, false, null, []));
+        if (indexed) objects.Add(new(new(ObjectKind.Index, "lab", "ix", "items"), "{}", true, null, [key.Id]));
+        var catalog = CatalogSnapshot.Create(Engine.SqlServer, objects, []);
+        var result = SqlServerNullabilityExport.AssessNullability(catalog, key);
+        Check(result == expected && SqlServerNullabilityExport.Independent(catalog, key) ==
+            (expected == SqlServerNullabilityExport.NullabilityProfile.Ordinary), expected.ToString());
+    }
+    const SqlServerNullabilityExport.NullabilityProfile ordinary = SqlServerNullabilityExport.NullabilityProfile.Ordinary;
+    const SqlServerNullabilityExport.NullabilityProfile acl = SqlServerNullabilityExport.NullabilityProfile.ExplicitAclUnqualified;
+    const SqlServerNullabilityExport.NullabilityProfile missing = SqlServerNullabilityExport.NullabilityProfile.IncompleteObservation;
+    Profile("[]", ordinary);
+    Profile("""[{"class_desc":"DATABASE"}]""", ordinary);
+    Profile("""[{"class_desc":"SCHEMA","objectName":"other"}]""", ordinary);
+    Profile("""[{"class_desc":"OBJECT_OR_COLUMN","objectSchema":"lab","objectName":"other"}]""", ordinary);
+    Profile("""[{"class_desc":"OBJECT_OR_COLUMN","objectSchema":"other","objectName":"items"}]""", ordinary);
+    Profile("""[{"class_desc":"SCHEMA","objectName":"lab"}]""", acl);
+    Profile("""[{"class_desc":"OBJECT_OR_COLUMN","objectSchema":"lab","objectName":"items","columnName":null}]""", acl);
+    Profile("""[{"class_desc":"OBJECT_OR_COLUMN","objectSchema":"lab","objectName":"items","columnName":"score"}]""", acl);
+    Profile(null, missing);
+    Profile("[{}]", missing);
+    Profile("""[{"class_desc":"SCHEMA","objectName":null}]""", missing);
+    Profile("""[{"class_desc":"OBJECT_OR_COLUMN","objectName":"items"}]""", missing);
+    Profile("[]", SqlServerNullabilityExport.NullabilityProfile.IndependenceUnproven, true);
+    return 0;
+}
+if (args is ["--permission-visibility"])
+{
+    var snapshot = CatalogSnapshot.Create(Engine.SqlServer, [], []);
+    using var targets = new System.Data.DataTable();
+    PermissionColumns(targets);
+    targets.Rows.Add(1, 42, 0);
+    foreach (bool? definition in new bool?[] { true, false, null })
+    foreach (bool? security in new bool?[] { true, false, null })
+    {
+        static object Value(bool? flag) => flag switch { true => 1, false => 0, null => DBNull.Value };
+        using var flags = new System.Data.DataTable();
+        flags.Columns.Add("view_definition", typeof(int));
+        flags.Columns.Add("view_security_definition", typeof(int));
+        flags.Rows.Add(Value(definition), Value(security));
+        using var reader = new System.Data.DataTableReader([targets, flags]);
+        var capture = await SqlServerAdapter.ReadPermissionTargets(snapshot, reader, default);
+        bool confirmed;
+        try
+        {
+            _ = new SqlServerAdapter.NullabilityPermissionEvidence(capture.Rows, capture.Visibility);
+            confirmed = true;
+        }
+        catch (PlanBlockedException) { confirmed = false; }
+        Check(capture.Visibility == new SqlServerAdapter.PermissionVisibility(definition, security) &&
+            capture.PermissionCoverageComplete is null && confirmed == (definition == true && security == true),
+            $"Read conditions {definition}/{security}");
+    }
+    using var single = targets.CreateDataReader();
+    Check((await SqlServerAdapter.ReadPermissionTargets(snapshot, single, default)).Visibility == default,
+        "Missing result leaves both observations unknown");
+    return 0;
+}
+if (args is ["--nullability-permissions"])
+{
+    static SqlServerAdapter.NullabilityPermissionEvidence Evidence(params SqlServerAdapter.PermissionTarget[] rows)
+        => new([.. rows.Select(t => new SqlServerAdapter.PermissionRow(t, 0, 1, "SL  ", "SELECT", "G"))], new(true, true));
+    static bool Blocked(params SqlServerAdapter.PermissionTarget[] rows)
+    {
+        try { Evidence(rows); return false; }
+        catch (PlanBlockedException) { return true; }
+    }
+    var obj = new SqlServerAdapter.PermissionTarget(1, 32, 0);
+    var col = new SqlServerAdapter.PermissionTarget(1, 32, 2);
+    var prior = Evidence(obj, obj, col);
+    Check(prior.PreservedBy(Evidence(col, obj, obj)), "Order independent");
+    Check(!prior.PreservedBy(Evidence(obj, col, col)), "Different multiplicity at equal size");
+    Check(!prior.PreservedBy(Evidence(obj, col)), "Removed duplicate");
+    Check(!prior.PreservedBy(Evidence(obj, obj, col, col)), "Added duplicate");
+    Check(!prior.PreservedBy(Evidence(obj, obj, col with { MinorId = 3 })), "Changed column");
+    Check(!prior.PreservedBy(Evidence(obj, obj, col with { MajorId = 33 })), "Changed object");
+    Check(!Evidence(obj).PreservedBy(Evidence(new SqlServerAdapter.PermissionTarget(3, 32, 0))), "Changed class");
+    Check(Blocked(obj, new SqlServerAdapter.PermissionTarget(6, 1, 0)), "Unknown class");
+    Check(Blocked(), "No observation");
+    Check(System.Text.Json.JsonSerializer.Serialize(prior) == "{}", "Opaque evidence");
+    return 0;
+}
+if (args is ["--native-permission-targets"])
+{
+    var snapshot = CatalogSnapshot.Create(Engine.SqlServer,
+        [new(new(ObjectKind.Permission, "dbo", "database_permissions"), "[]", false, null, [])], []);
+    var original = snapshot.Fingerprint;
+    using var rows = new System.Data.DataTable();
+    PermissionColumns(rows);
+    using (var empty = rows.CreateDataReader())
+        Check((await SqlServerAdapter.ReadPermissionTargets(snapshot, empty, default)).Targets.IsEmpty, "Empty projection");
+    rows.Rows.Add(0, 0, 0);
+    rows.Rows.Add(1, 42, 0);
+    rows.Rows.Add(1, 42, 3);
+    rows.Rows.Add(1, 42, 3);
+    rows.Rows.Add(3, 7, 0);
+    rows.Rows.Add(6, 10, 0);
+    using var reader = rows.CreateDataReader();
+    var result = await SqlServerAdapter.ReadPermissionTargets(snapshot, reader, default);
+    var targets = result.Targets;
+    Check(targets[0].Scope == SqlServerAdapter.PermissionScope.Database, "Database");
+    Check(targets[1].Scope == SqlServerAdapter.PermissionScope.Object && targets[1].MinorId == 0, "Object");
+    Check(targets[2].Scope == SqlServerAdapter.PermissionScope.Column && targets[2].MinorId == 3 &&
+        targets[2].MajorId == targets[1].MajorId, "Column on same object");
+    Check(targets.Length == 6 && targets[2] == targets[3], "Repeated targets retained");
+    Check(targets[4].Scope == SqlServerAdapter.PermissionScope.Schema, "Schema");
+    Check(targets[5].Scope == SqlServerAdapter.PermissionScope.Unknown, "Other class");
+    Check(result.PermissionCoverageComplete is null, "Unknown visibility");
+    Check(ReferenceEquals(result.Snapshot, snapshot) && result.Snapshot.Fingerprint == original, "Original fingerprint");
+    Check(System.Text.Json.JsonSerializer.Serialize(result) == "{}", "Diagnostic details stay internal");
+    return 0;
+}
+if (args is ["--nullability-metadata"])
+{
+    var heapKey = new ObjectKey(ObjectKind.Table, "lab", "items");
+    var fieldKey = new ObjectKey(ObjectKind.Column, "lab", "score", "items");
+    Dictionary<string, CatalogObject> Inventory(bool nullable)
+    {
+        var field = new JsonObject { ["is_nullable"] = nullable };
+        return new()
+        {
+            [heapKey.Id] = new(heapKey, new JsonObject { ["columns"] = new JsonArray(field.DeepClone()) }.ToJsonString(), true, null, []),
+            [fieldKey.Id] = new(fieldKey, field.ToJsonString(), true, null, [heapKey.Id])
+        };
+    }
+    foreach (bool nullable in new[] { true, false })
+    {
+        var prior = Inventory(!nullable);
+        var next = Inventory(nullable);
+        bool Matches() => SqlServerNullabilityApply.PreservesSelectedMetadata(fieldKey, prior, next);
+        Check(Matches(), $"Preserved metadata nullable={nullable}");
+        next[fieldKey.Id] = next[fieldKey.Id] with { Dependencies = [] };
+        Check(!Matches(), "Missing column parent");
+        next = Inventory(nullable);
+        next[heapKey.Id] = next[heapKey.Id] with { Dependencies = [fieldKey.Id] };
+        Check(!Matches(), "Changed table dependencies");
+        next = Inventory(nullable);
+        next[fieldKey.Id] = next[fieldKey.Id] with { Supported = false, UnsupportedReason = "Inventory only" };
+        Check(!Matches(), "Column support changed");
+    }
+    return 0;
+}
 if(args.Length!=0)return args.Length==1&&args[0]=="--existing-default-typed-lab"?await ExistingDefaultTypedLab.Run():2;
 static void Check(bool success,string name){if(!success)throw new Exception(name);Console.WriteLine("PASS "+name);}
 static JsonObject Meta(params JsonObject[] refs)=>new()
@@ -255,6 +589,27 @@ static CatalogObject[] BigintDefaultFixture(string literal)
     var table=JsonNode.Parse(result[0].Definition)!.AsObject();table["columns"]![0]=column.DeepClone();
     result[0]=result[0] with{Definition=table.ToJsonString()};return result;
 }
+// Ordinary named DEFAULT removal uses explicit native type rather than
+// guessing from the literal; both old and new scope keep exact catalog shape.
+static CatalogObject[] RemovalSource(CatalogObject[] target)
+{
+    var col=JsonNode.Parse(target[1].Definition)!.AsObject();col["defaultDefinition"]=null;
+    var table=JsonNode.Parse(target[0].Definition)!.AsObject();table["columns"]![0]=col.DeepClone();table["children"]=null;
+    return [target[0] with{Definition=table.ToJsonString()},target[1] with{Definition=col.ToJsonString()}];
+}
+foreach(var (native,targetSet) in new[]{(RemoveDefaultValueType.Int32,ExistingDefaultFixture("((7))")),(RemoveDefaultValueType.Int64,BigintDefaultFixture("((7))"))})
+{
+    var sourceSet=RemovalSource(targetSet);var sourceSnap=VersionSnap(16,sourceSet);var targetSnap=VersionSnap(16,targetSet);
+    var removal=SqlServerExistingDefaultReview.AnalyzeRemoval(sourceSnap,targetSnap,targetSet[^1].Key);
+    Check(removal is not null&&removal.ValueType==native&&removal.Definition=="((7))"&&removal.Sql=="ALTER TABLE [dbo].[defaults] DROP CONSTRAINT [DF_one];"&&
+        removal.ExpectedSelected.Length==2&&removal.ExpectedTarget.Fingerprint==sourceSnap.Fingerprint,"Named DEFAULT removal exact typed nullable "+native+" contract");
+}
+var removeIntMax=ExistingDefaultFixture("((2147483647))");
+Check(SqlServerExistingDefaultReview.AnalyzeRemoval(VersionSnap(16,RemovalSource(removeIntMax)),VersionSnap(16,removeIntMax),removeIntMax[^1].Key)?.ValueType==RemoveDefaultValueType.Int32,"Named int DEFAULT removal canonical positive upper bound");
+var removeIntZero=ExistingDefaultFixture("((0))");
+Check(SqlServerExistingDefaultReview.AnalyzeRemoval(VersionSnap(16,RemovalSource(removeIntZero)),VersionSnap(16,removeIntZero),removeIntZero[^1].Key) is null,"Named int zero DEFAULT remains outside positive literal slice");
+var removeTypedInt=ExistingDefaultFixture("((7))");var removeTypedBig=BigintDefaultFixture("((7))");
+Check(SqlServerExistingDefaultReview.AnalyzeRemoval(VersionSnap(16,RemovalSource(removeTypedInt)),VersionSnap(16,removeTypedBig),removeTypedBig[^1].Key) is null,"Named DEFAULT removal cannot change native column type");
 var bigintSrc=BigintDefaultFixture("((-9223372036854775808))");var bigintDst=BigintDefaultFixture("((9223372036854775807))");
 var bigintProposal=ReviewDefault(VersionSnap(16,bigintSrc),VersionSnap(16,bigintDst),bigintSrc[^1]);
 Check(bigintProposal is not null&&bigintProposal.NewValue==long.MinValue&&bigintProposal.OldValue==long.MaxValue,
@@ -306,6 +661,54 @@ Check(ReviewDefault(VersionSnap(16,changedNullability),replacementDst,changedNul
 Check(ReviewDefault(VersionSnap(17,replacementSource),replacementDst,replacementSource[^1]) is null,
     "Existing DEFAULT review restricted to SQL Server 2022");
 
+// Ordinary SQL Server NULL fill read preview remains observational, not selectable.
+var fillDst=ExistingDefaultFixture("((7))"); var fillSrc=ExistingDefaultFixture("((7))");
+var fillSourceColumn=JsonNode.Parse(fillSrc[1].Definition)!.AsObject(); fillSourceColumn["is_nullable"]=false;
+fillSrc[1]=fillSrc[1] with {Definition=fillSourceColumn.ToJsonString()};
+var fillSourceTable=JsonNode.Parse(fillSrc[0].Definition)!.AsObject(); fillSourceTable["columns"]![0]!["is_nullable"]=false;
+fillSrc[0]=fillSrc[0] with {Definition=fillSourceTable.ToJsonString()};
+var fillState=State(VersionSnap(16,fillSrc),VersionSnap(16,fillDst));
+var fillReport=fillState.Report;var fillRequest=Selection(fillReport,fillSrc[1].Id);
+var fillCandidate=SqlServerNullFillPreview.Observe(fillReport,fillRequest);
+Check(fillCandidate is {Literal:7} && fillCandidate.Column==fillSrc[1].Key && fillCandidate.Constraint==fillSrc[^1].Key,
+    "SQL NULL fill identifies same named literal DEFAULT in ordinary int heap");
+Check(!fillReport.Differences.Single(x=>x.Id==fillSrc[1].Id).ExportSupported &&
+    !fillReport.Rows.Single(x=>x.Id==fillSrc[1].Id).Selectable,"SQL NULL fill remains nonselectable");
+Check(SqlServerNullFillPreview.Observe(fillReport,fillRequest with {AllowDestructive=true}) is null &&
+    SqlServerNullFillPreview.Observe(fillReport,fillRequest with {IncludeDependencies=true}) is null &&
+    SqlServerNullFillPreview.Observe(fillReport,fillRequest with {SourceFingerprint="stale"}) is null,
+    "SQL NULL fill requires one unchanged reviewed selection");
+var fillMismatch=State(VersionSnap(16,fillSrc),VersionSnap(16,ExistingDefaultFixture("((8))"))).Report;
+Check(SqlServerNullFillPreview.Observe(fillMismatch,Selection(fillMismatch,fillSrc[1].Id)) is null,
+    "SQL NULL fill refuses mismatched DEFAULT");
+var fillSummary=SqlServerNullFillPreview.Summary(7,5,2);
+Check(fillSummary.Contains("DEFAULT: 7") && fillSummary.Contains("destino: 5") && fillSummary.Contains("Com NULL: 2") &&
+    fillSummary.Contains("não executável") && fillSummary.Contains("não autoriza aplicação"),"SQL NULL fill visible estimate, no apply claim");
+Check(SqlServerNullFillPreview.Summary(7,10001,2).Contains("indisponível") &&
+    SqlServerNullFillPreview.Summary(7,5,6).Contains("indisponível"),"SQL NULL fill count cap and malformed counts");
+
+Check(SqlServerNullFillExecution.RowsMatch([null,-2,7,0,null],[7,-2,7,0,7],7,2),"SQL fill preserves duplicates and non-NULL rows");
+Check(SqlServerNullFillExecution.RowsMatch([null,-2,7,0,null],[7,0,null,null,-2],7,null),"SQL fill binds reviewed pre-state multiset");
+Check(!SqlServerNullFillExecution.RowsMatch([null,-2,7,0,null],[7,-2,7,0,7],7,1)&&
+    !SqlServerNullFillExecution.RowsMatch([null,-2,7,0,null],[7,-2,7,1,7],7,2)&&
+    !SqlServerNullFillExecution.RowsMatch([null,-2,7,0,null],[7,-2,0,7],7,2)&&
+    !SqlServerNullFillExecution.RowsMatch([7,0],[7,0],7,0),"SQL fill refuses unreviewed counts and row changes");
+Check(SqlServerNullFillExecution.Canonical([..Enumerable.Repeat((int?)null,10001)]).IsDefault,"SQL fill exact bounded multiset cap");
+var fillProof=DefaultEvidence(fillReport.Source,fillReport.Target,fillSrc[^1]);
+var fillMarked=SqlServerNullFillExecution.Classify(fillReport,fillRequest,fillProof);
+Check(fillMarked.Differences.Single(d=>d.Id==fillSrc[1].Id).ExportSupported&&SqlServerNullFillExecution.Marked(fillMarked.Differences.Single(d=>d.Id==fillSrc[1].Id).SelectionGranularity),"SQL fill typed promotion only with same existing DEFAULT proof");
+Check(SqlServerNullFillExecution.Classify(fillReport,fillRequest,null)==fillReport&&
+    SqlServerNullFillExecution.Classify(fillReport,fillRequest,fillProof with {Target=fillProof.Target with {ConstraintId=0}})==fillReport&&
+    SqlServerNullFillExecution.Classify(fillReport,fillRequest,fillProof with {Target=fillProof.Target with {DependenciesAbsent=false}})==fillReport,"SQL fill refuses absent or incomplete native witness");
+var fillExecution=SqlServerNullFillExecution.FromEvidence(fillMarked,fillRequest,fillProof,[null,-2,7,0,null]);
+Check(fillExecution is not null&&fillExecution.Affected==2&&fillExecution.Update=="UPDATE [dbo].[defaults] SET [n] = DEFAULT WHERE [n] IS NULL;"&&
+    fillExecution.Tighten=="ALTER TABLE [dbo].[defaults] ALTER COLUMN [n] int NOT NULL;"&&fillExecution.Expected.Length==2,"SQL fill typed exact update and ALTER definitions");
+var fillPlan=fillExecution!.Plan();
+Check(fillPlan.Script.Split('\n').All(line=>line.Length==0||line.StartsWith("-- "))&&fillExecution.Accepts(fillPlan,fillExecution.Effect,true)&&
+    !fillExecution.Accepts(fillPlan,fillExecution.Effect,false)&&!fillExecution.Accepts(fillPlan,"other",true)&&!fillExecution.Accepts(fillPlan with {Script="different"},fillExecution.Effect,true),"SQL fill review binds plan digest, reviewed effect and explicit approval; script is comments only");
+Check(SqlServerNullFillExecution.FromEvidence(fillMarked,fillRequest,fillProof with {Target=fillProof.Target with {ConstraintId=999}},[null,7]) is null&&
+    SqlServerNullFillExecution.FromEvidence(fillMarked,fillRequest,fillProof,[7]) is null&&
+    SqlServerNullFillExecution.FromEvidence(fillMarked,fillRequest,fillProof,[..Enumerable.Repeat((int?)null,10001)]) is null,"SQL fill stale constraint identity, absent NULL or out-of-limit rows refuse review");
 // Disconnected, inactive typed replacement candidate. The real engine proof
 // only established native administrative semantics, not an authorized product apply.
 var typedDefaultSource=BigintDefaultFixture("((2))");var typedDefaultTarget=BigintDefaultFixture("((1))");
@@ -997,7 +1400,177 @@ static CatalogSnapshot AutoRelaxSnap(CatalogObject[] objects,int major=16)
             .Concat(objects.Where(o=>o.Key.Kind==ObjectKind.Table).Select(o=>SqlServerSimpleIndexApply.UniqueTableEvidence(o.Key))));
 }
 static SqlServerAdapter.State AutoRelaxState(CatalogSnapshot a,CatalogSnapshot b)=>DropState(a,b,DropObs("src-instance","10.0.0.2",a),DropObs("dst-instance","10.0.0.3",b));
+// Native qualified ordinary nullable varchar is a separate narrowly admitted
+// scope, retaining legacy finite string and independent physical evidence.
+static CatalogObject[] VarcharWidenSet(int bytes,bool nullable=true,string type="varchar",string collation="SQL_Latin1_General_CP1_CI_AS")=>
+    RelaxSet("widen_null",nullable,type,bytes,0,c=>{c["is_ansi_padded"]=true;c["collation_name"]=collation;});
+var vwOld=VarcharWidenSet(10);var vwNew=VarcharWidenSet(40);
+Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(vwNew),AutoRelaxSnap(vwOld),vwNew[1],vwOld[1],vwNew[0].Key)==SqlServerFiniteWideningApply.Scope.NullableVarchar&&
+    SqlServerFiniteWideningApply.Candidate(AutoRelaxSnap(vwNew),AutoRelaxSnap(vwOld),vwNew[1],vwOld[1],vwNew[0].Key),"nullable varchar precise native scope admitted");
+foreach(var (oldWidth,newWidth) in new[]{(1,2),(1,8000),(10,41),(12,48),(128,512),(7999,8000)})
+{
+    var oldV=VarcharWidenSet(oldWidth);var newV=VarcharWidenSet(newWidth);
+    Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(newV),AutoRelaxSnap(oldV),newV[1],oldV[1],newV[0].Key)==SqlServerFiniteWideningApply.Scope.NullableVarcharGeneral&&SqlServerFiniteWideningApply.Candidate(AutoRelaxSnap(newV),AutoRelaxSnap(oldV),newV[1],oldV[1],newV[0].Key),$"nullable varchar general native width {oldWidth}->{newWidth}");
+}
+foreach(var (oldWidth,newWidth) in new[]{(0,40),(10,10),(40,10),(10,8001),(-1,40),(40,-1)})
+{
+    var oldV=VarcharWidenSet(oldWidth);var newV=VarcharWidenSet(newWidth);
+    Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(newV),AutoRelaxSnap(oldV),newV[1],oldV[1],newV[0].Key)==SqlServerFiniteWideningApply.Scope.Unsupported,$"nullable varchar invalid or non-widening capacity {oldWidth}->{newWidth}");
+}
+var otherCollation=VarcharWidenSet(40,collation:"Latin1_General_CI_AS");
+Check(!SqlServerFiniteWideningApply.Candidate(AutoRelaxSnap(otherCollation),AutoRelaxSnap(vwOld),otherCollation[1],vwOld[1],vwOld[0].Key),"nullable varchar preserves original exact collation");
+var vrOld=VarcharWidenSet(10,false);var vrNew=VarcharWidenSet(40,false);
+Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(vrNew),AutoRelaxSnap(vrOld),vrNew[1],vrOld[1],vrNew[0].Key)==SqlServerFiniteWideningApply.Scope.FiniteString,"legacy varchar required scope unchanged");
+var vnOld=VarcharWidenSet(20,true,"nvarchar");var vnNew=VarcharWidenSet(80,true,"nvarchar");
+Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(vnNew),AutoRelaxSnap(vnOld),vnNew[1],vnOld[1],vnNew[0].Key)==SqlServerFiniteWideningApply.Scope.FiniteString,"legacy nullable nvarchar scope unchanged");
+var vwValues=new[]{SqlServerNullableVarcharWideningRows.Encode(null),SqlServerNullableVarcharWideningRows.Encode([]),SqlServerNullableVarcharWideningRows.Encode([97]),
+    SqlServerNullableVarcharWideningRows.Encode([97,32]),SqlServerNullableVarcharWideningRows.Encode([97,32])}.Order(StringComparer.Ordinal).ToImmutableArray();
+Check(SqlServerNullableVarcharWideningRows.Equivalent(vwValues,vwValues),"nullable varchar multiset distinguishes null, empty, bytes, spaces and duplicates");
+Check(SqlServerNullableVarcharWideningRows.Equivalent(["N","V","V00","VFF"],["N","V","V00","VFF"]),"nullable varchar native arbitrary single-byte values represented exactly");
+Check(!SqlServerNullableVarcharWideningRows.Equivalent(vwValues,vwValues.RemoveAt(4)),"nullable varchar multiset requires duplicate counts");
+Check(!SqlServerNullableVarcharWideningRows.Equivalent(["N","V"],["V","V"]),"nullable varchar null remains distinct from empty bytes");
+Check(!SqlServerNullableVarcharWideningRows.Equivalent(["V"+new string('A',22)],["V"+new string('A',22)]),"nullable varchar old byte-capacity bound");
+Check(SqlServerNullableVarcharWideningRows.Equivalent([],[]),"nullable varchar empty complete multiset");
+var fullV="V"+new string('A',2*7999);
+Check(SqlServerNullableVarcharWideningRows.Equivalent([fullV],[fullV],7999),"nullable varchar full original finite byte capacity");
+Check(!SqlServerNullableVarcharWideningRows.Equivalent([fullV],[fullV],7998),"nullable varchar reviewed original capacity cannot be exceeded");
+Check(!SqlServerNullableVarcharWideningRows.Equivalent(["V"],["V"],0)&&!SqlServerNullableVarcharWideningRows.Equivalent(["V"],["V"],8000),"nullable varchar finite original capacity validated");
+var beyondV=Enumerable.Repeat(fullV,SqlServerNullableVarcharWideningRows.MaximumTotalBytes/7999+1).ToImmutableArray();
+Check(!SqlServerNullableVarcharWideningRows.Equivalent(beyondV,beyondV,7999),"nullable varchar complete byte witness limited to 8 MiB");
+
+// Native-qualified descending named PK and UNIQUE. Keep ordinary ASC PK/UNIQUE
+// policy and review digest layout unchanged; direction is separately bound.
+static CatalogObject[] ClusterDirectionSet(bool pk,bool descending)
+{
+    var set=RelaxSet("cluster_direction",false);
+    var name=pk?"PK_direction":"UQ_direction";
+    var key=KeyP1(name,pk);var ix=KeyIndexP1(name,"n",pk:pk,uniqueConstraint:!pk,type:"CLUSTERED");
+    ix["columns"]![0]!["is_descending_key"]=descending;
+    var root=JsonNode.Parse(set[0].Definition)!.AsObject();root["children"]=new JsonArray(key.DeepClone());root["indexes"]=new JsonArray(ix.DeepClone());
+    set[0]=set[0] with{Definition=root.ToJsonString()};
+    return [..set,new(new(ObjectKind.Constraint,"dbo",name,"cluster_direction"),key.ToJsonString(),true,null,[set[0].Id]),
+        new(new(ObjectKind.Index,"dbo",name,"cluster_direction"),ix.ToJsonString(),true,null,[set[0].Id])];
+}
+var cdHeap=AutoRelaxSnap(RelaxSet("cluster_direction",false));
+var cdObjects=ClusterDirectionSet(true,true);var cdSource=AutoRelaxSnap(cdObjects);
+var cdCandidate=SqlServerClusteredPrimaryKeyApply.Analyze(cdSource,cdHeap,cdObjects[2].Key);
+Check(cdCandidate is {Descending:true,Kind:SqlServerClusteredPrimaryKeyApply.ConstraintKind.PrimaryKey}&&cdCandidate.Sql.Contains("PRIMARY KEY CLUSTERED ([n] DESC)",StringComparison.Ordinal)&&cdCandidate.Expected.Length==3,"Clustered PK DESC exact independent typed export");
+var caObjects=ClusterDirectionSet(true,false);var caCandidate=SqlServerClusteredPrimaryKeyApply.Analyze(AutoRelaxSnap(caObjects),cdHeap,caObjects[2].Key);
+Check(caCandidate is {Descending:false}&&caCandidate.Sql.Contains("PRIMARY KEY CLUSTERED ([n] ASC)",StringComparison.Ordinal),"Clustered PK ASC existing typed scope unchanged");
+var cuObjects=ClusterDirectionSet(false,false);var cuCandidate=SqlServerClusteredPrimaryKeyApply.AnalyzeUnique(AutoRelaxSnap(cuObjects),cdHeap,cuObjects[2].Key);
+Check(cuCandidate is {Descending:false}&&cuCandidate.Sql.Contains("UNIQUE CLUSTERED ([n] ASC)",StringComparison.Ordinal),"Clustered UNIQUE ASC existing typed scope unchanged");
+var udObjects=ClusterDirectionSet(false,true);
+var udSource=AutoRelaxSnap(udObjects);
+var udCandidate=SqlServerClusteredPrimaryKeyApply.AnalyzeUnique(udSource,cdHeap,udObjects[2].Key);
+Check(udCandidate is {Descending:true,Kind:SqlServerClusteredPrimaryKeyApply.ConstraintKind.Unique}&&udCandidate.Sql.Contains("UNIQUE CLUSTERED ([n] DESC)",StringComparison.Ordinal)&&udCandidate.Expected.Length==3,"Clustered UNIQUE DESC exact independent typed export");
+Check(SqlServerClusteredPrimaryKeyApply.Gate(SqlServerClusteredPrimaryKeyApply.ConstraintKind.Unique,true),"Clustered DESC UNIQUE has independent native gate");
+Check(SqlServerClusteredPrimaryKeyApply.Analyze(udSource,cdHeap,udObjects[2].Key) is null,"Clustered UNIQUE does not qualify as PK");
+if(udCandidate is { } ud)
+{
+    var up=DropObs("src","10.0.0.2",udSource);var physical=up.Objects[ud.Table.Id];
+    var layout=new SqlServerClusteredPrimaryKeyApply.Layout(physical.ObjectId,physical.SchemaId,"2026-01-01",1,1,ud.Index.Name,ud.Filegroup,200,"2026-01-01",1,"UQ",false,true,true);
+    var stats=new SqlServerWideningStatistics.Observation(physical.ObjectId,ud.Table.Schema,ud.Table.Name,[new(1,ud.Index.Name,false,false,1,1,ud.Column.Name)]);
+    var bound=new SqlServerClusteredPrimaryKeyApply.Bound(udSource.Fingerprint,up,stats,layout);
+    Check(SqlServerClusteredPrimaryKeyApply.ValidShape(ud,bound,true),"Clustered DESC UNIQUE precise native layout");
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(ud,bound with{Layout=layout with{Descending=false}},true),"Clustered DESC UNIQUE needs matching direction");
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(ud,bound with{Layout=layout with{ConstraintType="PK",IsPrimaryKey=true,IsUniqueConstraint=false}},true),"Clustered DESC UNIQUE needs matching constraint kind");
+}
+Check(SqlServerClusteredPrimaryKeyApply.Gate(SqlServerClusteredPrimaryKeyApply.ConstraintKind.PrimaryKey,true),"Clustered DESC PK has independent native gate");
+if(cdCandidate is { } cd)
+{
+    var cp=DropObs("src","10.0.0.2",cdSource);var physical=cp.Objects[cd.Table.Id];
+    var layout=new SqlServerClusteredPrimaryKeyApply.Layout(physical.ObjectId,physical.SchemaId,"2026-01-01",1,1,cd.Index.Name,cd.Filegroup,200,"2026-01-01",1,"PK",true,false,true);
+    var stats=new SqlServerWideningStatistics.Observation(physical.ObjectId,cd.Table.Schema,cd.Table.Name,[new(1,cd.Index.Name,false,false,1,1,cd.Column.Name)]);
+    var bound=new SqlServerClusteredPrimaryKeyApply.Bound(cdSource.Fingerprint,cp,stats,layout);
+    Check(SqlServerClusteredPrimaryKeyApply.ValidShape(cd,bound,true),"Clustered DESC precise expected native layout evidence");
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(cd,bound with{Layout=layout with{Descending=false}},true),"Clustered DESC candidate requires explicit native direction");
+    Check(!ModelJson.Serialize(layout).Contains("descending",StringComparison.OrdinalIgnoreCase),"Legacy layout digest bytes unchanged; new DESC review binds direction separately");
+}
+// Separately qualified two-column PK, physical ordinal ASC then DESC.
+static CatalogObject[] ClusterPair(bool keyed,bool secondDesc=true,bool nullable=false,bool pk=true,bool reverse=false,bool firstDesc=false)
+{
+    var set=RelaxSet("cluster_pair",false);
+    var root=JsonNode.Parse(set[0].Definition)!.AsObject();var second=root["columns"]![0]!.DeepClone();
+    second["name"]="m";second["ordinal"]=2;second["is_nullable"]=nullable;
+    root["columns"]!.AsArray().Add(second.DeepClone());
+    var other=new CatalogObject(new(ObjectKind.Column,"dbo","m","cluster_pair"),second.ToJsonString(),true,null,[set[0].Id]);
+    if(!keyed){set[0]=set[0] with{Definition=root.ToJsonString()};return [..set,other];}
+    var name=pk?"PK_pair":"UQ_pair";var key=KeyP1(name,pk);var ix=KeyIndexP1(name,"n",pk:pk,uniqueConstraint:!pk,type:"CLUSTERED");
+    ix["columns"]![0]!["name"]=reverse?"m":"n";ix["columns"]![0]!["is_descending_key"]=firstDesc;
+    var k2=ix["columns"]![0]!.DeepClone();k2["name"]=reverse?"n":"m";k2["key_ordinal"]=2;k2["is_descending_key"]=secondDesc;ix["columns"]!.AsArray().Add(k2);
+    if(reverse){var raw=ix["columns"]!.AsArray();var a=raw[0]!.DeepClone();var b=raw[1]!.DeepClone();raw.Clear();raw.Add(b);raw.Add(a);}
+    root["children"]=new JsonArray(key.DeepClone());root["indexes"]=new JsonArray(ix.DeepClone());set[0]=set[0] with{Definition=root.ToJsonString()};
+    return [..set,other,new(new(ObjectKind.Constraint,"dbo",name,"cluster_pair"),key.ToJsonString(),true,null,[set[0].Id]),new(new(ObjectKind.Index,"dbo",name,"cluster_pair"),ix.ToJsonString(),true,null,[set[0].Id])];
+}
+var pairObjects=ClusterPair(true);var pairHeap=AutoRelaxSnap(ClusterPair(false));var pairCatalog=AutoRelaxSnap(pairObjects);
+var pairCandidate=SqlServerClusteredPrimaryKeyApply.Analyze(pairCatalog,pairHeap,pairObjects[3].Key);
+Check(pairCandidate is {SecondColumn.Name:"m",Descending:false}&&pairCandidate.Sql.Contains("PRIMARY KEY CLUSTERED ([n] ASC, [m] DESC)",StringComparison.Ordinal)&&SqlServerClusteredPrimaryKeyApply.Gate(pairCandidate),"Clustered composite PK independent mixed-direction typed candidate");
+foreach(var pk in new[]{true,false})foreach(var reverse in new[]{false,true})foreach(var firstDesc in new[]{false,true})foreach(var secondDesc in new[]{false,true})
+{
+    var objects=ClusterPair(true,secondDesc,pk:pk,reverse:reverse,firstDesc:firstDesc);var snap=AutoRelaxSnap(objects);
+    var proposed=pk?SqlServerClusteredPrimaryKeyApply.Analyze(snap,pairHeap,objects[3].Key):SqlServerClusteredPrimaryKeyApply.AnalyzeUnique(snap,pairHeap,objects[3].Key);
+    var first=reverse?"m":"n";var second=reverse?"n":"m";var firstOrd=reverse?2:1;var secondOrd=3-firstOrd;
+    var sql=$"{(pk?"PRIMARY KEY":"UNIQUE")} CLUSTERED ([{first}] {(firstDesc?"DESC":"ASC")}, [{second}] {(secondDesc?"DESC":"ASC")})";
+    Check(proposed is not null&&proposed.Column.Name==first&&proposed.SecondColumn?.Name==second&&proposed.FirstOrdinal==firstOrd&&proposed.SecondOrdinal==secondOrd&&proposed.Descending==firstDesc&&proposed.SecondDescending==secondDesc&&proposed.Sql.Contains(sql,StringComparison.Ordinal),"Clustered pair exact catalog permutation and direction: "+sql);
+    if(proposed is not { } cp2)continue;
+    var qualified=pk?(SqlServerClusteredPrimaryKeyApply.NativeCompositePkFamilyGatePassed||(!reverse&&!firstDesc&&secondDesc)):SqlServerClusteredPrimaryKeyApply.NativeCompositeUniqueFamilyGatePassed;
+    Check(SqlServerClusteredPrimaryKeyApply.Gate(cp2)==qualified,"Clustered pair gate independent of structural candidate: "+sql);
+    var phys=DropObs("src","10.0.0.2",snap);var obj=phys.Objects[cp2.Table.Id];
+    var lay=new SqlServerClusteredPrimaryKeyApply.Layout(obj.ObjectId,obj.SchemaId,"2026-01-01",1,1,cp2.Index.Name,cp2.Filegroup,200,"2026-01-01",firstOrd,pk?"PK":"UQ",pk,!pk,firstDesc);
+    var st=new SqlServerWideningStatistics.Observation(obj.ObjectId,cp2.Table.Schema,cp2.Table.Name,[new(1,cp2.Index.Name,false,false,1,1,"n"),new(1,cp2.Index.Name,false,false,2,2,"m")]);
+    var bnd=new SqlServerClusteredPrimaryKeyApply.Bound(snap.Fingerprint,phys,st,lay,lay with{ColumnId=secondOrd,Descending=secondDesc});
+    Check(SqlServerClusteredPrimaryKeyApply.ValidShape(cp2,bnd,true),"Clustered pair physical stats and native key order separately proven: "+sql);
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(cp2,bnd with{SecondLayout=lay with{ColumnId=secondOrd,Descending=!secondDesc}},true),"Clustered pair requires exact second direction: "+sql);
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(cp2,bnd with{Layout=lay with{ColumnId=secondOrd}},true),"Clustered pair requires exact first physical column: "+sql);
+}
+var pairNullable=ClusterPair(true,nullable:true);
+Check(SqlServerClusteredPrimaryKeyApply.Analyze(AutoRelaxSnap(pairNullable),AutoRelaxSnap(ClusterPair(false,nullable:true)),pairNullable[3].Key) is null,"Clustered composite PK needs both NOT NULL keys");
+if(pairCandidate is { } pc)
+{
+    var pairPhysical=DropObs("src","10.0.0.2",pairCatalog);var physical=pairPhysical.Objects[pc.Table.Id];
+    var layout=new SqlServerClusteredPrimaryKeyApply.Layout(physical.ObjectId,physical.SchemaId,"2026-01-01",1,1,pc.Index.Name,pc.Filegroup,200,"2026-01-01",1,"PK",true,false,false);
+    var stats=new SqlServerWideningStatistics.Observation(physical.ObjectId,pc.Table.Schema,pc.Table.Name,[new(1,pc.Index.Name,false,false,1,1,pc.Column.Name),new(1,pc.Index.Name,false,false,2,2,pc.SecondColumn!.Name)]);
+    var bound=new SqlServerClusteredPrimaryKeyApply.Bound(pairCatalog.Fingerprint,pairPhysical,stats,layout,layout with{ColumnId=2,Descending=true});
+    Check(SqlServerClusteredPrimaryKeyApply.ValidShape(pc,bound,true),"Clustered composite PK requires exact two native layouts and ordered statistics");
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(pc,bound with{SecondLayout=null},true),"Clustered composite PK missing second layout rejected");
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(pc,bound with{SecondLayout=layout with{ColumnId=2,Descending=false}},true),"Clustered composite PK mismatched second direction rejected");
+    Check(!SqlServerClusteredPrimaryKeyApply.ValidShape(pc,bound with{Statistics=stats with{Rows=stats.Rows.RemoveAt(1)}},true),"Clustered composite PK requires both statistics columns");
+    var digest=SqlServerClusteredPrimaryKeyApply.Digest(new(pc,bound,bound));
+    Check(digest!=SqlServerClusteredPrimaryKeyApply.Digest(new(pc,bound with{SecondLayout=layout with{ColumnId=2,Descending=false}},bound)),"Composite review independently binds second key direction");
+}
+// Separately qualified arithmetic CHECK, left one bounded arithmetic term.
+static CatalogObject[] ArithCheckSet(string expression,bool nullable=true)
+{
+    var set=RelaxSet("arith_scope",nullable);var check=CheckP1(expression);var table=JsonNode.Parse(set[0].Definition)!.AsObject();
+    table["children"]=new JsonArray(check.DeepClone());set[0]=set[0] with{Definition=table.ToJsonString()};
+    return [..set,new(new(ObjectKind.Constraint,"dbo","CK_one","arith_scope"),check.ToJsonString(),true,null,[set[0].Id])];
+}
+var arithTarget=AutoRelaxSnap(RelaxSet("arith_scope",true));
+foreach(var expression in new[]{"([n]+(3)<=(11))","([n]+(-3)>=(-5))","([n]-(4)>=(-6))","([n]*(2)<=(16))","([n]*(-2)>=(-16))","([n]%(2)=(0))"})
+{
+    var set=ArithCheckSet(expression);var source=AutoRelaxSnap(set);var key=set[2].Key;
+    Check(SqlServerConstraintExport.IsArithmeticCheck(set[2])&&SqlServerConstraintExport.Build(source,arithTarget).TryGetValue(key.Id,out var export)&&export.AutoConstraintTable==set[0].Key&&export.Sql.Contains(expression,StringComparison.Ordinal),"qualified exact typed arithmetic CHECK "+expression);
+}
+foreach(var expression in new[]{"([n]/(2)<=(16))","([n]%(0)=(0))","([n]%(-2)=(0))","([n]+(1000001)=(1))","([n]+(2)+(3)=(1))","([n]+(2)=(1000001))","([n]+(2.5)=(1))"})
+{
+    var set=ArithCheckSet(expression);
+    Check(!SqlServerConstraintExport.IsArithmeticCheck(set[2])&&!SqlServerConstraintExport.Build(AutoRelaxSnap(set),arithTarget).ContainsKey(set[2].Id),"arithmetic CHECK outside finite typed grammar "+expression);
+}
+var arithRequired=ArithCheckSet("([n]+(3)<=(11))",false);
+Check(!SqlServerConstraintExport.Build(AutoRelaxSnap(arithRequired),AutoRelaxSnap(RelaxSet("arith_scope",false))).ContainsKey(arithRequired[2].Id),"new arithmetic CHECK only qualified nullable native int scope");
 var autoRelaxA=AutoRelaxSnap(relaxA);var autoRelaxB=AutoRelaxSnap(relaxB);var autoRelaxState=AutoRelaxState(autoRelaxA,autoRelaxB);
+// Dedicated explicit ACL path is only a structural candidate here, never native proof.
+CatalogSnapshot Acl(CatalogSnapshot snap,string rows)=>CatalogSnapshot.Create(Engine.SqlServer,
+    snap.Objects.Where(o=>o.Key.Kind!=ObjectKind.Permission).Append(Permissions(rows)),snap.CoverageLimits);
+var explicitRows="""[{"class_desc":"SCHEMA","objectName":"dbo"},{"class_desc":"OBJECT_OR_COLUMN","objectSchema":"dbo","objectName":"odd]table","columnName":"n"}]""";
+var explicitRelax=AutoRelaxState(autoRelaxA,Acl(autoRelaxB,explicitRows));
+var explicitTighten=AutoRelaxState(autoRelaxB,Acl(autoRelaxA,explicitRows));
+
+Check(SqlServerExplicitAclNullability.Describe(explicitRelax.Report,Selection(explicitRelax.Report,relaxA[1].Id)) is {Tightening:false},"Explicit ACL relaxation structurally qualified");
+Check(SqlServerExplicitAclNullability.Describe(explicitTighten.Report,Selection(explicitTighten.Report,relaxA[1].Id)) is {Tightening:true},"Explicit ACL tightening structurally qualified");
+Check(SqlServerExplicitAclNullability.Describe(autoRelaxState.Report,Selection(autoRelaxState.Report,relaxA[1].Id)) is null,"Ordinary route stays separate");
+Check(SqlServerExplicitAclNullability.Describe(explicitRelax.Report,Selection(explicitRelax.Report,relaxA[0].Id)) is null,"Explicit ACL requires exact column selection");
+Check(!SqlServerNullabilityExport.Independent(explicitRelax.Report.Target,relaxA[0].Key),"Shared ordinary exclusion remains intact");
 var autoRelaxPlan=SqlServerAdapter.PlanCatalog(autoRelaxState,Selection(autoRelaxState.Report,relaxA[1].Id));
 var autoRelax=SqlServerNullabilityApply.Prepare(autoRelaxPlan,autoRelaxState.Report);
 Check(autoRelax is not null&&autoRelax.Table==relaxA[0].Key&&autoRelax.Expected.Select(x=>x.Id).ToHashSet().SetEquals(relaxA.Select(x=>x.Id))&&
@@ -1262,4 +1835,94 @@ foreach(var change in new Action<JsonObject>[]{i=>i["columns"]!.AsArray()[1]!["i
 var compoundMixed=State(UniqueSnap([..compoundUnique,..standaloneUnique]),UniqueSnap([..compoundTarget,..standaloneUniqueTarget]));
 var compoundMixedPlan=SqlServerAdapter.PlanCatalog(compoundMixed,Selection(compoundMixed.Report,compoundIndex.Id,standaloneUniqueObj.Id));
 Check(SqlServerSimpleIndexApply.Prepare(compoundMixedPlan,compoundMixed.Report) is null,"SQL UNIQUE compound mixed selection remains manual");
+// Ordinary compound table candidate: pure planner only. No synthetic native
+// Review is fabricated, and the actual Web path remains dependent on the real
+// read-only qualification attached to a server-generated plan.
+var ordinaryCompound=ChangeExtended(ExtendedFixture("ordinary_compound",primary:false),"columns","id",c=>{c["identitySeed"]="1";c["identityIncrement"]="1";});
+ordinaryCompound=ChangeExtended(ordinaryCompound,"columns","n",c=>{c["is_nullable"]=false;c["defaultDefinition"]="((7))";});
+ordinaryCompound=ChangeExtended(ordinaryCompound,"children","DF_one",c=>c["definition"]="((7))");
+var ordinaryCompoundKey=ordinaryCompound[0].Key;
+CatalogSnapshot OrdinaryCompoundSnapshot(CatalogObject[] objects,bool present)
+{
+    var snap=ExtendedSnapshot(objects);
+    var coverage=snap.CoverageLimits.Append(SqlServerEmptySchemaApply.DboPrincipalEvidence);
+    if(present)coverage=coverage.Append(SqlServerSimpleIndexApply.UniqueTableEvidence(ordinaryCompoundKey));
+    return CatalogSnapshot.Create(snap.Engine,snap.Objects,coverage);
+}
+var ordinaryCompoundSource=OrdinaryCompoundSnapshot(ordinaryCompound,true);var ordinaryCompoundTarget=OrdinaryCompoundSnapshot([],false);
+var ordinaryCompoundState=DropState(ordinaryCompoundSource,ordinaryCompoundTarget,DropObs("source-instance","10.0.0.2",ordinaryCompoundSource),DropObs("target-instance","10.0.0.3",ordinaryCompoundTarget));
+var ordinaryCompoundPlan=SqlServerAdapter.PlanCatalog(ordinaryCompoundState,Selection(ordinaryCompoundState.Report,ordinaryCompoundKey.Id));
+var ordinaryCompoundScope=SqlServerCompoundTableCreate.For(ordinaryCompoundPlan);
+Check(ordinaryCompoundScope is not null&&ordinaryCompoundScope.Expected.Length==5&&ordinaryCompoundScope.Expected.Select(o=>o.Id).ToHashSet().SetEquals(ordinaryCompound.Select(o=>o.Id))&&
+    ordinaryCompoundScope.After.Fingerprint==ordinaryCompoundSource.Fingerprint&&ordinaryCompoundScope.Body.Contains("[id] int IDENTITY(1, 1) NOT NULL",StringComparison.Ordinal)&&
+    ordinaryCompoundScope.Body.Contains("[n] int NOT NULL CONSTRAINT [DF_one] DEFAULT ((7)) CONSTRAINT [CK_one] CHECK ([n]>=(0))",StringComparison.Ordinal),"Ordinary compound exact typed statement and catalog closure");
+Check(SqlServerCompoundTableCreate.NativeGatePassed&&SqlServerCompoundTableCreate.IsScope(ordinaryCompoundPlan)&&SqlServerCompoundTableCreate.Prepare(ordinaryCompoundPlan,ordinaryCompoundState.Report) is null&&
+    SqlServerTableCreateApply.Prepare(ordinaryCompoundPlan,ordinaryCompoundState.Report) is null&&SqlServerNamedCheckTableApply.Prepare(ordinaryCompoundPlan,ordinaryCompoundState.Report) is null,
+    "Ordinary compound planner does not imply live review or automatic execution");
+// Bounded compound parameters: exercise only the pure ordinary catalog/AST
+// planner. No live or fabricated native review is used in these unit checks.
+SqlServerCompoundTableCreate.Scope? OrdinaryParameterizedCompound(int seed,int step,int literal,int minimum)
+{
+    var changed=ChangeExtended(ordinaryCompound,"columns","id",c=>{c["identitySeed"]=seed.ToString(System.Globalization.CultureInfo.InvariantCulture);c["identityIncrement"]=step.ToString(System.Globalization.CultureInfo.InvariantCulture);});
+    var rawDefault=FormattableString.Invariant($"(({literal}))");
+    changed=ChangeExtended(changed,"columns","n",c=>c["defaultDefinition"]=rawDefault);
+    changed=ChangeExtended(changed,"children","DF_one",c=>c["definition"]=rawDefault);
+    changed=ChangeExtended(changed,"children","CK_one",c=>c["definition"]=FormattableString.Invariant($"([n]>=({minimum}))"));
+    var source=OrdinaryCompoundSnapshot(changed,true);
+    var state=DropState(source,ordinaryCompoundTarget,DropObs("source-instance","10.0.0.2",source),DropObs("target-instance","10.0.0.3",ordinaryCompoundTarget));
+    if(state.Report.Differences.Single(d=>d.Id==ordinaryCompoundKey.Id).ExportSupported!=true)return null;
+    var plan=SqlServerAdapter.PlanCatalog(state,Selection(state.Report,ordinaryCompoundKey.Id));
+    return SqlServerCompoundTableCreate.For(plan);
+}
+foreach(var sample in new[]{new SqlServerCompoundTableCreate.ParameterValues(3,2,11,5),new SqlServerCompoundTableCreate.ParameterValues(7,4,-3,-9),
+    new SqlServerCompoundTableCreate.ParameterValues(1,1,-1_000_000,-1_000_000),new SqlServerCompoundTableCreate.ParameterValues(1_000_000,1_000_000,1_000_000,-1_000_000)})
+{
+    var scope=OrdinaryParameterizedCompound(sample.Seed,sample.Increment,sample.Default,sample.Minimum);
+    Check(sample.Valid&&scope?.Parameters==sample&&scope.Expected.Length==5,"Ordinary bounded compound catalog equals generated literal AST parameters");
+}
+foreach(var sample in new[]{new SqlServerCompoundTableCreate.ParameterValues(0,1,7,0),new SqlServerCompoundTableCreate.ParameterValues(1,0,7,0),
+    new SqlServerCompoundTableCreate.ParameterValues(1_000_001,1,7,0),new SqlServerCompoundTableCreate.ParameterValues(1,1_000_001,7,0),
+    new SqlServerCompoundTableCreate.ParameterValues(1,1,1_000_001,0),new SqlServerCompoundTableCreate.ParameterValues(1,1,0,-1_000_001),new SqlServerCompoundTableCreate.ParameterValues(2,3,4,5)})
+    Check(!sample.Valid,"Compound outside ordinary numeric bounds or incompatible DEFAULT remains unsupported");
+Check(OrdinaryParameterizedCompound(2,3,4,5) is null,"Compound ordinary planner requires DEFAULT compatible with the selected CHECK");
+// New bigint required DEFAULT draft is deliberately catalog-only and does not
+// enter the existing int required writer. Positive native proof is pending.
+static CatalogObject[] BigIntRequiredDraftFixture(bool source,string expression="((2147483648.))")
+{
+    var prior=ExistingDefaultFixture(expression);var parent=prior[0];var table=JsonNode.Parse(parent.Definition)!.AsObject();
+    var added=JsonNode.Parse(prior[1].Definition)!.AsObject();added["ordinal"]=2;added["typeName"]="bigint";added["max_length"]=8;added["precision"]=19;added["is_nullable"]=false;
+    var seed=(JsonObject)added.DeepClone();seed["name"]="seed";seed["ordinal"]=1;seed["defaultDefinition"]=null;seed["is_nullable"]=false;
+    table["columns"]=source?new JsonArray(seed.DeepClone(),added.DeepClone()):new JsonArray(seed.DeepClone());if(!source)table["children"]=null;
+    parent=parent with{Definition=table.ToJsonString()};var seedObj=new CatalogObject(new(ObjectKind.Column,"dbo","seed",parent.Key.Name),seed.ToJsonString(),true,null,[parent.Id]);
+    return source?[parent,seedObj,prior[1] with{Definition=added.ToJsonString()},prior[^1]]:[parent,seedObj];
+}
+var bigRequiredSource=BigIntRequiredDraftFixture(true);var bigRequiredTarget=BigIntRequiredDraftFixture(false);
+var bigRequiredA=VersionSnap(16,bigRequiredSource);var bigRequiredB=VersionSnap(16,bigRequiredTarget);
+var bigRequiredDraft=SqlServerAddRequiredDefaultProposal.AnalyzeBigIntDraft(bigRequiredA,bigRequiredB,bigRequiredSource[2].Key,bigRequiredSource[3].Key);
+Check(bigRequiredDraft is {Literal:2147483648L}&&bigRequiredDraft.Sql.Contains(" bigint NOT NULL CONSTRAINT ",StringComparison.Ordinal)&&bigRequiredDraft.Sql.EndsWith(" DEFAULT ((2147483648.));",StringComparison.Ordinal)&&bigRequiredDraft.ExpectedSelected.Length==3,"Ordinary bigint required draft exact typed literal above int range");
+Check(SqlServerAddRequiredDefaultProposal.BigIntDraftNativeGatePassed&&SqlServerAddRequiredDefaultProposal.Analyze(bigRequiredA,bigRequiredB,bigRequiredSource[2].Key,bigRequiredSource[3].Key) is null&&
+    SqlServerAddRequiredDefaultProposal.AnalyzeReviewed(bigRequiredA,bigRequiredB,bigRequiredSource[2].Key,bigRequiredSource[3].Key) is {ValueType:RequiredDefaultValueType.Int64,Literal:2147483648L},"Bigint review candidate is native-qualified but remains distinct from the int proposal");
+Check(SqlServerAddRequiredDefaultApply.GranularityFor(RequiredDefaultValueType.Int32)==SqlServerAddRequiredDefaultApply.Granularity&&
+    SqlServerAddRequiredDefaultApply.GranularityFor(RequiredDefaultValueType.Int64)==SqlServerAddRequiredDefaultApply.BigIntGranularity&&
+    SqlServerAddRequiredDefaultApply.Granularity!=SqlServerAddRequiredDefaultApply.BigIntGranularity,"Required DEFAULT approval scope binds native value type explicitly");
+var bigRequiredBoundary=BigIntRequiredDraftFixture(true,"((9999999999.))");
+Check(SqlServerAddRequiredDefaultProposal.AnalyzeBigIntDraft(VersionSnap(16,bigRequiredBoundary),bigRequiredB,bigRequiredBoundary[2].Key,bigRequiredBoundary[3].Key) is {Literal:9999999999L},"Bigint closed catalog draft preserves exact integral canonical boundary");
+foreach(var raw in new[]{"((2147483648))","((2147483648.5))","((2147483647.))","((10000000000.))"})
+{
+    var other=BigIntRequiredDraftFixture(true,raw);
+    Check(SqlServerAddRequiredDefaultProposal.AnalyzeBigIntDraft(VersionSnap(16,other),bigRequiredB,other[2].Key,other[3].Key) is null,"Bigint closed draft admits only bounded canonical integral catalog form");
+}
+// The formerly qualified int metadata path remains exactly its own type,
+// literal and typed SQL even when the bigint review candidate is available.
+var intRequiredOrdinary=BigIntRequiredDraftFixture(true,"((7))");
+var intRequiredColumn=JsonNode.Parse(intRequiredOrdinary[2].Definition)!.AsObject();
+intRequiredColumn["typeName"]="int";intRequiredColumn["max_length"]=4;intRequiredColumn["precision"]=10;
+var intRequiredTable=JsonNode.Parse(intRequiredOrdinary[0].Definition)!.AsObject();intRequiredTable["columns"]![1]=intRequiredColumn.DeepClone();
+intRequiredOrdinary[0]=intRequiredOrdinary[0] with{Definition=intRequiredTable.ToJsonString()};intRequiredOrdinary[2]=intRequiredOrdinary[2] with{Definition=intRequiredColumn.ToJsonString()};
+var intRequiredCatalog=VersionSnap(16,intRequiredOrdinary);
+var originalIntProposal=SqlServerAddRequiredDefaultProposal.Analyze(intRequiredCatalog,bigRequiredB,intRequiredOrdinary[2].Key,intRequiredOrdinary[3].Key);
+var reviewedIntProposal=SqlServerAddRequiredDefaultProposal.AnalyzeReviewed(intRequiredCatalog,bigRequiredB,intRequiredOrdinary[2].Key,intRequiredOrdinary[3].Key);
+Check(originalIntProposal is {ValueType:RequiredDefaultValueType.Int32,Literal:7}&&reviewedIntProposal is {ValueType:RequiredDefaultValueType.Int32,Literal:7}&&
+    originalIntProposal.Sql==reviewedIntProposal.Sql&&originalIntProposal.ExpectedTarget.Fingerprint==reviewedIntProposal.ExpectedTarget.Fingerprint,"Required int original and reviewed planner preserve exact SQL and catalog");
+if(AbsDefaultClosedLab.Offline()!=0)return 1;
 return 0;
