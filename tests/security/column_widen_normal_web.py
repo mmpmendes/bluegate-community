@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Test-only normal Web scalar widening reference, exact native before/after.
+
+New bridge field names are deliberately not inferred. An admitted run must
+specify its frozen contract (evidence/label/rewrite confirmation and effect);
+legacy compatibility uses previously qualified known path. No generic SQL
+fallback, no product gate edits.
+"""
+import argparse
+from contextlib import ExitStack
+from dataclasses import dataclass, replace
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+
+from column_widen_native_reference import WidenLab, SQL_CASES, PG_CASES, canonical_rows, digest
+from column_append_normal_web import body, preview, refused, normalize
+from table_compound_variable_normal_web import exact_build
+from table_compound_variable_writer_native import sha
+from schema_composition_variable_native import OWNER, inventory
+
+SELECTOR='BLUEGATE_F1_COLUMN_WIDEN_WEB_ONLY'
+LEGACY='bg_col_widen_legacy'
+REVERSE='bg_col_widen_reverse'
+STALE='bg_col_widen_stale'
+OLD_SQL_LABEL='Independent reviewed finite widening (fresh physical and statistics evidence required)'
+
+@dataclass(frozen=True)
+class Bridge:
+    evidence:str
+    label:str
+    terminal:str
+    rewrite_confirm:str
+    rewrite_effect_path:str
+    required_value:object=True
+    not_required_value:object=False
+    def __post_init__(self):
+        assert re.fullmatch('[A-Za-z][A-Za-z0-9_]*',self.evidence) and re.fullmatch('[A-Za-z][A-Za-z0-9_]*',self.rewrite_confirm)
+        assert re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*',self.rewrite_effect_path)
+        assert self.label and re.fullmatch('[a-zA-Z0-9_:]{1,128}',self.terminal)
+        assert self.required_value!=self.not_required_value
+    def effect(self,r):
+        v=r
+        for name in self.rewrite_effect_path.split('.'):
+            assert isinstance(v,dict) and name in v
+            v=v[name]
+        return v
+
+class WebWidenLab(WidenLab):
+    def __init__(self,h,engine):
+        super().__init__(h,engine)
+        selected=PG_CASES[:2] if self.pg else SQL_CASES[:5]
+        base=selected[0]
+        if self.pg:
+            self.legacy=replace(base,name=LEGACY,old_type='character varying(12)',new_type='character varying(48)',nullable=False,with_id=False)
+            self.reverse=replace(base,name=REVERSE,old_type='character varying(32)',new_type='character varying(8)',old_values=("'longer than eight'","'small'"),new_value="'tiny'")
+        else:
+            self.legacy=replace(base,name=LEGACY,old_type='varchar(8)',new_type='varchar(16)',new_value="'longer value'")
+            self.reverse=replace(base,name=REVERSE,old_type='varchar(32)',new_type='varchar(8)',old_values=("'longer than eight'","'small'"),new_value="'tiny'")
+        self.stale=replace(base,name=STALE)
+        self.cases=selected+(self.legacy,self.reverse,self.stale)
+    def expected_sql(self,c):
+        n=self.qname(c.name)
+        if self.pg:
+            t={'integer':'pg_catalog.int4','bigint':'pg_catalog.int8'}.get(c.new_type)
+            if t is None:
+                m=re.fullmatch(r'character varying\((\d+)\)',c.new_type);assert m
+                t='pg_catalog.varchar('+m.group(1)+')'
+            return f'ALTER TABLE {n} ALTER COLUMN payload TYPE {t};'
+        typ=c.new_type
+        if c.family in ('character','unicode'):
+            coll=self.admin(self.names[0],f"SELECT collation_name FROM sys.columns WHERE object_id=OBJECT_ID(N'{n}') AND name=N'payload';")
+            assert re.fullmatch('[A-Za-z0-9_]+',coll)
+            typ+=' COLLATE '+coll
+        return f'ALTER TABLE {n} ALTER COLUMN payload {typ}'+(' NULL' if c.nullable else ' NOT NULL')+';'
+
+def rewrite(case):return case.family=='integer'
+
+def row(api,lab,c):
+    code,page=api.req(f'ddl/page?filter=All&offset=0&limit=100&search={c.name}')
+    assert code==200 and page['total']==len(page['rows'])
+    rows=[x['row'] for x in page['rows'] if x['row']['key']=={'kind':'Column','schema':lab.schema,'name':'payload','parent':c.name}]
+    assert len(rows)==1
+    return rows[0]
+
+def command_matches(actual,expected,display=False):
+    # Extract only ALTER TABLE clauses; never confuse required guard text
+    # with executable typed SQL, nor accept an extra ALTER or mutation.
+    lines='\n'.join(line.removeprefix('-- ') for line in actual.splitlines()) if display else actual
+    clauses=re.findall(r'(?im)^[ \t]*ALTER\s+TABLE\s+[^;]+;',lines)
+    if len(clauses)!=1 or normalize(clauses[0])!=normalize(expected):return False
+    remainder=lines.replace(clauses[0],'',1)
+    if re.search(r'(?im)^\s*(?:INSERT|UPDATE|DELETE|MERGE|DROP|CREATE|TRUNCATE|ALTER)\s+',remainder):return False
+    return True
+
+def exact_review(api,lab,c,identifier,admitted,bridge,legacy=False):
+    h=lab.h;status,result,p,r=preview(api,[identifier])
+    h.check(status==202 and result['state']=='complete' and p is not None and r is not None,'selected scalar widening normal preview complete')
+    h.check(p['requested']==p['included']==[identifier] and len(p['changes'])==1 and not p['addedDependencies'] and p['destructiveAllowed'] is False and p['dependenciesAllowed'] is False and p['planSha256']==r['planHash'] and hashlib.sha256(p['script'].encode()).hexdigest()==p['scriptSha256'],'exact one selected widening review, no added dependencies or destructive mode, bound hashes')
+    expected=lab.expected_sql(c)
+    h.check(command_matches(p['script'],expected,True),'displayed single exact native widening SQL; no extra DDL/mutation')
+    if not admitted:
+        h.check(r['eligible'] is False and r.get('ddl') is None,'gate-closed reviewed new widening cannot dispatch')
+        return r,False
+    ddl=r.get('ddl') or {};label=p['changes'][0].get('selectionGranularity')
+    h.check(r['eligible'] is True and not r['destructive'] and command_matches(ddl.get('sql',''),expected),'executable exact single typed widening SQL and standard reviewed eligibility')
+    is_new=bridge is not None and label==bridge.label
+    if legacy and not is_new:
+        if not lab.pg:
+            h.check(label==OLD_SQL_LABEL and re.fullmatch('[0-9a-f]{64}',ddl.get('wideningEvidenceSha256','')) is not None,'historical SQL finite typed widening independently bound')
+        else:
+            h.check(ddl.get('requiredDatabasePrincipal')==OWNER,'historical PG VARCHAR owner-bound typed path')
+        return r,False
+    h.check(is_new and re.fullmatch('[0-9a-f]{64}',ddl.get(bridge.evidence,'')) is not None and r['source'] and r['target'] and r['source']!=r['target'],'new bridge exact label/evidence and independently identified endpoints; no generic fallback')
+    h.check(bridge.effect(r)==(bridge.required_value if rewrite(c) else bridge.not_required_value),'explicit reviewed physical rewrite classification')
+    return r,True
+
+def apply_body(r,writer,bridge,is_new,c,confirmed=True,**extra):
+    if is_new:extra={bridge.rewrite_confirm:confirmed if rewrite(c) else False,**extra}
+    return body(r,writer,**extra)
+
+def consumed(api,h,r,writer,bridge,is_new,c):
+    status,error=api.req('apply',apply_body(r,writer,bridge,is_new,c))
+    h.check(status==409 and error.get('code')=='approval_invalid','consumed exact widening review cannot replay')
+
+def apply(api,h,r,writer,bridge,is_new,c,expected):
+    status,_=api.req('apply',apply_body(r,writer,bridge,is_new,c))
+    h.check(status==202,'normal widening Apply accepted')
+    outcome=api.wait()['applyOutcome'];h.check(outcome['state']==expected,'actual terminal '+expected)
+    if expected=='committed':
+        h.check(outcome['changes']==1 and outcome['code']==(bridge.terminal if is_new else 'ok'),'exact widening command count and observed terminal code')
+    else:h.check(outcome['changes']==0,'no mutation acknowledged after stale rejection')
+    return outcome
+
+def observe_post(lab,c,count,expected,physical,initial,unselected,names,source,restored,backup):
+    h=lab.h;src,dst=lab.names
+    h.check(lab.witness(dst,c,True,count)==expected and lab.catalog(dst,c.name)==lab.catalog(src,c.name),'fresh native desired-type bytes, duplicates/NULL/exact values and selected type/ordinal/nullability/collation')
+    after=lab.physical_parts(dst,c)
+    h.check(after[0]==physical[0],'native table/row-type/schema/owner identity preserved')
+    storage_changed=after[1]!=physical[1]
+    # Exact representative observed behavior, not a proof that stable storage
+    # means a physical rewrite could never occur.
+    h.check(storage_changed==(lab.pg and rewrite(c)),'observed representative native storage identity change matches declared PG integer rewrite')
+    n=lab.qname(c.name);fields='id,payload' if c.with_id else 'payload'
+    values='99,'+c.new_value if c.with_id else c.new_value
+    native_insert=lab.batch(f'INSERT INTO {n}({fields}) VALUES ({values});')
+    probe=lab.witness(src,c,True,1)
+    combined=lab.tx(dst,native_insert+lab.batch(lab.query_rows(c,True)),'ROLLBACK')
+    h.check(canonical_rows(combined,c.with_id,count+1)==tuple(sorted(expected+probe)) and lab.witness(dst,c,True,count)==expected,'independent future wider value insert equal to native source reference and rolled back')
+    h.check(lab.unrelated(dst,c.name,names)==unselected and lab.snapshot_exact(dst)[0][1:3]==initial[0][0][1:3] and lab.marker(dst)==initial[0][1],'all unselected native identities/data and ACL/roles/marker exact')
+    h.check(lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored,'source and actual physically independent restored backup exact')
+    return {'rowCount':count,'desiredValueSha256':digest(expected),'observedStorageIdentifierChanged':storage_changed}
+
+def exercise(api,lab,mode,bridge,writer,reader,cases,counts,names,source,restored,backup):
+    h=lab.h;src,dst=lab.names;results=[]
+    # reverse/narrow true source different, never generic Apply even if
+    # export is possible; native source itself is deliberately valid.
+    c=lab.reverse;api.compare('ddl');rr=row(api,lab,c);assert rr['state']=='Different'
+    snapshot=lab.state_columns(dst,names);n0=h.N
+    refused(api,h,[rr['differenceId'] or rr['id']],writer,c.name)
+    h.check(lab.state_columns(dst,names)==snapshot,'reverse/shrink rejection leaves native data/catalogue untouched')
+    results.append({'case':c.name,'state':'blocked','checks':h.N-n0})
+    auth_done=False
+    for c in cases:
+        if c.name==REVERSE:continue
+        api.compare('ddl');rr=row(api,lab,c);assert rr['state']=='Different'
+        identifier=rr['differenceId'] or rr['id'];legacy=(c.name==LEGACY or not lab.pg and c.name=='bg_sql_widen_varchar')
+        admitted=mode=='admitted' or legacy
+        initial=lab.state_columns(dst,names);n0=h.N
+        if not admitted and not rr['selectable']:
+            refused(api,h,[identifier],writer,c.name)
+            h.check(lab.state_columns(dst,names)==initial,'closed nonselectable widening native state untouched')
+            results.append({'case':c.name,'state':'closed','checks':h.N-n0});continue
+        r,is_new=exact_review(api,lab,c,identifier,admitted,bridge,legacy)
+        if not admitted:
+            api.apply(r,writer,'export-only');h.check(lab.state_columns(dst,names)==initial,'closed reviewed widening exact native target unchanged')
+            results.append({'case':c.name,'state':'closed','checks':h.N-n0});continue
+        if not auth_done:
+            code,err=api.req('apply',apply_body(r,writer,bridge,is_new,c,backupConfirmed=False))
+            h.check(code==409 and err.get('code')=='confirmation_required','backup confirmation refused before dispatch')
+            code,err=api.req('apply',apply_body(r,reader,bridge,is_new,c))
+            h.check(code==409 and err.get('code')=='separate_writer','same metadata reader refused before dispatch')
+            auth_done=True
+        if is_new and rewrite(c):
+            code,err=api.req('apply',apply_body(r,writer,bridge,is_new,c,confirmed=False))
+            h.check(code==409 and isinstance(err.get('code'),str),'missing physical rewrite confirmation rejected before dispatch')
+        code,latest=api.req('review')
+        h.check(code==200 and latest['revisionId']==r['revisionId'] and lab.state_columns(dst,names)==initial,'pre-dispatch controls preserve exact revision and native target')
+        if c.name==STALE:
+            n=lab.qname(c.name);fields='id,payload' if c.with_id else 'payload'
+            val="'late'" if c.family=='character' else c.old_values[0];values='77,'+val if c.with_id else val
+            lab.tx(dst,lab.batch(f'INSERT INTO {n}({fields}) VALUES ({values});'),'COMMIT')
+            stale=lab.state_columns(dst,names)
+            apply(api,h,r,writer,bridge,is_new,c,'rejected')
+            h.check(lab.state_columns(dst,names)==stale and lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored,'stale data witness rejected; competing row, source and restore intact')
+            consumed(api,h,r,writer,bridge,is_new,c)
+            results.append({'case':c.name,'state':'stale-rejected','checks':h.N-n0});continue
+        count=counts[c.name];old=lab.witness(dst,c,False,count);desired=lab.witness(dst,c,True,count)
+        h.check(lab.witness(dst,c,False,count,roundtrip=True)==old,'exact old type cast to desired and back without loss')
+        physical=lab.physical_parts(dst,c);unselected=lab.unrelated(dst,c.name,names)
+        apply(api,h,r,writer,bridge,is_new,c,'committed');consumed(api,h,r,writer,bridge,is_new,c)
+        api.compare('ddl');h.check(row(api,lab,c)['state']=='Equal','fresh normal comparison exact widening equal')
+        observed=observe_post(lab,c,count,desired,physical,initial,unselected,names,source,restored,backup)
+        results.append({'case':c.name,'state':'committed','checks':h.N-n0,**observed})
+    return results
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append')
+    p.add_argument('--evidence-key');p.add_argument('--label');p.add_argument('--terminal-code');p.add_argument('--rewrite-confirm-key');p.add_argument('--rewrite-effect-path');p.add_argument('--rewrite-required-value',default='true');p.add_argument('--rewrite-not-required-value',default='false');a=p.parse_args()
+    active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
+    if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated synthetic normal widening Web selector required')
+    bridge=None
+    if a.mode=='admitted':
+        if not all((a.evidence_key,a.label,a.terminal_code,a.rewrite_confirm_key,a.rewrite_effect_path)):p.error('admitted requires exact frozen bridge API contract fields')
+        bridge=Bridge(a.evidence_key,a.label,a.terminal_code,a.rewrite_confirm_key,a.rewrite_effect_path,json.loads(a.rewrite_required_value),json.loads(a.rewrite_not_required_value))
+    root=a.candidate.resolve();frozen=exact_build(root,a.src)
+    assert shutil.disk_usage(root).free>=120*2**30 and shutil.disk_usage('/').free>=35*2**30
+    assert next(int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:'))>=12*1024**2
+    assert not subprocess.check_output(['docker','ps','-q'],text=True).strip()
+    import run as h
+    h.cmd(['docker','image','inspect',h.PG_IMAGE if a.engine=='PostgreSql' else h.SQL_IMAGE]);before=inventory(h)
+    lab=WebWidenLab(h,a.engine);src,dst=lab.names
+    cases=tuple(c for c in lab.cases if c.name!=REVERSE and (a.mode=='admitted' or c.name!=STALE) and (not a.case or c.name in a.case))
+    assert cases and (not a.case or len(cases)==len(a.case))
+    cases=cases+(lab.reverse,);names=tuple(c.name for c in cases)
+    out=Path(tempfile.mkdtemp(prefix='f1-column-widen-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);made=False;results=[];log=out/'web.log'
+    try:
+        h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
+        for i,node in enumerate(lab.names):
+            actual,_=h.launch(a.engine,('src','dst')[i]);assert actual==node;lab.initialize(node,i==0)
+        counts={}
+        for c in cases:
+            for node,source in ((src,True),(dst,False)):
+                lab.tx(node,lab.create_widen(c,source),'COMMIT');statement,count=lab.seed_rows(c,source);lab.tx(node,statement,'COMMIT')
+                if not source:counts[c.name]=count
+        backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
+        restored=lab.state_columns(backup,names);source=lab.state_columns(src,names)
+        h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and all(lab.catalog(dst,c.name)==lab.catalog(backup,c.name) and lab.all_rows(dst,c.name)==lab.all_rows(backup,c.name) for c in cases),'actual independent restored target logical shape and complete rows, distinct source')
+        with ExitStack() as stack:
+            sp,tp=(stack.enter_context(h.relay_endpoint(a.engine,node,h.NETS[0])) for node in (src,dst));assert sp!=tp
+            work=stack.enter_context(tempfile.TemporaryDirectory(prefix='web-',dir=out));port=h.freeport()
+            env={**os.environ,'DBCOMPARE_WEB_PORT':str(port),'DBCOMPARE_WEB_CONTAINER':'0','DBCOMPARE_WEB_LOCAL_LAB':'1','DBCOMPARE_REVIEW_SECONDS':'120','DBCOMPARE_WEB_WORK':work}
+            with log.open('w') as stream:
+                server=subprocess.Popen([str(h.DOTNET),str(frozen[1])],cwd=root/'src/DbCompare.Web',env=env,stdout=stream,stderr=stream)
+                try:
+                    url=f'http://127.0.0.1:{port}';h.waitfor(lambda:urllib.request.urlopen(url,timeout=2).status==200,30);api=h.Api(url)
+                    try:
+                        reader=h.connection(a.engine,tp,'dbcmp_reader',h.READ);api.connect(a.engine,h.connection(a.engine,sp,'dbcmp_reader',h.READ),reader)
+                        results=exercise(api,lab,a.mode,bridge,h.connection(a.engine,tp,OWNER,h.WRITE),reader,cases,counts,names,source,restored,backup)
+                    finally:api.close()
+                finally:
+                    if server.poll() is None:server.terminate()
+                    try:server.wait(timeout=10)
+                    except subprocess.TimeoutExpired:server.kill();server.wait(timeout=5)
+    finally:
+        if log.exists():log.write_text(log.read_text(errors='replace').replace(h.READ,'[redacted]').replace(h.WRITE,'[redacted]').replace(h.PASSWORD,'[redacted]'))
+        for node in (*lab.names,lab.restore_name):h.cleanup_container(node)
+        if made:
+            assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB
+            h.cmd(['docker','network','rm',h.NETS[0]])
+        clean=inventory(h)==before;h.check(clean,'exact owned Docker inventory restored')
+        receipt={'engine':a.engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
+        (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
+    assert len(results)==len(cases) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
+if __name__=='__main__':main()
