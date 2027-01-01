@@ -66,9 +66,9 @@ SELECT jsonb_agg(jsonb_build_object('ordinal',a.attnum,'name',a.attname,'type',f
  'raw',to_jsonb(a)) ORDER BY a.attnum)
 FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum WHERE a.attrelid='{n}'::regclass AND a.attnum>0;
 """))
-    def logical(self,node,name):
+    def case_logical(self,node,name):
         return [{k:c[k] for k in ('ordinal','name','type','nullable','default')} for c in self.columns(node,name)]
-    def rows(self,node,name,fields=None,probe=False):
+    def case_rows(self,node,name,fields=None,probe=False):
         n=self.qname(name);typed=[('id','int4send'),('old_value','int4send')]
         if fields is None:fields=self.fields(name)
         typed += [(f.name,f.send) for f in fields]
@@ -78,7 +78,7 @@ FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a
     def literal(self,node,field):
         return 'V'+self.admin(node,f'SELECT encode(pg_catalog.{field.send}({field.literal}),\'hex\');')
     def metadata(self,node,name):
-        return self.snapshot_exact(node),self.columns(node,name),toast(self,node,name),self.rows(node,name,
+        return self.snapshot_exact(node),self.columns(node,name),toast(self,node,name),self.case_rows(node,name,
             tuple(f for f in self.fields(name) if any(c['name']==f.name for c in self.columns(node,name))))
     def omitted_rollback(self,node,name):
         n=self.qname(name);fields=self.fields(name);typed=[('id','int4send'),('old_value','int4send')]+[(f.name,f.send) for f in fields]
@@ -96,7 +96,7 @@ def run_case(h,root,frozen,out,name,results):
         lab.seed(name)
         backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
         source=lab.metadata(src,name);restore=lab.metadata(backup,name);initial=lab.metadata(dst,name);future=name==CASES[2]
-        h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and lab.logical(dst,name)==lab.logical(backup,name) and initial[3]==restore[3],
+        h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and lab.case_logical(dst,name)==lab.case_logical(backup,name) and initial[3]==restore[3],
                 name+' actual independent restored target logical declaration and old rows')
         expected=[lab.literal(src,f) for f in lab.fields(name)]
         asts=[c for c in source[1] if c['default'] is not None]
@@ -116,7 +116,7 @@ def run_case(h,root,frozen,out,name,results):
         for secret in (h.READ,h.WRITE,h.PASSWORD,lab.nonce,*lab.markers):safe=safe.replace(secret,'[redacted]')
         log=out/(name+'-driver.log');log.write_text(safe);print(safe,flush=True);count=sum(x.startswith('PASS ') for x in safe.splitlines())
         h.check(result.returncode==0 and count==EXPECTED_PASSES,name+' exact closed typed driver count')
-        after=lab.metadata(dst,name);h.check(lab.logical(src,name)==lab.logical(dst,name),name+' native declared default/current type/ordinal exact')
+        after=lab.metadata(dst,name);h.check(lab.case_logical(src,name)==lab.case_logical(dst,name),name+' native declared default/current type/ordinal exact')
         h.check(stable_main(initial[2],after[2]) and (after[2]==initial[2] if future else ordinary_toast(after[2])),name+' main relation/file/owner stable, exact TOAST retained or created')
         if future:
             h.check(after[3]==initial[3] and [c['missingBytes'] for c in after[1]]==[c['missingBytes'] for c in initial[1]],name+' existing values and historical missing unchanged')
