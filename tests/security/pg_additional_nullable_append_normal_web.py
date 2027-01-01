@@ -36,6 +36,11 @@ VARIABLE={
 
 
 class WebLab(P.Lab):
+    def __init__(self,h,engine):
+        super().__init__(h,engine)
+        # ColumnLab validates ordinary seed/create_case against this manifest.
+        # The legacy control is intentionally independent of additional shapes.
+        self.cases=(*self.cases,LEGACY)
     def qname(self,name):
         assert name in (*ALL_CASES,P.SENTINEL,LEGACY.name)
         return self.schema+'.'+name

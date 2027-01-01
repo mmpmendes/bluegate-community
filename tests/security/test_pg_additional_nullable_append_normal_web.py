@@ -14,6 +14,9 @@ class AdditionalWebTests(unittest.TestCase):
     def test_legacy_int_control_excluded(self):
         lab=WebLab(H(),'PostgreSql')
         self.assertIn('integer NULL',lab.exact_expected_sql(LEGACY,True))
+        self.assertIn(LEGACY,lab.cases)
+        self.assertIn('id int NOT NULL',lab.create_case(LEGACY,False))
+        self.assertIn(LEGACY.columns[0].name+' integer NULL',lab.create_case(LEGACY,True))
         self.assertEqual(EVIDENCE,'pgAdditionalAppendEvidenceSha256')
         self.assertEqual(TERMINAL,'pg_additional_nullable_append_commit_verified')
     def test_opt_in_variable_shapes(self):
