@@ -171,8 +171,8 @@ internal static class AdditionalFillNativeOffline
             !N.ValidObservedSide(changedStats.Native,p0.Before,true)&&N.ValidObservedSide(changedStats.Native,p0.Before,true,additionalFill:true),
             "fresh review binds exact new statistic; append DEFAULT observation remains stats-free");
         var candidate=SqlServerNativeFillReview.Describe(report,column);
-        Check(candidate is {Additional:not null,Admitted:false}&&candidate.Column==column&&candidate.Table==table&&candidate.Update==p0.Update&&candidate.Tighten==p0.Tighten,
-            "ordinary Web dispatcher recognizes exact additional fill draft without admission");
+        Check(candidate is {Additional:not null,Admitted:true}&&candidate.Column==column&&candidate.Table==table&&candidate.Update==p0.Update&&candidate.Tighten==p0.Tighten,
+            "ordinary Web dispatcher recognizes native-proven additional fill, opaque review still required");
         var promoted=SqlServerNativeFillReview.Promote(report);
         var plan=SqlServerNativeFillReview.Plan(promoted,request);
         Check(SqlServerNativeFillReview.IsScope(plan)&&SqlServerNativeFillReview.Prepare(plan,promoted)is null&&
@@ -187,7 +187,7 @@ internal static class AdditionalFillNativeOffline
             BeforeFailure(b,b with{Native=b.Native with{SecuritySha256=ModelJson.Hash("changed ACL")}},table,column,true,true)=="permissions"&&
             BeforeFailure(b,b with{Native=b.Native with{RowsWitness=b.Native.RowsWitness with{Digest=ModelJson.Hash("changed rows")}}},table,column,false,false)=="complete_rows",
             "fixed before/update diagnostics distinguish layout, ACL and exact complete row data");
-        Check(!NativeGatePassed&&!WebQualified(p0),"additional native existing fill remains closed");
+        Check(!NativeGatePassed&&WebQualified(p0),"closed native qualifier and independent native-proven Web family admission");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

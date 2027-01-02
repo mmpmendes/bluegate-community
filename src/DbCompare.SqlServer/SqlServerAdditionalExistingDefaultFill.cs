@@ -16,7 +16,8 @@ namespace DbCompare.SqlServer;
 internal static class SqlServerAdditionalExistingDefaultFill
 {
     internal static bool NativeGatePassed=>false;
-    internal static bool WebQualified(Proposal p)=>false; // native and normal-Web evidence required before admission
+    internal static bool WebQualified(Proposal p)=>p.Before.Literal.Shape.Kind is A.Kind.Real or A.Kind.Float53 or A.Kind.Money or A.Kind.SmallMoney or
+        A.Kind.DateTime or A.Kind.SmallDateTime or A.Kind.VarCharMax or A.Kind.NVarCharMax or A.Kind.VarBinaryMax; // independently native-proven families, isolated Web qualification
     internal sealed record Proposal(N.ReadScope Before,N.ReadScope After,string Update,string Tighten,CatalogSnapshot ExpectedTarget,
         ImmutableArray<CatalogObject> ExpectedSelected)
     {internal bool CanApply=>false;}
