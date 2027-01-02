@@ -3,26 +3,27 @@
 import argparse,json,os,secrets,shutil,subprocess,tempfile
 from contextlib import ExitStack
 from pathlib import Path
-from sql_mixed_additional_suffix_reference import CASES,MixedLab,stage_query,parse_stages,assess,tokens_of
+from sql_mixed_additional_suffix_reference import CASES,MAX_LARGE,MixedLab,LargeMaxLab,stage_query,parse_stages,assess,tokens_of
 from table_compound_variable_writer_native import exact_candidate,sha
 from schema_composition_variable_native import OWNER,inventory
 
 SELECTOR='BLUEGATE_SQL_MIXED_ADDITIONAL_SUFFIX_NATIVE_ONLY'
+MAX_SELECTOR='BLUEGATE_SQL_MIXED_MAX_SUFFIX_NATIVE_ONLY'
 DRIVER='--mixed-additional-suffix-native-lab'
 
 def selection(c,gap=False):
-    assert c in CASES and (not gap or c.name=='bg_mixed_extra_scalar')
+    assert c in CASES+(MAX_LARGE,) and (not gap or c.name=='bg_mixed_extra_scalar')
     return tuple(c.selected[1:] if gap else c.selected),gap or c.name=='bg_mixed_extra_max'
 
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True)
-    p.add_argument('--case',choices=tuple(c.name for c in CASES),default=CASES[0].name)
+    p.add_argument('--case',choices=tuple(c.name for c in CASES+(MAX_LARGE,)),default=CASES[0].name)
     p.add_argument('--gap-negative',action='store_true');a=p.parse_args()
-    c=next(x for x in CASES if x.name==a.case)
+    c=next(x for x in CASES+(MAX_LARGE,) if x.name==a.case);max_trial=c==MAX_LARGE
     selected,negative=selection(c,a.gap_negative)
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
-    if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':
+    if not __debug__ or active!={MAX_SELECTOR if max_trial else SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':
         raise SystemExit('Dedicated closed mixed suffix native selector required')
     root=a.candidate.resolve();frozen=exact_candidate(root,a.src,'SqlServer')
     assert shutil.disk_usage(root).free>=120*2**30 and shutil.disk_usage('/').free>=35*2**30
@@ -32,7 +33,7 @@ def main():
     h.cmd(['docker','image','inspect',h.SQL_IMAGE]);before=inventory(h)
     h.LAB='bluegate-sec-'+secrets.token_hex(5);h.LABEL='bluegate.security='+h.LAB;h.NETS=[h.LAB+'-net',h.LAB+'-alias']
     out=Path(tempfile.mkdtemp(prefix='f103-sql-mixed-additional-suffix-native.',dir=root.parent));print('Evidence:',out,flush=True)
-    lab=MixedLab(h);src,dst=lab.names;names=(c.name,);made=False;result=None;failure=None
+    lab=LargeMaxLab(h) if max_trial else MixedLab(h);src,dst=lab.names;names=(c.name,);made=False;result=None;failure=None
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
         for i,node in enumerate(lab.names):
@@ -47,6 +48,7 @@ def main():
         source=parse_stages(c,lab.login(src,stage_query(lab,c,'S')),('S',))['S']
         expected=lab.expected_history(dst,c)
         h.check(tokens_of(source)==lab.all_rows(src,c.name) and tokens_of(independent)==lab.all_rows(dst,c.name),'independent full byte tuple projections agree')
+        if max_trial:h.check(tokens_of(source)==lab.expected_source(src,c),'complete independent >8000-byte source tuples incl duplicates and all three MAX families')
         with ExitStack() as stack:
             sp,tp,rp=(stack.enter_context(h.relay_endpoint('SqlServer',node,h.NETS[0])) for node in (src,dst,backup));assert len({sp,tp,rp})==3
             params={'source':h.connection('SqlServer',sp,'dbcmp_reader',h.READ),'target':h.connection('SqlServer',tp,'dbcmp_reader',h.READ),
@@ -68,7 +70,9 @@ def main():
             else:
                 after=parse_stages(c,lab.login(dst,stage_query(lab,c,'C')),('C',))['C']
                 effects=assess(c,source,independent,after,expected);result['effects']=effects
-                h.check(all(v is True for k,v in effects.items() if k!='layout') and effects['layout']['unchanged'] and lab.check_associations(dst,c),'independent exact native history/metadata/default associations and all original allocations retained')
+                layout_ok=effects['layout']['oneLobAndOneRowOverflowAddition'] if max_trial else effects['layout']['unchanged']
+                h.check(all(v is True for k,v in effects.items() if k!='layout') and layout_ok and lab.check_associations(dst,c),'independent exact native history/metadata/default associations and all original allocations retained')
+                if max_trial:result['physicalObservations']={'source':source,'before':independent,'after':after};result['futureProbes']=lab.future_evidence
                 h.check(lab.future_probe(dst,c),'omitted/DEFAULT/explicit/NULL exact typed future probes; no persisted rows')
                 h.check(after==parse_stages(c,lab.login(dst,stage_query(lab,c,'C')),('C',))['C'],'future probe rollback preserves committed native IDs, ACL and full bytes')
             h.check(lab.state_columns(src,names)==source_state and lab.state_columns(backup,names)==restored and lab.counter(dst)=='12','independent source/restore and unrelated allocator intact')
@@ -84,7 +88,7 @@ def main():
         finally:
             receipt={'candidateCommit':frozen[0],'src':a.src,'driverSha256':frozen[2],'providerSha256':frozen[3],
                 'fixtureSha256':sha(Path(__file__)),'referenceFixtureSha256':sha(root/'tests/security/sql_mixed_additional_suffix_reference.py'),
-                'scope':'Closed narrow mixed finite/additional native typed driver; no normal Web admission or MAX proof','result':result,'checks':h.N,'failure':failure,
+                'scope':'Separate closed large MAX typed native trial; no normal Web admission' if max_trial else 'Closed narrow mixed finite/additional native typed driver; no normal Web admission or MAX proof','result':result,'checks':h.N,'failure':failure,
                 'inventoryUnchanged':inventory(h)==before,'sourceAndBuildUnchanged':exact_candidate(root,a.src,'SqlServer')==frozen}
             (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged'] and result is not None and result['nativeQualificationPassed'] and not failure

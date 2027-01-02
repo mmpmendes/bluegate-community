@@ -5,17 +5,19 @@ using A=DbCompare.SqlServer.SqlServerAdditionalScalar;
 
 namespace DbCompare.SqlServer;
 
-// Closed preparation for only the independent large mixed MAX reference
-// shape. No adapter/normal Web/driver invokes this contract. The reference
-// receipt is not yet available: neither possible native allocation pattern
-// is an approved physical rule and both admission gates remain false.
+// Closed native preparation for only the independent large mixed MAX
+// reference shape. No adapter/normal Web route invokes this contract. An
+// actual committed reference must select the pattern before qualification.
 internal static class SqlServerMixedMaxSuffixClosed
 {
     internal static bool NativeGatePassed=>false;
     internal static bool WebGatePassed=>false;
     internal enum Pattern { OneLob,OneLobAndRowOverflow }
     internal sealed record ReferenceRule(Pattern Pattern,string ReceiptSha256);
-    internal static ReferenceRule? QualifiedReference=>null;
+    // Independent native B/A/R plus separate committed C and future probe
+    // reference, 32/32 checks, commit 3bc1304, source fdbbcdb1. This is
+    // a physical rule only, not product-native or normal-Web admission.
+    internal static ReferenceRule? QualifiedReference=>new(Pattern.OneLobAndRowOverflow,"7b6a3334cf004f187944a3ebd9eba69907f7cec71719ec6cbbfc3ced3fccc37f");
     internal sealed record Unit(long Id,int Type,long Container,int Filegroup);
     internal sealed record Layout(int ObjectId,int Filegroup,long Partition,long Hobt,int LobFilegroup,ImmutableArray<Unit> Units)
     {
@@ -76,6 +78,11 @@ internal static class SqlServerMixedMaxSuffixClosed
             bindings.Add(new(c,bound));
         }
         var all=bindings.ToImmutable();var old=all.Take(p.Old.Length).ToImmutableArray();
+        // The large-reference profile does not silently admit the separate
+        // short MAX fixture. At least one complete native source tuple must
+        // have a genuine >8000-byte value in *each* of the three MAX columns.
+        if(!source.Any(row=>row.Length==all.Length&&all.Select((binding,i)=>(binding,i)).Where(x=>x.binding.Entry.Extra?.IsMax==true)
+            .All(x=>row[x.i]?.Extra is {IsNull:false,NativeLength:>8000})))return null;
         if(P.CaptureRows(all,source) is not {} actual||P.Review(p,old,all,target) is not {} historical)return null;
         return new(p,old,all,actual,historical);
     }
@@ -100,9 +107,8 @@ internal static class SqlServerMixedMaxSuffixClosed
     internal sealed record ObservedWitness(PhysicalReview Review,Transition Transition,string ObservedSha256);
     static string WitnessDigest(PhysicalReview review,Transition transition)=>ModelJson.Hash(ModelJson.Serialize(new{
         Scope="sql_mixed_max_suffix_observed_v1",review.EffectSha256,transition.Pattern,transition.Original,transition.Observed,transition.Added}));
-    // Pure binding logic for later use *under the same live writer
-    // transaction*. Native writer capture/dispatch and independent readback
-    // are not implemented or reachable until the actual reference is proved.
+    // Actual native writer binds this observation under the same exclusive
+    // transaction. Closed gates and reference identity still required.
     internal static ObservedWitness? Observe(PhysicalReview r,Consent c,Layout lockedBefore,Layout lockedAfter)
     {
         if(!Accepts(r,c)||!r.Target.Same(lockedBefore)||Classify(lockedBefore,lockedAfter) is not {} transition||transition.Pattern!=r.Reference.Pattern)return null;

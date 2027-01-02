@@ -5,12 +5,15 @@ using DbCompare.Core;
 using DbCompare.Data;
 using DbCompare.SqlServer;
 using Microsoft.Data.SqlClient;
+using M=DbCompare.SqlServer.SqlServerMixedMaxSuffixClosed;
 
 // Explicitly disposable closed native qualification; never a public Apply
 // bypass. Names, selections, principals, endpoints and fresh markers pinned.
 internal static class MixedAdditionalSuffixNativeLab
 {
     sealed record Input(string Source,string Target,string Writer,string Table,string[] Columns,string SourceMarker,string TargetMarker,int ExpectedRows=0,long ExpectedRequiredCells=0,bool ExpectRejected=false);
+    const string MaxTable="bg_mixed_extra_max_large";
+    static readonly string[] MaxColumns=["tail_n","tail_vmax","tail_nvmax","tail_bmax","tail_bit"];
     static readonly Dictionary<string,string[]> Positives=new(StringComparer.Ordinal)
     {
         ["bg_mixed_extra_scalar"]=["tail_i","tail_real","tail_money","tail_plain","tail_vc","tail_float","tail_smallmoney","tail_smdate"],
@@ -24,7 +27,9 @@ internal static class MixedAdditionalSuffixNativeLab
             new(null,SqlServerAdditionalScalar.Kind.Money,false,"(12.3456)"),new(null,SqlServerAdditionalScalar.Kind.DateTime,false,null),
             new(NativeScalarKind.VarChar,null,true,"('A SCI')"),new(null,SqlServerAdditionalScalar.Kind.Float53,false,"(2.125)"),
             new(null,SqlServerAdditionalScalar.Kind.SmallMoney,true,"(-1.1250)"),new(null,SqlServerAdditionalScalar.Kind.SmallDateTime,true,"('2024-02-29T12:30:00')")],
-        ["bg_mixed_extra_plain"]=[new(NativeScalarKind.SmallInt,null,false,null),new(null,SqlServerAdditionalScalar.Kind.Real,false,null),new(NativeScalarKind.VarChar,null,false,null)]
+        ["bg_mixed_extra_plain"]=[new(NativeScalarKind.SmallInt,null,false,null),new(null,SqlServerAdditionalScalar.Kind.Real,false,null),new(NativeScalarKind.VarChar,null,false,null)],
+        [MaxTable]=[new(NativeScalarKind.SmallInt,null,true,"(-7)"),new(null,SqlServerAdditionalScalar.Kind.VarCharMax,false,"('A SCI')"),
+            new(null,SqlServerAdditionalScalar.Kind.NVarCharMax,false,null),new(null,SqlServerAdditionalScalar.Kind.VarBinaryMax,true,"(0x00AF00FF)"),new(NativeScalarKind.Bit,null,false,null)]
     };
     static bool ExactEntry(SqlServerMixedAdditionalSuffix.Entry a,Entry e,string table)
     {
@@ -69,11 +74,12 @@ internal static class MixedAdditionalSuffixNativeLab
         var left=await Observe(src,i.SourceMarker,token);var right=await Observe(dst,i.TargetMarker,token);
         var t=new ObjectKey(ObjectKind.Table,"dbo",i.Table);
         var ids=i.Columns.Select(n=>new ObjectKey(ObjectKind.Column,"dbo",n,t.Name).Id).ToImmutableArray();
-        var scope=SqlServerMixedAdditionalSuffixNative.Describe(left.Snapshot,right.Snapshot,t,ids,left.Drop,right.Drop);
+        var scope=i.Table==MaxTable?SqlServerMixedAdditionalSuffixNative.DescribeMax(left.Snapshot,right.Snapshot,t,ids,left.Drop,right.Drop):
+            SqlServerMixedAdditionalSuffixNative.Describe(left.Snapshot,right.Snapshot,t,ids,left.Drop,right.Drop);
         if(scope is null)return null;
         await using var a=await DataSession.Open(src,true,token);await Marker(a,i.SourceMarker,token);await a.CheckDdlTriggerSafety(token);
         await using var b=await DataSession.Open(dst,true,token);await Marker(b,i.TargetMarker,token);await b.CheckDdlTriggerSafety(token);
-        Need(!SqlServerMixedAdditionalSuffix.NativeGatePassed,"closed_mixed_suffix_gate_required");
+        Need(i.Table==MaxTable?M.NativeGatePassed&&!M.WebGatePassed&&M.QualifiedReference is not null:!SqlServerMixedAdditionalSuffix.NativeGatePassed,"closed_mixed_suffix_gate_required");
         return await SqlServerMixedAdditionalSuffixNative.Capture(scope,(SqlConnection)a.Connection,(SqlTransaction)a.Transaction,
             (SqlConnection)b.Connection,(SqlTransaction)b.Transaction,token);
     }
@@ -121,13 +127,16 @@ internal static class MixedAdditionalSuffixNativeLab
     }
     internal static async Task<int> Run()
     {
-        if(Environment.GetEnvironmentVariable("BLUEGATE_LAB_TERMS_ACCEPTED")!="1"||
-            Environment.GetEnvironmentVariable("BLUEGATE_SQL_MIXED_ADDITIONAL_SUFFIX_NATIVE_ONLY")!="1")return 2;
+        bool maxTrial=Environment.GetEnvironmentVariable("BLUEGATE_SQL_MIXED_MAX_SUFFIX_NATIVE_ONLY")=="1";
+        bool ordinary=Environment.GetEnvironmentVariable("BLUEGATE_SQL_MIXED_ADDITIONAL_SUFFIX_NATIVE_ONLY")=="1";
+        if(Environment.GetEnvironmentVariable("BLUEGATE_LAB_TERMS_ACCEPTED")!="1"||maxTrial==ordinary)return 2;
         try
         {
             var i=JsonSerializer.Deserialize<Input>(Console.ReadLine()??"",new JsonSerializerOptions{PropertyNameCaseInsensitive=true});
             if(i is null||!MarkerText(i.SourceMarker)||!MarkerText(i.TargetMarker)||i.SourceMarker==i.TargetMarker||i.Columns is null||
-                (i.ExpectRejected?!Negatives.TryGetValue(i.Table,out var rejected)||!i.Columns.SequenceEqual(rejected):
+                (maxTrial?i.Table!=MaxTable||i.ExpectRejected||!i.Columns.SequenceEqual(MaxColumns)||i.ExpectedRows!=3||i.ExpectedRequiredCells!=6||
+                    !M.NativeGatePassed||M.WebGatePassed||M.QualifiedReference is null:
+                i.ExpectRejected?!Negatives.TryGetValue(i.Table,out var rejected)||!i.Columns.SequenceEqual(rejected):
                  !Positives.TryGetValue(i.Table,out var allowed)||!i.Columns.SequenceEqual(allowed)||!ExpectedEntries.TryGetValue(i.Table,out var entries)||
                  i.ExpectedRows!=3||i.ExpectedRequiredCells!=3*entries.Count(x=>x.Required)))return 2;
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(240));var token=timeout.Token;
@@ -148,13 +157,15 @@ internal static class MixedAdditionalSuffixNativeLab
             }
             Need(r is not null&&r.Digest.Length==64&&r.Historical.Before.Count==i.ExpectedRows&&r.Historical.RequiredCells==i.ExpectedRequiredCells&&
                 r.Scope.Proposal.Added.Select(x=>x.Key.Name).SequenceEqual(i.Columns)&&
-                r.Scope.Proposal.Added.Zip(ExpectedEntries[i.Table]).All(x=>ExactEntry(x.First,x.Second,i.Table))&&!r.Scope.Proposal.CanApply&&!SqlServerMixedAdditionalSuffix.NativeGatePassed,
+                r.Scope.Proposal.Added.Zip(ExpectedEntries[i.Table]).All(x=>ExactEntry(x.First,x.Second,i.Table))&&!r.Scope.Proposal.CanApply&&(maxTrial?r.Physical is not null&&M.NativeGatePassed&&!M.WebGatePassed:!SqlServerMixedAdditionalSuffix.NativeGatePassed),
                 "native_exact_mixed_suffix_review_required");
             var consent=SqlServerMixedAdditionalSuffixNative.ExactConsent(r!);
             Need(SqlServerMixedAdditionalSuffixNative.Accepts(r!,consent)&&!SqlServerMixedAdditionalSuffixNative.Accepts(r!,consent with{Digest="wrong"})&&
                 !SqlServerMixedAdditionalSuffixNative.Accepts(r!,consent with{RowCount=consent.RowCount+1})&&
                 !SqlServerMixedAdditionalSuffixNative.Accepts(r!,consent with{RequiredCells=consent.RequiredCells+1})&&
-                !SqlServerMixedAdditionalSuffixNative.Accepts(r!,consent with{HistoricalConfirmed=!consent.HistoricalConfirmed}),"exact_mixed_suffix_consent");
+                !SqlServerMixedAdditionalSuffixNative.Accepts(r!,consent with{HistoricalConfirmed=!consent.HistoricalConfirmed})&&
+                !SqlServerMixedAdditionalSuffixNative.Accepts(r!,consent with{PhysicalConfirmed=!consent.PhysicalConfirmed})&&
+                !SqlServerMixedAdditionalSuffixNative.Accepts(r!,consent with{PhysicalEffectSha256="wrong"}),"exact_mixed_suffix_consent");
             Pass("one exact affected historical tuple/cell review and per-column default effect confirmation");
             Pass("exact source/target native identity, shape, high-water, named DEFAULT association and deterministic typed suffix review, gate closed");
             await Attempt(r!,src,dst,writer,i,true,token);

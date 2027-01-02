@@ -198,7 +198,7 @@ internal static class MixedAdditionalSuffixOffline
         Check(closedMax is {CanApply:false}&&P.MaxProfile(closedMax)&&P.ExactProposal(closedMax)&&closedMax.ExpectedTarget.Fingerprint==maxSource.Fingerprint&&
             closedMax.Sql.Contains("varchar(max) COLLATE "+utf8+" NULL")&&closedMax.Sql.Contains("nvarchar(max) COLLATE "+unicodeColl+" NULL")&&
             closedMax.Sql.Contains("varbinary(max) NOT NULL")&&P.Project(maxSource,before,Table,maxIds) is null&&
-            N.Describe(maxSource,before,Table,maxIds,srcPhysical,dstPhysical) is null&&!M.NativeGatePassed&&!M.WebGatePassed&&M.QualifiedReference is null,
+            N.Describe(maxSource,before,Table,maxIds,srcPhysical,dstPhysical) is null&&N.DescribeMax(maxSource,before,Table,maxIds,srcPhysical,dstPhysical) is {Max:true}&&M.QualifiedReference is {Pattern:M.Pattern.OneLobAndRowOverflow},
             "exact large mixed MAX profile available only as closed descriptor, ordinary native/normal path remains unchanged");
         Check(P.ProjectMax(maxSource,before,Table,maxIds.RemoveAt(0)) is null&&P.ProjectMax(maxSource,before,Table,maxIds.Add(maxIds[0])) is null&&
             P.ProjectMax(source,before,Table,ids) is null&&P.ProjectMax(Snap([id,n,maxSmall,Change(maxV,j=>j["collation_name"]=unicodeColl),maxNv,maxB,maxBit],maxDefs),before,Table,maxIds) is null,
@@ -220,6 +220,7 @@ internal static class MixedAdditionalSuffixOffline
             bytes.Source.RowsSha256==M.BindBytes(closedMax,maxMeta,maxMeta.Take(2).ToImmutableArray(),largeRows.Reverse().ToImmutableArray(),oldRows)!.Source.RowsSha256&&
             bytes.Source.RowsSha256!=M.BindBytes(closedMax,maxMeta,maxMeta.Take(2).ToImmutableArray(),largeRows.RemoveAt(0),oldRows)!.Source.RowsSha256,
             "full native MAX bytes >8000 and duplicate complete row witness, exact historical required literals/nullable NULL");
+        Check(M.BindBytes(closedMax,maxMeta,maxMeta.Take(2).ToImmutableArray(),[largeRow.SetItem(3,Raw(1,vb[..10]))],oldRows) is null,"short mixed MAX source does not silently enter exact large profile");
         var altered=vb.ToArray();altered[^1]=0;
         Check(bytes!.Source!=M.BindBytes(closedMax,maxMeta,maxMeta.Take(2).ToImmutableArray(),largeRows.SetItem(0,largeRow.SetItem(3,Raw(1,altered))),oldRows)!.Source&&
             M.CompleteBytes(closedMax.Added[1].Extra!,vb.LongLength,vb[..8000]) is null&&
@@ -241,9 +242,17 @@ internal static class MixedAdditionalSuffixOffline
         var sourceLayout=compoundLayout with{ObjectId=101};var unproved=new M.ReferenceRule(M.Pattern.OneLobAndRowOverflow,ModelJson.Hash("synthetic not native reference"));
         var fabricated=new M.PhysicalReview(bytes,srcPhysical.Identity!,dstPhysical.Identity!,sourceLayout,plainLayout,unproved,ModelJson.Hash("synthetic"));
         var maxConsent=new M.Consent(fabricated.EffectSha256,bytes.Historical.EffectSha256,3,6,true,true,true,true,true);
-        Check(M.Prepare(bytes,srcPhysical.Identity!,dstPhysical.Identity!,sourceLayout,plainLayout) is null&&!M.Accepts(fabricated,maxConsent)&&
-            M.Observe(fabricated,maxConsent,plainLayout,compoundLayout) is null&&M.Warning(unproved) is null&&
-            !M.RolledBack(fabricated,dstPhysical.Identity!,plainLayout),"no synthetic layout, receipt, consent or full byte witness can create MAX physical review/admission before actual reference");
+        Check(!M.Accepts(fabricated,maxConsent)&&M.Observe(fabricated,maxConsent,plainLayout,compoundLayout) is null&&M.Warning(unproved) is null&&
+            !M.RolledBack(fabricated,dstPhysical.Identity!,plainLayout),"no fabricated reference or consent can create MAX admission");
+        var reviewed=M.Prepare(bytes,srcPhysical.Identity!,dstPhysical.Identity!,sourceLayout,plainLayout)!;
+        var consentPhysical=new M.Consent(reviewed.EffectSha256,bytes.Historical.EffectSha256,3,6,true,true,true,true,true);
+        Check(reviewed.Reference.Pattern==M.Pattern.OneLobAndRowOverflow&&M.Warning(reviewed.Reference)!.Contains("one LOB and one ROW_OVERFLOW")&&
+            M.Accepts(reviewed,consentPhysical)==M.NativeGatePassed&&!M.Accepts(reviewed,consentPhysical with{PhysicalConfirmed=false})&&
+            !M.Accepts(reviewed,consentPhysical with{EffectSha256="wrong"})&&M.Observe(reviewed,consentPhysical,plainLayout,lobLayout) is null,
+            "exact actual reference pattern and separate physical consent; one LOB alone remains rejected");
+        var observedPhysical=M.Observe(reviewed,consentPhysical,plainLayout,compoundLayout);
+        Check((observedPhysical is not null)==M.NativeGatePassed&& (observedPhysical is null||M.Committed(observedPhysical,dstPhysical.Identity!,compoundLayout)&&
+            !M.Committed(observedPhysical,dstPhysical.Identity!,compoundLayout with{Units=compoundLayout.Units.SetItem(2,new(1003,3,14,1))})),"native gate and exact fresh observed allocation IDs bind independent committed readback");
         Console.WriteLine("Total: "+count);return 0;
     }
 }
