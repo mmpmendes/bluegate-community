@@ -5,6 +5,9 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using DbCompare.Core;
 using Npgsql;
+using E=DbCompare.PostgreSql.PostgreSqlAdditionalDirectNullability;
+using F=DbCompare.PostgreSql.PostgreSqlAdditionalNullFillEffect;
+using S=DbCompare.PostgreSql.PostgreSqlAdditionalScalar;
 
 namespace DbCompare.PostgreSql;
 
@@ -43,15 +46,16 @@ public sealed partial class PostgreSqlAdapter
     }
     private static ComparisonReport PromoteFillProductCandidates(ComparisonReport report)
     {
-        if(!NativeFillProductWebQualified&&!BroadFillProductWebQualified)return report;
-        return report with{Differences=report.Differences.Select(d=>FillProductCandidate(report,d) is {} broad&&FillProductQualified(broad)?
+        if(!NativeFillProductWebQualified&&!BroadFillProductWebQualified&&!AdditionalFillProductWebQualified)return report;
+        return report with{Differences=report.Differences.Select(d=>AdditionalNullProductRecognized(report,d,true)&&!AdditionalNullProductQualified(report,d.Key,true)?
+            d with{ExportSupported=false,UnsupportedReason="Additional native nullability operation is not admitted.",SelectionGranularity=null,Risks=d.Risks.Append(Risk.Unsupported).Distinct().ToImmutableArray()}:( FillProductCandidate(report,d) is {} broad&&FillProductQualified(broad)||AdditionalNullProductQualified(report,d.Key,true))?
             d with{ExportSupported=true,UnsupportedReason=null,SelectionGranularity=FillProductGranularity,Risks=d.Risks.Where(r=>r!=Risk.Unsupported).Append(Risk.Unknown).Distinct().ToImmutableArray()}:d).ToImmutableArray()};
     }
     public static bool IsFillProductReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.SelectionGranularity==FillProductGranularity);
     private static bool RequestsFillProduct(ComparisonReport report,SelectionRequest request)=>report.Differences.Any(d=>
-        request.ObjectIds.Contains(d.Id,StringComparer.Ordinal)&&(d.SelectionGranularity==FillProductGranularity||FillProductCandidate(report,d) is not null));
+        request.ObjectIds.Contains(d.Id,StringComparer.Ordinal)&&(d.SelectionGranularity==FillProductGranularity||FillProductCandidate(report,d) is not null||AdditionalNullProductRecognized(report,d,true)));
     public static bool RecognizedFillProductSelection(ExportPlan plan,ComparisonReport report)=>plan.Engine==Engine.PostgreSql&&report.Differences.Any(d=>
-        plan.Included.Contains(d.Id,StringComparer.Ordinal)&&(d.SelectionGranularity==FillProductGranularity||FillProductCandidate(report,d) is not null));
+        plan.Included.Contains(d.Id,StringComparer.Ordinal)&&(d.SelectionGranularity==FillProductGranularity||FillProductCandidate(report,d) is not null||AdditionalNullProductRecognized(report,d,true)));
     private static string FillProductScript(ImmutableArray<string> commands)=>"-- PostgreSQL typed existing DEFAULT NULL fill review; use only eligible Apply.\n"+string.Join("\n",commands.Select(sql=>"-- "+sql))+"\n";
     private static ImmutableArray<string> FillProductCommands(ObjectKey table,ObjectKey key)=>
         ["UPDATE ONLY "+Name(table)+" SET "+Q(key.Name)+" = DEFAULT WHERE "+Q(key.Name)+" IS NULL;",
@@ -85,21 +89,49 @@ public sealed partial class PostgreSqlAdapter
     private static string BroadFillProductMetadata(BroadFillRead source,BroadFillRead target,CatalogSnapshot expected,ImmutableArray<string> commands,NativeScalarRowWitness rows,long count,string literal)=>
         BroadFillHash(new{Scope="pg_broad_fill_product_metadata_v1",Source=BroadFillReadDigest(source),Target=BroadFillReadDigest(target with{Rows=null}),Expected=expected.Fingerprint,commands,rows,count,literal,
             Policy="operator_restorable_backup_confirmation_not_content_attestation"});
+    private static async Task<AdditionalFillRead> ReadAdditionalFillProductTarget(NpgsqlConnectionStringBuilder b,ObjectKey key,CancellationToken ct)
+    {
+        await using var db=new NpgsqlConnection(b.ConnectionString);await db.OpenAsync(ct);
+        await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);await ClusterExecSetup(db,tx,true,ct);
+        var principal=await RelatedSchemaPrincipal(db,tx,false,ct);RequireAdditionalFill(principal==b.Username,"pg_additional_fill_product_reader");
+        var catalog=await CatalogInTransaction(db,tx,ct);var scope=await ReadAdditionalFillScope(db,tx,key,catalog,ct);
+        RequireAdditionalFill(scope is not null&&scope.Shape.Native.Endpoint==ClusterEndpoint(b)&&principal!=scope.Shape.Native.Environment.Owner,"pg_additional_fill_product_scope");
+        var rows=await ReadAdditionalDirectRows(db,tx,scope!.Shape,ct);RequireAdditionalFill(rows is not null&&E.ValidRows(scope.Shape,rows),"pg_additional_fill_product_rows");
+        await tx.CommitAsync(ct);return new(catalog,scope,principal!,null,rows);
+    }
+    private static string AdditionalFillProductMetadata(AdditionalFillRead source,AdditionalFillRead target,CatalogSnapshot expected,ImmutableArray<string> commands,S.RowWitness rows,long count,string literal)=>
+        AdditionalFillHash(new{Scope="pg_additional_fill_product_metadata_v1",Source=AdditionalFillReadDigest(source),Target=AdditionalFillReadDigest(target with{Rows=null}),Expected=expected.Fingerprint,commands,rows,count,literal,
+            Policy="operator_restorable_backup_confirmation_not_content_attestation"});
     private static async Task<ExportPlan?> TryFillProductPlan(ComparisonReport report,SelectionRequest selection,Endpoint source,Endpoint target,CancellationToken ct)
     {
         if(!RequestsFillProduct(report,selection))return null;
         if(selection.ObjectIds.Length!=1||selection.AllowDestructive||selection.IncludeDependencies)
             throw new PlanBlockedException("pg_fill_product_selection","Select one independent existing DEFAULT NULL fill.");
         var d=report.Differences.SingleOrDefault(d=>d.Id==selection.ObjectIds[0]);
-        if(d is null||FillProductCandidate(report,d) is not {} broad||!FillProductQualified(broad)||d.SelectionGranularity!=FillProductGranularity)
+        bool additional=d is not null&&AdditionalNullProductQualified(report,d.Key,true);
+        bool? route=d is null?null:FillProductCandidate(report,d);bool broad=route==true;
+        if(d is null||(!additional&&(route is null||!FillProductQualified(broad)))||d.SelectionGranularity!=FillProductGranularity)
             throw new PlanBlockedException("pg_fill_product_gate","Exact typed existing DEFAULT NULL fill family is not admitted.");
         var included=Planning.CloseSelection(report,selection);var key=d.Key;var table=new ObjectKey(ObjectKind.Table,key.Schema,key.Parent!);
         var s=ClusterConnection(source);var t=ClusterConnection(target);
         RequireNativeFill(ClusterEndpoint(s)==report.SourceEndpoint&&ClusterEndpoint(t)==report.TargetEndpoint&&ClusterEndpoint(s)!=ClusterEndpoint(t),"pg_fill_product_endpoint");
         var expected=ExpectedDirectNull(report,key)??throw new PlanBlockedException("pg_fill_product_expected","Exact selected definition required.");
-        var commands=FillProductCommands(table,key);FillNativeRead? a=null,b=null;BroadFillRead? c=null,e=null;
-        string proof,literal;long count;NativeScalarRowWitness rows;
-        if(broad)
+        var commands=FillProductCommands(table,key);FillNativeRead? a=null,b=null;BroadFillRead? c=null,e=null;AdditionalFillRead? x=null,y=null;
+        string proof,literal;long count;NativeScalarRowWitness? rows=null;S.RowWitness? additionalRows=null;
+        if(additional)
+        {
+            x=await ReadAdditionalFillEndpoint(s,key,false,ct);y=await ReadAdditionalFillProductTarget(t,key,ct);
+            var sc=x.Scope.Shape.Native.Columns.Single(v=>v.Key==key);var dc=y.Scope.Shape.Native.Columns.Single(v=>v.Key==key);
+            var sd=x.Scope.Defaults.Single(v=>v.Key==key);var dd=y.Scope.Defaults.Single(v=>v.Key==key);
+            RequireAdditionalFill(x.Catalog.Fingerprint==report.SourceFingerprint&&y.Catalog.Fingerprint==report.TargetFingerprint&&
+                x.Principal!=x.Scope.Shape.Native.Environment.Owner&&F.SameLogical(x.Scope,y.Scope)&&DistinctIdentityDatabases(x.Scope.Shape.Native.Environment.Database,y.Scope.Shape.Native.Environment.Database)&&
+                !sc.Nullable&&dc.Nullable&&AdditionalFillAdmittedFamily(sc.Canonical)&&AdditionalFillAdmittedFamily(dc.Canonical)&&
+                sd.Current is not null&&dd.Current is not null&&sd.Sql is not null&&sd.Sql==dd.Sql&&sd.BinaryHex==dd.BinaryHex,"pg_additional_fill_product_metadata");
+            literal=dd.Sql!;additionalRows=y.Rows!.Witness;count=y.Rows.SelectedNullCount;
+            RequireAdditionalFill(count>0,"pg_additional_fill_product_no_nulls");
+            proof=AdditionalFillProductMetadata(x,y,expected,commands,additionalRows,count,literal);
+        }
+        else if(broad)
         {
             c=await ReadBroadFillEndpoint(s,key,false,ct);e=await ReadBroadFillProductTarget(t,key,ct);
             var sc=c.Scope.Effect.Table.Columns.Single(x=>x.Scalar.Key==key);var dc=e.Scope.Effect.Table.Columns.Single(x=>x.Scalar.Key==key);
@@ -134,7 +166,7 @@ public sealed partial class PostgreSqlAdapter
               "Scoped native NULL fill metadata/row witness SHA-256: "+proof]);
         // Do not retain raw tuples in the opaque product preview. The full
         // witness hash binds them; actual owner observations re-create it.
-        FillProductPlans.Add(plan,new(plan,report,key,table,expected,commands,broad,proof,literal,count,rows,a,b is null?null:b with{Rows=null},c,e is null?null:e with{Rows=null}));return plan;
+        FillProductPlans.Add(plan,new(plan,report,key,table,expected,commands,broad,proof,literal,count,rows,a,b is null?null:b with{Rows=null},c,e is null?null:e with{Rows=null},x,y is null?null:y with{Rows=null},additionalRows));return plan;
     }
     public static FillProductWebExecution? PrepareFillProductWebExecution(ExportPlan plan,ComparisonReport report)=>
         FillProductPlans.TryGetValue(plan,out var value)&&value.Qualified&&value.MatchesPlan(plan)&&value.MatchesReport(report)?value:null;
@@ -142,21 +174,23 @@ public sealed partial class PostgreSqlAdapter
     {
         private readonly ExportPlan plan;private readonly ComparisonReport report;private readonly ObjectKey key;private readonly CatalogSnapshot expected;
         private readonly ImmutableArray<string> commands;private readonly bool broad;private readonly string planHash,literal;
-        private readonly NativeScalarRowWitness rows;
+        private readonly NativeScalarRowWitness? rows;private readonly S.RowWitness? additionalRows;
         private readonly FillNativeRead? source,target;private readonly BroadFillRead? broadSource,broadTarget;
+        private readonly AdditionalFillRead? additionalSource,additionalTarget;
+        private bool Additional=>additionalSource is not null&&additionalTarget is not null&&additionalRows is not null;
         private DateProtectionIdentity? sourcePhysical,targetPhysical;private int consumed;
         internal FillProductWebExecution(ExportPlan plan,ComparisonReport report,ObjectKey key,ObjectKey table,CatalogSnapshot expected,ImmutableArray<string> commands,
-            bool broad,string proof,string literal,long count,NativeScalarRowWitness rows,FillNativeRead? source,FillNativeRead? target,BroadFillRead? broadSource,BroadFillRead? broadTarget)
+            bool broad,string proof,string literal,long count,NativeScalarRowWitness? rows,FillNativeRead? source,FillNativeRead? target,BroadFillRead? broadSource,BroadFillRead? broadTarget,AdditionalFillRead? additionalSource,AdditionalFillRead? additionalTarget,S.RowWitness? additionalRows)
         {this.plan=plan;this.report=report;this.key=key;Table=table;this.expected=expected;this.commands=commands;this.broad=broad;EvidenceSha256=proof;
-            this.literal=literal;Affected=count;this.rows=rows;this.source=source;this.target=target;this.broadSource=broadSource;this.broadTarget=broadTarget;planHash=plan.PlanSha256;}
-        internal bool Qualified=>FillProductQualified(broad);
+            this.literal=literal;Affected=count;this.rows=rows;this.source=source;this.target=target;this.broadSource=broadSource;this.broadTarget=broadTarget;this.additionalSource=additionalSource;this.additionalTarget=additionalTarget;this.additionalRows=additionalRows;planHash=plan.PlanSha256;}
+        internal bool Qualified=>Additional?AdditionalNullProductQualified(report,key,true):FillProductQualified(broad);
         public string EvidenceSha256{get;}
         public string Sql=>string.Join("\n",commands);
         public ObjectKey Table{get;}
         public long Affected{get;}
         public string ExistingRowsEffect=>"PostgreSQL: substituir apenas NULL na coluna "+key.DisplayName+" pelo DEFAULT atual revisto "+literal+" em "+
             Affected.ToString(CultureInfo.InvariantCulture)+" linhas do destino; impor NOT NULL na mesma transação. Preservar valores não-NULL e valores históricos. Confirmar explicitamente esta alteração de dados.";
-        public string Owner=>broad?broadTarget!.Scope.Physical.Environment.Owner:target!.Scope.Environment.Owner;
+        public string Owner=>Additional?additionalTarget!.Scope.Shape.Native.Environment.Owner:broad?broadTarget!.Scope.Physical.Environment.Owner:target!.Scope.Environment.Owner;
         public CatalogObject Expected=>expected.Objects.Single(o=>o.Key==key);
         public bool MatchesPlan(ExportPlan approved)=>ReferenceEquals(approved,plan)&&approved.PlanSha256==planHash&&IsFillProductReview(approved)&&
             approved.Changes.Length==1&&approved.Changes[0].SelectionGranularity==FillProductGranularity&&approved.Changes[0].Key==key&&approved.Changes[0].Action==ChangeAction.Change&&
@@ -169,8 +203,8 @@ public sealed partial class PostgreSqlAdapter
         public bool Bind(ExportPlan approved,DateProtectionIdentity a,DateProtectionIdentity b,string? digest)
         {
             if(!Qualified||Volatile.Read(ref consumed)!=0||!MatchesPlan(approved)||digest!=EvidenceSha256||a==b||
-                !a.Matches(broad?broadSource!.Scope.Physical.Environment.Database:source!.Scope.Environment.Database)||
-                !b.Matches(broad?broadTarget!.Scope.Physical.Environment.Database:target!.Scope.Environment.Database))return false;
+                !a.Matches(Additional?additionalSource!.Scope.Shape.Native.Environment.Database:broad?broadSource!.Scope.Physical.Environment.Database:source!.Scope.Environment.Database)||
+                !b.Matches(Additional?additionalTarget!.Scope.Shape.Native.Environment.Database:broad?broadTarget!.Scope.Physical.Environment.Database:target!.Scope.Environment.Database))return false;
             if(sourcePhysical is not null||targetPhysical is not null)return sourcePhysical==a&&targetPhysical==b;
             sourcePhysical=a;targetPhysical=b;return true;
         }
@@ -182,7 +216,15 @@ public sealed partial class PostgreSqlAdapter
             try
             {
                 var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
-                if(broad)
+                if(Additional)
+                {
+                    var actual=await PrepareAdditionalFillProductReviewAsync(sourceReader,targetReader,writer,report,request,ct);
+                    if(actual.Effect.Before.Witness!=additionalRows||actual.Effect.NullCount!=Affected||actual.Effect.Target.Defaults.Single(v=>v.Key==key).Sql!=literal||
+                        AdditionalFillProductMetadata(actual.Source,actual.Target,actual.Expected,actual.Commands,actual.Effect.Before.Witness,actual.Effect.NullCount,literal)!=EvidenceSha256||
+                        !SameAdditionalFillRead(additionalSource!,actual.Source)||!SameAdditionalFillRead(additionalTarget!,actual.Target))return("rejected","pg_additional_fill_product_stale_review");
+                    var result=await ExecuteAdditionalFillProductAsync(actual,new(actual.Hash,reviewed,backup,maintenance,dataConfirmed),sourceReader,targetReader,writer,ct);return(result.State,result.Code);
+                }
+                else if(broad)
                 {
                     var actual=await PrepareBroadFillProductReviewAsync(sourceReader,targetReader,writer,report,request,ct);
                     if(actual.Effect.Before!=rows||actual.Effect.NullCount!=Affected||actual.Effect.ExistingDefault.Value.Sql!=literal||

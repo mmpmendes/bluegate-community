@@ -230,6 +230,7 @@ if (args is ["--fill-product-web-offline"]){PgFillProductWebOffline.Run();return
 if(args is ["--empty-required-append-web-offline"]){PgEmptyRequiredAppendWebOffline.Run();return;}
 if (args is ["--broad-append-web-offline"]){PgBroadAppendWebOffline.Run();return;}
 if (args is ["--direct-null-product-web-offline"]){PgDirectNullProductWebOffline.Run();return;}
+if (args is ["--additional-null-product-web-offline"]){PgAdditionalNullProductWebOffline.Run();return;}
 if (args is ["--broad-direct-null-offline"]){Environment.ExitCode=PgBroadDirectNullOffline.Run();return;}
 if (args is ["--broad-direct-null-native-lab"]){Environment.ExitCode=await PgBroadDirectNullNativeLab.Run();return;}
 if (args is ["--additional-direct-null-native-lab"]){Environment.ExitCode=await PgAdditionalDirectNullNativeLab.Run();return;}

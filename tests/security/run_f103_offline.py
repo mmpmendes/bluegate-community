@@ -23,7 +23,7 @@ SELECTORS = {
         'scalar-widen-offline', 'required-default-effect-offline',
         'broad-default-offline', 'broad-default-web-offline', 'additional-default-offline', 'additional-default-web-offline',
         'native-nullability-offline', 'broad-direct-null-offline', 'additional-direct-null-offline',
-        'direct-null-product-web-offline', 'native-null-fill-effect-offline',
+        'direct-null-product-web-offline', 'additional-null-product-web-offline', 'native-null-fill-effect-offline',
         'broad-null-fill-effect-offline', 'additional-null-fill-effect-offline', 'fill-product-web-offline',
     ),
 }
