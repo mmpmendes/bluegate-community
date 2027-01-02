@@ -94,11 +94,11 @@ internal static class SqlServerAppendNullableColumnsOffline
         var required=new[]{tail,unicode,binary,dc,dt,guid,bit}.Select(c=>Change(c,j=>j["is_nullable"]=false)).ToArray();
         var requiredSource=Snap([id,n,..required],components);
         var requiredScope=SqlServerRequiredEmptyAppend.Describe(requiredSource,before,Table,required.Select(c=>c.Id).ToImmutableArray(),left,right);
-        Check(requiredScope is not null&&!SqlServerRequiredEmptyAppend.NativeGatePassed&&!requiredScope.Structure.Proposal.CanApply&&
+        Check(requiredScope is not null&&SqlServerRequiredEmptyAppend.NativeGatePassed&&!requiredScope.Structure.Proposal.CanApply&&
             requiredScope.Structure.Proposal.Added.All(c=>!c.Nullable)&&requiredScope.Structure.Proposal.ExpectedTarget.Fingerprint==requiredSource.Fingerprint&&
             requiredScope.Structure.Proposal.Sql.Contains("nvarchar(17) COLLATE Latin1_General_100_CI_AS_SC NOT NULL")&&
             requiredScope.Structure.Proposal.Sql.Contains("decimal(18,4) NOT NULL")&&
-            !requiredScope.Structure.Proposal.Sql.Contains("DEFAULT"),"closed exact empty required multi-family suffix, no default/fill or source row copy");
+            !requiredScope.Structure.Proposal.Sql.Contains("DEFAULT"),"qualified empty required multi-family suffix, no default/fill or source row copy");
         Check(Describe(requiredSource,before,required) is null&&
             SqlServerRequiredEmptyAppend.Describe(source,before,Table,required.Select(c=>c.Id).ToImmutableArray(),left,right) is null,
             "old nullable and new required-empty recognizers disjoint");
@@ -149,7 +149,7 @@ internal static class SqlServerAppendNullableColumnsOffline
         Check(requiredPlan.Changes.Length==required.Length&&requiredPlan.Changes.All(c=>c.SelectionGranularity==SqlServerRequiredEmptyAppendReview.DraftLabel)&&
             requiredPlan.Script.Contains("Application-only review")&&requiredPlan.Script.Contains(requiredScope!.Structure.Proposal.Sql)&&
             requiredPlan.Warnings.Any(w=>w.Contains("genuinely empty"))&&SqlServerRequiredEmptyAppendReview.Prepare(requiredPlan,requiredState.Report)is null,
-            "exact grouped required SQL guarded, target emptiness explained, application remains closed");
+            "exact grouped required SQL guarded, target emptiness explained, unqualified draft cannot apply");
         Check(Blocked(()=>SqlServerAdapter.PlanCatalog(requiredState,Request(requiredState.Report,requiredIds[0])))&&
             Blocked(()=>SqlServerAdapter.PlanCatalog(requiredState,Request(requiredState.Report,requiredIds.Skip(1).ToArray()))),
             "partial or gapped required suffix blocked before any generic route");
@@ -171,8 +171,8 @@ internal static class SqlServerAppendNullableColumnsOffline
         var zero=new SqlServerRequiredEmptyAppend.Review(requiredNativeShape,0);
         var nonzero=new SqlServerRequiredEmptyAppend.Review(requiredNativeShape,1);
         Check(SqlServerRequiredEmptyAppend.Digest(zero)!=SqlServerRequiredEmptyAppend.Digest(nonzero)&&
-            !SqlServerRequiredEmptyAppendReview.Admitted(zero)&&!SqlServerRequiredEmptyAppendReview.Admitted(nonzero),
-            "actual native count is digest-bound, nonzero differs, closed gate cannot admit synthetic zero count");
+            SqlServerRequiredEmptyAppendReview.Admitted(zero)&&!zero.CanApply&&!SqlServerRequiredEmptyAppendReview.Admitted(nonzero),
+            "exact zero count satisfies native predicate but is not execution authority; nonzero differs and is refused");
         var detached=new SqlServerRequiredEmptyAppendReview.Bound(requiredFake,zero);
         var execution=new SqlServerRequiredEmptyAppendExecution(detached);
         Check(!execution.Admitted&&!execution.MatchesFreshPlan(requiredFake)&&detached.Consume()&&!detached.Consume()&&!execution.Admitted,

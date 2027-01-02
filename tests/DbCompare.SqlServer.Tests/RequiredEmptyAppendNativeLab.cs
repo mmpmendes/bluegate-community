@@ -46,8 +46,8 @@ internal static class RequiredEmptyAppendNativeLab
         var t=new ObjectKey(ObjectKind.Table,"dbo",i.Table);
         var ids=i.Columns.Select(n=>new ObjectKey(ObjectKind.Column,"dbo",n,t.Name).Id).ToImmutableArray();
         var scope=SqlServerRequiredEmptyAppend.Describe(a.Snapshot,b.Snapshot,t,ids,a.Drop,b.Drop);
-        Need(scope is not null&&!SqlServerRequiredEmptyAppend.NativeGatePassed&&scope.Structure.Proposal.Added.Select(c=>c.Key.Name).SequenceEqual(i.Columns)&&
-            scope.Structure.Proposal.Added.All(c=>!c.Nullable),"closed_exact_required_empty_scope");
+        Need(scope is not null&&!scope.Structure.Proposal.CanApply&&scope.Structure.Proposal.Added.Select(c=>c.Key.Name).SequenceEqual(i.Columns)&&
+            scope.Structure.Proposal.Added.All(c=>!c.Nullable),"exact_required_empty_scope");
         await using var sr=await DataSession.Open(src,true,token);await Marker(sr,i.SourceMarker,token);await sr.CheckDdlTriggerSafety(token);
         await using var dr=await DataSession.Open(dst,true,token);await Marker(dr,i.TargetMarker,token);await dr.CheckDdlTriggerSafety(token);
         return await SqlServerRequiredEmptyAppend.Capture(scope!, (SqlConnection)sr.Connection,(SqlTransaction)sr.Transaction,

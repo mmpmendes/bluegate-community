@@ -5,11 +5,11 @@ using Microsoft.Data.SqlClient;
 using A=DbCompare.SqlServer.SqlServerAppendNullableColumns;
 namespace DbCompare.SqlServer;
 
-// Closed distinct native required suffix. No DEFAULT, data copying, filling,
-// reconstruction, generic fallback, permission grants or public execution gate.
+// Distinct native required suffix. No DEFAULT, data copying, filling,
+// reconstruction, generic fallback or permission grants. Admission also requires the bound review.
 internal static class SqlServerRequiredEmptyAppend
 {
-    internal static bool NativeGatePassed=>false;
+    internal static bool NativeGatePassed=>true;
     internal sealed record Scope(A.Scope Structure);
     internal sealed class Review(A.Review shape,long exactRows)
     {

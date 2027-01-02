@@ -7,7 +7,7 @@ using N=DbCompare.SqlServer.SqlServerRequiredEmptyAppend;
 using A=DbCompare.SqlServer.SqlServerAppendNullableColumns;
 namespace DbCompare.SqlServer;
 
-// Closed Web route. Catalog ownership is independent of the admission gate;
+// Typed Web route. Catalog ownership is independent of the admission gate;
 // unsupported/live-nonempty required suffixes cannot fall back to generic DDL.
 internal static class SqlServerRequiredEmptyAppendReview
 {
@@ -63,8 +63,7 @@ internal static class SqlServerRequiredEmptyAppendReview
         var plan=Planning.CreatePlan(report,request,included,script,Warnings());
         Drafts.Add(plan,new(plan,report,request,scope));return plan;
     }
-    // The only admission flag is closed; when qualified, the native proof
-    // still must be registered, complete, exact and unconsumed.
+    // The native proof must be registered, complete, exact and unconsumed.
     internal static bool Admitted(N.Review native)=>N.NativeGatePassed&&N.CompleteEmpty(native.ExactRows)&&
         !native.Shape.Scope.Proposal.Added.IsDefaultOrEmpty&&native.Shape.Scope.Proposal.Added.All(c=>!c.Nullable)&&
         A.SameReview(native.Shape,native.Shape.Source,native.Shape.Before);
