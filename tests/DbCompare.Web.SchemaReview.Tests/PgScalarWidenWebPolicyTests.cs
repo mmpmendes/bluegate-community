@@ -15,7 +15,7 @@ internal static class PgScalarWidenWebPolicyTests
             ModelJson.Serialize(new{Position=position,Type=type,TypeSchema="pg_catalog",NotNull=false,Default=(string?)null,Identity="",Generated="",CollationSchema=(string?)null,
                 Collation=(string?)null,OwnedSequence=false,Storage=storage,TypeStorage=storage,Compression="",StatisticsTarget=-1,Options=(string?)null,IsLocal=true,InheritanceCount=0}),true,null,[table.Id]);
         var se=new EndpointIdentity("source","dbcmp");var te=new EndpointIdentity("target","dbcmp");
-        foreach(var (oldType,newType,storage) in new[]{("smallint","integer","p"),("integer","bigint","p"),("smallint","bigint","p"),("character varying(8)","character varying(32)","x"),("numeric(10,2)","numeric(14,4)","m"),("numeric(4,-2)","numeric(8,1)","m"),("timestamp(3) with time zone","timestamp(6) with time zone","p"),("time(3) without time zone","time(6) without time zone","p")})
+        foreach(var (oldType,newType,storage) in new[]{("smallint","integer","p"),("integer","bigint","p"),("smallint","bigint","p"),("character varying(8)","character varying(32)","x"),("numeric(10,2)","numeric(14,4)","m"),("numeric(10,2)","numeric(14,2)","m"),("numeric(4,-2)","numeric(8,1)","m"),("timestamp(3) with time zone","timestamp(6) with time zone","p"),("time(3) without time zone","time(6) without time zone","p")})
         {
             var id=Column("id",1,"integer","p");var a=Column("payload",2,newType,storage);var b=Column("payload",2,oldType,storage);
             var left=CatalogSnapshot.Create(Engine.PostgreSql,[id,a],[]);var right=CatalogSnapshot.Create(Engine.PostgreSql,[id,b],[]);

@@ -13,20 +13,20 @@ public sealed partial class PostgreSqlAdapter
     private static readonly ConditionalWeakTable<ExportPlan,ScalarWidenWebExecution> ScalarWidenWebPlans=new();
     // Separate admissions: qualifying integer/VARCHAR never opens numeric
     // or temporal precision. Same-scale numeric is a distinct native
-    // physical recorte (no executed evidence yet), not a rewrite trial.
+    // physical recorte independently observed without a heap-file change.
     public static bool ScalarWidenNumericTemporalWebQualified=>true;
-    internal static bool ScalarWidenNumericSameScaleWebQualified=>false;
-    // Only adjacent int4 -> int8 received the independent native rewrite
-    // witness. Do not infer a direct int2 -> int8 operation from two separate
-    // adjacent trials.
+    internal static bool ScalarWidenNumericSameScaleWebQualified=>true;
+    // Both integer widening families have independent native rewrite evidence;
+    // direct int2 -> int8 remains a distinct family, not inferred from adjacent trials.
     public static bool ScalarWidenIntegerToBigIntWebQualified=>true;
-    public static bool ScalarWidenWebQualified=>ScalarWidenNativeGatePassed||ScalarWidenNumericTemporalWebQualified||ScalarWidenNumericSameScaleWebQualified||ScalarWidenIntegerToBigIntWebQualified;
+    internal static bool ScalarWidenSmallIntToBigIntWebQualified=>true;
+    public static bool ScalarWidenWebQualified=>ScalarWidenNativeGatePassed||ScalarWidenNumericTemporalWebQualified||ScalarWidenNumericSameScaleWebQualified||ScalarWidenIntegerToBigIntWebQualified||ScalarWidenSmallIntToBigIntWebQualified;
     internal enum ScalarWidenWebFamily { IntegerOrVarchar,IntegerToBigInt,SmallIntToBigInt,NumericScale,NumericSameScale,TemporalPrecision }
     internal static bool ScalarWidenFamilyQualified(ScalarWidenWebFamily family)=>family switch
     {
         ScalarWidenWebFamily.IntegerOrVarchar=>ScalarWidenNativeGatePassed,
         ScalarWidenWebFamily.IntegerToBigInt=>ScalarWidenIntegerToBigIntWebQualified,
-        ScalarWidenWebFamily.SmallIntToBigInt=>false,
+        ScalarWidenWebFamily.SmallIntToBigInt=>ScalarWidenSmallIntToBigIntWebQualified,
         ScalarWidenWebFamily.NumericScale or ScalarWidenWebFamily.TemporalPrecision=>ScalarWidenNumericTemporalWebQualified,
         ScalarWidenWebFamily.NumericSameScale=>ScalarWidenNumericSameScaleWebQualified,_=>false
     };

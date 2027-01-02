@@ -98,8 +98,8 @@ internal static class PgScalarWidenOfflineTests
             ScalarWidenWebTypes("numeric(3,5)","numeric(5,6)")==ScalarWidenWebFamily.NumericScale,
             "numeric Web shape recognition exact signed/over-precision scale containment");
         Check(ScalarWidenWebTypes("numeric(10,2)","numeric(14,2)")==ScalarWidenWebFamily.NumericSameScale&&
-            !ScalarWidenFamilyQualified(ScalarWidenWebFamily.NumericSameScale),
-            "numeric same-scale widening remains separately unqualified");
+            ScalarWidenFamilyQualified(ScalarWidenWebFamily.NumericSameScale),
+            "numeric same-scale widening has independent native admission");
         Check(ScalarWidenWebTypes("numeric(10,2)","numeric(10,4)") is null&&ScalarWidenWebTypes("numeric(10,2)","numeric(20,1)") is null&&
             ScalarWidenWebTypes("numeric(10,2)","numeric(1001,4)") is null&&ScalarWidenWebTypes("numeric(10,2)","numeric") is null&&
             ScalarWidenWebTypes("numeric(10,2)","numeric(14,+4)") is null,
@@ -110,10 +110,10 @@ internal static class PgScalarWidenOfflineTests
             ScalarWidenWebTypes("time(6) without time zone","time(3) without time zone") is null&&
             ScalarWidenWebTypes("timestamp(3) without time zone","timestamp(7) without time zone") is null,
             "temporal Web recognition preserves zone semantics and rejects precision narrowing");
-        Check(ScalarWidenNumericTemporalWebQualified&&!ScalarWidenNumericSameScaleWebQualified&&
+        Check(ScalarWidenNumericTemporalWebQualified&&ScalarWidenNumericSameScaleWebQualified&&ScalarWidenSmallIntToBigIntWebQualified&&
             ScalarWidenWebTypes("integer","bigint")==ScalarWidenWebFamily.IntegerToBigInt&&ScalarWidenFamilyQualified(ScalarWidenWebFamily.IntegerToBigInt)&&
-            ScalarWidenWebTypes("smallint","bigint")==ScalarWidenWebFamily.SmallIntToBigInt&&!ScalarWidenFamilyQualified(ScalarWidenWebFamily.SmallIntToBigInt),
-            "numeric/temporal and adjacent int4 to int8 admitted; same-scale and direct int2 to int8 separately closed");
+            ScalarWidenWebTypes("smallint","bigint")==ScalarWidenWebFamily.SmallIntToBigInt&&ScalarWidenFamilyQualified(ScalarWidenWebFamily.SmallIntToBigInt),
+            "numeric/temporal and both independently witnessed integer widening families admitted");
         WireTests();
     }
     private static void WireTests()
