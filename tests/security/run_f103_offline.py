@@ -43,7 +43,7 @@ PYTHON = (
     'test_sql_additional_nullable_append_normal_web', 'test_sql_additional_required_empty_native', 'test_sql_additional_required_empty_max_layout_reference', 'test_sql_additional_required_empty_normal_web', 'test_sql_broad_existing_default_fill_native',
     'test_sql_integer_default_typed_native', 'test_sql_multi_default_append_normal_web',
     'test_sql_multi_default_append_typed_native', 'test_sql_mixed_additional_suffix_reference', 'test_sql_mixed_additional_suffix_native', 'test_sql_mixed_additional_suffix_normal_web',
-    'test_sql_typed_default_native', 'test_sql_typed_default_normal_web', 'test_sql_nullable_with_values_native',
+    'test_sql_typed_default_native', 'test_sql_typed_default_normal_web', 'test_sql_typed_varchar_add_default_reference', 'test_sql_nullable_with_values_native',
     'test_sql_nullable_with_values_normal_web', 'test_pg_preserve_history_default_normal_web', 'test_sql_additional_max_direct_layout_reference',
 )
 
