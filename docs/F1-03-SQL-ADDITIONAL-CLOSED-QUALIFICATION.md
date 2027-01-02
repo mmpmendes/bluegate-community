@@ -93,3 +93,59 @@ any MAX family or widening scope:
 ```sh
 BLUEGATE_SQL_ADDITIONAL_FILL_NATIVE_ONLY=1 python3 -B -u tests/security/sql_additional_existing_default_fill_typed_native.py --candidate "$PWD" --src "$(git rev-parse HEAD:src)" --case bg_af_vmax --batch-snapshots
 ```
+
+### Independent reference of observed MAX allocation effect
+
+The isolated diagnostic trial `dae5a90793fa7cc60ca4cd549d4de997ef537fe7`
+identified the first VARCHAR(MAX) failure as
+`additional_fill_after_alter_target_allocation_layout`. Its full target,
+source, restored target and Docker inventory readback were unchanged after
+rollback. This establishes the failing physical predicate, not what native
+allocation transition happened inside ALTER. A new **reference-only**
+fixture therefore observes the exact phase boundary on the same independent
+synthetic shape using only its ordinary writer. It runs the actual fixed
+UPDATE and ALTER in one exclusive serializable transaction and takes
+native observations before UPDATE, after UPDATE, after ALTER and after
+explicit rollback. Every selected tuple's entire byte sequence (including
+all duplicate MAX chunks and actual byte count) is independently compared
+with the fixed synthetic data, the exact selected native nullability and
+DEFAULT association are checked, and ACL, role/allocator, unrelated native
+objects/columns/partitions/allocations, all other rows, source and physically
+restored backup are independently checked. No product executor or Web path
+is called. The receipt is explicitly not qualification or admission.
+
+```sh
+export BLUEGATE_LAB_TERMS_ACCEPTED=1
+BLUEGATE_SQL_ADDITIONAL_MAX_LAYOUT_REFERENCE_ONLY=1 python3 -B -u tests/security/sql_additional_max_fill_layout_reference.py --candidate "$PWD" --src "$(git rev-parse HEAD:src)" --case bg_af_vmax
+```
+
+The default pinned cohort includes VARCHAR, NVARCHAR and VARBINARY MAX; each
+can run separately with `--case bg_af_vmax`, `--case bg_af_nvmax`, or
+`--case bg_af_bmax`. The optional `--verify-commit-reference` performs an
+additional actual disposable commit and independent committed readback only
+when rollback was exact and the initial classification is either unchanged
+allocation identity or a single exact LOB-only replacement. Do not waive
+disk, RAM or exclusive-Docker guards. The script records the raw synthetic
+allocation IDs/type/container/data space and partition/heap IDs at every
+stage, with complete data and native inventory hashes. It classifies—but
+does not admit—a single old LOB allocation type 2 removed and one new LOB
+allocation type 2 created in the exact same original partition/container and
+filegroup, with identical table/heap/non-LOB allocation identities, no UPDATE
+allocation change, and exact original allocation inventory after rollback.
+Any broader layout change remains observed but unproved as an admissible
+operation. No native run has happened in this preparation branch.
+
+If the actual reference demonstrates a repeatable, strictly bounded native
+LOB-only allocation replacement and independent commit readback, a future
+product trial could bind the original allocation identity and precise
+reviewed physical effect (separate explicit confirmation if physical rewrite
+is required, not historical NULL-fill consent alone), enforce unchanged
+layout at UPDATE, accept only the exact independently proven selected LOB
+unit transition at ALTER, and retain every other physical, ACL, native
+metadata and full-byte data predicate. The new allocation ID is not predicted;
+it must be independently observed under the same writer lock, bound to the
+transaction witness and re-observed exactly after commit. Rollback must
+restore the original identities, and later review must be freshly bound.
+If a different partition, heap, allocation class or unrelated object changes,
+do not normalize away the mismatch or enable the MAX path. Independent
+native and normal Web proofs on the exact trial remain mandatory.
