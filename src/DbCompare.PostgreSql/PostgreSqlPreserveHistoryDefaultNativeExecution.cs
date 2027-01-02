@@ -30,7 +30,7 @@ public sealed partial class PostgreSqlAdapter
     internal static async Task<PreserveHistoryDefaultReview> PreparePreserveHistoryDefaultReviewAsync(Endpoint source,Endpoint target,Endpoint owner,
         ComparisonReport report,SelectionRequest selection,string intent,CancellationToken ct)
     {
-        RequireAdditionalDefault(PreserveHistoryDefaultLabEnabled()&&intent==PreserveNewNullableHistoryIntent,"pg_preserve_history_default_gate_or_intent");
+        RequireAdditionalDefault((PreserveHistoryDefaultLabEnabled()||PreserveHistoryDefaultWebQualified)&&intent==PreserveNewNullableHistoryIntent&&selection.HistoricalDefaultIntent==intent,"pg_preserve_history_default_gate_or_intent");
         var s=ClusterConnection(source);var t=ClusterConnection(target);var w=ClusterConnection(owner);
         RequireAdditionalDefault(ClusterEndpoint(s)==report.SourceEndpoint&&ClusterEndpoint(t)==report.TargetEndpoint&&ClusterEndpoint(w)==ClusterEndpoint(t)&&
             ClusterEndpoint(s)!=ClusterEndpoint(t)&&w.Username!=s.Username&&w.Username!=t.Username&&selection.ObjectIds.Length is >=1 and <=64,"pg_preserve_history_default_endpoint");
@@ -48,7 +48,7 @@ public sealed partial class PostgreSqlAdapter
     internal static async Task<AdditionalDefaultResult> ExecutePreserveHistoryDefaultNativeAsync(PreserveHistoryDefaultReview review,AdditionalDefaultApproval approval,
         string intent,Endpoint source,Endpoint target,Endpoint writer,bool rollbackForQualification,CancellationToken ct)
     {
-        if(!PreserveHistoryDefaultLabEnabled())return new("rejected","pg_preserve_history_default_gate_or_intent");
+        if(!PreserveHistoryDefaultLabEnabled()&&!PreserveHistoryDefaultWebQualified)return new("rejected","pg_preserve_history_default_gate_or_intent");
         var d=review.Draft;bool sent=false;
         if(!review.Consume())return new("rejected","pg_preserve_history_default_consumed_or_confirmation");
         if(intent!=PreserveNewNullableHistoryIntent||d.Intent!=intent)return new("rejected","pg_preserve_history_default_gate_or_intent");

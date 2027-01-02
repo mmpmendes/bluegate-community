@@ -60,13 +60,13 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attn
         }
         return result.Count==table.Columns.Length?result.ToImmutable():[];
     }
-    private static async Task<MixedDefaultRead> ReadMixedDefaultEndpoint(NpgsqlConnectionStringBuilder b,ObjectKey table,int? original,bool withRows,bool normalize,CancellationToken ct,bool captureJournal=false)
+    private static async Task<MixedDefaultRead> ReadMixedDefaultEndpoint(NpgsqlConnectionStringBuilder b,ObjectKey table,int? original,bool withRows,bool normalize,CancellationToken ct,bool captureJournal=false,bool independentReadRows=false)
     {
         await using var db=new NpgsqlConnection(b.ConnectionString);await db.OpenAsync(ct);
         await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);await ClusterExecSetup(db,tx,true,ct);
         var principal=await RelatedSchemaPrincipal(db,tx,false,ct);RequireAdditionalDefault(principal==b.Username,"pg_mixed_default_reader");
         var catalog=await CatalogInTransaction(db,tx,ct);var native=await ReadAdditionalDefaultTable(db,tx,table,catalog,original,normalize,ct);
-        RequireAdditionalDefault(native is not null&&native.Scope.Endpoint==ClusterEndpoint(b)&&(!withRows||principal==native.Scope.Environment.Owner),"pg_mixed_default_observation");
+        RequireAdditionalDefault(native is not null&&native.Scope.Endpoint==ClusterEndpoint(b)&&(!withRows||principal==native.Scope.Environment.Owner||independentReadRows&&principal!=native.Scope.Environment.Owner),"pg_mixed_default_observation");
         var revisions=await ReadMixedDefaultRevisions(db,tx,native!,ct);RequireAdditionalDefault(revisions.Length==native!.Columns.Length,"pg_mixed_default_revisions");
         var rows=withRows?await ReadAdditionalDefaultRows(db,tx,native,ct):null;
         RequireAdditionalDefault(!withRows||rows is not null,"pg_mixed_default_rows");

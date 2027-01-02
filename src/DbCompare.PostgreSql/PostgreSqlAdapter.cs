@@ -1252,6 +1252,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
     public async Task<ExportPlan> ExportAsync(Endpoint source,Endpoint target,SelectionRequest selection,CancellationToken cancellationToken)
     {
         var report=await CompareAsync(source,target,cancellationToken);
+        if(selection.HistoricalDefaultIntent is not null)return await PlanPreserveHistoryDefaultWeb(report,selection,source,target,cancellationToken);
         if(report.Differences.Any(d=>selection.ObjectIds.Contains(d.Id)&&d.SelectionGranularity==OrdinalReviewLabel))
             return await ReviewOrdinalPlan(report,source,target,selection,cancellationToken);
         if(await TryAdditionalDefaultWebPlan(report,selection,source,target,cancellationToken) is {} additionalDefaultPlan)return additionalDefaultPlan;
@@ -1276,6 +1277,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
     }
     internal static ExportPlan Plan(ComparisonReport report,SelectionRequest selection)
     {
+        if(selection.HistoricalDefaultIntent is not null)throw new PlanBlockedException("pg_preserve_history_default_review","Explicit historical DEFAULT intent requires independent native reader review.");
         var included=Planning.CloseSelection(report,selection);
         if(report.Differences.Any(d=>included.Contains(d.Id)&&d.SelectionGranularity==OrdinalReviewLabel))
             throw new PlanBlockedException("pg_ordinal_review","A dedicated fresh ordinal reconstruction review is required.");

@@ -175,7 +175,7 @@ internal static class PgAdditionalDefaultNativeLab
             bool empty=r.Table is "bg_preserve_hist_empty" or "bg_preserve_hist_late";bool single=r.Table=="bg_preserve_hist_int4";bool toast=r.Table=="bg_preserve_hist_toast";
             var ids=report.Differences.Where(d=>d.Key.Kind==ObjectKind.Column&&d.Key.Schema==table.Schema&&d.Key.Parent==table.Name&&d.Action==ChangeAction.Add).Select(d=>d.Id).Reverse().ToImmutableArray();
             Require(ids.Length==(single?1:4),"actual exact complete preserve-history selected additions");
-            var selection=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,ids,false,false,report.SourceEndpoint,report.TargetEndpoint);
+            var selection=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,ids,false,false,report.SourceEndpoint,report.TargetEndpoint){HistoricalDefaultIntent=intent};
             Task<PreserveHistoryDefaultReview> Review()=>PreparePreserveHistoryDefaultReviewAsync(source,target,owner,report,selection,intent,ct);
             AdditionalDefaultApproval Approval(PreserveHistoryDefaultReview rev)=>new(rev.Hash,true,true,true,true);
             Task<AdditionalDefaultResult> Execute(PreserveHistoryDefaultReview rev,AdditionalDefaultApproval approval,Endpoint writer,bool rollback)=>ExecutePreserveHistoryDefaultNativeAsync(rev,approval,intent,source,target,writer,rollback,ct);

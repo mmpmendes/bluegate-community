@@ -42,5 +42,16 @@ internal static class PgAdditionalDefaultWebPolicyTests
                 Check(PostgreSqlAdapter.IsPgAdditionalDefaultWebReview(detached)&&Prepare(detached,r) is null,"Web refuses detached mixed/borrowed uniform label");
             }
         }
+        var preserveSuffix=new[]{Col("p_int",3,"integer",false,"7"),Col("p_real",4,"real",false,"'2.5'::real")};
+        var preserveSource=CatalogSnapshot.Create(Engine.PostgreSql,new[]{t,id,old}.Concat(preserveSuffix),[]);var preserveTarget=CatalogSnapshot.Create(Engine.PostgreSql,[t,id,old],[]);
+        var preserveDiffs=preserveSuffix.Select(c=>new Difference(c.Id,c.Key,ChangeAction.Add,c.Definition,null,false,"ordinary closed",[table.Id],[Risk.Unsupported])).ToImmutableArray();
+        var preserveReport=new ComparisonReport(Engine.PostgreSql,preserveSource,preserveTarget,preserveDiffs,[],SourceEndpoint:se,TargetEndpoint:te);
+        var preserveIds=preserveDiffs.Select(d=>d.Id).Order(StringComparer.Ordinal).ToImmutableArray();
+        var preserveRequest=new SelectionRequest(preserveSource.Fingerprint,preserveTarget.Fingerprint,preserveIds,false,false,se,te){HistoricalDefaultIntent=HistoricalDefaultIntents.PreserveNewNullableRowsAsNull};
+        var preservePlan=Planning.CreatePlan(preserveReport,preserveRequest,preserveIds,"-- forged preserve history",[]) with{HistoricalDefaultRows=0,HistoricalDefaultEffectSha256=new string('a',64)};
+        Check(!PostgreSqlAdapter.PreserveHistoryDefaultWebQualified&&PostgreSqlAdapter.IsPreserveHistoryDefaultWebScope(preservePlan)&&Prepare(preservePlan,preserveReport) is null,"actual DdlApply refuses detached explicit PostgreSQL preserve plan");
+        var consent=assembly.GetType("DdlApply",true)!.GetMethod("PreserveHistoryDefaultConsentAccepted",BindingFlags.NonPublic|BindingFlags.Static)!;
+        bool Accept(string? intent,string? effect,int? rows,bool yes)=>(bool)consent.Invoke(null,[null,intent,effect,rows,yes])!;
+        Check(Accept(null,null,null,false)&&Accept(null,null,null,true)&&!Accept(HistoricalDefaultIntents.PreserveNewNullableRowsAsNull,new string('a',64),0,true)&&!Accept(null,null,0,true),"ordinary default consent unchanged, explicit PostgreSQL intent/count/digest cannot reach unrelated spec");
     }
 }

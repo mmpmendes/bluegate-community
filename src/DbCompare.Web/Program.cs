@@ -120,6 +120,8 @@ record ApplyRequest(string RevisionId,string ReviewHash,string PlanHash,string C
     public string? HistoricalDefaultIntent{get;init;}
     public string? SqlNullableWithValuesEffectSha256{get;init;}
     public int? SqlNullableWithValuesHistoricalRows{get;init;}
+    public string? PgPreserveHistoryDefaultEffectSha256{get;init;}
+    public int? PgPreserveHistoryDefaultRows{get;init;}
 }
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 record ReorderTrialRequest(string RevisionId,string ReviewHash,string PlanHash,string TrialHash,string Confirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,bool PreparationConfirmed,string Writer,string RestoredBackup);
@@ -303,20 +305,21 @@ sealed class Workspace
     public IResult Status(){lock(gate){return Results.Json(new{state,kind,message,rowsProcessed=Interlocked.Read(ref rowsProcessed),ddl=ddl is null?null:new { source=ddl.SourceEndpoint,target=ddl.TargetEndpoint,total=ddlRows.Length,equal=ddlRows.Count(r=>r.State==AlignmentState.Equal),different=ddlRows.Count(r=>r.State!=AlignmentState.Equal),coverage=ddl.CoverageLimits,fillSummary },data=manifest,hasPreview=preview is not null,applyOutcome=outcome},ModelJson.Options);}}
     public IResult Cancel(){lock(gate){cts?.Cancel();connectCts?.Cancel();return Results.Ok();}}
     public IResult DdlPage(AlignmentFilter filter,int offset,int limit,string? search,string? objectKind){lock(gate){if(ddl is null||offset<0||limit is <1 or >100||!Enum.IsDefined(filter))throw new PlanBlockedException("page","No DDL report or invalid page");var filtered=ddlRows.Where(r=>(filter==AlignmentFilter.All|| (filter==AlignmentFilter.Equal?r.State==AlignmentState.Equal:r.State!=AlignmentState.Equal))&&(string.IsNullOrWhiteSpace(search)||r.Key.DisplayName.Contains(search,StringComparison.OrdinalIgnoreCase))&&(string.IsNullOrWhiteSpace(objectKind)||r.Key.Kind.ToString()==objectKind));var rows=filtered.Skip(offset).Take(limit).Select(r=>new{row=r,detail=r.DifferenceId is null?null:ddl.Differences.FirstOrDefault(d=>d.Id==r.DifferenceId),
-            canChooseHistoricalDefaultFill=r.Selectable&&r.DifferenceId is {} id&&ddl.Engine==Engine.SqlServer&&SqlServerNullableWithValuesReview.CanChoose(ddl,id)}).ToArray();return Results.Json(new{rows,total=filtered.Count(),offset,limit},ModelJson.Options);}}
+            canChooseHistoricalDefaultFill=r.Selectable&&r.DifferenceId is {} id&&ddl.Engine==Engine.SqlServer&&SqlServerNullableWithValuesReview.CanChoose(ddl,id),
+            canChooseHistoricalDefaultPreserve=r.DifferenceId is {} pgId&&ddl.Engine==Engine.PostgreSql&&PostgreSqlAdapter.CanChoosePreserveHistoryDefault(ddl,pgId)}).ToArray();return Results.Json(new{rows,total=filtered.Count(),offset,limit},ModelJson.Options);}}
     public IResult DataPage(AlignmentFilter filter,long after,int limit){lock(gate){if(job is null||manifest is null||after<0||limit is <1 or >100||!Enum.IsDefined(filter))throw new PlanBlockedException("page","No data job or invalid page");return Results.Json(DataComparison.Page(job,filter,after,limit),ModelJson.Options);}}
     public IResult StartPreview(PreviewRequest r){lock(gate){Idle(); Connected();if(r.Selected is null||r.Selected.Length is <1 or >100000)throw new PlanBlockedException("selection","Select one or more differences");var ids=r.Selected.Distinct(StringComparer.Ordinal).ToImmutableArray();
         if(r.HistoricalDefaultIntent is not null)
         {
-            if(r.HistoricalDefaultIntent!=SqlServerNullableWithValuesReview.Intent||r.Mode!="ddl"||ddl is not {} explicitReport||
-                adapter is not SqlServerAdapter sql||ids is not [var id]||r.Selected.Length!=1||r.IncludeDependencies||r.AllowDestructive||r.AllowIdentity||r.RestoredBackup is not null||
-                !SqlServerNullableWithValuesReview.CanChoose(explicitReport,id))
-                throw new PlanBlockedException("historical_default_intent","Choose explicit historical fill only for one supported new SQL Server nullable DEFAULT column.");
+            if(r.Mode!="ddl"||ddl is not {} explicitReport||r.Selected.Length!=ids.Length||r.IncludeDependencies||r.AllowDestructive||r.AllowIdentity||r.RestoredBackup is not null||
+                !(r.HistoricalDefaultIntent==SqlServerNullableWithValuesReview.Intent&&adapter is SqlServerAdapter&&ids is [var id]&&SqlServerNullableWithValuesReview.CanChoose(explicitReport,id)||
+                  r.HistoricalDefaultIntent==HistoricalDefaultIntents.PreserveNewNullableRowsAsNull&&adapter is PostgreSqlAdapter&&PostgreSqlAdapter.CanChoosePreserveHistoryDefaultSelection(explicitReport,ids)))
+                throw new PlanBlockedException("historical_default_intent","Choose an exact provider-specific historical intent and complete supported nullable DEFAULT selection; no dependency, destructive or identity options.");
             return Start("preview",async token=>{
                 var request=new SelectionRequest(explicitReport.SourceFingerprint,explicitReport.TargetFingerprint,ids,false,false,explicitReport.SourceEndpoint,explicitReport.TargetEndpoint){HistoricalDefaultIntent=r.HistoricalDefaultIntent};
                 // No legacy fill/default/ACL pre-preview overlays: explicit
                 // mode must reach its own provider review or fail closed.
-                var result=await sql.ExportAsync(source!,target!,request,token);
+                var result=await adapter!.ExportAsync(source!,target!,request,token);
                 var execution=await BuildReview(result,explicitReport,token);
                 lock(gate){review=execution;preview=result;script=result.Script;plan=ModelJson.Serialize(result);previewHash=result.PlanSha256;AddHistory("Explicit historical DEFAULT preview",result.SourceEndpoint,result.TargetEndpoint,result.Included.Length,result.PlanSha256);}
             });
@@ -662,11 +665,15 @@ sealed class Workspace
             reason=SqlServerNullableWithValuesReview.CapturedEffect(explicitHistorical) is null?
                 "Explicit WITH VALUES review is closed; complete positive historical row and physical evidence unavailable. No execution.":
                 "Explicit WITH VALUES read-only review: exact historical effect observed, native and normal Web execution admission remain closed.";
+        if(ddlSpec is null&&planValue is ExportPlan pgPreservePlan&&PostgreSqlAdapter.IsPreserveHistoryDefaultWebScope(pgPreservePlan))
+            reason=PostgreSqlAdapter.CapturedPreserveHistoryDefaultEffect(pgPreservePlan) is null?"Explicit preserve-historical-NULL review is closed; complete native reader evidence unavailable. No execution.":
+                "Explicit PostgreSQL preserve historical NULL read-only review: exact historical row effect observed, native and normal Web execution admission remain closed.";
         var existingRowsEffect=ddlSpec?.SqlNullableWithValues?.Effect??(planValue is ExportPlan withValuesPlan?SqlServerNullableWithValuesReview.CapturedEffect(withValuesPlan):null)??ddlSpec?.SqlNativeFill?.Effect??ddlSpec?.SqlAdditionalDefault?.Effect??ddlSpec?.SqlTypedDefault?.Effect??ddlSpec?.SqlMultiDefaultAppend?.Effect??ddlSpec?.SqlIntegerDefault?.Effect??(sqlFill is not null?sqlFill.Effect:fill is not null?fill.Effect:planValue is ExportPlan requiredPlan&&report is ComparisonReport requiredReport
             ?SqlServerAddRequiredDefaultApply.ExistingRowsEffect(requiredPlan,requiredReport):null);
         if(ddlSpec?.PgScalarWiden is {} scalarWiden)existingRowsEffect=scalarWiden.RewriteEffect;
         if(ddlSpec?.PgRequiredDefaultProduct is {} pgRequiredDefault)existingRowsEffect=pgRequiredDefault.ExistingRowsEffect;
         if(ddlSpec?.PgAdditionalDefault is {} additionalDefaultEffect)existingRowsEffect=additionalDefaultEffect.ExistingRowsEffect;
+        else if(planValue is ExportPlan pgPreserveEffect&&PostgreSqlAdapter.IsPreserveHistoryDefaultWebScope(pgPreserveEffect))existingRowsEffect=PostgreSqlAdapter.CapturedPreserveHistoryDefaultEffect(pgPreserveEffect);
         if(ddlSpec?.PgBroadDefault is {} broadDefaultEffect)existingRowsEffect=broadDefaultEffect.ExistingRowsEffect;
         if(ddlSpec?.PgFillProduct is {} pgFillProduct)existingRowsEffect=pgFillProduct.ExistingRowsEffect;
         if(planValue is ExportPlan requiredScope&&requiredScope.Changes.Any(c=>SqlServerAddRequiredDefaultApply.IsGranularity(c.SelectionGranularity))&&
@@ -911,7 +918,10 @@ sealed class Workspace
                 throw new PlanBlockedException("multi_default_effect_confirmation","Confirm the exact reviewed row count, required historical cell count and combined per-column effect digest.");
             if(!DdlApply.AdditionalDefaultConsentAccepted(approval.Ddl,r.SqlAdditionalDefaultEffectSha256,r.SqlAdditionalDefaultHistoricalRows,r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("additional_default_effect_confirmation","Confirm the exact reviewed historical row count and DEFAULT effect digest; future-only operations do not confirm historical changes.");
-            if(!DdlApply.NullableWithValuesConsentAccepted(approval.Ddl,r.HistoricalDefaultIntent,r.SqlNullableWithValuesEffectSha256,r.SqlNullableWithValuesHistoricalRows,r.ExistingRowsConfirmed))
+            var pgPreserveIntent=p is ExportPlan {Engine:Engine.PostgreSql}&&r.HistoricalDefaultIntent==HistoricalDefaultIntents.PreserveNewNullableRowsAsNull?r.HistoricalDefaultIntent:null;
+            if(!DdlApply.PreserveHistoryDefaultConsentAccepted(approval.Ddl,pgPreserveIntent,r.PgPreserveHistoryDefaultEffectSha256,r.PgPreserveHistoryDefaultRows,r.ExistingRowsConfirmed))
+                throw new PlanBlockedException("pg_preserve_history_default_confirmation","Confirm the exact approved historical NULL-preservation intent, row count and effect digest; other operations do not accept this intent.");
+            if(!DdlApply.NullableWithValuesConsentAccepted(approval.Ddl,pgPreserveIntent is null?r.HistoricalDefaultIntent:null,r.SqlNullableWithValuesEffectSha256,r.SqlNullableWithValuesHistoricalRows,r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("nullable_with_values_confirmation","Confirm the exact approved historical intent, row count and effect digest; other operations do not accept this intent.");
             if(!DdlApply.TypedDefaultConsentAccepted(approval.Ddl,r.SqlTypedDefaultEffectSha256,r.SqlTypedDefaultHistoricalRows,r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("typed_default_effect_confirmation","Confirm the exact reviewed historical row count and DEFAULT effect digest; future-only operations do not confirm historical changes.");

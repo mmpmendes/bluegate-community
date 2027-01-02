@@ -95,6 +95,9 @@ sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,Immuta
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgAdditionalDefaultOperation=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? PgMixedDefaultRequiresEmpty=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? PgMixedDefaultOwnerRowsPending=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgPreserveHistoryDefaultIntent=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? PgPreserveHistoryDefaultRows=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgPreserveHistoryDefaultEffectSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.BroadDefaultWebExecution? PgBroadDefault=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgBroadDefaultEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgBroadDefaultOperation=null,
@@ -154,7 +157,7 @@ static class DdlApply
     internal static DdlExecutionSpec PgAdditionalDefaultSpec(PostgreSqlAdapter.PgAdditionalDefaultWebExecution value)=>
         new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
             RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:value.AddedCoverage,RequiredDatabasePrincipal:value.Owner,ExpectedRemovedCoverage:value.RemovedCoverage,
-            PgAdditionalDefault:value,PgAdditionalDefaultEvidenceSha256:value.EvidenceSha256,PgAdditionalDefaultOperation:value.Operation,PgMixedDefaultRequiresEmpty:value.RequiresEmpty,PgMixedDefaultOwnerRowsPending:value.OwnerRowsPending);
+            PgAdditionalDefault:value,PgAdditionalDefaultEvidenceSha256:value.EvidenceSha256,PgAdditionalDefaultOperation:value.Operation,PgMixedDefaultRequiresEmpty:value.RequiresEmpty,PgMixedDefaultOwnerRowsPending:value.OwnerRowsPending,PgPreserveHistoryDefaultIntent:value.HistoricalIntent,PgPreserveHistoryDefaultRows:value.HistoricalRows,PgPreserveHistoryDefaultEffectSha256:value.HistoricalEffectSha256);
 
     internal static DdlExecutionSpec BroadDefaultSpec(PostgreSqlAdapter.BroadDefaultWebExecution value)=>
         new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
@@ -256,6 +259,14 @@ static class DdlApply
         plan.HistoricalDefaultEffectSha256==e.EffectSha256&&spec.SqlNullableWithValuesEffectSha256==e.EffectSha256&&
         plan.HistoricalDefaultRows==e.HistoricalRows&&spec.SqlNullableWithValuesHistoricalRows==e.HistoricalRows&&e.HistoricalRows>0&&
         e.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
+    internal static bool PreserveHistoryDefaultConsentAccepted(DdlExecutionSpec? spec,string? intent,string? effectSha256,int? rows,bool confirmed)
+    {
+        if(spec?.PgPreserveHistoryDefaultIntent is null)return intent is null&&effectSha256 is null&&rows is null&&spec?.PgPreserveHistoryDefaultRows is null&&spec?.PgPreserveHistoryDefaultEffectSha256 is null;
+        return confirmed&&spec.PgAdditionalDefault is {Qualified:true,Operation:"preserveHistoricalNull"} actual&&spec.PgPreserveHistoryDefaultIntent==HistoricalDefaultIntents.PreserveNewNullableRowsAsNull&&
+            intent==spec.PgPreserveHistoryDefaultIntent&&actual.HistoricalIntent==intent&&spec.PgPreserveHistoryDefaultRows is >=0&&rows==spec.PgPreserveHistoryDefaultRows&&actual.HistoricalRows==rows&&
+            spec.PgPreserveHistoryDefaultEffectSha256 is {Length:64} hash&&effectSha256==hash&&actual.HistoricalEffectSha256==hash;
+    }
+
     internal static bool NullableWithValuesConsentAccepted(DdlExecutionSpec? spec,string? intent,string? effectSha256,int? rows,bool confirmed)
     {
         if(spec?.SqlNullableWithValuesIntent is null)return intent is null&&effectSha256 is null&&rows is null;
@@ -337,6 +348,8 @@ static class DdlApply
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report,bool allowNullableGuidApply=true,
         PostgreSqlAdapter.NullFillReview? fill=null,SqlServerNullFillExecution? sqlFill=null,SqlServerExplicitAclNullability? explicitAcl=null)
     {
+        if(PostgreSqlAdapter.IsPreserveHistoryDefaultWebScope(plan))
+            return fill is null&&sqlFill is null&&explicitAcl is null&&PostgreSqlAdapter.PreparePgAdditionalDefaultWebExecution(plan,report) is {} preserve?PgAdditionalDefaultSpec(preserve):null;
         if(SqlServerNullableWithValuesReview.IsScope(plan))
             return fill is null&&sqlFill is null&&explicitAcl is null&&SqlServerNullableWithValuesReview.Prepare(plan,report) is {} values?NullableWithValuesSpec(values):null;
         if(PostgreSqlAdapter.IsFillProductReview(plan))
@@ -1163,6 +1176,12 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
     }
     public static async Task<ApplyOutcome> Execute(Endpoint source,Endpoint target,Endpoint writer,IDdlAdapter adapter,ExportPlan plan,DdlExecutionSpec spec,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token,string? approvedRequiredEffect=null,bool requiredEffectConfirmed=false,bool requiredReviewed=false,bool requiredBackupConfirmed=false,bool requiredMaintenanceConfirmed=false,bool physicalRewriteConfirmed=false)
     {
+        if(PostgreSqlAdapter.IsPreserveHistoryDefaultWebScope(plan)!=(spec.PgPreserveHistoryDefaultIntent is not null)||
+            PostgreSqlAdapter.IsPreserveHistoryDefaultWebScope(plan)&&
+            (spec.PgAdditionalDefault is not {Qualified:true,Operation:"preserveHistoricalNull"} preserve||plan.HistoricalDefaultIntent!=spec.PgPreserveHistoryDefaultIntent||
+             plan.HistoricalDefaultRows!=spec.PgPreserveHistoryDefaultRows||plan.HistoricalDefaultEffectSha256!=spec.PgPreserveHistoryDefaultEffectSha256||
+             !PreserveHistoryDefaultConsentAccepted(spec,plan.HistoricalDefaultIntent,plan.HistoricalDefaultEffectSha256,plan.HistoricalDefaultRows,requiredEffectConfirmed)||!preserve.MatchesPlan(plan)))
+            throw new PlanBlockedException("pg_preserve_history_default_scope","Explicit PostgreSQL preserve-historical-NULL intent requires exact qualified native execution and consent.");
         // An explicit historical mode must never enter a different provider
         // or a generic execution branch, even for an internally forged spec.
         if(SqlServerNullableWithValuesReview.IsScope(plan)!=(spec.SqlNullableWithValues is not null)||
@@ -1308,7 +1327,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 !spec.Tables.SequenceEqual(expected.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions)||
                 !spec.ExpectedAddedCoverage.SequenceEqual(expected.ExpectedAddedCoverage)||!spec.ExpectedRemovedCoverage.SequenceEqual(expected.ExpectedRemovedCoverage))
                 throw new PlanBlockedException("pg_additional_default_web_review","Exact approved additional DEFAULT specification or physical evidence unavailable.");
-            var additionalPgRequest=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
+            var additionalPgRequest=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint){HistoricalDefaultIntent=plan.HistoricalDefaultIntent};
             var additionalPgFresh=await ApplyPreflight.Read(()=>adapter.ExportAsync(source,target,additionalPgRequest,token));
             if(!pgAdditionalDefault.MatchesFreshPlan(additionalPgFresh))throw new PlanBlockedException("pg_additional_default_web_stale_plan","Fresh native additional DEFAULT plan differs. Recompare.");
             var actualSource=await ApplyPreflight.Read(()=>DatabaseGuard.Read(source,token));

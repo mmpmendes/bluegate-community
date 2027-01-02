@@ -63,7 +63,7 @@ public sealed partial class PostgreSqlAdapter
         return report with{Differences=report.Differences.Select(d=>MixedAdditionalDefaultRecognized(report,d)?PromoteMixedDefaultDifference(report,d):AdditionalDefaultWebCandidate(report,d) is {} required&&AdditionalDefaultWebQualified(required)?
             d with{ExportSupported=true,UnsupportedReason=null,SelectionGranularity=AdditionalDefaultWebGranularity,Risks=d.Risks.Where(r=>r!=Risk.Unsupported).Append(Risk.Unknown).Distinct().ToImmutableArray()}:d).ToImmutableArray()};
     }
-    public static bool IsPgAdditionalDefaultWebReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.SelectionGranularity is AdditionalDefaultWebGranularity or MixedAdditionalDefaultWebGranularity);
+    public static bool IsPgAdditionalDefaultWebReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&(IsPreserveHistoryDefaultWebScope(plan)||plan.Changes.Any(c=>c.SelectionGranularity is AdditionalDefaultWebGranularity or MixedAdditionalDefaultWebGranularity));
     private static bool RequestsAdditionalDefaultWeb(ComparisonReport report,SelectionRequest request)=>report.Differences.Any(d=>
         request.ObjectIds.Contains(d.Id,StringComparer.Ordinal)&&AdditionalDefaultRecognized(report,d));
     public static bool RecognizedPgAdditionalDefaultWebSelection(ExportPlan plan,ComparisonReport report)=>plan.Engine==Engine.PostgreSql&&report.Differences.Any(d=>
@@ -107,6 +107,7 @@ public sealed partial class PostgreSqlAdapter
     }
     public static PgAdditionalDefaultWebExecution? PreparePgAdditionalDefaultWebExecution(ExportPlan plan,ComparisonReport report)
     {
+        if(IsPreserveHistoryDefaultWebScope(plan))return PreparePreserveHistoryDefaultWebExecution(plan,report);
         if(MixedAdditionalDefaultWebPlans.TryGetValue(plan,out var mixed))return mixed.Qualified&&mixed.MatchesPlan(plan)&&mixed.MatchesReport(report)?mixed:null;
         return AdditionalDefaultWebPlans.TryGetValue(plan,out var value)&&value.Qualified&&value.MatchesPlan(plan)&&value.MatchesReport(report)?value:null;
     }
@@ -122,6 +123,9 @@ public sealed partial class PostgreSqlAdapter
         public abstract string ExistingRowsEffect{get;}
         public virtual bool? RequiresEmpty=>null;
         public virtual bool? OwnerRowsPending=>null;
+        public virtual string? HistoricalIntent=>null;
+        public virtual int? HistoricalRows=>null;
+        public virtual string? HistoricalEffectSha256=>null;
         public abstract ImmutableArray<CatalogObject> Expected{get;}
         public abstract ImmutableArray<string> AddedCoverage{get;}
         public abstract ImmutableArray<string> RemovedCoverage{get;}

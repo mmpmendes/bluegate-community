@@ -30,7 +30,7 @@ internal static class SqlServerNullableWithValuesReview
     private static readonly ConditionalWeakTable<ExportPlan,Draft> Drafts=new();
     private static readonly ConditionalWeakTable<ExportPlan,Bound> Captured=new();
     private static readonly ConditionalWeakTable<ExportPlan,Bound> Qualified=new();
-    internal static bool IsScope(ExportPlan p)=>p.HistoricalDefaultIntent is not null||p.HistoricalDefaultRows is not null||p.HistoricalDefaultEffectSha256 is not null||
+    internal static bool IsScope(ExportPlan p)=>p.Engine==Engine.SqlServer&&(p.HistoricalDefaultIntent is not null||p.HistoricalDefaultRows is not null||p.HistoricalDefaultEffectSha256 is not null)||
         Drafts.TryGetValue(p,out _)||Captured.TryGetValue(p,out _)||Qualified.TryGetValue(p,out _)||p.Changes.Any(c=>c.SelectionGranularity is DraftLabel or ApplyLabel);
     // Native candidate supports finite typed witnesses more broadly; this
     // initial Web preparation deliberately matches only the dedicated native

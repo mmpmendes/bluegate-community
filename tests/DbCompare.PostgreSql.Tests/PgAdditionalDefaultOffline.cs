@@ -176,13 +176,20 @@ internal static class PgAdditionalDefaultOffline
         var preserveRight=CatalogSnapshot.Create(Engine.PostgreSql,common.Concat(mixedOld.Select(CatalogCol)),preserveTargetCoverage);
         var preserveDiffs=preserveTail.Select(c=>{var o=CatalogCol(c);return new Difference(o.Id,o.Key,ChangeAction.Add,o.Definition,null,true,null,[table.Id],[Risk.Locking]);}).ToImmutableArray();
         var preserveReport=new ComparisonReport(Engine.PostgreSql,preserveLeft,preserveRight,preserveDiffs,[],SourceEndpoint:se,TargetEndpoint:te);
-        var preserveSelection=new SelectionRequest(preserveLeft.Fingerprint,preserveRight.Fingerprint,preserveDiffs.Select(d=>d.Id).Reverse().ToImmutableArray(),false,false,se,te);
+        var preserveSelection=new SelectionRequest(preserveLeft.Fingerprint,preserveRight.Fingerprint,preserveDiffs.Select(d=>d.Id).Reverse().ToImmutableArray(),false,false,se,te){HistoricalDefaultIntent=A.PreserveNewNullableHistoryIntent};
         foreach(var oldRows in new[]{mixedValues,ImmutableArray<ImmutableArray<NativeScalarValue>>.Empty})
         {
             var actual=MixedRows(mixedTarget,oldRows);var d=A.BindPreserveHistoryDefaultDraft(preserveReport,preserveSelection,A.PreserveNewNullableHistoryIntent,preserveSource,mixedTarget,actual);
             Check(d is {CanApply:false}&&!A.PreserveNewNullableHistoryNativeQualified&&d.Intent=="preserve_new_nullable_rows_as_null"&&d.Cells.Length==3&&
                 d.Cells.All(c=>c.AddSql.EndsWith(" NULL;",StringComparison.Ordinal)&&!c.AddSql.Contains("DEFAULT",StringComparison.Ordinal)&&c.SetSql.Contains(" SET DEFAULT ",StringComparison.Ordinal))&&
                 d.Cells.Select(c=>c.Ordinal).SequenceEqual(Enumerable.Range(3,3))&&d.OldRows.RowCount==oldRows.Length,"explicit independent closed historical preservation, ordered nullable ADD then SET only");
+            var capturedSource=new A.MixedDefaultRead(new(preserveLeft,preserveSource,"source_reader",null),[]);
+            var capturedTarget=new A.MixedDefaultRead(new(preserveRight,mixedTarget,"target_reader",actual),[]);
+            var effect=A.PreserveHistoryDefaultWebExecution.EffectDigest(d!,capturedSource,capturedTarget,preserveReport,preserveSelection);
+            var changed=A.PreserveHistoryDefaultWebExecution.EffectDigest(d!,capturedSource,capturedTarget with{Read=capturedTarget.Read with{Rows=actual with{Digest=H("different actual row witness")}}},preserveReport,preserveSelection);
+            var metadata=A.PreserveHistoryDefaultWebExecution.MetadataDigest(d!,capturedSource,capturedTarget,effect);
+            Check(effect!=changed&&metadata!=A.PreserveHistoryDefaultWebExecution.MetadataDigest(d!,capturedSource,capturedTarget with{Revisions=[new(1,new(9,0,1),null,null)]},effect)&&!A.PreserveHistoryDefaultWebQualified,
+                "exact actual read-only historical row digest/count and target native revisions bound by closed explicit Web review");
             Check(d!.ExpectedTarget.CoverageLimits.Contains(PreserveProof(preserveTail[0].Column.Key),StringComparer.Ordinal)&&!d.Intermediate.CoverageLimits.Contains(PreserveProof(preserveTail[0].Column.Key),StringComparer.Ordinal)&&
                 d.Intermediate.CoverageLimits.Contains(PreserveMarker(preserveTail[0].Column.Key),StringComparer.Ordinal)&&d.ExpectedTarget.CoverageLimits.Contains("target unrelated",StringComparer.Ordinal)&&!d.ExpectedTarget.CoverageLimits.Contains("source unrelated",StringComparer.Ordinal),"exact intermediate no-default vs final current DEFAULT coverage preserved");
             Check(A.BindPreserveHistoryDefaultDraft(preserveReport,preserveSelection,"fill_new_nullable_rows_with_default",preserveSource,mixedTarget,actual) is null&&

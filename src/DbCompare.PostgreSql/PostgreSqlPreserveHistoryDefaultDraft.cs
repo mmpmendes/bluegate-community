@@ -9,7 +9,7 @@ public sealed partial class PostgreSqlAdapter
     // Explicit, closed, newly-added nullable-column alternative. Public
     // HistoricalDefaultIntent remains the outer selection contract; this
     // native lab requires the exact reserved string and never infers it.
-    internal const string PreserveNewNullableHistoryIntent="preserve_new_nullable_rows_as_null";
+    internal const string PreserveNewNullableHistoryIntent=HistoricalDefaultIntents.PreserveNewNullableRowsAsNull;
     internal static bool PreserveNewNullableHistoryNativeQualified=>false;
     internal sealed record PreserveHistoryDefaultCell(ObjectKey Key,int Ordinal,string LiteralSql,string BinaryHex,string AddSql,string SetSql);
     internal sealed record PreserveHistoryDefaultDraft(string Intent,AdditionalDefaultTable Source,AdditionalDefaultTable Target,
@@ -46,7 +46,7 @@ public sealed partial class PostgreSqlAdapter
     {
         try
         {
-            if(intent!=PreserveNewNullableHistoryIntent)return null;
+            if(intent!=PreserveNewNullableHistoryIntent||selection.HistoricalDefaultIntent!=intent)return null;
             var a=source.Scope;var b=target.Scope;
             if(report.Engine!=Engine.PostgreSql||report.Source.Engine!=Engine.PostgreSql||report.Target.Engine!=Engine.PostgreSql||report.SourceEndpoint!=a.Endpoint||report.TargetEndpoint!=b.Endpoint||a.Endpoint==b.Endpoint||
                 selection.SourceEndpoint!=a.Endpoint||selection.TargetEndpoint!=b.Endpoint||selection.SourceFingerprint!=report.SourceFingerprint||selection.TargetFingerprint!=report.TargetFingerprint||selection.AllowDestructive||selection.IncludeDependencies||

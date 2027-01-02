@@ -167,7 +167,8 @@ public static class Planning
     public static void ValidateFingerprints(ComparisonReport report, SelectionRequest request)
     {
         if(request.HistoricalDefaultIntent is not null&&
-            (report.Engine!=Engine.SqlServer||request.HistoricalDefaultIntent!=HistoricalDefaultIntents.FillNewNullableRowsWithDefault))
+            !(report.Engine==Engine.SqlServer&&request.HistoricalDefaultIntent==HistoricalDefaultIntents.FillNewNullableRowsWithDefault||
+              report.Engine==Engine.PostgreSql&&request.HistoricalDefaultIntent==HistoricalDefaultIntents.PreserveNewNullableRowsAsNull))
             throw new PlanBlockedException("historical_default_intent","The explicit historical DEFAULT intent is unsupported for this provider.");
         if(report.SourceEndpoint!=request.SourceEndpoint||report.TargetEndpoint!=request.TargetEndpoint)
             throw new PlanBlockedException("endpoint_changed","Connection endpoints changed since comparison");
