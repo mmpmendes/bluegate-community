@@ -211,9 +211,9 @@ internal static class MixedAdditionalSuffixOffline
             maxWeb.Report.Differences.Where(x=>maxIds.Contains(x.Id)).All(x=>x.ExportSupported&&x.SelectionGranularity==SqlServerMixedMaxSuffixReview.DraftLabel)&&
             !maxWeb.Report.Differences.Any(x=>x.Key==Table||maxDefs.Any(d=>d.Id==x.Id))&&
             maxWebPlan.Script.Contains(closedMax!.Sql)&&SqlServerMixedMaxSuffixReview.IsScope(maxWebPlan)&&
-            SqlServerMixedMaxSuffixReview.Prepare(maxWebPlan,maxWeb.Report) is null&&!SqlServerMixedMaxSuffixReview.GateReady&&
+            SqlServerMixedMaxSuffixReview.Prepare(maxWebPlan,maxWeb.Report) is null&&SqlServerMixedMaxSuffixReview.GateReady==(M.NativeGatePassed&&M.WebGatePassed)&&
             SqlServerMixedAdditionalSuffixReview.Prepare(maxWebPlan,maxWeb.Report) is null,
-            "complete MAX profile has separate guarded Web draft but no generic/native dispatch before actual qualification");
+            "complete MAX profile has separate guarded Web draft, exact gate state and no dispatch without actual review");
         Check(Blocked(maxWeb,Request(maxWeb,maxIds.Skip(1).ToArray()))&&Blocked(maxWeb,Request(maxWeb,maxIds[0]))&&
             Blocked(maxWeb,Request(maxWeb,maxDefs[0].Id))&&Blocked(maxWeb,Request(maxWeb,Table.Id))&&
             Blocked(maxWeb,Request(maxWeb,maxIds.ToArray()) with{HistoricalDefaultIntent=HistoricalDefaultIntents.FillNewNullableRowsWithDefault}),
