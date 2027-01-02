@@ -16,7 +16,7 @@ public sealed partial class PostgreSqlAdapter
     public static bool BroadDirectNullProductWebQualified=>true;
     // Independently qualify exact binary-send and actual tuple revisions for
     // these remaining selected declaration shapes before enabling this gate.
-    public static bool DirectNullExtensionWebQualified=>false;
+    public static bool DirectNullExtensionWebQualified=>true;
     internal static bool DirectNullExtensionFamily(string type)=>type is "smallint" or "character varying" or
         "time without time zone" or "timestamp without time zone" or "timestamp with time zone"||
         type.StartsWith("character(",StringComparison.Ordinal)&&type.EndsWith(')')&&

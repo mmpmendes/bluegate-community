@@ -34,8 +34,8 @@ internal static class PgDirectNullProductWebOffline
                 "changed DEFAULT cannot be direct NULL "+type);
         }
         Check(A.DirectNullProductWebQualified&&A.BroadDirectNullProductWebQualified,"native basic and proved broad direct cohorts independently admitted");
-        Check(!A.DirectNullExtensionWebQualified&&new[]{"smallint","character(12)","character varying","time without time zone","timestamp without time zone","timestamp with time zone"}.All(t=>A.DirectNullExtensionFamily(t)&&!A.BroadDirectNullAdmittedFamily(t)),"remaining direct scalar gate is closed");
+        Check(A.DirectNullExtensionWebQualified&&new[]{"smallint","character(12)","character varying","time without time zone","timestamp without time zone","timestamp with time zone"}.All(t=>A.DirectNullExtensionFamily(t)&&A.BroadDirectNullAdmittedFamily(t)),"native-proven remaining direct scalar gate in isolated qualification");
         Check(A.BroadDirectNullAdmittedFamily("uuid")&&A.BroadDirectNullAdmittedFamily("numeric(8,-2)")&&A.BroadDirectNullAdmittedFamily("numeric")&&
-            !A.BroadDirectNullAdmittedFamily("character(12)")&&!A.BroadDirectNullAdmittedFamily("smallint")&&!A.BroadDirectNullAdmittedFamily("character varying"),"broad gate restricted to independently proved selected type families");
+            !A.BroadDirectNullAdmittedFamily("character(0)")&&!A.BroadDirectNullAdmittedFamily("jsonb")&&!A.BroadDirectNullAdmittedFamily("custom"),"broad gate restricted to independently proved selected type families");
     }
 }
