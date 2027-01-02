@@ -14,7 +14,9 @@ internal static class SqlServerAdditionalDirectNullReview
 {
     internal const string DraftLabel="Catalog-verified additional native direct nullability (application-only review)";
     internal const string ApplyLabel="Independently reviewed SQL Server additional native direct nullability";
-    internal static bool WebQualified(D.Proposal p)=>false; // native and independently observed Web qualification required
+    internal static bool WebQualified(D.Proposal p)=>p.Before.Kind is SqlServerAdditionalScalar.Kind.Real or SqlServerAdditionalScalar.Kind.Float53 or
+        SqlServerAdditionalScalar.Kind.Money or SqlServerAdditionalScalar.Kind.SmallMoney or SqlServerAdditionalScalar.Kind.DateTime or SqlServerAdditionalScalar.Kind.SmallDateTime;
+    // MAX remains closed: its direct ALTER physical effect must be independently qualified.
     private sealed record Draft(ExportPlan Plan,ComparisonReport Report,SelectionRequest Request,ObjectKey Column,DropObservation Source,DropObservation Target);
     internal sealed class Bound(ExportPlan plan,D.Review review)
     {
