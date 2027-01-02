@@ -183,7 +183,7 @@ internal static class TypedDefaultNativeOffline
         var noFill=Describe(nullableSource,target,column,constraint,false)!;
         var withValues=DescribeWithValues(nullableSource,target,column,constraint)!;
         Check(withValues is {CanApply:false}&&WithValuesNativeScope(withValues)&&!OperationAllowed(withValues)&&!WebQualified(withValues)&&
-            !SqlServerNullableWithValuesClosed.NativeGatePassed&&withValues.Effect.Commands.Single().EndsWith(" WITH VALUES;")&&
+            withValues.Effect.Commands.Single().EndsWith(" WITH VALUES;")&&
             withValues.ExpectedTarget.Fingerprint==noFill.ExpectedTarget.Fingerprint&&withValues.Effect.EffectIdentitySha256!=noFill.Effect.EffectIdentitySha256,
             "explicit native only descriptor differs from ordinary nullable historical NULL, same target catalogue");
         Check(DescribeWithValues(Source("int",4,10,0,false,"(-7)"),target,column,constraint) is {} signed&&WithValuesNativeScope(signed)&&
@@ -229,8 +229,9 @@ internal static class TypedDefaultNativeOffline
             explicitPlan.HistoricalDefaultIntent==HistoricalDefaultIntents.FillNewNullableRowsWithDefault&&
             explicitPlan.Changes.Single().SelectionGranularity==SqlServerNullableWithValuesReview.DraftLabel&&
             explicitPlan.Script.Contains(withValues.Effect.Commands.Single())&&explicitPlan.Script.Contains("Application-only review")&&
-            explicitPlan.PlanSha256!=ordinaryPlan.PlanSha256&&SqlServerNullableWithValuesReview.Prepare(explicitPlan,ordinary.Report) is null&&!SqlServerNullableWithValuesReview.GateReady,
-            "explicit pre-preview intent creates separate guarded closed plan only; ordinary mode stays NULL");
+            explicitPlan.PlanSha256!=ordinaryPlan.PlanSha256&&SqlServerNullableWithValuesReview.Prepare(explicitPlan,ordinary.Report) is null&&
+            SqlServerNullableWithValuesReview.GateReady==(SqlServerNullableWithValuesClosed.NativeGatePassed&&SqlServerNullableWithValuesReview.WebQualified),
+            "explicit pre-preview intent creates a guarded plan without native capability; admission still requires both gates and actual evidence; ordinary mode stays NULL");
         var observed=explicitPlan with{HistoricalDefaultRows=3,HistoricalDefaultEffectSha256=closed!.HistoricalFillConfirmationSha256};
         Check(observed.PlanSha256!=explicitPlan.PlanSha256&&(observed with{HistoricalDefaultRows=4}).PlanSha256!=observed.PlanSha256&&
             (observed with{HistoricalDefaultEffectSha256=ModelJson.Hash("other")}).PlanSha256!=observed.PlanSha256&&

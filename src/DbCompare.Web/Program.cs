@@ -309,6 +309,7 @@ sealed class Workspace
     public IResult Cancel(){lock(gate){cts?.Cancel();connectCts?.Cancel();return Results.Ok();}}
     public IResult DdlPage(AlignmentFilter filter,int offset,int limit,string? search,string? objectKind){lock(gate){if(ddl is null||offset<0||limit is <1 or >100||!Enum.IsDefined(filter))throw new PlanBlockedException("page","No DDL report or invalid page");var filtered=ddlRows.Where(r=>(filter==AlignmentFilter.All|| (filter==AlignmentFilter.Equal?r.State==AlignmentState.Equal:r.State!=AlignmentState.Equal))&&(string.IsNullOrWhiteSpace(search)||r.Key.DisplayName.Contains(search,StringComparison.OrdinalIgnoreCase))&&(string.IsNullOrWhiteSpace(objectKind)||r.Key.Kind.ToString()==objectKind));var rows=filtered.Skip(offset).Take(limit).Select(r=>new{row=r,detail=r.DifferenceId is null?null:ddl.Differences.FirstOrDefault(d=>d.Id==r.DifferenceId),
             canChooseHistoricalDefaultFill=r.Selectable&&r.DifferenceId is {} id&&ddl.Engine==Engine.SqlServer&&SqlServerNullableWithValuesReview.CanChoose(ddl,id),
+            historicalDefaultFillWebQualified=ddl.Engine==Engine.SqlServer&&SqlServerNullableWithValuesReview.GateReady,
             canChooseHistoricalDefaultPreserve=r.DifferenceId is {} pgId&&ddl.Engine==Engine.PostgreSql&&PostgreSqlAdapter.CanChoosePreserveHistoryDefault(ddl,pgId),
             historicalDefaultPreserveWebQualified=ddl.Engine==Engine.PostgreSql&&PostgreSqlAdapter.PreserveHistoryDefaultWebQualified}).ToArray();return Results.Json(new{rows,total=filtered.Count(),offset,limit},ModelJson.Options);}}
     public IResult DataPage(AlignmentFilter filter,long after,int limit){lock(gate){if(job is null||manifest is null||after<0||limit is <1 or >100||!Enum.IsDefined(filter))throw new PlanBlockedException("page","No data job or invalid page");return Results.Json(DataComparison.Page(job,filter,after,limit),ModelJson.Options);}}
@@ -667,7 +668,9 @@ sealed class Workspace
         }
         if(ddlSpec is null&&planValue is ExportPlan explicitHistorical&&SqlServerNullableWithValuesReview.IsScope(explicitHistorical))
             reason=SqlServerNullableWithValuesReview.CapturedEffect(explicitHistorical) is null?
-                "Explicit WITH VALUES review is closed; complete positive historical row and physical evidence unavailable. No execution.":
+                "Explicit WITH VALUES review: complete positive historical row and physical evidence unavailable. No execution.":
+                SqlServerNullableWithValuesReview.GateReady?
+                "Explicit WITH VALUES read-only review: the exact executable approval binding is unavailable. Recompare; no execution.":
                 "Explicit WITH VALUES read-only review: exact historical effect observed, native and normal Web execution admission remain closed.";
         if(ddlSpec is null&&planValue is ExportPlan pgPreservePlan&&PostgreSqlAdapter.IsPreserveHistoryDefaultWebScope(pgPreservePlan))
             reason=PostgreSqlAdapter.CapturedPreserveHistoryDefaultEffect(pgPreservePlan) is null?"Explicit preserve-historical-NULL review is closed; complete native reader evidence unavailable. No execution.":

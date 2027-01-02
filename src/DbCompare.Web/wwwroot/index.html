@@ -99,7 +99,7 @@
           <option id="historicalDefaultPgPreserve" value="preserve_new_nullable_rows_as_null" hidden disabled>Manter NULL nas linhas históricas; definir DEFAULT apenas para omissões futuras (ADD e depois SET)</option>
         </select>
       </label>
-      <p id="historicalDefaultHint" class="muted">Esta escolha gera uma revisão própria. A opção WITH VALUES está em qualificação, sem aplicação automática; não copia valores da origem e mantém NULL explícito futuro.</p>
+      <p id="historicalDefaultHint" class="muted">Esta escolha gera uma revisão própria. O servidor avalia a elegibilidade e as confirmações; não copia valores da origem e mantém NULL explícito futuro.</p>
     </div>
     <p class="muted">A possibilidade de aplicação só é decidida pelo servidor depois da pré-visualização. Selecionar não autoriza executar.</p>
     <div id="recoveryCopy" hidden><label for="restoredBackup">Cópia de recuperação já restaurada (opcional, só leitura)</label><input id="restoredBackup" type="password" autocomplete="off" maxlength="8192" placeholder="Connection string de leitura da cópia independente"><p class="muted">Verifica a tabela selecionada e os dados observados na cópia indicada, sem certificar a origem do backup ou toda a base. A ligação é usada neste pedido e não é guardada. Gerar nova revisão para verificar a cópia.</p></div>

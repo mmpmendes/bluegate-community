@@ -57,22 +57,34 @@ def explicit_review(api,h,c,identifier,admitted):
     h.check(p.get('historicalDefaultRows')==3 and isinstance(digest,str) and re.fullmatch('[0-9a-f]{64}',digest) and
         '3 linhas históricas' in r.get('existingRowsEffect','') and literal(c) in r['existingRowsEffect'],'actual read-only count/digest/typed effect bound even while closed')
     if admitted:
-        d=r['ddl']
-        h.check(r['eligible'] and d['sql']==expected_sql(c) and d['sqlNullableWithValuesIntent']==INTENT and d[EFFECT]==digest and d[ROWS]==3,
-            'exact qualified executable spec and effect/count/intent echo')
+        d=r.get('ddl') or {}
+        exact=r['eligible'] and d.get('sql')==expected_sql(c) and d.get('sqlNullableWithValuesIntent')==INTENT and d.get(EFFECT)==digest and d.get(ROWS)==3
+        if not exact:
+            print('WITH VALUES WEB REVIEW DIAGNOSTIC '+json.dumps({'case':c.name,'eligible':r.get('eligible') is True,'ddlPresent':bool(d),
+                'sqlExact':d.get('sql')==expected_sql(c),'intentExact':d.get('sqlNullableWithValuesIntent')==INTENT,
+                'effectExact':d.get(EFFECT)==digest,'rowsExact':d.get(ROWS)==3},sort_keys=True),flush=True)
+        h.check(exact,'exact qualified executable spec and effect/count/intent echo')
     else:h.check(not r['eligible'] and r.get('ddl') is None,'closed explicit intent remains non-executable')
     return p,r
 
 def explicit_body(r,writer,**changes):
     return body(r,writer,**{'historicalDefaultIntent':INTENT,EFFECT:r['ddl'][EFFECT],ROWS:r['ddl'][ROWS],'existingRowsConfirmed':True,**changes})
 
-def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup):
-    h=lab.h;src,dst=lab.names;results=[]
+def terminal_diagnostic(outcome):
+    o=outcome if isinstance(outcome,dict) else {};state=o.get('state');code=o.get('code');n=o.get('changes')
+    safe=code if isinstance(code,str) and re.fullmatch(r'[A-Za-z0-9_:]{1,128}',code) else None
+    return {'state':state if state in ('committed','rejected','rolled_back','unknown') else None,'code':safe,
+        'unrecognizedCodeSha256':hashlib.sha256(code.encode()).hexdigest() if isinstance(code,str) and safe is None else None,
+        'changes':n if type(n) is int and 0<=n<=1024 else None}
+
+def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup,results=None):
+    h=lab.h;src,dst=lab.names;results=[] if results is None else results
     for c in cases:
         api.compare('ddl');item=choice_row(api,lab,c);rr=item['row'];identifier=rr['differenceId'] or rr['id']
         n0=h.N;initial=lab.state_columns(dst,names);physical=lab.physical(dst,c.name);unselected=lab.unrelated(dst,c.name,names)
         available=not c.reject or c.reject=='empty'
         h.check(item['canChooseHistoricalDefaultFill']==available,'server exposes alternate intention only for exact eligible logical candidate')
+        h.check(item['historicalDefaultFillWebQualified']==(mode=='admitted'),'server qualification flag matches exact fixture mode, independent of actionable row/positive history evidence')
         if not available:
             status,err,_,_=explicit_preview(api,identifier)
             h.check(status==409 and err.get('code')=='historical_default_intent','invalid explicit intent selection rejected before preview/dispatch')
@@ -106,6 +118,13 @@ def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup):
                 if c.name==LATE:lab.tx(dst,lab.batch('INSERT dbo.bg_wv_late(seed) VALUES (17);'),'COMMIT')
                 code,_=api.req('apply',explicit_body(r,writer));h.check(code==202,'normal explicit effect Apply accepted')
                 terminal=api.wait()['applyOutcome']
+                terminal_ok=(terminal.get('state')=='rejected' and terminal.get('changes')==0) if c.name==LATE else (terminal.get('state')=='committed' and terminal.get('changes')==1 and terminal.get('code')=='ok')
+                if not terminal_ok:
+                    failure={'case':c.name,'state':'failed','terminal':terminal_diagnostic(terminal),
+                        'independentReadback':{'targetOriginalExact':lab.state_columns(dst,names)==initial,
+                            'sourceOriginalExact':lab.state_columns(src,names)==source,'restoreOriginalExact':lab.state_columns(backup,names)==restored,
+                            'physicalOriginalExact':lab.physical(dst,c.name)==physical,'unrelatedExact':lab.unrelated(dst,c.name,names)==unselected}}
+                    results.append(failure);print('WITH VALUES WEB TERMINAL DIAGNOSTIC '+json.dumps(failure,sort_keys=True),flush=True)
                 code,e=api.req('apply',explicit_body(r,writer));h.check(code==409 and e.get('code')=='approval_invalid','approved explicit effect cannot replay')
                 if c.name==LATE:
                     h.check(terminal['state']=='rejected' and terminal['changes']==0 and lab.all_rows(dst,c.name).splitlines()==['-7','-7','9','17'] and
@@ -160,7 +179,7 @@ def main():
                     url=f'http://127.0.0.1:{port}';h.waitfor(lambda:urllib.request.urlopen(url,timeout=2).status==200,30);api=h.Api(url)
                     try:
                         reader=h.connection(engine,tp,'dbcmp_reader',h.READ);api.connect(engine,h.connection(engine,sp,'dbcmp_reader',h.READ),reader)
-                        results=exercise(api,lab,cases,names,a.mode,h.connection(engine,tp,OWNER,h.WRITE),reader,source,restored,backup)
+                        results=exercise(api,lab,cases,names,a.mode,h.connection(engine,tp,OWNER,h.WRITE),reader,source,restored,backup,results)
                     finally:api.close()
                 finally:
                     if server.poll() is None:server.terminate()
@@ -176,5 +195,5 @@ def main():
         receipt={'engine':engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
         if batcher is not None:receipt['snapshotBatching']=batcher.receipt()
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
-    assert len(results)==len(cases) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
+    assert len(results)==len(cases) and all(x.get('state')!='failed' for x in results) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()
