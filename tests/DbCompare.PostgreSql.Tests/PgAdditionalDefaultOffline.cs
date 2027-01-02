@@ -159,6 +159,50 @@ internal static class PgAdditionalDefaultOffline
             if(!needsEmpty)Check(!mixed.MatchesNativeAfter(after,MixedRows(after,expectedValues.RemoveAt(0)))&&
                 !mixed.MatchesNativeAfter(after,MixedRows(after,expectedValues.SetItem(0,expectedValues[0].SetItem(1,Bytes("00000000"))))),"mixed duplicate removal or bitwise old value changes refused");
         }
+        // Explicit preserve-new-historical-NULL alternative, separate from
+        // current mixed/normal ADD with historical default and existing SET.
+        ImmutableArray<A.DefaultColumn> PreserveTail(string side)=>[
+            CommonDefault(Col("preserve_int",3,integer,true,side),Convert.FromHexString("07000000"),"00000003"),
+            Default(Col("preserve_real",4,real,true,side),real,cohort[0].Datum,cohort[0].Wire,cohort[0].Sql,"3fa00000"),
+            CommonDefault(Col("preserve_bigint",5,bigint,true,side),Convert.FromHexString("0800000000000000"),"0000000000000001")];
+        var preserveTail=PreserveTail("src");ImmutableArray<A.DefaultColumn> preserveDefs=[..prefix,..preserveTail];
+        var preserveSource=Table(Scope(true,preserveDefs),preserveDefs,"src");
+        string PreserveMarker(ObjectKey k)=>"PostgreSQL independent DEFAULT column: "+k.Id;
+        string PreserveProof(ObjectKey k)=>"PostgreSQL independent integer DEFAULT proof: "+ModelJson.Serialize(new{Id=k.Id,Literal=7});
+        var preserveGlobals=new[]{A.CheckEnvironmentEvidence,A.DefaultEnvironmentEvidence,A.ViewEnvironmentEvidence,A.UniqueEnvironmentEvidence};
+        var preserveTargetCoverage=preserveGlobals.Append(PreserveMarker(mixedOld[0].Column.Key)).Append("target unrelated");
+        var preserveSourceCoverage=preserveGlobals.Concat(new[]{PreserveMarker(prefix[0].Column.Key),PreserveMarker(preserveTail[0].Column.Key),PreserveMarker(preserveTail[2].Column.Key),PreserveProof(preserveTail[0].Column.Key),"source unrelated"});
+        var preserveLeft=CatalogSnapshot.Create(Engine.PostgreSql,common.Concat(preserveDefs.Select(CatalogCol)),preserveSourceCoverage);
+        var preserveRight=CatalogSnapshot.Create(Engine.PostgreSql,common.Concat(mixedOld.Select(CatalogCol)),preserveTargetCoverage);
+        var preserveDiffs=preserveTail.Select(c=>{var o=CatalogCol(c);return new Difference(o.Id,o.Key,ChangeAction.Add,o.Definition,null,true,null,[table.Id],[Risk.Locking]);}).ToImmutableArray();
+        var preserveReport=new ComparisonReport(Engine.PostgreSql,preserveLeft,preserveRight,preserveDiffs,[],SourceEndpoint:se,TargetEndpoint:te);
+        var preserveSelection=new SelectionRequest(preserveLeft.Fingerprint,preserveRight.Fingerprint,preserveDiffs.Select(d=>d.Id).Reverse().ToImmutableArray(),false,false,se,te);
+        foreach(var oldRows in new[]{mixedValues,ImmutableArray<ImmutableArray<NativeScalarValue>>.Empty})
+        {
+            var actual=MixedRows(mixedTarget,oldRows);var d=A.BindPreserveHistoryDefaultDraft(preserveReport,preserveSelection,A.PreserveNewNullableHistoryIntent,preserveSource,mixedTarget,actual);
+            Check(d is {CanApply:false}&&!A.PreserveNewNullableHistoryNativeQualified&&d.Intent=="preserve_new_nullable_rows_as_null"&&d.Cells.Length==3&&
+                d.Cells.All(c=>c.AddSql.EndsWith(" NULL;",StringComparison.Ordinal)&&!c.AddSql.Contains("DEFAULT",StringComparison.Ordinal)&&c.SetSql.Contains(" SET DEFAULT ",StringComparison.Ordinal))&&
+                d.Cells.Select(c=>c.Ordinal).SequenceEqual(Enumerable.Range(3,3))&&d.OldRows.RowCount==oldRows.Length,"explicit independent closed historical preservation, ordered nullable ADD then SET only");
+            Check(d!.ExpectedTarget.CoverageLimits.Contains(PreserveProof(preserveTail[0].Column.Key),StringComparer.Ordinal)&&!d.Intermediate.CoverageLimits.Contains(PreserveProof(preserveTail[0].Column.Key),StringComparer.Ordinal)&&
+                d.Intermediate.CoverageLimits.Contains(PreserveMarker(preserveTail[0].Column.Key),StringComparer.Ordinal)&&d.ExpectedTarget.CoverageLimits.Contains("target unrelated",StringComparer.Ordinal)&&!d.ExpectedTarget.CoverageLimits.Contains("source unrelated",StringComparer.Ordinal),"exact intermediate no-default vs final current DEFAULT coverage preserved");
+            Check(A.BindPreserveHistoryDefaultDraft(preserveReport,preserveSelection,"fill_new_nullable_rows_with_default",preserveSource,mixedTarget,actual) is null&&
+                A.BindPreserveHistoryDefaultDraft(preserveReport,preserveSelection,"",preserveSource,mixedTarget,actual) is null&&
+                A.BindPreserveHistoryDefaultDraft(preserveReport,preserveSelection with{ObjectIds=preserveSelection.ObjectIds.RemoveAt(0)},A.PreserveNewNullableHistoryIntent,preserveSource,mixedTarget,actual) is null&&
+                A.BindPreserveHistoryDefaultDraft(preserveReport,preserveSelection,A.PreserveNewNullableHistoryIntent,preserveSource,mixedTarget,actual with{Digest=H("forged rows")}) is null,"absent/other intent, partial selection or detached full rows rejected");
+            var expectedRows=oldRows.Select(r=>r.AddRange(Enumerable.Repeat(NativeScalarValue.Null,3))).ToImmutableArray();
+            ImmutableArray<A.DefaultColumn> middleDefs=[..mixedOld,..preserveTail.Select(c=>NoDefault(c.Column with{NativeSha256=H("middle "+c.Column.Key.Id)}))];
+            var middle=Table(Scope(false,middleDefs),middleDefs,"dst");
+            ImmutableArray<A.DefaultColumn> finalDefs=[..mixedOld,..PreserveTail("dst").Select(c=>c with{Historical=missing,Missing=(c.Column.Extra is not null?X.DecodeMissing(c.Column.Native,missing):L.DecodeMissing(c.Column.Native,missing))!,Digest=H("preserve final "+c.Column.Key.Id)})];
+            var final=Table(Scope(false,finalDefs),finalDefs,"dst");
+            var actualMiddle=CatalogSnapshot.Create(Engine.PostgreSql,common.Concat(middleDefs.Select(CatalogCol)),d.Intermediate.CoverageLimits);
+            var actualFinal=CatalogSnapshot.Create(Engine.PostgreSql,common.Concat(finalDefs.Select(CatalogCol)),d.ExpectedTarget.CoverageLimits);
+            Check(actualMiddle.Fingerprint==d.Intermediate.Fingerprint&&actualFinal.Fingerprint==d.ExpectedTarget.Fingerprint&&
+                d.IntermediateMatches(actualMiddle,middle,MixedRows(middle,expectedRows))&&d.After(actualFinal,final,MixedRows(final,expectedRows)),"both independently formed catalog stages exactly retain all old cells plus NEW historical NULLs and final no missing values");
+            Check(!d.IntermediateMatches(d.ExpectedTarget,final,MixedRows(final,expectedRows))&&!d.After(d.Intermediate,middle,MixedRows(middle,expectedRows))&&
+                !d.After(d.ExpectedTarget,final with{Columns=final.Columns.SetItem(2,final.Columns[2] with{Historical=preserveTail[0].Historical,Missing=preserveTail[0].Missing})},MixedRows(final,expectedRows))&&
+                !d.After(d.ExpectedTarget,final with{Raw=H("changed raw")},MixedRows(final,expectedRows)),"cannot skip intermediate or substitute source historical missing bytes/raw drift");
+            if(!oldRows.IsEmpty)Check(!d.After(d.ExpectedTarget,final,MixedRows(final,expectedRows.SetItem(0,expectedRows[0].SetItem(2,Bytes("00000007"))))),"normal ADD DEFAULT historical fill cannot satisfy explicit preserve-NULL contract");
+        }
     }
     internal static void Run()
     {

@@ -8,11 +8,13 @@ public sealed partial class PostgreSqlAdapter
     // TOAST identity, date/UUID special identity/index markers or constraints.
     // Every predicted integer marker is independently observed both before
     // and after; never accept an actual catalog merely because its objects match.
-    internal static CatalogSnapshot? ProjectMixedAdditionalDefaultCoverage(ComparisonReport report,MixedAdditionalDefaultDraft draft)
+    internal static CatalogSnapshot? ProjectMixedAdditionalDefaultCoverage(ComparisonReport report,MixedAdditionalDefaultDraft draft)=>
+        ProjectOrderedDefaultCoverage(report,draft.Source,draft.Target,draft.ExpectedObjects);
+    private static CatalogSnapshot? ProjectOrderedDefaultCoverage(ComparisonReport report,AdditionalDefaultTable source,AdditionalDefaultTable target,IEnumerable<CatalogObject> expectedObjects)
     {
         try
         {
-            var a=draft.Source.Scope;var b=draft.Target.Scope;
+            var a=source.Scope;var b=target.Scope;
             if(report.Engine!=Engine.PostgreSql||a.Table!=b.Table||(a.Toast is null)!=(b.Toast is null)||b.Columns.Length<2||
                 !a.Columns.All(c=>c.Extra is not null||c.Common?.Type.Kind is NativeScalarKind.SmallInt or NativeScalarKind.Int or NativeScalarKind.BigInt or NativeScalarKind.Boolean or NativeScalarKind.Text or NativeScalarKind.Bytea))return null;
             var globals=new[]{CheckEnvironmentEvidence,DefaultEnvironmentEvidence,ViewEnvironmentEvidence,UniqueEnvironmentEvidence};
@@ -31,16 +33,16 @@ public sealed partial class PostgreSqlAdapter
                 }
                 return true;
             }
-            if(!Observed(report.Source,draft.Source)||!Observed(report.Target,draft.Target))return null;
+            if(!Observed(report.Source,source)||!Observed(report.Target,target))return null;
             var additions=new List<string>();
-            foreach(var c in draft.Source.Columns.Skip(draft.Target.Columns.Length))
+            foreach(var c in source.Columns.Skip(target.Columns.Length))
             {
                 var key=c.Column.Key;
                 if(c.Column.Common is {} common&&NativeScalarContract.IsInteger(common.Type.Kind)&&a.Toast is null)additions.Add(IndependentDefaultColumnEvidence(key));
                 if(c.Column.Common?.Type.Kind==NativeScalarKind.Int&&DefaultEvidence(key,c.Current?.DeparsedExpression) is {} proof)additions.Add(proof);
             }
             if(additions.Any(m=>report.Target.CoverageLimits.Contains(m,StringComparer.Ordinal)))return null;
-            return CatalogSnapshot.Create(Engine.PostgreSql,draft.ExpectedObjects,report.Target.CoverageLimits.Concat(additions));
+            return CatalogSnapshot.Create(Engine.PostgreSql,expectedObjects,report.Target.CoverageLimits.Concat(additions));
         }
         catch(Exception e) when(e is ArgumentException or InvalidOperationException or KeyNotFoundException or System.Text.Json.JsonException){return null;}
     }
