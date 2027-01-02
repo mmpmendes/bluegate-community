@@ -578,6 +578,10 @@ ORDER BY s.name,t.name;
             .Select(o=>SqlServerNativeNullabilityReview.Candidate(ac,bc,o.Key)).OfType<SqlServerDirectNullabilityContract.Proposal>().ToDictionary(c=>c.Column.Id,StringComparer.Ordinal):
             new Dictionary<string,SqlServerDirectNullabilityContract.Proposal>(StringComparer.Ordinal);
         foreach(var c in nativeDirectNullability.Values)explained.Add(c.Table.Id);
+        var additionalDirectNullability=proven?am.Values.Where(o=>o.Key.Kind==ObjectKind.Column&&bm.ContainsKey(o.Id)&&o.Definition!=bm[o.Id].Definition)
+            .Select(o=>SqlServerAdditionalDirectNullability.Analyze(ac,bc,o.Key)).OfType<SqlServerAdditionalDirectNullability.Proposal>().ToDictionary(c=>c.Column.Id,StringComparer.Ordinal):
+            new Dictionary<string,SqlServerAdditionalDirectNullability.Proposal>(StringComparer.Ordinal);
+        foreach(var c in additionalDirectNullability.Values)explained.Add(c.Table.Id);
         foreach(var table in am.Values.Where(o=>proven&&o.Key.Kind==ObjectKind.Table&&bm.ContainsKey(o.Id)))
         {
             var cols=am.Values.Where(o=>o.Key.Kind==ObjectKind.Column&&o.Key.Schema==table.Key.Schema&&o.Key.Parent==table.Key.Name&&!bm.ContainsKey(o.Id)).ToArray();
@@ -681,6 +685,11 @@ ORDER BY s.name,t.name;
             if(drops.ContainsKey(id))
             {
                 diffs.Add(new(id,key,action,null,b?.Definition,true,null,[],[Risk.Locking,Risk.Dependency,Risk.Security,Risk.PossibleDataLoss],null,"Verified independent DESTRUCTIVE drop export only (manual review)"));
+                continue;
+            }
+            if(additionalDirectNullability.TryGetValue(id,out var extraNullability))
+            {
+                diffs.Add(new(id,key,action,extraNullability.Sql,b?.Definition,true,null,[],[Risk.Locking,Risk.Dependency,Risk.Security],null,SqlServerAdditionalDirectNullReview.DraftLabel));
                 continue;
             }
             if(nativeDirectNullability.TryGetValue(id,out var nativeNullability))
@@ -1322,6 +1331,8 @@ ORDER BY s.name,t.name;
             return SqlServerAdditionalAppendReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerAppendNullableColumns.DraftLabel))
             return SqlServerAppendNullableReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
+        if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerAdditionalDirectNullReview.DraftLabel))
+            return SqlServerAdditionalDirectNullReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerNativeNullabilityReview.DraftLabel))
             return SqlServerNativeNullabilityReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerNativeWideningReview.DraftLabel))

@@ -78,6 +78,23 @@ internal static class AdditionalDirectNullabilityOffline
             var selection=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[column.Id],SourceEndpoint:report.SourceEndpoint,TargetEndpoint:report.TargetEndpoint);
             var r=D.Bind(report,selection,proposal,a,b);
             Check(r is {CanApply:false}&&D.Accepts(r,new(r.Digest,true,true,true))&&!D.Accepts(r,new(r.Digest,true,false,true))&&D.Post(r,after),"closed native direct witness, exact approval and preserved tuple/physical identities "+c.Type);
+            // The closed normal Web route takes precedence over any
+            // broad but unproved finite/MAX direct recognizer. An ordinary
+            // detached or relabelled plan never creates a writer handle.
+            var state=SqlServerAdapter.CatalogOnly(src,dst,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",a.Graph.Physical,b.Graph.Physical);
+            var routed=state.Report;var req=new SelectionRequest(routed.SourceFingerprint,routed.TargetFingerprint,[column.Id],SourceEndpoint:routed.SourceEndpoint,TargetEndpoint:routed.TargetEndpoint);
+            var delta=routed.Differences.Single(x=>x.Key==column);
+            var plan=SqlServerAdapter.PlanCatalog(state,req);
+            Check(delta.SelectionGranularity==SqlServerAdditionalDirectNullReview.DraftLabel&&plan.Script.Contains(proposal.Sql,StringComparison.Ordinal)&&plan.Script.Contains("Application-only review",StringComparison.Ordinal)&&
+                SqlServerAdditionalDirectNullReview.IsScope(plan)&&SqlServerNativeNullabilityReview.IsScope(plan)&&SqlServerNativeNullabilityReview.OwnsSelection(plan,routed)&&
+                !SqlServerNativeFillReview.OwnsSelection(plan,routed)&&SqlServerNativeNullabilityReview.Prepare(plan,routed)is null,
+                "additional direct Web route owns exact guarded draft, not legacy or historical fill "+c.Type);
+            var forged=plan with{Changes=plan.Changes.Select(x=>x with{SelectionGranularity=SqlServerAdditionalDirectNullReview.ApplyLabel}).ToImmutableArray()};
+            var relabelled=plan with{Changes=plan.Changes.Select(x=>x with{SelectionGranularity=null}).ToImmutableArray()};
+            var detached=SqlServerNativeNullabilityExecution.Additional(new(forged,r!));
+            Check(!SqlServerAdditionalDirectNullReview.WebQualified(proposal)&&!detached.Admitted&&!detached.MatchesPlan(forged)&&SqlServerNativeNullabilityReview.Prepare(forged,routed)is null&&
+                SqlServerNativeNullabilityReview.OwnsSelection(relabelled,routed)&&SqlServerNativeNullabilityReview.Prepare(relabelled,routed)is null,
+                "closed opaque Web admission cannot be bypassed by detached candidate or relabelled generic plan "+c.Type);
             Check(D.Bind(report,selection,proposal,a,b with{SelectedNulls=1})is null&&D.Bind(report,selection with{TargetFingerprint="stale"},proposal,a,b)is null&&
                 !D.Post(r!,after with{Layout=ModelJson.Hash("changed")})&&!D.Post(r!,after with{Security=ModelJson.Hash("changed")})&&!D.Post(r!,after with{Counters=ModelJson.Hash("changed")})&&
                 !D.Post(r!,after with{Graph=after.Graph with{Native=after.Graph.Native with{Partitions=[new(0,1,999,999,0)]}}})&&!D.Post(r!,after with{Rows=N.CanonicalRows(new IReadOnlyList<byte[]?>[]{new byte[]?[]{new byte[8],[0]}},2)!}),

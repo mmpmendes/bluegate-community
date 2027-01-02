@@ -7,7 +7,7 @@ No DEFAULT, fill, conversion, rebuild, incident graph, explicit table/schema
 ACL, indexes or statistics is admitted. A pre-existing NULL on a tightening
 is rejected before dispatch, never filled. The same-type native contract is
 separate from existing finite direct-nullability gates and does not change
-them. This is native-lab-only; it is not publicly applicable or Web-qualified.
+them. A dedicated closed normal Web review is prepared; neither public nor Web execution is admitted.
 
 The native observer binds actual builtin system/user type IDs, length,
 precision, scale, codepage, collation and nullable metadata. Real/float,
@@ -48,12 +48,37 @@ BLUEGATE_SQL_ADDITIONAL_DIRECT_NATIVE_ONLY=1 python3 -B -u tests/security/sql_ad
 subset. The receipt must contain actual commit/recompare and rollback checks
 for every positive case, independent negative rejection, no mutation outside
 the scope, and exact cleanup/build/source proof. No native run has occurred in
-this preparation branch. There is intentionally no normal Web admission yet;
-only after native proof should a separate narrowly selected Web review and
-opaque execution be bound into the direct-nullability dispatcher. A future
-Web lab must verify exact checked commands, separate writer/backup/consumed
-consent, all historical data and physical/native metadata, and the same
-independently restored source/target scopes.
+this preparation branch. The dedicated normal Web review is independently gated by
+`SqlServerAdditionalDirectNullReview.WebQualified`. Existing direct and
+historical fill labels and gates stay separate. A comparison recognizes
+only the exact additional contract; planning has a guarded script and
+opaque review digest. Web preparation, fresh comparison and dispatch require
+the registered unconsumed plan, exact hashes/native database identities and
+the same typed single-column operation. The writer principal is observed
+and bound before execution, checked under the same held table lock immediately
+before the command, and re-observed before commit. No generic fallback or
+permission change is permitted. Independent destination reader readback
+checks the committed result. The ordinary reviewed/backup/maintenance guards
+and separate-writer authorization are unchanged.
+
+The Web gate remains false. After independently passing native proofs, open
+only the actually proved families/directions in an isolated Web trial and
+run the dedicated ordinary Web API fixture. It reuses the full native
+oracle, checks the exact guarded commands and consumed approval, denies
+missing backup/maintenance, same reader and insufficient writer, validates
+recomparison, independent backup, all row values including complete MAX
+chunks and unchanged ACL/physical metadata, statistics and future NULL
+behavior. The incompatible historical NULL case must not dispatch any write.
+No Web test was executed from this preparation branch.
+
+```sh
+BLUEGATE_F1_SQL_ADDITIONAL_DIRECT_WEB_ONLY=1 python3 -B -u tests/security/sql_additional_direct_null_normal_web.py --mode admitted --candidate "$PWD" --src "$(git rev-parse HEAD:src)" --batch-snapshots
+```
+
+Use `--mode closed` for a no-write qualification of closed presentation,
+or exact pinned `--case` values to restrict the admitted matrix. Final Web
+admission requires the matching complete successful receipt and full
+integrated regression/CI; a native pass alone cannot confer public support.
 
 ## Widening boundary
 

@@ -95,9 +95,9 @@ internal static class SqlServerNativeNullabilityReview
         return (kind is NativeScalarKind.TinyInt or NativeScalarKind.SmallInt or NativeScalarKind.Int or NativeScalarKind.BigInt)&&
             SqlServerNullabilityExport.Build(source,target,_=>"-- legacy logical recognition").ContainsKey(column.Id)?null:p;
     }
-    internal static bool IsScope(ExportPlan p)=>Drafts.TryGetValue(p,out _)||Qualified.TryGetValue(p,out _)||
+    internal static bool IsScope(ExportPlan p)=>SqlServerAdditionalDirectNullReview.IsScope(p)||Drafts.TryGetValue(p,out _)||Qualified.TryGetValue(p,out _)||
         p.Changes.Any(c=>c.SelectionGranularity is DraftLabel or ApplyLabel);
-    internal static bool OwnsSelection(ExportPlan p,ComparisonReport report)=>IsScope(p)||p.Engine==Engine.SqlServer&&report.Source.Objects.Any(o=>o.Key is {Kind:ObjectKind.Column,Parent:not null}&&
+    internal static bool OwnsSelection(ExportPlan p,ComparisonReport report)=>SqlServerAdditionalDirectNullReview.OwnsSelection(p,report)||IsScope(p)||p.Engine==Engine.SqlServer&&report.Source.Objects.Any(o=>o.Key is {Kind:ObjectKind.Column,Parent:not null}&&
         (p.Included.Contains(o.Id)||p.Included.Contains(new ObjectKey(ObjectKind.Table,o.Key.Schema,o.Key.Parent).Id))&&
         Candidate(report.Source,report.Target,o.Key) is not null);
 
@@ -130,6 +130,7 @@ internal static class SqlServerNativeNullabilityReview
     }
     internal static async Task<ExportPlan> Qualify(ExportPlan p,string source,string target,CancellationToken token)
     {
+        if(SqlServerAdditionalDirectNullReview.IsScope(p))return await SqlServerAdditionalDirectNullReview.Qualify(p,source,target,token);
         if(!Drafts.TryGetValue(p,out var draft)||!ReferenceEquals(p,draft.Plan)||
             Candidate(draft.Report.Source,draft.Report.Target,draft.Column) is not {} proposal||!Admitted(proposal))return p;
         try
@@ -152,6 +153,7 @@ internal static class SqlServerNativeNullabilityReview
 
     internal static SqlServerNativeNullabilityExecution? Prepare(ExportPlan p,ComparisonReport report)
     {
+        if(SqlServerAdditionalDirectNullReview.IsScope(p))return SqlServerAdditionalDirectNullReview.Prepare(p,report);
         if(!Qualified.TryGetValue(p,out var bound)||!BoundAdmitted(bound)||!ReferenceEquals(bound.Plan,p)||
             p.Engine!=Engine.SqlServer||report.Engine!=p.Engine||p.DestructiveAllowed||!p.AddedDependencies.IsEmpty||
             p.SourceEndpoint!=report.SourceEndpoint||p.TargetEndpoint!=report.TargetEndpoint||p.SourceFingerprint!=report.SourceFingerprint||p.TargetFingerprint!=report.TargetFingerprint||
@@ -176,25 +178,38 @@ internal static class SqlServerNativeNullabilityReview
         SqlServerNativeDirectNullability.Digest(old.Native)==SqlServerNativeDirectNullability.Digest(next.Native);
 }
 
-internal sealed class SqlServerNativeNullabilityExecution(SqlServerNativeNullabilityReview.Bound bound)
+internal sealed class SqlServerNativeNullabilityExecution
 {
-    internal ObjectKey Table=>bound.Native.Contract.Proposal.Table;
-    internal ObjectKey Column=>bound.Native.Contract.Proposal.Column;
-    internal string Sql=>bound.Native.Contract.Proposal.Sql;
-    internal ImmutableArray<CatalogObject> Expected=>bound.Native.Contract.Proposal.ExpectedSelected;
-    internal string EvidenceSha256=>SqlServerNativeDirectNullability.Digest(bound.Native);
-    internal bool Tightening=>bound.Native.Contract.Proposal.RequiresNoHistoricalNulls;
-    internal bool Admitted=>SqlServerNativeNullabilityReview.BoundAdmitted(bound);
-    internal bool MatchesPlan(ExportPlan p)=>SqlServerNativeNullabilityReview.Matches(bound,p);
-    internal bool MatchesPhysical(ObservedSqlDatabase a,ObservedSqlDatabase b)=>bound.Native.Source.Acl.Physical.Identity==a&&bound.Native.Target.Acl.Physical.Identity==b;
-    internal async Task<SqlServerNativeDirectNullability.Witness> VerifyBefore(SqlConnection source,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
+    readonly SqlServerNativeNullabilityReview.Bound? bound;
+    readonly SqlServerAdditionalDirectNullReview.Bound? extra;
+    internal SqlServerNativeNullabilityExecution(SqlServerNativeNullabilityReview.Bound value)=>bound=value;
+    private SqlServerNativeNullabilityExecution(SqlServerAdditionalDirectNullReview.Bound value)=>extra=value;
+    internal static SqlServerNativeNullabilityExecution Additional(SqlServerAdditionalDirectNullReview.Bound value)=>new(value);
+    internal ObjectKey Table=>bound?.Native.Contract.Proposal.Table??extra!.Review.Proposal.Table;
+    internal ObjectKey Column=>bound?.Native.Contract.Proposal.Column??extra!.Review.Proposal.Column;
+    internal string Sql=>bound?.Native.Contract.Proposal.Sql??extra!.Review.Proposal.Sql;
+    internal ImmutableArray<CatalogObject> Expected=>bound?.Native.Contract.Proposal.ExpectedSelected??extra!.Review.Proposal.ExpectedSelected;
+    internal string EvidenceSha256=>bound is not null?SqlServerNativeDirectNullability.Digest(bound.Native):extra!.Review.Digest;
+    internal bool Tightening=>bound?.Native.Contract.Proposal.RequiresNoHistoricalNulls??extra!.Review.Proposal.Tighten;
+    internal bool Admitted=>bound is not null?SqlServerNativeNullabilityReview.BoundAdmitted(bound):SqlServerAdditionalDirectNullReview.BoundAdmitted(extra!);
+    internal bool MatchesPlan(ExportPlan p)=>bound is not null?SqlServerNativeNullabilityReview.Matches(bound,p):SqlServerAdditionalDirectNullReview.Matches(extra!,p);
+    internal bool MatchesPhysical(ObservedSqlDatabase a,ObservedSqlDatabase b)=>bound is not null?
+        bound.Native.Source.Acl.Physical.Identity==a&&bound.Native.Target.Acl.Physical.Identity==b:extra!.Review.Source.Graph.Physical.Identity==a&&extra.Review.Target.Graph.Physical.Identity==b;
+    internal sealed record Witness(SqlServerNativeDirectNullability.Witness? Existing,SqlServerAdditionalDirectNullability.Witness? Additional);
+    internal async Task<Witness> VerifyBefore(SqlConnection source,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
     {
-        if(!Admitted||!bound.Consume())
+        if(!Admitted||!(bound?.Consume()??extra!.Consume()))
             throw new PlanBlockedException("native_direct_nullability_review","Exact unconsumed direct nullability review required.");
-        return await SqlServerNativeDirectNullability.VerifyBefore(bound.Native,source,st,writer,wt,token);
+        if(bound is not null)return new(await SqlServerNativeDirectNullability.VerifyBefore(bound.Native,source,st,writer,wt,token),null);
+        var a=extra!.Review;return new(null,await SqlServerAdditionalDirectNullability.VerifyBefore(a,new(a.Digest,true,true,true),source,st,writer,wt,token));
     }
-    internal async Task CheckBoundary(SqlServerNativeDirectNullability.Witness w,SqlConnection source,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
+    internal async Task CheckBoundary(Witness witness,SqlConnection source,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
     {
+        if(extra is not null&&witness.Additional is {} aw&&witness.Existing is null)
+        {
+            await SqlServerAdditionalDirectNullability.CheckBoundary(extra.Review,aw,source,st,writer,wt,token);return;
+        }
+        if(bound is null||witness.Existing is not {} w||witness.Additional is not null)throw new PlanBlockedException("native_direct_nullability_witness","Exact locked native direct nullability witness required.");
         var r=bound.Native;var p=r.Contract.Proposal;
         if(!ReferenceEquals(w.Review,r)||w.Writer!=writer||w.Transaction!=wt||st.Connection!=source||w.Verified is not null)
             throw new PlanBlockedException("native_direct_nullability_witness","Exact locked native direct nullability witness required.");
@@ -205,8 +220,10 @@ internal sealed class SqlServerNativeNullabilityExecution(SqlServerNativeNullabi
             !SqlServerDirectNullabilityContract.WriterMatches(r.Contract,b.Acl)||!SqlServerNativeDirectNullability.SameRows(p.Before,w.Rows,rows))
             throw new PlanBlockedException("native_direct_nullability_boundary","Exact source, native target, permissions or historical values changed before direct ALTER.");
     }
-    internal Task VerifyAfter(SqlServerNativeDirectNullability.Witness w,SqlConnection source,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)=>
-        SqlServerNativeDirectNullability.VerifyAfter(bound.Native,w,source,st,writer,wt,token);
-    internal Task VerifyCommitted(SqlServerNativeDirectNullability.Witness w,SqlConnection read,SqlTransaction tx,CancellationToken token)=>
-        SqlServerNativeDirectNullability.VerifyCommitted(bound.Native,w,read,tx,token);
+    internal Task VerifyAfter(Witness w,SqlConnection source,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)=>
+        bound is not null&&w.Existing is {} ew&&w.Additional is null?SqlServerNativeDirectNullability.VerifyAfter(bound.Native,ew,source,st,writer,wt,token):
+        extra is not null&&w.Additional is {} aw&&w.Existing is null?SqlServerAdditionalDirectNullability.VerifyAfter(extra.Review,aw,source,st,writer,wt,token):throw new PlanBlockedException("native_direct_nullability_witness","Exact locked native direct nullability witness required.");
+    internal Task VerifyCommitted(Witness w,SqlConnection read,SqlTransaction tx,CancellationToken token)=>
+        bound is not null&&w.Existing is {} ew&&w.Additional is null?SqlServerNativeDirectNullability.VerifyCommitted(bound.Native,ew,read,tx,token):
+        extra is not null&&w.Additional is {} aw&&w.Existing is null?SqlServerAdditionalDirectNullability.VerifyReadback(extra.Review,aw,read,tx,false,token):throw new PlanBlockedException("native_direct_nullability_witness","Exact locked native direct nullability witness required.");
 }

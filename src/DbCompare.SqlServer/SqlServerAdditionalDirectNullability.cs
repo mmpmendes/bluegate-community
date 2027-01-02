@@ -29,9 +29,9 @@ internal static class SqlServerAdditionalDirectNullability
         int used;internal bool Consume()=>Interlocked.CompareExchange(ref used,1,0)==0;
     }
     internal sealed record Approval(string Digest,bool Reviewed,bool BackupConfirmed,bool MaintenanceConfirmed);
-    internal sealed class Witness(Review review,SqlConnection writer,SqlTransaction transaction)
+    internal sealed class Witness(Review review,SqlConnection writer,SqlTransaction transaction,string principal)
     {
-        internal Review Review{get;}=review;internal SqlConnection Writer{get;}=writer;internal SqlTransaction Transaction{get;}=transaction;internal Side? Verified{get;set;}
+        internal Review Review{get;}=review;internal SqlConnection Writer{get;}=writer;internal SqlTransaction Transaction{get;}=transaction;internal string Principal{get;}=principal;internal Side? Verified{get;set;}
     }
     const int MaxRows=10000;const long MaxBytes=8L*1024*1024;
     static readonly string Projection=ModelJson.Hash("sql_additional_direct_complete_native_bytes_v1");
@@ -96,6 +96,7 @@ internal static class SqlServerAdditionalDirectNullability
             string.Join(" AND ",new[]{"database_permissions","database_principals","database_role_members","allocation_units","partitions"}.Select(n=>"HAS_PERMS_BY_NAME('sys."+n+"','OBJECT','SELECT')=1"))+
             " AND SUSER_SID()=SUSER_SID(ORIGINAL_LOGIN()) AND HAS_PERMS_BY_NAME(@table,'OBJECT','SELECT')=1"+
             (writer?" AND XACT_STATE()=1 AND IS_SRVROLEMEMBER('sysadmin')=0 AND IS_MEMBER('db_owner')=0 AND HAS_PERMS_BY_NAME(NULL,NULL,'CONTROL SERVER')=0 AND HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CONTROL')=0 AND HAS_PERMS_BY_NAME(@table,'OBJECT','ALTER')=1":"")+
+            (writer&&p.Tighten?" AND HAS_PERMS_BY_NAME(@table,'OBJECT','UPDATE')=1":"")+
             " THEN 1 ELSE 0 END,CONVERT(varchar(256),SUSER_SID(ORIGINAL_LOGIN()),2),DATABASE_PRINCIPAL_ID(),ORIGINAL_LOGIN(),USER_NAME();";
         await using var q=Query(db,tx,guard);q.Parameters.Add("@table",SqlDbType.NVarChar,517).Value=Qualified(p.Table);
         await using var r=await q.ExecuteReaderAsync(ct);if(!await r.ReadAsync(ct)||r.GetInt32(0)!=1||Enumerable.Range(1,4).Any(r.IsDBNull))return null;
@@ -184,17 +185,23 @@ SELECT object_id,CONVERT(varchar(100),current_value) AS current_value,CONVERT(va
     {
         Need(Accepts(r,approval)&&r.Consume()&&src!=writer&&st.Connection==src&&wt.Connection==writer&&wt.IsolationLevel==IsolationLevel.Serializable,"additional_direct_consent");
         var p=r.Proposal;var b=await Read(writer,wt,p,r.TargetCatalog,p.Before,true,ct);var a=await Read(src,st,p,r.SourceCatalog,p.After,false,ct);
-        Need(Same(r.Source,a)&&b is not null&&b.Principal!=r.Target.Principal&&Same(r.Target,b,false)&&(!p.Tighten||b.SelectedNulls==0),"additional_direct_stale");return new(r,writer,wt);
+        Need(Same(r.Source,a)&&b is not null&&b.Principal!=r.Target.Principal&&Same(r.Target,b,false)&&(!p.Tighten||b.SelectedNulls==0),"additional_direct_stale");return new(r,writer,wt,b!.Principal);
+    }
+    internal static async Task CheckBoundary(Review r,Witness w,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken ct)
+    {
+        Need(w.Review==r&&w.Writer==writer&&w.Transaction==wt&&w.Verified is null&&st.Connection==src,"additional_direct_witness");var p=r.Proposal;
+        var a=await Read(src,st,p,r.SourceCatalog,p.After,false,ct);var b=await Read(writer,wt,p,r.TargetCatalog,p.Before,true,ct);
+        Need(Same(r.Source,a)&&b is not null&&b.Principal==w.Principal&&Same(r.Target,b,false)&&(!p.Tighten||b.SelectedNulls==0),"additional_direct_boundary");
     }
     internal static async Task VerifyAfter(Review r,Witness w,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken ct)
     {
         Need(w.Review==r&&w.Writer==writer&&w.Transaction==wt&&w.Verified is null,"additional_direct_witness");var p=r.Proposal;
         var a=await Read(src,st,p,r.SourceCatalog,p.After,false,ct);var b=await Read(writer,wt,p,p.ExpectedTarget,p.After,true,ct);
-        Need(Same(r.Source,a)&&Post(r,b),"additional_direct_postcondition");w.Verified=b;
+        Need(Same(r.Source,a)&&b is not null&&b.Principal==w.Principal&&Post(r,b),"additional_direct_postcondition");w.Verified=b;
     }
     internal static async Task VerifyReadback(Review r,Witness w,SqlConnection db,SqlTransaction tx,bool rollback,CancellationToken ct)
     {
         var p=r.Proposal;var actual=await Read(db,tx,p,rollback?r.TargetCatalog:p.ExpectedTarget,rollback?p.Before:p.After,false,ct);
-        Need(w.Review==r&&w.Verified is not null&&(rollback?Same(r.Target,actual):Post(r,actual)&&Same(w.Verified,actual,false)),rollback?"additional_direct_rollback":"additional_direct_commit");
+        Need(w.Review==r&&w.Verified is not null&&(rollback?Same(r.Target,actual):actual is not null&&actual.Principal==r.Target.Principal&&Post(r,actual)&&Same(w.Verified,actual,false)),rollback?"additional_direct_rollback":"additional_direct_commit");
     }
 }
