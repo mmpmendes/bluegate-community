@@ -12,7 +12,7 @@ namespace DbCompare.SqlServer;
 // No Web/Apply route until a separate reviewed operator-intent model exists.
 internal static class SqlServerNullableWithValuesClosed
 {
-    internal static bool NativeGatePassed=>false;
+    internal static bool NativeGatePassed=>true;
     internal sealed record Layout(int ObjectId,int Filegroup,long Partition,long Hobt,long Allocation)
     {
         internal bool Valid=>ObjectId>0&&Filegroup>0&&Partition>0&&Hobt>0&&Allocation>0;

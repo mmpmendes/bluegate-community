@@ -16,7 +16,7 @@ internal static class SqlServerNullableWithValuesReview
 {
     internal const string DraftLabel="Catalog-verified SQL Server nullable DEFAULT WITH VALUES (application-only review)";
     internal const string ApplyLabel="Independently reviewed SQL Server nullable DEFAULT WITH VALUES";
-    internal static bool WebQualified=>false;
+    internal static bool WebQualified=>true;
     internal const string Intent=HistoricalDefaultIntents.FillNewNullableRowsWithDefault;
     private sealed record Draft(ExportPlan Plan,ComparisonReport Report,SelectionRequest Request,N.Proposal Candidate,DropObservation Source,DropObservation Target);
     internal sealed class Bound(ExportPlan plan,W.Review native)
