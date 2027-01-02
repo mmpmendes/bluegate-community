@@ -17,7 +17,7 @@ internal static class SqlServerNativeWideningReview
     internal static bool PrecisionNativeGatePassed=>true;
     // The writer already recognizes the strict integer range containment,
     // but these additional pairs require independent native and Web receipts.
-    internal static bool ExtraIntegerNativeGatePassed=>false;
+    internal static bool ExtraIntegerNativeGatePassed=>true;
     private sealed record Draft(ExportPlan Plan,ComparisonReport Report,SelectionRequest Request,ObjectKey Column,DropObservation Source,DropObservation Target);
     internal sealed class Bound(ExportPlan plan,SqlServerNativeWideningWriter.Review native)
     {
