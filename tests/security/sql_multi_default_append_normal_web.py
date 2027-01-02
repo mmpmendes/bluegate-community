@@ -54,8 +54,19 @@ def review(api,h,c,ids,admitted):
             h.check(isinstance(e,str) and str(c.required_cells) in e and all(x['column']+' = '+x['historicalValueSql'] in e for x in effects(c) if not x['historicalNull']),'user-visible required cell count and literal effects')
         else:h.check(not r.get('existingRowsEffect'),'nullable-only future DEFAULT does not request historical fill')
     return r
-def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup):
-    h=lab.h;src,dst=lab.names;results=[]
+def terminal_diagnostic(outcome,count):
+    # Fixed receipt fields only; never emit the outcome message, connection
+    # details, SQL or a review capability. All terminal predicates remain.
+    o=outcome if isinstance(outcome,dict) else {};state=o.get('state');code=o.get('code');n=o.get('changes')
+    known={'committed','rejected','rolled_back','unknown'}
+    safe=code if isinstance(code,str) and re.fullmatch(r'[A-Za-z0-9_:]{1,128}',code) else None
+    return {'expected':{'state':'committed','code':'ok','changes':count},
+        'actual':{'state':state if isinstance(state,str) and state in known else None,'code':safe,
+            'unrecognizedCodeSha256':hashlib.sha256(code.encode()).hexdigest() if isinstance(code,str) and safe is None else None,
+            'changes':n if type(n) is int and 0<=n<=1024 else None}}
+
+def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup,results=None):
+    h=lab.h;src,dst=lab.names;results=[] if results is None else results
     for c in cases:
         api.compare('ddl');rows=selected_rows(api,lab,c.name,c.selected);assert all(x['state']=='SourceOnly' for x in rows.values())
         ids=[rows[x]['differenceId'] or rows[x]['id'] for x in reversed(c.selected)]
@@ -78,7 +89,15 @@ def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup):
                 code,err=api.req('apply',bound_body(r,reader));h.check(code==409 and err.get('code')=='separate_writer','same reader denied before dispatch')
                 h.check(api.req('review')[1]['revisionId']==r['revisionId'] and lab.state_columns(dst,names)==initial,'predispatch failures retain review and original native rows/catalogue')
                 code,_=api.req('apply',bound_body(r,writer));h.check(code==202,'mixed normal Apply accepted')
-                outcome=api.wait()['applyOutcome']
+                outcome=api.wait()['applyOutcome'];terminal=terminal_diagnostic(outcome,len(ids))
+                if terminal['actual']!={**terminal['expected'],'unrecognizedCodeSha256':None}:
+                    observed=lab.state_columns(dst,names);cutoff=len(c.prefix)+len(c.selected)
+                    readback={'originalTargetExact':observed==initial,'originalSourceExact':lab.state_columns(src,names)==source,
+                        'originalRestoreExact':lab.state_columns(backup,names)==restored,'historicalRowsMatchExpected':lab.all_rows(dst,c.name)==expected,
+                        'physicalOriginalExact':lab.physical(dst,c.name)==original,'unrelatedExact':lab.unrelated(dst,c.name,names)==unselected,
+                        'selectedCatalogMatchesExpected':lab.ordered_columns(dst,c)==list(c.prefix)+list(c.selected) and lab.typed_catalog(dst,c,cutoff)==lab.typed_catalog(src,c,cutoff) and lab.check_associations(dst,c)}
+                    failure={'case':c.name,'state':'failed','terminal':terminal,'independentReadback':readback}
+                    results.append(failure);print('MIXED DEFAULT WEB TERMINAL DIAGNOSTIC '+json.dumps(failure,sort_keys=True),flush=True)
                 h.check(outcome['state']=='committed' and outcome['code']=='ok' and outcome['changes']==len(ids),'exact generic committed terminal and selected column count')
                 code,err=api.req('apply',bound_body(r,writer));h.check(code==409 and err.get('code')=='approval_invalid','exact consumed revision and effect cannot replay')
                 api.compare('ddl')
@@ -133,7 +152,7 @@ def main():
                     url=f'http://127.0.0.1:{port}';h.waitfor(lambda:urllib.request.urlopen(url,timeout=2).status==200,30);api=h.Api(url)
                     try:
                         reader=h.connection(engine,tp,'dbcmp_reader',h.READ);api.connect(engine,h.connection(engine,sp,'dbcmp_reader',h.READ),reader)
-                        results=exercise(api,lab,cases,names,a.mode,h.connection(engine,tp,OWNER,h.WRITE),reader,source,restored,backup)
+                        results=exercise(api,lab,cases,names,a.mode,h.connection(engine,tp,OWNER,h.WRITE),reader,source,restored,backup,results)
                     finally:api.close()
                 finally:
                     if server.poll() is None:server.terminate()
@@ -149,5 +168,5 @@ def main():
         receipt={'engine':engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
         if batcher is not None:receipt['snapshotBatching']=batcher.receipt()
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
-    assert len(results)==len(cases) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
+    assert len(results)==len(cases) and all(x.get('state')!='failed' for x in results) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()
