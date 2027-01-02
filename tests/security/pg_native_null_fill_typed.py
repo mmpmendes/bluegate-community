@@ -29,16 +29,18 @@ class FillLab(ColumnLab):
 SELECT a.attnum,a.attname,a.attacl FROM pg_attribute a WHERE a.attrelid='{n}'::regclass AND a.attnum>0 ORDER BY a.attnum;
 SELECT d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.deptype FROM pg_shdepend d WHERE d.classid='pg_class'::regclass AND d.objid='{n}'::regclass ORDER BY d.objsubid,d.refobjid,d.deptype;""")
     def raw_metadata(self,node,name,normalized=False):
-        n=self.qname(name);att="CASE WHEN a.attname='n' THEN to_jsonb(a)-ARRAY['attnotnull','attoptions'] ELSE to_jsonb(a) END" if normalized else "to_jsonb(a)"
+        n=self.qname(name);att="CASE WHEN a.attname='n' THEN to_jsonb(a)-ARRAY['attnotnull'] ELSE to_jsonb(a) END" if normalized else "to_jsonb(a)"
         return self.admin(node,f"""SELECT ({att})::text FROM pg_attribute a WHERE a.attrelid='{n}'::regclass ORDER BY a.attnum;
 SELECT to_jsonb(d)::text FROM pg_attrdef d WHERE d.adrelid='{n}'::regclass ORDER BY d.adnum;
 SELECT to_jsonb(d)::text FROM pg_depend d WHERE (d.classid='pg_class'::regclass AND d.objid='{n}'::regclass) OR (d.refclassid='pg_class'::regclass AND d.refobjid='{n}'::regclass) ORDER BY d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.refobjsubid,d.deptype;""")
     def history(self,node,name):
         n=self.qname(name)
-        return json.loads(self.admin(node,f"""SELECT jsonb_build_object('notnull',a.attnotnull,'version',a.attoptions,'missing',a.attmissingval::text,'hasMissing',a.atthasmissing,
+        return json.loads(self.admin(node,f"""SELECT jsonb_build_object('notnull',a.attnotnull,'version',a.attoptions,'attrXmin',a.xmin::text,'attrCtid',a.ctid::text,'defXmin',d.xmin::text,'defCtid',d.ctid::text,'missing',a.attmissingval::text,'hasMissing',a.atthasmissing,
  'defaultOid',d.oid,'default',pg_get_expr(d.adbin,d.adrelid,true),'rawDefault',d.adbin::text)::text
  FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum WHERE a.attrelid='{n}'::regclass AND a.attname='n';"""))
     def rows(self,node,name):return [json.loads(line) for line in self.all_rows(node,name).splitlines()]
+
+from pg_fill_native_attribute_revision import exact_fill_attribute_revision
 
 def canonical(rows):return sorted(json.dumps(r,sort_keys=True,separators=(',',':')) for r in rows)
 
@@ -86,9 +88,8 @@ def one(h,case,root,driver,out):
             h.check(result.returncode==0 and passed==12,case+' exact closed native NULL fill driver twelve PASS lines')
         actual=lab.rows(dst,case);now=lab.history(dst,case)
         h.check(canonical(actual)==canonical(expected) and all(r['n'] is not None for r in actual),'exact complete historical row effect, old non-NULLs/other cells/duplicates preserved')
-        h.check(now['notnull'] and not history['notnull'] and now['version']!=history['version'] and
-            {k:v for k,v in now.items() if k not in ('notnull','version')}=={k:v for k,v in history.items() if k not in ('notnull','version')},
-            'exact native default OID/tree and old missing history retained, only attnotnull generation changed')
+        h.check(exact_fill_attribute_revision(history,now),
+            'exact native default OID/tree/generation, stable attoptions and old missing history retained; attnotnull and actual xmin/ctid revised')
         h.check(lab.catalog(src,case)==lab.catalog(dst,case) and lab.raw_metadata(dst,case,True)==raw and
             lab.permissions(dst,case)==acl and lab.physical(dst,case)==physical,'logical compare and raw affected metadata/ACL/heap exactly preserved')
         h.check(tuple((n,lab.raw_metadata(dst,n),lab.all_rows(dst,n),lab.permissions(dst,n)) for n in NEG)==negatives and
