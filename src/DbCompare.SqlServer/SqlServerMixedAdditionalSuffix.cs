@@ -14,7 +14,7 @@ namespace DbCompare.SqlServer;
 // MAX and its compound physical effect stay reference-only.
 internal static class SqlServerMixedAdditionalSuffix
 {
-    internal static bool NativeGatePassed=>false;
+    internal static bool NativeGatePassed=>true;
     internal sealed record Entry(CatalogObject Raw,NativeScalarColumn? Finite,SqlServerAppendColumnType.Shape? FiniteShape,
         A.Shape? Extra,CatalogObject? Constraint,T.Literal? FiniteLiteral,E.Literal? ExtraLiteral,string Definition)
     {

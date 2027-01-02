@@ -16,7 +16,7 @@ internal static class SqlServerMixedAdditionalSuffixReview
 {
     internal const string DraftLabel="Catalog-verified mixed finite/additional native suffix (application-only review)";
     internal const string ApplyLabel="Independently reviewed SQL Server mixed finite/additional native suffix";
-    internal static bool WebQualified=>false;
+    internal static bool WebQualified=>true;
     internal sealed record Group(ObjectKey Table,ImmutableArray<CatalogObject> Columns,ImmutableArray<CatalogObject> Defaults,P.Proposal? Proposal)
     {
         internal bool Owns(string id)=>id==Table.Id||Columns.Any(x=>x.Id==id)||Defaults.Any(x=>x.Id==id);

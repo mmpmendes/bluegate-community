@@ -74,7 +74,7 @@ internal static class MixedAdditionalSuffixOffline
         var before=Snap([id,n]);var source=Snap([id,n,..suffix],defaults);
         var ids=suffix.Select(x=>x.Id).ToImmutableArray();
         var p=P.Project(source,before,Table,ids);
-        Check(p is {CanApply:false}&&!P.NativeGatePassed&&p.ExpectedTarget.Fingerprint==source.Fingerprint&&p.Added.Count(c=>c.Additional)==6&&
+        Check(p is {CanApply:false}&&P.NativeGatePassed&&p.ExpectedTarget.Fingerprint==source.Fingerprint&&p.Added.Count(c=>c.Additional)==6&&
             p.Added.Count(c=>!c.Additional)==2&&p.Added.Count(c=>!c.Nullable)==5&&p.Sql.Contains("[tail_real] real NOT NULL")&&
             p.Sql.Contains("[tail_vc] varchar(8) COLLATE "+utf8+" NOT NULL")&&!p.Sql.Contains("WITH VALUES"),
             "mixed discriminated exact finite/extra whole suffix single atomic statement no gate");
@@ -112,9 +112,9 @@ internal static class MixedAdditionalSuffixOffline
             "actual comparison owns whole mixed suffix and folds every named DEFAULT into the typed group");
         var webPlan=SqlServerAdapter.PlanCatalog(web,Request(web,ids.Reverse().ToArray()));
         Check(webPlan.Changes.Length==8&&webPlan.Script.Contains("Application-only review")&&webPlan.Script.Contains(p!.Sql)&&
-            !SqlServerMixedAdditionalSuffixReview.WebQualified&&SqlServerMixedAdditionalSuffixReview.IsScope(webPlan)&&
+            SqlServerMixedAdditionalSuffixReview.WebQualified&&SqlServerMixedAdditionalSuffixReview.IsScope(webPlan)&&
             SqlServerMixedAdditionalSuffixReview.Prepare(webPlan,web.Report) is null,
-            "actual mixed native guarded preview, closed independent Web gate and no generic execution");
+            "actual mixed native guarded preview, qualified independent Web gate and no generic execution");
         Check(Blocked(web,Request(web,ids.Skip(1).ToArray()))&&Blocked(web,Request(web,ids[0]))&&Blocked(web,Request(web,defaults[0].Id))&&
             Blocked(web,Request(web,Table.Id))&&Blocked(web,Request(web,ids.ToArray()) with{HistoricalDefaultIntent=HistoricalDefaultIntents.FillNewNullableRowsWithDefault}),
             "gap, partial, DEFAULT-only, whole parent, and alternate historical intent cannot split group");
