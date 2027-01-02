@@ -23,6 +23,8 @@ if(args is ["--integer-default-contract-offline"])return SqlServerIntegerDefault
 if(args is ["--typed-literal-default-offline"])return SqlServerTypedLiteralDefaultTests.Run();
 if(args is ["--required-empty-append-native-lab"])return await RequiredEmptyAppendNativeLab.Run();
 if(args is ["--append-nullable-native-lab"])return await AppendNullableNativeLab.Run();
+if(args is ["--mixed-additional-suffix-offline"])return MixedAdditionalSuffixOffline.Run();
+if(args is ["--mixed-additional-suffix-native-lab"])return await MixedAdditionalSuffixNativeLab.Run();
 if(args is ["--multi-default-append-native-lab"])return await MultiDefaultAppendNativeLab.Run();
 if(args is ["--append-nullable-offline"])return SqlServerAppendNullableColumnsOffline.Run();
 if(args is ["--native-widening-lab"])return await NativeWideningLab.Run();

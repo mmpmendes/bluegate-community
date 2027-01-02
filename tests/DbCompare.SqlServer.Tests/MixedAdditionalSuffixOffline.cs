@@ -1,0 +1,164 @@
+using System.Collections.Immutable;
+using System.Text.Json.Nodes;
+using DbCompare.Core;
+using DbCompare.SqlServer;
+using P=DbCompare.SqlServer.SqlServerMixedAdditionalSuffix;
+using N=DbCompare.SqlServer.SqlServerMixedAdditionalSuffixNative;
+using A=DbCompare.SqlServer.SqlServerAdditionalScalar;
+using G=DbCompare.SqlServer.SqlServerAppendNullableColumns;
+
+internal static class MixedAdditionalSuffixOffline
+{
+    static readonly ObjectKey Table=new(ObjectKind.Table,"dbo","bg_append_test");
+    static readonly ObjectKey Schema=new(ObjectKind.Schema,"dbo","dbo");
+    static CatalogObject Col(string name,int ordinal,string type="int",bool nullable=true,int bytes=4,int precision=10,int scale=0,string? collation=null,
+        bool identity=false,string? seed=null,string? increment=null,string? def=null)
+    {
+        var j=new JsonObject{["name"]=name,["ordinal"]=ordinal,["typeName"]=type,["typeSchema"]="sys",["max_length"]=bytes,["precision"]=precision,["scale"]=scale,
+            ["is_nullable"]=nullable,["collation_name"]=collation,["is_identity"]=identity,["identitySeed"]=seed,["identityIncrement"]=increment,
+            ["identityNotForReplication"]=identity?false:null,["defaultDefinition"]=def,["computedDefinition"]=null,["is_persisted"]=null,["encryption_type"]=null,
+            ["generated_always_type"]=0,["xml_collection_id"]=0,["is_ansi_padded"]=type is "varchar" or "nvarchar" or "char" or "nchar" or "binary" or "varbinary"};
+        foreach(var f in new[]{"has_bound_rule","has_legacy_default","is_computed","is_sparse","is_hidden","is_rowguidcol","is_filestream","is_column_set","is_masked","is_sensitive","has_user_statistics"})j[f]=false;
+        return new(new(ObjectKind.Column,"dbo",name,Table.Name),j.ToJsonString(),true,null,[Table.Id]);
+    }
+    static CatalogObject C(string name,string type)=>new(new(ObjectKind.Constraint,"dbo",name,Table.Name),new JsonObject
+        {["name"]=name,["type_desc"]=type,["definition"]=null}.ToJsonString(),true,null,[Table.Id]);
+    static CatalogObject Ix(string name,string col,bool pk=false)
+    {
+        var j=new JsonObject{["name"]=name,["type_desc"]="NONCLUSTERED",["is_unique"]=pk,["is_primary_key"]=pk,["is_unique_constraint"]=false,
+            ["is_disabled"]=false,["has_filter"]=false,["filter_definition"]=null,["is_hypothetical"]=false,["is_padded"]=false,["fill_factor"]=0,
+            ["serverDefaultFillFactor"]=0,["ignore_dup_key"]=false,["allow_row_locks"]=true,["allow_page_locks"]=true,["optimize_for_sequential_key"]=false,
+            ["stats_no_recompute"]=false,["stats_incremental"]=false,["defaultFilegroup"]="PRIMARY",["partitionCount"]=1,["compressed"]=false,
+            ["columns"]=new JsonArray(new JsonObject{["name"]=col,["key_ordinal"]=1,["partition_ordinal"]=0,["is_included_column"]=false,["is_descending_key"]=false})};
+        return new(new(ObjectKind.Index,"dbo",name,Table.Name),j.ToJsonString(),true,null,[Table.Id]);
+    }
+    static CatalogSnapshot Snap(CatalogObject[] cols,CatalogObject[]? components=null,string permissions="[]",bool marker=true)
+    {
+        components??=[];
+        var parent=new JsonObject{["objectType"]="USER_TABLE",["databaseCollation"]="SQL_Latin1_General_CP1_CI_AS",["defaultTableFilegroup"]="PRIMARY",
+            ["serverDefaultFillFactor"]=0,["temporal_type"]=0,["ledger_type"]=0,["text_in_row_limit"]=0,["uses_ansi_nulls"]=true,
+            ["lock_escalation_desc"]="TABLE",["durability"]=0,["columns"]=new JsonArray(cols.Select(c=>JsonNode.Parse(c.Definition)).ToArray()),
+            ["children"]=components.Any(c=>c.Key.Kind==ObjectKind.Constraint)?new JsonArray(components.Where(c=>c.Key.Kind==ObjectKind.Constraint).Select(c=>JsonNode.Parse(c.Definition)).ToArray()):null,
+            ["indexes"]=components.Any(c=>c.Key.Kind==ObjectKind.Index)?new JsonArray(components.Where(c=>c.Key.Kind==ObjectKind.Index).Select(c=>JsonNode.Parse(c.Definition)).ToArray()):null};
+        foreach(var f in new[]{"is_replicated","is_merge_published","is_sync_tran_subscribed","has_replication_filter","is_tracked_by_cdc","has_change_tracking","has_fulltext_index","has_extended_properties","large_value_types_out_of_row","is_remote_data_archive_enabled","has_explicit_owner","has_security_policy","is_memory_optimized","is_filetable","is_external","is_node","is_edge","is_dropped_ledger_table"})parent[f]=false;
+        var coverage=new List<string>{"SQL Server catalog major version: 16",SqlServerEmptySchemaApply.DboPrincipalEvidence,SqlServerExtendedTableExport.ContextPrefix+
+            new JsonObject{["databaseCollation"]="SQL_Latin1_General_CP1_CI_AS",["defaultTableFilegroup"]="PRIMARY",["serverDefaultFillFactor"]=0,["compatibilityLevel"]=160}.ToJsonString()};
+        if(marker)coverage.Add(SqlServerSimpleIndexApply.UniqueTableEvidence(Table));
+        return CatalogSnapshot.Create(Engine.SqlServer,[new(Table,parent.ToJsonString(),true,null,[]),new(Schema,"{\"owner\":\"dbo\"}",true,null,[]),
+            new(new(ObjectKind.Permission,"dbo","database_permissions"),permissions,false,"inventory",[]),..cols,..components],coverage);
+    }
+    static DropObservation Physical(string server,string addr,int objectId=100,string modified="2026-01-01T00:00:00.000")=>
+        new(new(server,"dbcmp",5,addr,1433),true,ImmutableDictionary<string,DropPhysicalObject>.Empty
+            .Add(Schema.Id,new(Schema,1,0,"SCHEMA",null)).Add(Table.Id,new(Table,1,objectId,"U",modified)));
+    static CatalogObject Change(CatalogObject c,Action<JsonObject> edit)
+    {var j=JsonNode.Parse(c.Definition)!.AsObject();edit(j);return c with{Definition=j.ToJsonString()};}
+    static CatalogObject Default(CatalogObject col,string text)=>new(new(ObjectKind.Constraint,"dbo","DF_"+col.Key.Name,Table.Name),
+        new JsonObject{["name"]="DF_"+col.Key.Name,["type_desc"]="DEFAULT_CONSTRAINT",["constraintColumn"]=col.Key.Name,["definition"]=text}.ToJsonString(),true,null,[Table.Id]);
+    internal static int Run()
+    {
+        int count=0;void Check(bool ok,string label){if(!ok)throw new Exception(label);Console.WriteLine("PASS "+label);count++;}
+        const string utf8="Latin1_General_100_CI_AS_SC_UTF8";
+        var id=Col("id",1,"int",false);var n=Col("n",2,"int");
+        var fi=Col("tail_i",3,"int",false,def:"(-7)");
+        var real=Col("tail_real",4,"real",false,4,24,def:"(-1.25)");
+        var money=Col("tail_money",5,"money",true,8,19,4,def:"(12.3456)");
+        var dt=Col("tail_plain",6,"datetime",true,8,23,3);
+        var vc=Col("tail_vc",7,"varchar",false,8,0,0,utf8,def:"('A SCI')");
+        var f=Col("tail_float",8,"float",true,8,53,def:"(2.125)");
+        var sm=Col("tail_smallmoney",9,"smallmoney",false,4,10,4,def:"(-1.1250)");
+        var sd=Col("tail_smdate",10,"smalldatetime",false,4,16,0,def:"('2024-02-29T12:30:00')");
+        var suffix=new[]{fi,real,money,dt,vc,f,sm,sd};
+        var defaults=suffix.Where(c=>JsonNode.Parse(c.Definition)?["defaultDefinition"] is not null)
+            .Select(c=>Default(c,JsonNode.Parse(c.Definition)!["defaultDefinition"]!.GetValue<string>())).ToArray();
+        var before=Snap([id,n]);var source=Snap([id,n,..suffix],defaults);
+        var ids=suffix.Select(x=>x.Id).ToImmutableArray();
+        var p=P.Project(source,before,Table,ids);
+        Check(p is {CanApply:false}&&!P.NativeGatePassed&&p.ExpectedTarget.Fingerprint==source.Fingerprint&&p.Added.Count(c=>c.Additional)==6&&
+            p.Added.Count(c=>!c.Additional)==2&&p.Added.Count(c=>!c.Nullable)==5&&p.Sql.Contains("[tail_real] real NOT NULL")&&
+            p.Sql.Contains("[tail_vc] varchar(8) COLLATE "+utf8+" NOT NULL")&&!p.Sql.Contains("WITH VALUES"),
+            "mixed discriminated exact finite/extra whole suffix single atomic statement no gate");
+        Check(P.Project(source,before,Table,ids.RemoveAt(0)) is null&&P.Project(source,before,Table,ids.Add(ids[0])) is null&&
+            P.Project(source,before,Table,[ids[0]]) is null,"no gapped, partial or duplicate selection");
+        Check(P.Project(Snap([id,n,..suffix],defaults[..^1]),before,Table,ids) is null&&
+            P.Project(Snap([id,n,..suffix],defaults,permissions:"""[{"class_desc":"SCHEMA","objectName":"dbo"}]"""),before,Table,ids) is null,
+            "incomplete DEFAULT association or explicit unreviewed ACL refused");
+        var unsafeV=Change(vc,j=>j["defaultDefinition"]="('A ')");
+        var unsafeSuffix=suffix.Select(c=>c.Key==vc.Key?unsafeV:c).ToArray();
+        var unsafeDefaults=defaults.Select(c=>c.Key.Name=="DF_"+vc.Key.Name?Default(unsafeV,"('A ')"):c).ToArray();
+        Check(P.Project(Snap([id,n,..unsafeSuffix],unsafeDefaults),before,Table,ids) is null,"required VARCHAR trailing space remains blocked, not normalized");
+        var approximate=Change(real,j=>j["defaultDefinition"]="(0.1)");
+        Check(P.Project(Snap([id,n,..suffix.Select(c=>c.Key==real.Key?approximate:c)],defaults.Select(c=>c.Key.Name=="DF_"+real.Key.Name?Default(approximate,"(0.1)"):c).ToArray()),before,Table,ids) is null,
+            "approximate non-exact binary DEFAULT refused independently");
+        var max=Col("bmax",4,"varbinary",true,-1,0,0);
+        Check(P.Project(Snap([id,n,fi,max],[defaults[0]]),before,Table,[fi.Id,max.Id]) is null,"MAX mixed compound allocation not inferred from singleton reference");
+        var plainFinite=Col("small",3,"smallint",true,2,5);
+        var plainExtra=Col("r",4,"real",true,4,24);
+        var plainText=Col("v",5,"varchar",true,8,0,0,utf8);
+        var plain=P.Project(Snap([id,n,plainFinite,plainExtra,plainText]),before,Table,[plainFinite.Id,plainExtra.Id,plainText.Id]);
+        Check(plain is {CanApply:false,HistoryRequired:false}&&plain.Added.All(x=>x.Constraint is null)&&!plain.Sql.Contains("DEFAULT")&&
+            P.Project(Snap([id,n,plainFinite,Col("x",4,"int")]),before,Table,[plainFinite.Id,Col("x",4,"int").Id]) is null,
+            "plain finite/additional suffix uses its own mixed contract; homogeneous groups excluded");
+        var srcPhysical=Physical("src","172.18.0.2",101);var dstPhysical=Physical("dst","172.18.0.3",102);
+        Check(N.Describe(source,before,Table,ids,srcPhysical,dstPhysical) is not null&&N.Describe(source,before,Table,ids,srcPhysical,srcPhysical) is null,
+            "physical endpoint distinctness mandatory before native proof");
+        (G.Side Graph,ImmutableArray<N.NativeMeta> Meta,ImmutableArray<N.NativeDefault> Defs) Native(bool full)
+        {
+            var entries=full?p!.All:p!.Old;int tableId=full?101:102;var physical=full?srcPhysical:dstPhysical;
+            var meta=entries.Select(c=>{
+                var extra=c.Extra;var finite=c.FiniteShape;var type=extra?.SystemTypeId??finite!.SystemTypeId;
+                var m=new A.NativeMetadata(16,c.Ordinal,type,type,extra?.CatalogBytes??finite!.Bytes,extra?.Precision??finite!.Precision,extra?.Scale??finite!.Scale,
+                    c.Nullable,extra?.Collation??finite?.Spec.Collation?.Name,finite?.Spec.Collation is null?null:65001);
+                return new N.NativeMeta(m,c.Constraint is null?0:1000+c.Ordinal,0);
+            }).ToImmutableArray();
+            var columns=entries.Zip(meta).Select(x=>new G.NativeColumn(x.First.Ordinal,x.First.Key.Name,x.Second.Column.SystemTypeId,x.Second.Column.UserTypeId,x.Second.Column.MaxLength,
+                x.Second.Column.Precision,x.Second.Column.Scale,x.Second.Column.Collation,x.Second.Column.Nullable,false,x.Second.DefaultId,null,null,null,null)).ToImmutableArray();
+            var defs=entries.Where(c=>c.Constraint is not null).Select(c=>new N.NativeDefault(1000+c.Ordinal,tableId,c.Ordinal,c.Constraint!.Key.Name,
+                JsonNode.Parse(c.Constraint.Definition)!["definition"]!.GetValue<string>())).ToImmutableArray();
+            var children=defs.Select(d=>new G.NativeChild(d.Id,d.Name,"D",tableId,"created","modified",d.Ordinal,null)).ToImmutableArray();
+            var graph=new G.NativeTable(tableId,1,"created",entries.Length,1,columns,children,[new(0,null,0,false,false,false,1)],[new(0,1,13,14,0)],[],[]);
+            return(new(full?source:before,physical,graph),meta,defs);
+        }
+        var a=Native(true);var b=Native(false);
+        var af=N.BindColumns(a.Graph,p!,true,a.Meta,a.Defs);var bf=N.BindColumns(b.Graph,p!,false,b.Meta,b.Defs);
+        Check(!af.IsDefault&&af.Length==10&&!bf.IsDefault&&bf.Length==2&&af.Count(x=>x.Extra is not null)==6,
+            "complete independent observed shape/codepage/default parent/ordinal binds discriminated lanes");
+        Check(N.BindColumns(a.Graph,p!,true,a.Meta.SetItem(6,a.Meta[6] with{Column=a.Meta[6].Column with{CodePage=1252}}),a.Defs).IsDefault&&
+            N.BindColumns(a.Graph,p!,true,a.Meta.SetItem(3,a.Meta[3] with{DefaultId=99}),a.Defs).IsDefault&&
+            N.BindColumns(a.Graph,p!,true,a.Meta,a.Defs.SetItem(0,a.Defs[0] with{TableId=999})).IsDefault&&
+            N.BindColumns(a.Graph,p!,true,a.Meta,a.Defs.SetItem(0,a.Defs[0] with{Definition="(999)"})).IsDefault,
+            "codepage, DEFAULT identity/parent and exact definition tampering rejected");
+        P.Cell F(int value)=>new(NativeScalarValue.Integer(value),null);
+        P.Cell NullFinite()=>new(NativeScalarValue.Null,null);
+        var oldRows=ImmutableArray.Create<ImmutableArray<P.Cell>>([F(1),NullFinite()],[F(1),NullFinite()],[F(2),F(9)]);
+        var effect=P.Review(p!,bf,af,oldRows);
+        var after=oldRows.Select(row=>row.AddRange(p!.Added.Select(x=>x.Historical))).ToImmutableArray();
+        Check(effect is {RequiredCells:15}&&effect.Before.Count==3&&P.Verify(effect,af,after.Reverse().ToImmutableArray()),
+            "whole mixed tuple digest preserves duplicate rows, historical required literal and nullable NULL");
+        Check(!P.Verify(effect!,af,after.RemoveAt(0))&&!P.Verify(effect!,af,after.SetItem(1,after[1].SetItem(0,F(9))))&&
+            !P.Verify(effect!,af,after.SetItem(1,after[1].SetItem(3,new(null,A.Ieee(1.25f)))))&&
+            !P.Verify(effect!,af,after.SetItem(1,after[1].SetItem(4,new(null,A.Cell.Money(8,123456))))),
+            "lost duplicate, changed old tuple, extra IEEE/literal or nullable historical fill refused");
+        Check(!P.Verify(effect!,af,after.SetItem(0,after[0].SetItem(2,new(null,A.Ieee(-7f)))))&&
+            !P.Verify(effect!,af,after.SetItem(0,after[0].SetItem(3,new(NativeScalarValue.Integer(-1),null)))),
+            "finite/additional lanes cannot be coerced or interchanged");
+        var changed=after.SetItem(0,after[0].SetItem(0,F(2))).SetItem(2,after[2].SetItem(0,F(1)));
+        Check(!P.Verify(effect!,af,changed),"same independent column bags must not hide a changed row association");
+        var scope=N.Describe(source,before,Table,ids,srcPhysical,dstPhysical)! with{Proposal=p!};
+        N.Side MakeSide((G.Side Graph,ImmutableArray<N.NativeMeta> Meta,ImmutableArray<N.NativeDefault> Defs) x,
+            ImmutableArray<P.ColumnBinding> bindings,ImmutableArray<ImmutableArray<P.Cell>> values,int objectId)=>
+            new(x.Graph,x.Meta,x.Defs,bindings,new(objectId,1,13,14,1000),ModelJson.Hash("acl/counters"),ModelJson.Hash("other layout"),
+                ModelJson.Hash("other statistics"),P.CaptureRows(bindings,values)!,values);
+        var sourceSide=MakeSide(a,af,after,101);var targetSide=MakeSide(b,bf,oldRows,102);
+        var review=N.Bind(scope,sourceSide,targetSide);
+        var consent=N.ExactConsent(review!);
+        Check(review is not null&&N.Accepts(review,consent)&&!N.Accepts(review,consent with{RowCount=4})&&
+            !N.Accepts(review,consent with{RequiredCells=14})&&!N.Accepts(review,consent with{EffectSha256="different"})&&
+            !N.Accepts(review,consent with{HistoricalConfirmed=false})&&
+            !N.Accepts(review,consent with{Backup=false})&&!N.Accepts(review,consent with{Maintenance=false}),
+            "complete native mixed effect and row/cell count, physical observations and explicit reviewed confirmations bound");
+        Check(N.Bind(scope,sourceSide,targetSide with{Layout=targetSide.Layout with{ObjectId=999}}) is null&&
+            N.Bind(scope,sourceSide,targetSide with{Rows=targetSide.Rows with{Count=4}}) is null,
+            "substituted native allocation identity or incomplete tuple witness cannot bind");
+        Console.WriteLine("Total: "+count);return 0;
+    }
+}
