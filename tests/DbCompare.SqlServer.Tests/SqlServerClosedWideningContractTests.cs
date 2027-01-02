@@ -75,10 +75,14 @@ internal static class SqlServerClosedWideningContractTests
         var small=Column("smallint",2,5,0);
         var integer=Column("int",4,10,0);
         var big=Column("bigint",8,19,0);
-        var ts=Candidate(tiny,small);var sb=Candidate(small,big);var ib=Candidate(integer,big);
-        Check(ts is {Rewrite:RewriteClass.MayRewrite,StorageWidthChanges:true}&&sb is not null&&ib is not null&&Candidate(tiny,big)is not null,"strict nested native integer ranges all widening");
+        var ts=Candidate(tiny,small);var ti=Candidate(tiny,integer);var tb=Candidate(tiny,big);var sb=Candidate(small,big);var ib=Candidate(integer,big);
+        Check(ts is {Rewrite:RewriteClass.MayRewrite,StorageWidthChanges:true}&&sb is not null&&ib is not null&&ti is not null&&tb is not null,"strict nested native integer ranges all widening");
         Check(Candidate(small,tiny) is null&&Candidate(big,integer)is null&&Candidate(Column("smallint",4,5,0),big)is null,"narrowing and malformed integer native storage refused");
         Check(HistoricalRows(ts!,[(byte)0,(byte)255,null,(byte)255],[(short)255,(short)0,(short)255,null]) is not null,"tinyint to smallint actual typed extrema exact");
+        Check(HistoricalRows(ti!,[(byte)0,(byte)255,(byte)255],[255,0,255]) is not null&&
+            HistoricalRows(tb!,[(byte)0,(byte)255,null,(byte)255],[255L,0L,255L,null]) is not null&&
+            HistoricalRows(sb!,[(short)short.MinValue,(short)short.MaxValue],[(long)short.MaxValue,(long)short.MinValue]) is not null,
+            "additional exact integer pairs use native destination CLR types and preserve extrema, duplicate/null witness");
         Check(HistoricalRows(sb!,[(short)short.MinValue,(short)short.MaxValue],[long.MaxValue,(long)short.MinValue]) is null,"wider representability does not imply historical equality");
         Check(HistoricalRows(ib!,[int.MinValue,int.MaxValue],[(long)int.MaxValue,(long)int.MinValue]) is not null&&
             HistoricalRows(ib!,[(long)int.MinValue],[(long)int.MinValue]) is null,"native typed int getter, not coerced before value");
@@ -211,7 +215,12 @@ internal static class SqlServerClosedWideningContractTests
             "older admitted finite varchar route preserved unchanged");
         Check(SqlServerNativeWideningReview.FirstScope(p0)&&SqlServerNativeWideningReview.Admitted(p0)&&
             SqlServerNativeWideningReview.PrecisionNativeGatePassed&&SqlServerNativeWideningReview.Admitted(decimalWide!)&&
-            !SqlServerNativeWideningReview.FirstScope(ts!)&&!SqlServerNativeWideningReview.Admitted(ts!),"finite/adjacent integer native admission and precision gate remain separate; other integer pairs unqualified");
+            !SqlServerNativeWideningReview.FirstScope(ts!)&&!SqlServerNativeWideningReview.ExtraIntegerScope(p0),
+            "finite/adjacent integer native admission and precision gate remain separate");
+        Check(new[]{ts!,ti!,tb!,sb!}.All(p=>SqlServerNativeWideningWriter.Scope(p)&&
+            SqlServerNativeWideningReview.ExtraIntegerScope(p)&&!SqlServerNativeWideningReview.FirstScope(p)&&
+            SqlServerNativeWideningReview.Admitted(p)==SqlServerNativeWideningReview.ExtraIntegerNativeGatePassed),
+            "all four additional strict widening pairs use their independent pending native/Web admission gate");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

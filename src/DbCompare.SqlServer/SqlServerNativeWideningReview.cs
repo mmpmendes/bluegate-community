@@ -15,6 +15,9 @@ internal static class SqlServerNativeWideningReview
     internal const string DraftLabel="Catalog-verified native widening (application-only review)";
     internal const string ApplyLabel="Independently reviewed SQL Server native widening";
     internal static bool PrecisionNativeGatePassed=>true;
+    // The writer already recognizes the strict integer range containment,
+    // but these additional pairs require independent native and Web receipts.
+    internal static bool ExtraIntegerNativeGatePassed=>false;
     private sealed record Draft(ExportPlan Plan,ComparisonReport Report,SelectionRequest Request,ObjectKey Column,DropObservation Source,DropObservation Target);
     internal sealed class Bound(ExportPlan plan,SqlServerNativeWideningWriter.Review native)
     {
@@ -28,8 +31,13 @@ internal static class SqlServerNativeWideningReview
 
     internal static bool FirstScope(SqlServerClosedWideningContract.Proposal p)=>p.Before.RowFormat==SqlServerClosedWideningContract.RowFormat.ExactBytes||
         (p.Before.Column.Type.Kind,p.After.Column.Type.Kind) is (NativeScalarKind.SmallInt,NativeScalarKind.Int) or (NativeScalarKind.Int,NativeScalarKind.BigInt);
+    internal static bool ExtraIntegerScope(SqlServerClosedWideningContract.Proposal p)=>
+        (p.Before.Column.Type.Kind,p.After.Column.Type.Kind) is
+            (NativeScalarKind.TinyInt,NativeScalarKind.SmallInt or NativeScalarKind.Int or NativeScalarKind.BigInt) or
+            (NativeScalarKind.SmallInt,NativeScalarKind.BigInt);
     internal static bool Admitted(SqlServerClosedWideningContract.Proposal p)=>SqlServerNativeWideningWriter.Scope(p)&&
         (FirstScope(p)?SqlServerNativeWideningWriter.NativeGatePassed:
+            ExtraIntegerScope(p)?ExtraIntegerNativeGatePassed:
             p.Before.RowFormat is SqlServerClosedWideningContract.RowFormat.SqlDecimal or SqlServerClosedWideningContract.RowFormat.NativeTime or
                 SqlServerClosedWideningContract.RowFormat.NativeLocalDateTime or SqlServerClosedWideningContract.RowFormat.NativeOffsetDateTime
             &&PrecisionNativeGatePassed);

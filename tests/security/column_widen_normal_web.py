@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 import urllib.request
 
-from column_widen_native_reference import WidenLab, SQL_CASES, PG_CASES, canonical_rows, digest
+from column_widen_native_reference import WidenLab, SQL_CASES, SQL_EXTRA_INTEGER_CASES, PG_CASES, canonical_rows, digest
 from pg_scalar_widen_extra_typed_native import EXTRA_CASES, ELIGIBLE as PG_EXTRA, EXPECTED_REWRITE as PG_EXTRA_REWRITE
 from column_append_normal_web import body, preview, refused, normalize
 from table_compound_variable_normal_web import exact_build
@@ -61,10 +61,11 @@ class Bridge:
         return v
 
 class WebWidenLab(WidenLab):
-    def __init__(self,h,engine,include_bigint=False,include_extra=False):
-        super().__init__(h,engine)
+    def __init__(self,h,engine,include_bigint=False,include_extra=False,include_sql_extra_integer=False):
+        super().__init__(h,engine,include_sql_extra_integer)
         selected=tuple(c for c in PG_CASES if include_bigint or c.name!=PG_BIGINT) if self.pg else SQL_CASES
         if self.pg and include_extra:selected+=EXTRA_CASES
+        if include_sql_extra_integer:selected+=SQL_EXTRA_INTEGER_CASES
         base=selected[0]
         if self.pg:
             self.legacy=replace(base,name=LEGACY,old_type='character varying(12)',new_type='character varying(48)',nullable=False,with_id=False)
@@ -310,9 +311,14 @@ def exercise(api,lab,mode,bridge,writer,reader,cases,counts,names,source,restore
         count=counts[c.name];old=lab.witness(dst,c,False,count);desired=lab.witness(dst,c,True,count)
         h.check(lab.witness(dst,c,False,count,roundtrip=True)==old,'exact old type cast to desired and back without loss')
         physical=lab.physical_parts(dst,c);unselected=lab.unrelated(dst,c.name,names)
+        extra_storage=lab.sql_integer_storage(dst,c) if c in SQL_EXTRA_INTEGER_CASES else None
+        if extra_storage is not None:lab.sql_integer_storage(src,c);lab.sql_integer_storage(backup,c)
         apply(api,h,r,writer,bridge,is_new,c,'committed');consumed(api,h,r,writer,bridge,is_new,c)
         api.compare('ddl');h.check(row(api,lab,c)['state']=='Equal','fresh normal comparison exact widening equal')
         observed=observe_post(lab,c,count,desired,physical,initial,unselected,names,source,restored,backup)
+        if extra_storage is not None:
+            h.check(lab.sql_integer_storage(dst,c)==extra_storage,'all native allocation unit identities and empty statistics retained')
+            observed.update(allocationInventorySha256=digest(extra_storage),statisticsCount=0)
         results.append({'case':c.name,'state':'committed','checks':h.N-n0,**observed})
     return results
 
@@ -322,6 +328,14 @@ def matrix_cases(lab,mode,scope,requested):
     # multi-difference matrix available to prove the eventual product fix;
     # separate qualification runs must explicitly select that older scope.
     eligible=tuple(c for c in lab.cases if c.name!=REVERSE and (mode=='admitted' or c.name!=STALE))
+    if scope=='sql-extra-integer':
+        allowed={c.name for c in SQL_EXTRA_INTEGER_CASES}
+        if lab.pg or requested and (len(requested)!=len(set(requested)) or any(n not in allowed for n in requested)):
+            raise ValueError('Choose SQL additional integer widening cases only')
+        selected=tuple(c for c in eligible if c.name in allowed and (not requested or c.name in requested))
+        if len(selected)!=(len(requested) if requested else len(allowed)):
+            raise ValueError('Isolated additional SQL integer fixture not selected')
+        return selected+(lab.reverse,)
     if scope=='pg-extra':
         if not lab.pg or requested and (len(requested)!=len(set(requested)) or any(n not in PG_EXTRA for n in requested)):
             raise ValueError('Choose PostgreSQL additional native widening cases only')
@@ -350,7 +364,7 @@ def matrix_cases(lab,mode,scope,requested):
     return selected+(lab.reverse,)
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--scope',choices=('multi','native','legacy-single','stale-single','bigint-single','pg-extra'),default='multi')
+    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--scope',choices=('multi','native','legacy-single','stale-single','bigint-single','pg-extra','sql-extra-integer'),default='multi')
     p.add_argument('--evidence-key');p.add_argument('--label');p.add_argument('--terminal-code');p.add_argument('--rewrite-confirm-key');p.add_argument('--rewrite-effect-path');p.add_argument('--rewrite-required-value',default='true');p.add_argument('--rewrite-not-required-value',default='false');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated synthetic normal widening Web selector required')
@@ -368,7 +382,7 @@ def main():
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip()
     import run as h
     h.cmd(['docker','image','inspect',h.PG_IMAGE if a.engine=='PostgreSql' else h.SQL_IMAGE]);before=inventory(h)
-    lab=WebWidenLab(h,a.engine,include_bigint=a.scope=='bigint-single',include_extra=a.scope=='pg-extra');src,dst=lab.names
+    lab=WebWidenLab(h,a.engine,include_bigint=a.scope=='bigint-single',include_extra=a.scope=='pg-extra',include_sql_extra_integer=a.scope=='sql-extra-integer');src,dst=lab.names
     cases=matrix_cases(lab,a.mode,a.scope,a.case);names=tuple(c.name for c in cases)
     out=Path(tempfile.mkdtemp(prefix='f1-column-widen-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);made=False;results=[];failure=None;log=out/'web.log'
     legacy_pg_reader=lab.pg and set(names)=={LEGACY,REVERSE}

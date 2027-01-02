@@ -1,7 +1,7 @@
 import unittest
 import json
 from column_widen_normal_web import Bridge, WebWidenLab, command_matches, safe_review_diagnostic, preview_failure, checked_preview, matrix_cases, SQL_LEGACY_CASES, PG_BIGINT, apply_body, rewrite, LEGACY, REVERSE, STALE
-from column_widen_native_reference import SQL_CASES, PG_CASES
+from column_widen_native_reference import SQL_CASES, SQL_EXTRA_INTEGER_CASES, PG_CASES
 from pg_scalar_widen_extra_typed_native import EXTRA_CASES, ELIGIBLE as PG_EXTRA
 
 class H:LAB='offline'
@@ -112,6 +112,19 @@ class WidenWebTests(unittest.TestCase):
             with self.assertRaises(ValueError):matrix_cases(lab,'admitted','pg-extra',bad)
         with self.assertRaises(ValueError):matrix_cases(WebWidenLab(H(),'PostgreSql'),'admitted','pg-extra',None)
         with self.assertRaises(ValueError):matrix_cases(WebWidenLab(H(),'SqlServer'),'admitted','pg-extra',None)
+    def test_extra_sql_integer_cases_exact_and_isolated(self):
+        lab=WebWidenLab(H(),'SqlServer',include_sql_extra_integer=True)
+        self.assertEqual(matrix_cases(lab,'admitted','sql-extra-integer',None),SQL_EXTRA_INTEGER_CASES+(lab.reverse,))
+        for c in SQL_EXTRA_INTEGER_CASES:
+            self.assertEqual(matrix_cases(lab,'closed','sql-extra-integer',[c.name]),(c,lab.reverse))
+            self.assertTrue(rewrite(c))
+            self.assertTrue(lab.expected_sql(c).endswith(c.new_type+(' NULL;' if c.nullable else ' NOT NULL;')))
+        c=SQL_EXTRA_INTEGER_CASES[0]
+        for wrong in ([SQL_CASES[0].name],[c.name,c.name],[c.name,'bad']):
+            with self.assertRaises(ValueError):matrix_cases(lab,'admitted','sql-extra-integer',wrong)
+        for engine in ('SqlServer','PostgreSql'):
+            with self.assertRaises(ValueError):matrix_cases(WebWidenLab(H(),engine),'admitted','sql-extra-integer',None)
+
     def test_cases_match_native_reference(self):
         a=WebWidenLab(H(),'SqlServer');b=WebWidenLab(H(),'PostgreSql')
         self.assertEqual(a.cases[:-3],SQL_CASES)

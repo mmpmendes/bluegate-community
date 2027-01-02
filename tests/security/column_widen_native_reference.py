@@ -50,6 +50,13 @@ SQL_CASES = (
     WidenCase('bg_sql_widen_datetime','datetime2(3)','datetime2(7)','temporal',("'0001-01-01T00:00:00.000'","'9999-12-31T23:59:59.999'","'2024-02-29T12:34:56.123'"),"'2024-02-29T12:34:56.1234567'"),
     WidenCase('bg_sql_widen_offset','datetimeoffset(3)','datetimeoffset(7)','temporal',("'0001-01-01T00:00:00.000+00:00'","'9999-12-31T23:59:59.999+00:00'","'2024-02-29T12:34:56.123+03:00'","'2024-02-29T09:34:56.123+00:00'"),"'2024-02-29T12:34:56.1234567+05:30'"),
 )
+# Separate F1-03 extension; historical default matrices remain unchanged.
+SQL_EXTRA_INTEGER_CASES = (
+    WidenCase('bg_sql_widen_tiny_small','tinyint','smallint','integer',('0','255','127'),'-32768'),
+    WidenCase('bg_sql_widen_tiny_int','tinyint','int','integer',('0','255','127'),'-2147483648',False),
+    WidenCase('bg_sql_widen_tiny_big','tinyint','bigint','integer',('0','255','127'),'-9223372036854775808'),
+    WidenCase('bg_sql_widen_small_big','smallint','bigint','integer',('-32768','32767','0'),'9223372036854775807',False),
+)
 PG_CASES = (
     WidenCase('bg_col_widen_varchar','character varying(8)','character varying(32)','character',("'Å漢𝄞 '","'abcdefgh'","'é'","''"),"'Å漢𝄞 more than eight'",with_id=True,old_send='varcharsend',new_send='varcharsend',physical_candidate='same-representation-candidate'),
     WidenCase('bg_col_widen_int','smallint','integer','integer',('-32768','32767','0'),'-2147483648',with_id=True,old_send='int2send',new_send='int4send',physical_candidate='integer-rewrite-candidate'),
@@ -84,9 +91,10 @@ def canonical_rows(output, with_id, expected=None):
     return tuple(sorted(normalized))
 
 class WidenLab(ColumnLab):
-    def __init__(self,h,engine):
+    def __init__(self,h,engine,include_sql_extra_integer=False):
         super().__init__(h,engine)
-        self.cases=PG_CASES if self.pg else SQL_CASES
+        assert not (self.pg and include_sql_extra_integer)
+        self.cases=PG_CASES if self.pg else SQL_CASES+(SQL_EXTRA_INTEGER_CASES if include_sql_extra_integer else ())
 
     def initialize(self,node,source):
         super().initialize(node,source)
@@ -99,6 +107,16 @@ class WidenLab(ColumnLab):
             self.h.check(self.login(node,"SELECT HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','UPDATE');")=='1' and
                 self.login(node,"SELECT HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','UPDATE');",'dbcmp_reader')=='0',
                 'initial synthetic SQL writer has legitimate UPDATE; reader does not')
+
+    def sql_integer_storage(self,node,c):
+        assert not self.pg and c in SQL_EXTRA_INTEGER_CASES and c in self.cases
+        n=self.qname(c.name)
+        rows=self.admin(node,f"""SELECT p.index_id,p.partition_number,p.partition_id,p.hobt_id,a.allocation_unit_id,a.type,a.container_id,a.data_space_id
+FROM sys.partitions p JOIN sys.allocation_units a ON (a.type IN(1,3) AND a.container_id=p.hobt_id) OR (a.type=2 AND a.container_id=p.partition_id)
+WHERE p.object_id=OBJECT_ID(N'{n}') ORDER BY p.index_id,p.partition_number,a.allocation_unit_id;""")
+        stats=self.admin(node,f"SELECT COUNT_BIG(*) FROM sys.stats WHERE object_id=OBJECT_ID(N'{n}');")
+        assert rows.strip() and stats=='0', 'exact additional integer heap and no statistics'
+        return rows,stats
 
     def case(self,name):
         items=[c for c in self.cases if c.name==name]

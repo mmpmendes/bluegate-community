@@ -1,5 +1,5 @@
 import unittest
-from column_widen_native_reference import WidenLab, SQL_CASES, PG_CASES, canonical_rows, digest, MAX_ROWS
+from column_widen_native_reference import WidenLab, SQL_CASES, SQL_EXTRA_INTEGER_CASES, PG_CASES, canonical_rows, digest, MAX_ROWS
 
 class H:
     LAB = 'offline'
@@ -58,6 +58,21 @@ class WidenManifestTests(unittest.TestCase):
                 else:
                     self.assertIn('CONVERT(varbinary(max)',desired)
                 self.assertNotIn('float',desired.lower())
+
+    def test_additional_sql_integer_pairs_and_boundary_values(self):
+        lab=WidenLab(H(),'SqlServer',include_sql_extra_integer=True)
+        self.assertEqual(lab.cases,SQL_CASES+SQL_EXTRA_INTEGER_CASES)
+        self.assertEqual({(c.old_type,c.new_type) for c in SQL_EXTRA_INTEGER_CASES},
+                         {('tinyint','smallint'),('tinyint','int'),('tinyint','bigint'),('smallint','bigint')})
+        bounds={'tinyint':(0,255),'smallint':(-32768,32767),'int':(-2147483648,2147483647),'bigint':(-9223372036854775808,9223372036854775807)}
+        for c in SQL_EXTRA_INTEGER_CASES:
+            lo,hi=bounds[c.old_type];newlo,newhi=bounds[c.new_type]
+            self.assertTrue({lo,hi}<=set(map(int,c.old_values)))
+            self.assertTrue(newlo<=int(c.new_value)<=newhi and not lo<=int(c.new_value)<=hi)
+            self.assertEqual(lab.shape(c,True),c.new_type+(' NULL' if c.nullable else ' NOT NULL'))
+            self.assertIn('CAST(CAST(payload AS '+c.new_type+') AS '+c.old_type+')',lab.query_rows(c,False,True))
+            self.assertFalse(c.with_id)
+        self.assertEqual(WidenLab(H(),'SqlServer').cases,SQL_CASES)
 
     def test_exact_multiset_token_and_null(self):
         a=canonical_rows('1:Vff00\n1:VFF00\n2:N\n3:V',True,4)
