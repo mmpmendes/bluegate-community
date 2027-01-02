@@ -6,6 +6,7 @@ using P=DbCompare.SqlServer.SqlServerMixedAdditionalSuffix;
 using N=DbCompare.SqlServer.SqlServerMixedAdditionalSuffixNative;
 using A=DbCompare.SqlServer.SqlServerAdditionalScalar;
 using G=DbCompare.SqlServer.SqlServerAppendNullableColumns;
+using M=DbCompare.SqlServer.SqlServerMixedMaxSuffixClosed;
 
 internal static class MixedAdditionalSuffixOffline
 {
@@ -185,6 +186,64 @@ internal static class MixedAdditionalSuffixOffline
         Check(N.Bind(scope,sourceSide,targetSide with{Layout=targetSide.Layout with{ObjectId=999}}) is null&&
             N.Bind(scope,sourceSide,targetSide with{Rows=targetSide.Rows with{Count=4}}) is null,
             "substituted native allocation identity or incomplete tuple witness cannot bind");
+        const string unicodeColl="Latin1_General_100_CI_AS_SC";
+        var maxSmall=Col("tail_n",3,"smallint",false,2,5,def:"(-7)");
+        var maxV=Col("tail_vmax",4,"varchar",true,-1,0,0,utf8,def:"('A SCI')");
+        var maxNv=Col("tail_nvmax",5,"nvarchar",true,-1,0,0,unicodeColl);
+        var maxB=Col("tail_bmax",6,"varbinary",false,-1,0,0,def:"(0x00AF00FF)");
+        var maxBit=Col("tail_bit",7,"bit",true,1,1);
+        var maxCols=new[]{maxSmall,maxV,maxNv,maxB,maxBit};var maxIds=maxCols.Select(x=>x.Id).ToImmutableArray();
+        var maxDefs=new[]{Default(maxSmall,"(-7)"),Default(maxV,"('A SCI')"),Default(maxB,"(0x00AF00FF)")};
+        var maxSource=Snap([id,n,..maxCols],maxDefs);var closedMax=P.ProjectMax(maxSource,before,Table,maxIds.Reverse().ToImmutableArray());
+        Check(closedMax is {CanApply:false}&&P.MaxProfile(closedMax)&&P.ExactProposal(closedMax)&&closedMax.ExpectedTarget.Fingerprint==maxSource.Fingerprint&&
+            closedMax.Sql.Contains("varchar(max) COLLATE "+utf8+" NULL")&&closedMax.Sql.Contains("nvarchar(max) COLLATE "+unicodeColl+" NULL")&&
+            closedMax.Sql.Contains("varbinary(max) NOT NULL")&&P.Project(maxSource,before,Table,maxIds) is null&&
+            N.Describe(maxSource,before,Table,maxIds,srcPhysical,dstPhysical) is null&&!M.NativeGatePassed&&!M.WebGatePassed&&M.QualifiedReference is null,
+            "exact large mixed MAX profile available only as closed descriptor, ordinary native/normal path remains unchanged");
+        Check(P.ProjectMax(maxSource,before,Table,maxIds.RemoveAt(0)) is null&&P.ProjectMax(maxSource,before,Table,maxIds.Add(maxIds[0])) is null&&
+            P.ProjectMax(source,before,Table,ids) is null&&P.ProjectMax(Snap([id,n,maxSmall,Change(maxV,j=>j["collation_name"]=unicodeColl),maxNv,maxB,maxBit],maxDefs),before,Table,maxIds) is null,
+            "MAX profile rejects gaps, duplicate, non-MAX and unproved codepage declaration");
+        var maxWeb=SqlServerAdapter.CatalogOnly(maxSource,before,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",srcPhysical,dstPhysical);
+        Check(SqlServerMixedAdditionalSuffixReview.Groups(maxSource,before) is [{Proposal:null}]&&maxWeb.Report.Differences.Where(x=>maxIds.Contains(x.Id)).All(x=>!x.ExportSupported)&&
+            Blocked(maxWeb,Request(maxWeb,maxIds.ToArray())),"real adapter still owns and blocks complete MAX group before normal dispatch");
+        var maxMeta=closedMax!.All.Select(c=>{
+            var ex=c.Extra;var finiteShape=c.FiniteShape;int code=ex?.SystemTypeId??finiteShape!.SystemTypeId;
+            return new A.NativeMetadata(16,c.Ordinal,code,code,ex?.CatalogBytes??finiteShape!.Bytes,ex?.Precision??finiteShape!.Precision,ex?.Scale??finiteShape!.Scale,c.Nullable,
+                ex?.Collation,ex?.Kind switch{A.Kind.VarCharMax=>65001,A.Kind.NVarCharMax=>1252,_=>(int?)null});
+        }).ToImmutableArray();
+        var vb=System.Text.Encoding.ASCII.GetBytes(new string('A',9000)+"Z");var nb=System.Text.Encoding.Unicode.GetBytes(new string('漢',4500)+"𝄞 ");var bb=System.Text.Encoding.ASCII.GetBytes(new string('X',9000)+"Y");
+        P.Cell Raw(int index,byte[] bytes)=>new(null,M.CompleteBytes(closedMax!.Added[index].Extra!,bytes.LongLength,bytes)!);
+        ImmutableArray<P.Cell> largeRow=[F(91),NullFinite(),F(42),Raw(1,vb),Raw(2,nb),Raw(3,bb),new(NativeScalarValue.Boolean(true),null)];
+        var different=largeRow.SetItem(0,F(92)).SetItem(3,Raw(1,System.Text.Encoding.ASCII.GetBytes(new string('B',9000)+"Y")));
+        var largeRows=ImmutableArray.Create(largeRow,largeRow,different);var bytes=M.BindBytes(closedMax,maxMeta,maxMeta.Take(2).ToImmutableArray(),largeRows,oldRows);
+        Check(bytes is not null&&bytes.Source.Count==3&&bytes.Source.Bytes>8000*9&&bytes.Historical.RequiredCells==6&&
+            bytes.Source.RowsSha256==M.BindBytes(closedMax,maxMeta,maxMeta.Take(2).ToImmutableArray(),largeRows.Reverse().ToImmutableArray(),oldRows)!.Source.RowsSha256&&
+            bytes.Source.RowsSha256!=M.BindBytes(closedMax,maxMeta,maxMeta.Take(2).ToImmutableArray(),largeRows.RemoveAt(0),oldRows)!.Source.RowsSha256,
+            "full native MAX bytes >8000 and duplicate complete row witness, exact historical required literals/nullable NULL");
+        var altered=vb.ToArray();altered[^1]=0;
+        Check(bytes!.Source!=M.BindBytes(closedMax,maxMeta,maxMeta.Take(2).ToImmutableArray(),largeRows.SetItem(0,largeRow.SetItem(3,Raw(1,altered))),oldRows)!.Source&&
+            M.CompleteBytes(closedMax.Added[1].Extra!,vb.LongLength,vb[..8000]) is null&&
+            M.CompleteBytes(closedMax.Added[2].Extra!,nb.LongLength-1,nb[..^1]) is null&&M.CompleteBytes(closedMax.Added[3].Extra!,null,null) is null&&
+            M.BindBytes(closedMax,maxMeta.SetItem(3,maxMeta[3] with{CodePage=1252}),maxMeta.Take(2).ToImmutableArray(),largeRows,oldRows) is null&&
+            M.BindBytes(closedMax,maxMeta,maxMeta.Take(2).ToImmutableArray().SetItem(0,maxMeta[0] with{ColumnId=9}),largeRows,oldRows) is null,
+            "MAX prefix/truncation, altered trailing byte, odd UTF16, illegal NULL or codepage/old metadata drift refused");
+        var expectedMax=oldRows.Select(row=>row.AddRange(closedMax.Added.Select(x=>x.Historical))).ToImmutableArray();
+        Check(P.Verify(bytes.Historical,bytes.All,expectedMax)&&!P.Verify(bytes.Historical,bytes.All,expectedMax.SetItem(0,expectedMax[0].SetItem(5,Raw(3,bb))))&&
+            !P.Verify(bytes.Historical,bytes.All,expectedMax.SetItem(0,expectedMax[0].SetItem(3,Raw(1,vb)))),"exact small historical literal and nullable NULL, not source MAX data");
+        var plainLayout=new M.Layout(102,1,13,14,0,[new(1000,1,14,1)]);
+        var lobLayout=plainLayout with{LobFilegroup=1,Units=[new(1000,1,14,1),new(1001,2,13,1)]};
+        var compoundLayout=lobLayout with{Units=lobLayout.Units.Add(new(1002,3,14,1))};
+        Check(M.Classify(plainLayout,lobLayout) is {Pattern:M.Pattern.OneLob,Added.Length:1}&&M.Classify(plainLayout,compoundLayout) is {Pattern:M.Pattern.OneLobAndRowOverflow,Added.Length:2}&&
+            M.Classify(plainLayout,plainLayout) is null&&M.Classify(plainLayout,compoundLayout with{Units=[new(999,1,14,1),new(1001,2,13,1),new(1002,3,14,1)]}) is null&&
+            M.Classify(plainLayout,compoundLayout with{Units=compoundLayout.Units.SetItem(2,new(1002,3,13,1))}) is null&&
+            M.Classify(plainLayout,compoundLayout with{Units=compoundLayout.Units.SetItem(1,new(1001,2,13,2))}) is null&&
+            M.Classify(plainLayout,compoundLayout with{Hobt=99}) is null,"pure observation classifies only one LOB or one LOB+ROW_OVERFLOW addition preserving original heap/unit/FG and exact containers");
+        var sourceLayout=compoundLayout with{ObjectId=101};var unproved=new M.ReferenceRule(M.Pattern.OneLobAndRowOverflow,ModelJson.Hash("synthetic not native reference"));
+        var fabricated=new M.PhysicalReview(bytes,srcPhysical.Identity!,dstPhysical.Identity!,sourceLayout,plainLayout,unproved,ModelJson.Hash("synthetic"));
+        var maxConsent=new M.Consent(fabricated.EffectSha256,bytes.Historical.EffectSha256,3,6,true,true,true,true,true);
+        Check(M.Prepare(bytes,srcPhysical.Identity!,dstPhysical.Identity!,sourceLayout,plainLayout) is null&&!M.Accepts(fabricated,maxConsent)&&
+            M.Observe(fabricated,maxConsent,plainLayout,compoundLayout) is null&&M.Warning(unproved) is null&&
+            !M.RolledBack(fabricated,dstPhysical.Identity!,plainLayout),"no synthetic layout, receipt, consent or full byte witness can create MAX physical review/admission before actual reference");
         Console.WriteLine("Total: "+count);return 0;
     }
 }
