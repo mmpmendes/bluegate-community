@@ -117,7 +117,7 @@ internal static class AdditionalDirectNullabilityOffline
             var forged=plan with{Changes=plan.Changes.Select(x=>x with{SelectionGranularity=SqlServerAdditionalDirectNullReview.ApplyLabel}).ToImmutableArray()};
             var relabelled=plan with{Changes=plan.Changes.Select(x=>x with{SelectionGranularity=null}).ToImmutableArray()};
             var detached=SqlServerNativeNullabilityExecution.Additional(new(forged,r!));
-            Check(SqlServerAdditionalDirectNullReview.WebQualified(proposal)==!proposal.Before.IsMax&&detached.PhysicalEffectRequired==proposal.PhysicalEffectRequired&&!detached.Admitted&&!detached.MatchesPlan(forged)&&SqlServerNativeNullabilityReview.Prepare(forged,routed)is null&&
+            Check(SqlServerAdditionalDirectNullReview.WebQualified(proposal)&&detached.PhysicalEffectRequired==proposal.PhysicalEffectRequired&&!detached.Admitted&&!detached.MatchesPlan(forged)&&SqlServerNativeNullabilityReview.Prepare(forged,routed)is null&&
                 SqlServerNativeNullabilityReview.OwnsSelection(relabelled,routed)&&SqlServerNativeNullabilityReview.Prepare(relabelled,routed)is null,
                 "closed opaque Web admission cannot be bypassed by detached candidate or relabelled generic plan "+c.Type);
             Check(D.Bind(report,selection,proposal,a,b with{SelectedNulls=1})is null&&D.Bind(report,selection with{TargetFingerprint="stale"},proposal,a,b)is null&&
