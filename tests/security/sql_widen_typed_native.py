@@ -47,7 +47,7 @@ def main():
     import run as h
     h.cmd(['docker','image','inspect',h.SQL_IMAGE]);before=inventory(h)
     out=Path(tempfile.mkdtemp(prefix='f103-sql-widen-driver-evidence.',dir=root.parent));print('Evidence:',out,flush=True)
-    results=[];h.LAB='bluegate-sec-'+secrets.token_hex(5);h.LABEL='bluegate.security='+h.LAB;h.NETS=[h.LAB+'-net',h.LAB+'-alias']
+    results=[];failures=[];h.LAB='bluegate-sec-'+secrets.token_hex(5);h.LABEL='bluegate.security='+h.LAB;h.NETS=[h.LAB+'-net',h.LAB+'-alias']
     lab=WidenLab(h,'SqlServer',include_sql_extra_integer=args.scope=='extra-integer');src,dst=lab.names;made=False;names=tuple(c.name for c in cases)
     counts={}
     try:
@@ -80,7 +80,7 @@ def main():
                 params={'source':h.connection('SqlServer',sp,'dbcmp_reader',h.READ),
                     'target':h.connection('SqlServer',tp,'dbcmp_reader',h.READ),'writer':h.connection('SqlServer',tp,OWNER,h.WRITE),
                     'table':c.name,'sourceMarker':lab.markers[0],'targetMarker':lab.markers[1],
-                    'rewriteConfirmed':c.family=='integer'}
+                    'rewriteConfirmed':c.family=='integer','matrixScope':args.scope}
                 result=subprocess.run([str(h.DOTNET),str(frozen[1]),DRIVER],input=json.dumps(params)+'\n',
                     cwd=root,text=True,capture_output=True,timeout=240)
                 safe=result.stdout+'\n'+result.stderr
@@ -88,7 +88,13 @@ def main():
                 log=out/(c.name+'-driver.log');log.write_text(safe);print(safe,flush=True)
                 passed=sum(x.startswith('PASS ') for x in safe.splitlines())
                 if result.returncode or passed!=6:
-                    h.check(lab.state_columns(dst,names)==initial,c.name+' failed closed trial preserved all target data/metadata')
+                    unchanged=lab.state_columns(dst,names)==initial
+                    failures.append({'case':c.name,'driverExitCode':result.returncode,'driverPassLines':passed,
+                        'driverOutputEmpty':not safe.strip(),'driverLogSha256':sha(log),'targetRawUnchanged':unchanged,
+                        'selectedPhysicalUnchanged':physical(lab,dst,c)==physical_before,'sourceUnchanged':lab.state_columns(src,names)==source_state,
+                        'restoreUnchanged':lab.state_columns(backup,names)==restored})
+                    print('Native typed widening diagnostic:',failures[-1],flush=True)
+                    h.check(unchanged,c.name+' failed closed trial preserved all target data/metadata')
                     raise AssertionError(c.name+' actual typed writer qualification failed (see redacted log)')
                 h.check(passed==6,c.name+' exact typed driver rollback/review/commit/readback count')
                 h.check(lab.witness(dst,c,True,count)==expected and lab.catalog(dst,c.name)==lab.catalog(src,c.name),
@@ -116,10 +122,10 @@ def main():
             h.check(inventory(h)==before,'exact owned Docker inventory restored')
         finally:
             receipt={'engine':'SqlServer','candidateCommit':frozen[0],'src':args.src,'driverSha256':frozen[2],'providerSha256':frozen[3],
-                'fixtureSha256':sha(Path(__file__)),'matrixScope':args.scope,'matrixCases':[c.name for c in cases],'results':results,'harnessChecks':h.N,'inventoryUnchanged':inventory(h)==before,
+                'fixtureSha256':sha(Path(__file__)),'matrixScope':args.scope,'matrixCases':[c.name for c in cases],'results':results,'failures':failures,'harnessChecks':h.N,'inventoryUnchanged':inventory(h)==before,
                 'sourceAndBuildUnchanged':exact_candidate(root,args.src,'SqlServer')==frozen,
                 'scope':'Closed typed native SQL widening only; actual ordinary physical identity and value evidence, not proof of no rewrite or Web admission'}
             (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
-    assert len(results)==len(cases) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
+    assert len(results)==len(cases) and not failures and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 
 if __name__=='__main__':main()

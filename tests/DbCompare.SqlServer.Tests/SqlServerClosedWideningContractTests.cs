@@ -221,6 +221,14 @@ internal static class SqlServerClosedWideningContractTests
             SqlServerNativeWideningReview.ExtraIntegerScope(p)&&!SqlServerNativeWideningReview.FirstScope(p)&&
             SqlServerNativeWideningReview.Admitted(p)==SqlServerNativeWideningReview.ExtraIntegerNativeGatePassed),
             "all four additional strict widening pairs use their independent pending native/Web admission gate");
+        Check(new[]{"bg_sql_widen_tiny_small","bg_sql_widen_tiny_int","bg_sql_widen_tiny_big","bg_sql_widen_small_big"}.All(table=>
+            NativeWideningLab.FixtureScope(table,"extra-integer",true)&&!NativeWideningLab.FixtureScope(table,null,true)&&
+            !NativeWideningLab.FixtureScope(table,"extra-integer",false)&&!NativeWideningLab.FixtureScope(table,"first",true)),
+            "four extra integer synthetic names enter only explicit separate consented driver matrix");
+        Check(NativeWideningLab.FixtureScope("bg_sql_widen_smallint",null,true)&&NativeWideningLab.FixtureScope("bg_sql_widen_smallint","first",true)&&
+            NativeWideningLab.FixtureScope("bg_sql_widen_varchar",null,false)&&!NativeWideningLab.FixtureScope("bg_sql_widen_smallint","extra-integer",true)&&
+            !NativeWideningLab.FixtureScope("not-a-fixture","extra-integer",true)&&!NativeWideningLab.FixtureScope("bg_sql_widen_smallint","other",true),
+            "historic allowlist and rewrite consent remain exact; no arbitrary names or matrix mix");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

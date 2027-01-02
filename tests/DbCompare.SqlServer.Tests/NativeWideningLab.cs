@@ -10,8 +10,25 @@ using Microsoft.Data.SqlClient;
 // bypass. Names, selections, principals, endpoints and fresh markers pinned.
 internal static class NativeWideningLab
 {
-    sealed record Input(string Source,string Target,string Writer,string Table,string SourceMarker,string TargetMarker,bool RewriteConfirmed=false);
+    sealed record Input(string Source,string Target,string Writer,string Table,string SourceMarker,string TargetMarker,bool RewriteConfirmed=false,string? MatrixScope=null);
     static readonly HashSet<string> Tables=["bg_sql_widen_varchar","bg_sql_widen_nvarchar","bg_sql_widen_varbinary","bg_sql_widen_smallint","bg_sql_widen_bigint","bg_sql_widen_decimal","bg_sql_widen_numeric38","bg_sql_widen_time","bg_sql_widen_datetime","bg_sql_widen_offset"];
+    static readonly Dictionary<string,(NativeScalarKind Before,NativeScalarKind After)> ExtraIntegerTables=new(StringComparer.Ordinal)
+    {
+        ["bg_sql_widen_tiny_small"]=(NativeScalarKind.TinyInt,NativeScalarKind.SmallInt),
+        ["bg_sql_widen_tiny_int"]=(NativeScalarKind.TinyInt,NativeScalarKind.Int),
+        ["bg_sql_widen_tiny_big"]=(NativeScalarKind.TinyInt,NativeScalarKind.BigInt),
+        ["bg_sql_widen_small_big"]=(NativeScalarKind.SmallInt,NativeScalarKind.BigInt)
+    };
+    internal static bool FixtureScope(string? table,string? scope,bool rewrite)=>
+        table is not null&&(scope=="extra-integer"?
+            rewrite&&ExtraIntegerTables.ContainsKey(table):
+            scope is null or "first"&&Tables.Contains(table)&&rewrite==(table is not ("bg_sql_widen_varchar" or "bg_sql_widen_nvarchar" or "bg_sql_widen_varbinary")));
+    internal static bool ExtraIntegerProposal(string? table,SqlServerClosedWideningContract.Proposal? p)=>
+        table is not null&&p is not null&&ExtraIntegerTables.TryGetValue(table,out var pair)&&p.Table.Name==table&&p.Table.Schema=="dbo"&&
+        p.Before.Column.Key.Name=="payload"&&p.After.Column.Key.Name=="payload"&&
+        pair==(p.Before.Column.Type.Kind,p.After.Column.Type.Kind)&&
+        SqlServerNativeWideningWriter.Scope(p)&&SqlServerNativeWideningReview.ExtraIntegerScope(p)&&
+        p.Rewrite==SqlServerClosedWideningContract.RewriteClass.MayRewrite;
     static void Need(bool ok,string code){if(!ok)throw new InvalidOperationException(code);}
     static void Pass(string label)=>Console.WriteLine("PASS "+label);
     static bool MarkerText(string x)=>Regex.IsMatch(x,"^[0-9a-f]{32,64}$",RegexOptions.CultureInvariant);
@@ -42,7 +59,15 @@ internal static class NativeWideningLab
         await using var b=await DataSession.Open(dst,true,token);await Marker(b,i.TargetMarker,token);await b.CheckDdlTriggerSafety(token);
         var review=await SqlServerNativeWideningWriter.Capture(report,request,column,(SqlConnection)a.Connection,(SqlTransaction)a.Transaction,
             (SqlConnection)b.Connection,(SqlTransaction)b.Transaction,token);
-        Need(!SqlServerNativeWideningWriter.NativeGatePassed&&review is not null&&review.Contract.Proposal.CanApply==false,"closed_native_widen_review_required");
+        Need(review is not null&&review.Contract.Proposal.CanApply==false,"closed_native_widen_review_required");
+        if(i.MatrixScope=="extra-integer")
+        {
+            // Previous finite and integer pairs are already admitted. The
+            // actual new pair must still be independently gate-closed.
+            Need(!SqlServerNativeWideningReview.ExtraIntegerNativeGatePassed&&ExtraIntegerProposal(i.Table,review!.Contract.Proposal)&&
+                !SqlServerNativeWideningReview.Admitted(review.Contract.Proposal),"closed_extra_integer_widen_review_required");
+        }
+        else Need(!SqlServerNativeWideningWriter.NativeGatePassed,"closed_native_widen_review_required");
         return review;
     }
     static async Task Attempt(SqlServerNativeWideningWriter.Review r,Endpoint src,Endpoint dst,Endpoint writer,Input i,bool rollback,CancellationToken token)
@@ -81,12 +106,14 @@ internal static class NativeWideningLab
     internal static async Task<int> Run()
     {
         if(Environment.GetEnvironmentVariable("BLUEGATE_LAB_TERMS_ACCEPTED")!="1"||
-            Environment.GetEnvironmentVariable("BLUEGATE_SQL_NATIVE_WIDENING_ONLY")!="1")return 2;
+            Environment.GetEnvironmentVariable("BLUEGATE_SQL_NATIVE_WIDENING_ONLY")!="1"){Console.WriteLine("native_widen_lab_selector_required");return 2;}
         try
         {
             var i=JsonSerializer.Deserialize<Input>(Console.ReadLine()??"",new JsonSerializerOptions{PropertyNameCaseInsensitive=true});
-            if(i is null||!MarkerText(i.SourceMarker)||!MarkerText(i.TargetMarker)||i.SourceMarker==i.TargetMarker||!Tables.Contains(i.Table)||
-                i.RewriteConfirmed!=(i.Table is not ("bg_sql_widen_varchar" or "bg_sql_widen_nvarchar" or "bg_sql_widen_varbinary")))return 2;
+            if(i is null||!MarkerText(i.SourceMarker)||!MarkerText(i.TargetMarker)||i.SourceMarker==i.TargetMarker||!FixtureScope(i.Table,i.MatrixScope,i.RewriteConfirmed))
+            {Console.WriteLine("native_widen_fixture_scope_refused");return 2;}
+            if(i.MatrixScope=="extra-integer"&&SqlServerNativeWideningReview.ExtraIntegerNativeGatePassed)
+            {Console.WriteLine("native_widen_extra_integer_gate_open");return 2;}
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(240));var token=timeout.Token;
             var src=Local(i.Source,"dbcmp_reader");var dst=Local(i.Target,"dbcmp_reader");var writer=Local(i.Writer,"dbcmp_writer");
             var a=new SqlConnectionStringBuilder(i.Source);var b=new SqlConnectionStringBuilder(i.Target);var c=new SqlConnectionStringBuilder(i.Writer);
