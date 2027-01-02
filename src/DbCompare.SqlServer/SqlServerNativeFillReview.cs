@@ -23,6 +23,7 @@ internal static class SqlServerNativeFillReview
         internal string Update=>Signed?.Update??Typed?.Update??Additional!.Update;
         internal string Tighten=>Direct?.Sql??Additional!.Tighten;
         internal string Literal=>Signed?.Literal.Value.ToString(CultureInfo.InvariantCulture)??Typed?.Literal.Sql??Additional!.Before.Literal.Sql;
+        internal bool PhysicalEffectRequired=>Additional?.Before.Literal.Shape.IsMax==true;
         internal bool Admitted=>Signed is not null?SqlServerNativeExistingDefaultFill.NativeGatePassed:Typed is not null?SqlServerTypedNullFill.WebQualified(Typed):
             Additional is not null&&SqlServerAdditionalExistingDefaultFill.WebQualified(Additional);
     }
@@ -114,9 +115,10 @@ internal static class SqlServerNativeFillReview
             Planning.CloseSelection(report,request) is not [var selected]||selected!=id)
             throw new PlanBlockedException("native_existing_fill_selection","Review exactly one named existing DEFAULT fill operation separately.");
         var script="-- Bluegate SQL Server native existing DEFAULT fill review only\n-- "+c.Update+"\n-- "+c.Tighten+"\n";
-        var plan=Planning.CreatePlan(report,request,[id],script,
-            ["This is a data-changing operation, not direct tightening. Existing NULL values only will receive the reviewed native DEFAULT; all other values remain intact.",
-            "Application-only typed review; exact affected count and value effect confirmation, separate ALTER/SELECT/UPDATE writer, backup and exclusive maintenance required."]);
+        ImmutableArray<string> warnings=["This is a data-changing operation, not direct tightening. Existing NULL values only will receive the reviewed native DEFAULT; all other values remain intact.",
+            "Application-only typed review; exact affected count and value effect confirmation, separate ALTER/SELECT/UPDATE writer, backup and exclusive maintenance required."];
+        if(c.PhysicalEffectRequired)warnings=warnings.Add(SqlServerAdditionalExistingDefaultFill.OverflowWarning);
+        var plan=Planning.CreatePlan(report,request,[id],script,warnings);
         Drafts.Add(plan,new(plan,report,request,c));return plan;
     }
 
@@ -129,7 +131,7 @@ internal static class SqlServerNativeFillReview
         var additional=c.Additional is not null?await SqlServerAdditionalExistingDefaultFill.Capture(draft.Report,draft.Request,c.Column,source,st,target,tt,token):null;
         if((signed is not null?1:0)+(typed is not null?1:0)+(additional is not null?1:0)!=1)return p;
         var native=signed?.Native??typed?.Native;
-        if((native?.Contract.Proposal.Sql??additional!.Proposal.Tighten)!=c.Tighten||
+        if(c.PhysicalEffectRequired!=(additional?.Effect.Physical is not null)||(native?.Contract.Proposal.Sql??additional!.Proposal.Tighten)!=c.Tighten||
             (native?.Contract.Proposal.ExpectedTarget.Fingerprint??additional!.Proposal.ExpectedTarget.Fingerprint)!=c.ExpectedTarget.Fingerprint||
             (signed?.Proposal.Update??typed?.Proposal.Update??additional!.Proposal.Update)!=c.Update)return p;
         var count=signed?.Effect.NullCount??typed?.Effect.NullCount??additional!.Effect.NullCount;
@@ -149,7 +151,7 @@ internal static class SqlServerNativeFillReview
             selected.Action!=ChangeAction.Change||selected.Key.Id!=id||selected.SelectionGranularity!=ApplyLabel||!selected.Dependencies.IsEmpty||
             selected.Risks.Contains(Risk.PossibleDataLoss)||report.Differences.SingleOrDefault(d=>d.Id==id) is not {SelectionGranularity:DraftLabel,Action:ChangeAction.Change} delta||
             delta.Key!=selected.Key||!delta.Risks.SequenceEqual(selected.Risks)||Describe(report,selected.Key) is not {} current||
-            current.Update!=b.Candidate.Update||current.Tighten!=b.Candidate.Tighten||current.Literal!=b.Candidate.Literal||
+            current.PhysicalEffectRequired!=b.Candidate.PhysicalEffectRequired||current.Update!=b.Candidate.Update||current.Tighten!=b.Candidate.Tighten||current.Literal!=b.Candidate.Literal||
             current.ExpectedTarget.Fingerprint!=b.Candidate.ExpectedTarget.Fingerprint)return null;
         return new(b);
     }
@@ -169,22 +171,24 @@ internal sealed class SqlServerNativeFillExecution(SqlServerNativeFillReview.Bou
     internal string EffectSha256=>bound.EffectSha256;
     internal int NullCount=>bound.NullCount;
     internal int Rows=>bound.Rows;
+    internal bool PhysicalEffectRequired=>bound.Additional?.Effect.Physical is not null;
     internal string Effect=>"Preencher exatamente "+NullCount.ToString(CultureInfo.InvariantCulture)+" de "+Rows.ToString(CultureInfo.InvariantCulture)+
         " linhas existentes do destino em "+Column.DisplayName+" com o DEFAULT nativo revisto "+bound.Candidate.Literal+
         "; manter os restantes valores. Depois, aplicar NOT NULL."+
         " O motor pode criar ou invalidar estatísticas automáticas exclusivamente da coluna selecionada; uma estatística automática criada pelo otimizador pode persistir mesmo após rollback. Estatísticas de utilizador, índices e outras colunas mantêm-se intactos."+
+        (PhysicalEffectRequired?" Efeito físico adicional: o ALTER cria exatamente uma unidade de alocação ROW_OVERFLOW no mesmo heap, partição e filegroup; as unidades IN_ROW e LOB originais e todos os bytes históricos não NULL mantêm-se. Exige confirmação física explícita e capacidade de manutenção.":"")+
         " Efeito SHA-256: "+EffectSha256+".";
     internal bool Accepts(string? effect,bool confirmed)=>confirmed&&effect==Effect&&NullCount>0&&Rows>=NullCount&&bound.Candidate.Admitted;
     internal bool MatchesPlan(ExportPlan p)=>SqlServerNativeFillReview.Matches(bound,p);
     internal bool MatchesPhysical(ObservedSqlDatabase a,ObservedSqlDatabase b)=>bound.SourceIdentity==a&&bound.TargetIdentity==b;
     internal sealed record Witness(SqlServerNativeExistingDefaultFill.Witness? Signed,SqlServerTypedNullFill.Witness? Typed,SqlServerAdditionalExistingDefaultFill.Witness? Additional=null);
     internal async Task<Witness> VerifyBefore(SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,
-        string? effect,bool confirmed,CancellationToken ct)
+        string? effect,bool confirmed,CancellationToken ct,bool physicalEffectConfirmed=false)
     {
-        if(!Accepts(effect,confirmed)||!bound.Consume())throw new PlanBlockedException("native_existing_fill_consent","Exact unconsumed historical fill approval required.");
+        if(!Accepts(effect,confirmed)||physicalEffectConfirmed!=PhysicalEffectRequired||!bound.Consume())throw new PlanBlockedException("native_existing_fill_consent","Exact unconsumed historical fill approval required.");
         if(bound.Signed is {} s)return new(await SqlServerNativeExistingDefaultFill.VerifyBefore(s,new(s.Digest,s.Effect.NullCount,true,true,true,true),src,st,writer,wt,ct),null);
         if(bound.Typed is {} t)return new(null,await SqlServerTypedNullFill.VerifyBefore(t,new(t.Digest,t.Effect.EffectSha256,t.Effect.NullCount,true,true,true,true),src,st,writer,wt,ct));
-        var a=bound.Additional!;return new(null,null,await SqlServerAdditionalExistingDefaultFill.VerifyBefore(a,new(a.Digest,a.Effect.NullCount,true,true,true,true),src,st,writer,wt,ct));
+        var a=bound.Additional!;return new(null,null,await SqlServerAdditionalExistingDefaultFill.VerifyBefore(a,new(a.Digest,a.Effect.NullCount,true,true,true,true,physicalEffectConfirmed),src,st,writer,wt,ct));
     }
     internal Task VerifyUpdated(Witness w,int count,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken ct)=>
         bound.Signed is {} s&&w.Signed is {} sw?SqlServerNativeExistingDefaultFill.VerifyUpdated(s,sw,count,src,st,writer,wt,ct):

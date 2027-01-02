@@ -21,8 +21,26 @@ internal static class SqlServerAdditionalExistingDefaultFill
         ImmutableArray<CatalogObject> ExpectedSelected)
     {internal bool CanApply=>false;}
     internal sealed record Association(int DefaultId,int TableId,int Ordinal,string Name,string Definition,string Created,string Modified);
-    internal sealed record Side(N.Observation Native,Association Association,string LayoutSha256);
-    internal sealed record Effect(int Rows,int NullCount,N.RowWitness Before,N.RowWitness Updated,N.RowWitness Tightened);
+    internal sealed record Partition(int Index,int Number,long Id,long Hobt,int Compression);
+    internal sealed record Allocation(long Id,int Type,long Container,int Filegroup);
+    internal sealed record Layout(Partition Heap,ImmutableArray<Allocation> Units)
+    {
+        internal string Digest=>ModelJson.Hash(ModelJson.Serialize(new{Heap,Units}));
+        internal bool Valid=>Heap is {Index:0,Number:1,Id:>0,Hobt:>0,Compression:>=0}&&!Units.IsDefaultOrEmpty&&
+            Units.Select(x=>x.Id).Distinct().Count()==Units.Length&&Units.Select(x=>x.Type).Distinct().Count()==Units.Length&&
+            Units.SequenceEqual(Units.OrderBy(x=>x.Id))&&Units.All(x=>x.Id>0&&x.Filegroup>0&&x.Type is >=1 and <=3&&
+                x.Container==(x.Type==2?Heap.Id:Heap.Hobt));
+        internal bool Same(Layout? other)=>other is not null&&Valid&&other.Valid&&Heap==other.Heap&&Units.SequenceEqual(other.Units);
+        internal bool OverflowBefore=>Valid&&Heap.Compression==0&&Units.Length==2&&Units.Any(x=>x.Type==1)&&Units.Any(x=>x.Type==2)&&Units[0].Filegroup==Units[1].Filegroup;
+        internal Allocation? AddedOverflow(Layout actual)=>OverflowBefore&&actual.Valid&&actual.Heap==Heap&&actual.Units.Length==3&&
+            Units.All(x=>actual.Units.Contains(x))&&actual.Units.SingleOrDefault(x=>x.Type==3) is {} added&&added.Filegroup==Units[0].Filegroup&&
+            added.Container==Heap.Hobt&&!Units.Any(x=>x.Id==added.Id)?added:null;
+    }
+    internal sealed record Side(N.Observation Native,Association Association,string LayoutSha256,Layout PhysicalLayout,string UnrelatedLayoutSha256,string UnrelatedStatisticsSha256);
+    internal sealed record PhysicalEffect(string Kind,string OriginalLayoutSha256,Partition Heap,int Filegroup);
+    internal const string OverflowEffect="sql16_max_add_one_row_overflow_allocation_v1";
+    internal const string OverflowWarning="SQL Server adds exactly one ROW_OVERFLOW allocation unit in the original heap, partition and filegroup during ALTER; original IN_ROW and LOB allocation identities and all non-NULL historical row bytes must remain intact. Extra physical allocation requires explicit confirmation and maintenance capacity.";
+    internal sealed record Effect(int Rows,int NullCount,N.RowWitness Before,N.RowWitness Updated,N.RowWitness Tightened,PhysicalEffect? Physical);
     internal sealed class Review(Proposal proposal,Side source,Side target,Effect effect,string digest)
     {
         internal Proposal Proposal{get;}=proposal;internal Side Source{get;}=source;internal Side Target{get;}=target;
@@ -30,11 +48,11 @@ internal static class SqlServerAdditionalExistingDefaultFill
         internal bool CanApply=>false;
         int used;internal bool Consume()=>Interlocked.CompareExchange(ref used,1,0)==0;
     }
-    internal sealed record Approval(string Digest,int NullCount,bool Reviewed,bool HistoricalEffectConfirmed,bool BackupConfirmed,bool MaintenanceConfirmed);
+    internal sealed record Approval(string Digest,int NullCount,bool Reviewed,bool HistoricalEffectConfirmed,bool BackupConfirmed,bool MaintenanceConfirmed,bool PhysicalEffectConfirmed=false);
     internal sealed class Witness(Review review,SqlConnection writer,SqlTransaction transaction)
     {
         internal Review Review{get;}=review;internal SqlConnection Writer{get;}=writer;internal SqlTransaction Transaction{get;}=transaction;
-        internal bool Updated{get;set;}internal Side? UpdatedSide{get;set;}internal Side? Verified{get;set;}
+        internal bool Updated{get;set;}internal Side? UpdatedSide{get;set;}internal Side? Verified{get;set;}internal Allocation? AddedOverflow{get;set;}
     }
     static string Q(string s)=>"["+s.Replace("]","]]",StringComparison.Ordinal)+"]";
     static string? S(JsonNode? n,string k)=>n?[k]?.GetValue<string>();
@@ -124,7 +142,13 @@ internal static class SqlServerAdditionalExistingDefaultFill
         int missing=target.Native.Rows.Count(r=>r.Added!.IsNull);if(missing==0)return null;
         var filled=Filled(p,target.Native.Rows);
         var updated=N.CaptureRows(filled,before);var tightened=N.CaptureRows(filled,after);
-        return updated is not null&&tightened is not null?new(old.Count,missing,old,updated,tightened):null;
+        PhysicalEffect? physical=null;
+        if(p.Before.Literal.Shape.IsMax)
+        {
+            if(!target.PhysicalLayout.OverflowBefore)return null;
+            physical=new(OverflowEffect,target.LayoutSha256,target.PhysicalLayout.Heap,target.PhysicalLayout.Units[0].Filegroup);
+        }
+        return updated is not null&&tightened is not null?new(old.Count,missing,old,updated,tightened,physical):null;
     }
     static SqlCommand Query(SqlConnection db,SqlTransaction tx,string sql)
     {var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=45;q.CommandText=sql;return q;}
@@ -133,7 +157,7 @@ internal static class SqlServerAdditionalExistingDefaultFill
     {
         Side? Reject(string reason){diagnostic?.Invoke(reason);return null;}
         var native=await N.ReadObserved(db,tx,scope,true,locked,token,additionalFill:true,diagnostic:diagnostic);if(native is null)return null;
-        Association association;string layout;
+        Association association;Layout layout;string unrelatedLayout;string unrelatedStatistics;
         await using(var q=Query(db,tx,"""
 SELECT d.object_id,d.parent_object_id,d.parent_column_id,d.name,d.definition,CONVERT(varchar(30),o.create_date,126),CONVERT(varchar(30),o.modify_date,126)
 FROM sys.default_constraints d JOIN sys.objects o ON o.object_id=d.object_id
@@ -147,6 +171,18 @@ SELECT u.allocation_unit_id,u.type,u.container_id,u.data_space_id
 FROM sys.allocation_units u WHERE EXISTS(SELECT 1 FROM sys.partitions p WHERE p.object_id=@obj AND
  ((u.type IN(1,3) AND u.container_id=p.hobt_id) OR (u.type=2 AND u.container_id=p.partition_id)))
 ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
+SELECT p.object_id,p.index_id,p.partition_number,p.partition_id,p.hobt_id,p.data_compression
+FROM sys.partitions p JOIN sys.tables t ON t.object_id=p.object_id WHERE t.is_ms_shipped=0 AND p.object_id<>@obj
+ORDER BY p.object_id,p.index_id,p.partition_number FOR JSON PATH,INCLUDE_NULL_VALUES;
+SELECT u.allocation_unit_id,u.type,u.container_id,u.data_space_id
+FROM sys.allocation_units u WHERE EXISTS(SELECT 1 FROM sys.partitions p JOIN sys.tables t ON t.object_id=p.object_id WHERE t.is_ms_shipped=0 AND p.object_id<>@obj AND
+ ((u.type IN(1,3) AND u.container_id=p.hobt_id) OR (u.type=2 AND u.container_id=p.partition_id)))
+ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
+SELECT st.object_id,st.stats_id,st.name,st.auto_created,st.user_created,st.no_recompute,st.has_filter,sc.stats_column_id,sc.column_id,c.name AS column_name,
+ CASE WHEN EXISTS(SELECT 1 FROM sys.indexes i WHERE i.object_id=st.object_id AND i.index_id=st.stats_id) THEN 1 ELSE 0 END AS index_backed
+FROM sys.stats st JOIN sys.tables t ON t.object_id=st.object_id LEFT JOIN sys.stats_columns sc ON sc.object_id=st.object_id AND sc.stats_id=st.stats_id
+LEFT JOIN sys.columns c ON c.object_id=sc.object_id AND c.column_id=sc.column_id WHERE t.is_ms_shipped=0 AND st.object_id<>@obj
+ORDER BY st.object_id,st.stats_id,sc.stats_column_id FOR JSON PATH,INCLUDE_NULL_VALUES;
 """))
         {
             q.Parameters.Add("@obj",SqlDbType.Int).Value=native.Bound.Shape.TableId;
@@ -163,24 +199,34 @@ ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
                 var text=new StringBuilder();while(await r.ReadAsync(token)){if(r.IsDBNull(0))return Reject("layout_missing");text.Append(r.GetString(0));if(text.Length>8*1024*1024)return Reject("layout_bound");}
                 string raw=text.Length==0?"[]":text.ToString();if(JsonNode.Parse(raw)is not JsonArray)return Reject("layout_shape");result.Add(raw);
             }while(await r.NextResultAsync(token));
-            if(result.Count!=2||JsonNode.Parse(result[0]) is not JsonArray{Count:1} parts||
-                parts[0]?["index_id"]?.GetValue<int>()!=0||parts[0]?["partition_number"]?.GetValue<int>()!=1)return Reject("layout_partition_shape");
-            layout=ModelJson.Hash(ModelJson.Serialize(result));
+            if(result.Count!=5||JsonNode.Parse(result[0]) is not JsonArray{Count:1} parts||parts[0] is not JsonObject part||
+                JsonNode.Parse(result[1]) is not JsonArray units||units.Count is <1 or >3)return Reject("layout_partition_shape");
+            try
+            {
+                if(part.Count!=5||units.Any(x=>x is not JsonObject{Count:4}))return Reject("layout_shape");
+                layout=new(new(part["index_id"]!.GetValue<int>(),part["partition_number"]!.GetValue<int>(),part["partition_id"]!.GetValue<long>(),
+                    part["hobt_id"]!.GetValue<long>(),part["data_compression"]!.GetValue<int>()),
+                    units.Select(x=>new Allocation(x!["allocation_unit_id"]!.GetValue<long>(),x["type"]!.GetValue<int>(),x["container_id"]!.GetValue<long>(),x["data_space_id"]!.GetValue<int>())).ToImmutableArray());
+                if(!layout.Valid)return Reject("layout_partition_shape");
+            }
+            catch(Exception e) when(e is InvalidOperationException or NullReferenceException or FormatException or OverflowException){return Reject("layout_shape");}
+            unrelatedLayout=ModelJson.Hash(ModelJson.Serialize(result.Skip(2).Take(2).ToArray()));
+            unrelatedStatistics=ModelJson.Hash(result[4]);
         }
         // Allocation identifiers are actual observations; this first scope
         // does not assume that a native MAX transition can preserve them.
-        return new(native,association,layout);
+        return new(native,association,layout.Digest,layout,unrelatedLayout,unrelatedStatistics);
     }
-    static string Digest(Side s)=>ModelJson.Hash(ModelJson.Serialize(new{Native=N.Digest(s.Native),s.Association,s.LayoutSha256}));
+    static string Digest(Side s)=>ModelJson.Hash(ModelJson.Serialize(new{Native=N.Digest(s.Native),s.Association,s.LayoutSha256,s.UnrelatedLayoutSha256,s.UnrelatedStatisticsSha256}));
     static bool Valid(Side s,N.ReadScope p)=>N.ValidObservedSide(s.Native,p,true,additionalFill:true)&&
-        NativeScalarContract.IsDigest(s.LayoutSha256)&&s.Association.DefaultId==s.Native.Bound.Shape.DefaultId&&
+        s.PhysicalLayout.Valid&&s.LayoutSha256==s.PhysicalLayout.Digest&&NativeScalarContract.IsDigest(s.UnrelatedLayoutSha256)&&NativeScalarContract.IsDigest(s.UnrelatedStatisticsSha256)&&s.Association.DefaultId==s.Native.Bound.Shape.DefaultId&&
         s.Association.TableId==s.Native.Bound.Shape.TableId&&s.Association.Ordinal==2&&s.Association.Name==p.Constraint.Name&&
         s.Association.Definition==s.Native.Bound.Shape.Definition&&s.Association.Created==s.Native.Bound.Shape.DefaultCreated&&
         !string.IsNullOrWhiteSpace(s.Association.Modified);
-    internal static bool Same(Side a,Side? b)=>b is not null&&a.Native.Added is {} bound&&a.Association==b.Association&&a.LayoutSha256==b.LayoutSha256&&
+    internal static bool Same(Side a,Side? b)=>b is not null&&a.Native.Added is {} bound&&a.Association==b.Association&&a.LayoutSha256==b.LayoutSha256&&a.PhysicalLayout.Same(b.PhysicalLayout)&&a.UnrelatedLayoutSha256==b.UnrelatedLayoutSha256&&a.UnrelatedStatisticsSha256==b.UnrelatedStatisticsSha256&&
         N.Same(a.Native,b.Native,new(ObjectKind.Table,bound.Shape.Key.Schema,bound.Shape.Key.Parent!),bound.Shape.Key);
     static Side WithStatistics(Side s,SqlServerWideningStatistics.Observation stats)=>s with{Native=s.Native with{Bound=s.Native.Bound with{Statistics=stats}}};
-    static bool SameStructure(Side a,Side? b,ObjectKey table,ObjectKey col,bool updated)=>b is not null&&a.Association==b.Association&&a.LayoutSha256==b.LayoutSha256&&
+    static bool SameStructure(Side a,Side? b,ObjectKey table,ObjectKey col,bool updated)=>b is not null&&a.Association==b.Association&&a.LayoutSha256==b.LayoutSha256&&a.PhysicalLayout.Same(b.PhysicalLayout)&&a.UnrelatedLayoutSha256==b.UnrelatedLayoutSha256&&a.UnrelatedStatisticsSha256==b.UnrelatedStatisticsSha256&&
         (!updated||SqlServerAdditionalFillStatistics.Updated(a.Native.Bound.Statistics,b.Native.Bound.Statistics,table,col))&&
         N.Same(a.Native,(updated?WithStatistics(b,a.Native.Bound.Statistics):b).Native with{Rows=a.Native.Rows,RowsWitness=a.Native.RowsWitness},table,col);
     internal static bool FreshAfterRollback(Review a,Review? b)=>b is not null&&a.Effect==b.Effect&&Same(a.Source,b.Source)&&
@@ -223,7 +269,7 @@ ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
         return r is not null&&Same(r.Source,await Read(src,st,p.After,false,token))&&Same(r.Target,await Read(target,tt,p.Before,false,token))?r:null;
     }
     internal static bool Accepts(Review r,Approval a)=>a.Reviewed&&a.HistoricalEffectConfirmed&&a.BackupConfirmed&&a.MaintenanceConfirmed&&
-        a.Digest==r.Digest&&a.NullCount==r.Effect.NullCount&&a.NullCount>0;
+        a.Digest==r.Digest&&a.NullCount==r.Effect.NullCount&&a.NullCount>0&&a.PhysicalEffectConfirmed==(r.Effect.Physical is not null);
     static async Task CheckWriter(Review r,SqlConnection db,SqlTransaction tx,CancellationToken token)
     {
         Need(tx.Connection==db&&tx.IsolationLevel==IsolationLevel.Serializable,"additional_fill_writer_transaction");var t=r.Proposal.Before.Table;
@@ -233,11 +279,17 @@ ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
         q.Parameters.Add("@table",SqlDbType.NVarChar,517).Value=Q(t.Schema)+"."+Q(t.Name);q.Parameters.Add("@id",SqlDbType.Int).Value=r.Target.Native.Bound.Shape.TableId;
         Need(await q.ExecuteScalarAsync(token)is 1,"additional_fill_writer_permission");
     }
+    internal static bool LayoutAfter(Review r,Side after)=>
+        after.UnrelatedLayoutSha256==r.Target.UnrelatedLayoutSha256&&after.UnrelatedStatisticsSha256==r.Target.UnrelatedStatisticsSha256&&after.LayoutSha256==after.PhysicalLayout.Digest&&
+        (r.Effect.Physical is {} physical?
+            r.Target.PhysicalLayout.OverflowBefore&&physical==new PhysicalEffect(OverflowEffect,r.Target.LayoutSha256,r.Target.PhysicalLayout.Heap,r.Target.PhysicalLayout.Units[0].Filegroup)&&
+            r.Proposal.Before.Literal.Shape.IsMax&&r.Target.PhysicalLayout.AddedOverflow(after.PhysicalLayout) is not null:
+            !r.Proposal.Before.Literal.Shape.IsMax&&after.LayoutSha256==r.Target.LayoutSha256&&r.Target.PhysicalLayout.Same(after.PhysicalLayout));
     internal static bool Post(Review r,Side? after)
     {
         var p=r.Proposal;var before=r.Target;var old=before.Native;var actual=after?.Native;
         if(after is null||actual is null||!Valid(after,p.After)||actual.Bound.Catalog.Fingerprint!=p.ExpectedTarget.Fingerprint||
-            after.Association!=before.Association||after.LayoutSha256!=before.LayoutSha256||actual.Bound.Shape!=old.Bound.Shape||
+            after.Association!=before.Association||!LayoutAfter(r,after)||actual.Bound.Shape!=old.Bound.Shape||
             actual.HighWater!=old.HighWater||actual.Columns.Length!=2||actual.Columns[0]!=old.Columns[0]||
             actual.Columns[1]!=old.Columns[1] with{Nullable=false}||actual.Added!=r.Source.Native.Added||
             actual.SecuritySha256!=old.SecuritySha256||actual.CountersSha256!=old.CountersSha256||actual.RowsWitness!=r.Effect.Tightened||
@@ -251,13 +303,14 @@ ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
     internal static string BeforeFailure(Side old,Side current,ObjectKey table,ObjectKey col,bool updated,bool ignoreRows)
     {
         if(old.Association!=current.Association)return "default_association";
-        if(old.LayoutSha256!=current.LayoutSha256)return "allocation_layout";
+        if(old.LayoutSha256!=current.LayoutSha256||!old.PhysicalLayout.Same(current.PhysicalLayout)||old.UnrelatedLayoutSha256!=current.UnrelatedLayoutSha256)return "allocation_layout";
         var a=old.Native;var b=current.Native;
         if(a.Bound.Catalog.Fingerprint!=b.Bound.Catalog.Fingerprint)return "catalog";
         if(a.Bound.Shape!=b.Bound.Shape)return "bound_shape";
         if(!SqlServerDropExport.SameObservation(a.Bound.Physical,b.Bound.Physical))return "physical_inventory";
         if(!(updated?SqlServerAdditionalFillStatistics.Updated(a.Bound.Statistics,b.Bound.Statistics,table,col):SqlServerAdditionalFillStatistics.Same(a.Bound.Statistics,b.Bound.Statistics,table,col)))return "statistics";
         if(a.HighWater!=b.HighWater||!a.Columns.SequenceEqual(b.Columns)||a.Added!=b.Added)return "native_columns";
+        if(old.UnrelatedStatisticsSha256!=current.UnrelatedStatisticsSha256)return "unrelated_statistics";
         if(a.SecuritySha256!=b.SecuritySha256)return "permissions";
         if(a.CountersSha256!=b.CountersSha256)return "counters";
         if(!ignoreRows&&a.RowsWitness!=b.RowsWitness)return "complete_rows";
@@ -268,7 +321,8 @@ ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
         var p=r.Proposal;var prior=r.Target;var a=prior.Native;var b=after.Native;
         if(b.Bound.Catalog.Fingerprint!=p.ExpectedTarget.Fingerprint)return "catalog";
         if(after.Association!=prior.Association)return "default_association";
-        if(after.LayoutSha256!=prior.LayoutSha256)return "allocation_layout";
+        if(after.UnrelatedStatisticsSha256!=prior.UnrelatedStatisticsSha256)return "unrelated_statistics";
+        if(!LayoutAfter(r,after))return "allocation_layout";
         if(b.Bound.Shape!=a.Bound.Shape)return "bound_shape";
         if(b.HighWater!=a.HighWater||b.Columns.Length!=2||b.Columns[0]!=a.Columns[0]||b.Columns[1]!=a.Columns[1] with{Nullable=false}||b.Added!=r.Source.Native.Added)return "native_columns";
         if(b.SecuritySha256!=a.SecuritySha256)return "permissions";
@@ -342,6 +396,8 @@ ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
         Need(w.Review==r&&w.Writer==writer&&w.Transaction==wt&&w.Updated&&w.Verified is null,"additional_fill_witness");
         var post=await Boundary(r,src,st,writer,wt,2,token);
         Need(w.UpdatedSide is not null&&SqlServerAdditionalFillStatistics.Tightened(w.UpdatedSide.Native.Bound.Statistics,post.Native.Bound.Statistics,r.Proposal.Before.Table,r.Proposal.Before.Column),"additional_fill_statistics_after_update");
+        w.AddedOverflow=r.Effect.Physical is not null?r.Target.PhysicalLayout.AddedOverflow(post.PhysicalLayout):null;
+        Need((w.AddedOverflow is not null)==(r.Effect.Physical is not null),"additional_fill_physical_witness");
         w.Verified=post;
     }
     internal static async Task VerifyRolledBack(Review r,Witness w,SqlConnection read,SqlTransaction tx,CancellationToken token)
@@ -354,6 +410,6 @@ ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
     internal static async Task VerifyCommitted(Review r,Witness w,SqlConnection read,SqlTransaction tx,CancellationToken token)
     {
         var fresh=await Read(read,tx,r.Proposal.After,false,token);
-        Need(w.Review==r&&w.Verified is not null&&Post(r,fresh)&&Same(w.Verified,fresh),"additional_fill_commit");
+        Need(w.Review==r&&w.Verified is not null&&Post(r,fresh)&&Same(w.Verified,fresh)&&w.AddedOverflow==(r.Effect.Physical is not null?r.Target.PhysicalLayout.AddedOverflow(fresh!.PhysicalLayout):null),"additional_fill_commit");
     }
 }

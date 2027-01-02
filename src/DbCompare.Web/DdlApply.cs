@@ -19,6 +19,7 @@ sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,Immuta
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlNativeFillEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlNativeFillEffectSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? SqlNativeFillNullCount=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? SqlNativeFillPhysicalEffectRequired=null,
     [property:System.Text.Json.Serialization.JsonIgnore] SqlServerNativeNullabilityExecution? SqlNativeNullability=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlNativeNullabilityEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore] SqlServerNativeWideningExecution? SqlNativeWidening=null,
@@ -228,7 +229,7 @@ static class DdlApply
     internal static bool MatchesNativeWideningPhysical(ExportPlan plan,SqlServerNativeWideningExecution execution,PhysicalDatabase a,PhysicalDatabase b,string? evidence)=>
         execution.MatchesPlan(plan)&&evidence==execution.EvidenceSha256&&execution.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
 
-    internal static bool RewriteConsentAccepted(DdlExecutionSpec? spec,bool confirmed)=>confirmed==(spec?.SqlNativeWideningRewriteRequired==true);
+    internal static bool RewriteConsentAccepted(DdlExecutionSpec? spec,bool confirmed)=>confirmed==(spec?.SqlNativeWideningRewriteRequired==true||spec?.SqlNativeFillPhysicalEffectRequired==true);
     internal static bool MatchesMultiDefaultPhysical(ExportPlan plan,SqlServerMultiDefaultAppendExecution execution,PhysicalDatabase a,PhysicalDatabase b,string? evidence)=>
         execution.MatchesPlan(plan)&&evidence==execution.EvidenceSha256&&execution.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
 
@@ -328,7 +329,7 @@ static class DdlApply
             return native is null?null:new(native.Sql,[new TableRef(native.Table.Schema,native.Table.Name)],
                 native.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
                 RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,NullabilityChange:true,SqlServerNullabilityTightening:true,
-                SqlNativeFill:native,SqlNativeFillEvidenceSha256:native.EvidenceSha256,SqlNativeFillEffectSha256:native.EffectSha256,SqlNativeFillNullCount:native.NullCount);
+                SqlNativeFill:native,SqlNativeFillEvidenceSha256:native.EvidenceSha256,SqlNativeFillEffectSha256:native.EffectSha256,SqlNativeFillNullCount:native.NullCount,SqlNativeFillPhysicalEffectRequired:native.PhysicalEffectRequired?true:null);
         }
         if(plan.Engine==Engine.SqlServer&&SqlServerNativeNullabilityReview.OwnsSelection(plan,report))
         {
@@ -1679,7 +1680,8 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         // label/spec or changed physical identity cannot use the older writer.
         if(SqlServerNativeFillReview.IsScope(plan)!=(spec.SqlNativeFill is not null)||
             (spec.SqlNativeFill is null)!=(spec.SqlNativeFillEvidenceSha256 is null)||
-            spec.SqlNativeFillEffectSha256!=spec.SqlNativeFill?.EffectSha256||spec.SqlNativeFillNullCount!=spec.SqlNativeFill?.NullCount||spec.SqlNativeFill is { } nativeFill&&
+            spec.SqlNativeFillEffectSha256!=spec.SqlNativeFill?.EffectSha256||spec.SqlNativeFillNullCount!=spec.SqlNativeFill?.NullCount||
+            spec.SqlNativeFillPhysicalEffectRequired!=(spec.SqlNativeFill?.PhysicalEffectRequired==true?true:(bool?)null)||spec.SqlNativeFill is { } nativeFill&&
             (plan.Engine!=Engine.SqlServer||!requiredReviewed||!requiredBackupConfirmed||!requiredMaintenanceConfirmed||
              !nativeFill.Accepts(approvedRequiredEffect,requiredEffectConfirmed)||!spec.NullabilityChange||!spec.SqlServerNullabilityTightening||spec.Sql!=nativeFill.Sql||
              spec.SqlFill is not null||spec.ExplicitAcl is not null||spec.SqlNativeNullability is not null||spec.Tables is not [var nativeFillTable]||
@@ -2234,7 +2236,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("stale_source","Source changed before historical fill.");
                     await read.CheckDdlTriggerSafety(token);
                     nativeFillWitness=await nativeFillCommand.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
-                        (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,approvedRequiredEffect,requiredEffectConfirmed,token);
+                        (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,approvedRequiredEffect,requiredEffectConfirmed,token,physicalRewriteConfirmed);
                 }
                 await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token,false);
                 stage="native_existing_fill_update";token.ThrowIfCancellationRequested();sent=true;

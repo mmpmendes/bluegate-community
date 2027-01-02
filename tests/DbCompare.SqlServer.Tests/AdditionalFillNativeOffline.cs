@@ -98,8 +98,9 @@ internal static class AdditionalFillNativeOffline
                 post?[new(-7,p0.Before.Literal.Value),new(-7,p0.Before.Literal.Value),new(9,cellKeep),new(9,cellKeep)]:
                 [new(-7,A.Cell.Null),new(-7,A.Cell.Null),new(9,cellKeep),new(9,cellKeep)];
             var witness=N.CaptureRows(rows,added)!;
+            var layout=new Layout(new(0,1,150,151,0),post?[new(199,1,151,1),new(200,2,150,1),new(300,3,151,1)]:[new(199,1,151,1),new(200,2,150,1)]);
             return new(new(bound,2,cols,ModelJson.Hash("acl"),ModelJson.Hash("counters"),added,witness,rows),
-                new(def,tid,2,constraint.Name,"(N'Å漢𝄞 ')",original,original),ModelJson.Hash("heap-layout"));
+                new(def,tid,2,constraint.Name,"(N'Å漢𝄞 ')",original,original),layout.Digest,layout,ModelJson.Hash("unrelated layouts"),ModelJson.Hash("unrelated stats"));
         }
         var a=Observe(src,true,false);var b=Observe(dst,false,false);var expected=Observe(p0.ExpectedTarget,false,true);
         var report=new ComparisonReport(Engine.SqlServer,src,dst,[new(column.Id,column,ChangeAction.Change,"raw","prior",false,null,[],[])],[],
@@ -108,11 +109,34 @@ internal static class AdditionalFillNativeOffline
         var review=Bind(report,request,p0,a,b);
         Check(review is {CanApply:false,Effect.NullCount:2,Effect.Rows:4}&&review.Effect.Tightened==expected.Native.RowsWitness,
             "exact duplicate rows, selected NULL count and expected historical effect bound");
+        Check(review!.Effect.Physical is {Kind:OverflowEffect,Filegroup:1}&&review.Effect.Physical.OriginalLayoutSha256==b.LayoutSha256,
+            "MAX physical effect binds exact original allocation layout and filegroup into reviewed digest");
+        Side LayoutSide(Side side,Layout physical)=>side with{PhysicalLayout=physical,LayoutSha256=physical.Digest};
+        var shape=expected.PhysicalLayout;var units=shape.Units;
+        Check(LayoutAfter(review,expected)&&!LayoutAfter(review,LayoutSide(expected,b.PhysicalLayout))&&
+            !LayoutAfter(review,LayoutSide(expected,shape with{Units=units.SetItem(0,units[0] with{Id=198})}))&&
+            !LayoutAfter(review,LayoutSide(expected,shape with{Units=units.SetItem(1,units[1] with{Id=201})}))&&
+            !LayoutAfter(review,LayoutSide(expected,shape with{Units=units.SetItem(2,units[2] with{Filegroup=2})}))&&
+            !LayoutAfter(review,LayoutSide(expected,shape with{Units=units.SetItem(2,units[2] with{Container=150})}))&&
+            !LayoutAfter(review,LayoutSide(expected,shape with{Units=units.Add(new(301,3,151,1))}))&&
+            !LayoutAfter(review,expected with{UnrelatedLayoutSha256=ModelJson.Hash("changed unrelated layout")})&&
+            !LayoutAfter(review,expected with{UnrelatedStatisticsSha256=ModelJson.Hash("changed unrelated statistic")}),
+            "only one new ROW_OVERFLOW in original HOBT and filegroup, exact prior IN_ROW and LOB and unrelated allocations");
+        Check(!Same(expected,LayoutSide(expected,shape with{Units=units.SetItem(2,units[2] with{Id=301})}))&&
+            !Same(b,expected)&&Bind(report,request,p0,a,LayoutSide(b,shape)) is null,
+            "commit readback must match actual newly allocated ID, rollback exact original IDs; no preexisting overflow in reviewed effect");
+        var finite=Analyze(Source("real",4,24,0,true,"(-1.25)"),Source("real",4,24,0,true,"(-1.25)"),column);
+        Check(finite is null,"non-MAX no-op never enters fill");
+        var finiteProposal=Analyze(Source("real",4,24,0,true,"(-1.25)"),Source("real",4,24,0,false,"(-1.25)"),column)!;
+        var finiteReview=new Review(finiteProposal,a,b,review.Effect with{Physical=null},review.Digest);
+        Check(LayoutAfter(finiteReview,b)&&!LayoutAfter(finiteReview,expected)&&
+            Accepts(finiteReview,new(finiteReview.Digest,2,true,true,true,true))&&!Accepts(finiteReview,new(finiteReview.Digest,2,true,true,true,true,true)),
+            "non-MAX strictly unchanged allocation layout and no physical consent");
         var filled=Filled(p0,b.Native.Rows);Check(filled[2]==b.Native.Rows[2]&&filled[3]==b.Native.Rows[3]&&
             N.CaptureRows(filled,a.Native.Added)==expected.Native.RowsWitness,"historical fill changes only NULL cells and preserves tuple pairing");
-        var consent=new Approval(review!.Digest,2,true,true,true,true);
+        var consent=new Approval(review!.Digest,2,true,true,true,true,true);
         Check(Accepts(review,consent)&&!Accepts(review,consent with{NullCount=3})&&!Accepts(review,consent with{HistoricalEffectConfirmed=false})&&
-            !Accepts(review,consent with{BackupConfirmed=false})&&!Accepts(review,consent with{Digest="wrong"}),"explicit exact historical consent including backup/maintenance");
+            !Accepts(review,consent with{PhysicalEffectConfirmed=false})&&!Accepts(review,consent with{BackupConfirmed=false})&&!Accepts(review,consent with{Digest="wrong"}),"explicit exact historical consent including backup/maintenance");
         Check(Post(review,expected)&&!Post(review,expected with{Association=expected.Association with{DefaultId=999}})&&
             !Post(review,expected with{LayoutSha256=ModelJson.Hash("new layout")})&&
             !Post(review,expected with{Native=expected.Native with{Rows=expected.Native.Rows.SetItem(3,new(9,p0.After.Literal.Value))}})&&
@@ -152,7 +176,7 @@ internal static class AdditionalFillNativeOffline
         var promoted=SqlServerNativeFillReview.Promote(report);
         var plan=SqlServerNativeFillReview.Plan(promoted,request);
         Check(SqlServerNativeFillReview.IsScope(plan)&&SqlServerNativeFillReview.Prepare(plan,promoted)is null&&
-            !plan.Script.Split('\n').Any(line=>line.TrimStart().StartsWith("UPDATE",StringComparison.Ordinal)),
+            plan.Warnings.Contains(OverflowWarning)&&!plan.Script.Split('\n').Any(line=>line.TrimStart().StartsWith("UPDATE",StringComparison.Ordinal)),
             "closed Web draft cannot dispatch writes or provide an executable script");
         Check(PostFailure(review,expected with{LayoutSha256=ModelJson.Hash("changed layout")})=="allocation_layout"&&
             PostFailure(review,expected with{Association=expected.Association with{DefaultId=42}})=="default_association"&&

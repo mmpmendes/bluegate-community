@@ -77,7 +77,7 @@ internal static class AdditionalExistingDefaultFillLab
             await using(var read=await DataSession.Open(src,true,token))
             {
                 Need(await read.ActualIdentity(token)==sa,"source_identity_changed");await Marker(read,i.SourceMarker,token);await read.CheckDdlTriggerSafety(token);
-                var approved=new SqlServerAdditionalExistingDefaultFill.Approval(r.Digest,r.Effect.NullCount,true,true,true,true);
+                var approved=new SqlServerAdditionalExistingDefaultFill.Approval(r.Digest,r.Effect.NullCount,true,true,true,true,r.Effect.Physical is not null);
                 async Task Refuse(SqlServerAdditionalExistingDefaultFill.Approval value)
                 {
                     bool blocked=false;
@@ -85,7 +85,7 @@ internal static class AdditionalExistingDefaultFillLab
                     catch(PlanBlockedException e) when(e.Code=="additional_fill_consent"){blocked=true;}
                     Need(blocked,"wrong_or_replayed_consent_not_refused");
                 }
-                if(rollback)await Refuse(approved with{HistoricalEffectConfirmed=false});
+                if(rollback){await Refuse(approved with{HistoricalEffectConfirmed=false});await Refuse(approved with{PhysicalEffectConfirmed=!approved.PhysicalEffectConfirmed});}
                 witness=await SqlServerAdditionalExistingDefaultFill.VerifyBefore(r,approved,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)w.Connection,(SqlTransaction)w.Transaction,token);
                 if(rollback)await Refuse(approved);
             }
@@ -152,7 +152,8 @@ internal static class AdditionalExistingDefaultFillLab
             Need(!SqlServerAdditionalExistingDefaultFill.Accepts(r!,new(r!.Digest,r.Effect.NullCount,true,false,true,true))&&
                 !SqlServerAdditionalExistingDefaultFill.Accepts(r,new(r.Digest,r.Effect.NullCount+1,true,true,true,true))&&
                 !SqlServerAdditionalExistingDefaultFill.Accepts(r,new("wrong",r.Effect.NullCount,true,true,true,true))&&
-                SqlServerAdditionalExistingDefaultFill.Accepts(r,new(r.Digest,r.Effect.NullCount,true,true,true,true)),"native_fill_consent_exact");
+                SqlServerAdditionalExistingDefaultFill.Accepts(r,new(r.Digest,r.Effect.NullCount,true,true,true,true,r.Effect.Physical is not null))&&
+                !SqlServerAdditionalExistingDefaultFill.Accepts(r,new(r.Digest,r.Effect.NullCount,true,true,true,true,r.Effect.Physical is null)),"native_fill_consent_exact");
             Pass("exact review digest, affected NULL count and independent historical effect confirmation required");
             await Attempt(r!,src,dst,owner,writer,i,true,token);
             Pass("actual typed existing DEFAULT fill + NOT NULL then complete independently verified rollback including old row multiset");

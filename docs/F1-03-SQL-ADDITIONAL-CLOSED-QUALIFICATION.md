@@ -175,3 +175,23 @@ permits an independent disposable commit replay/readback with
 `--verify-commit-reference`, not product admission. New allocation identity
 must be actually observed after ALTER and re-observed independently after
 commit. Any wider native effect remains unadmitted.
+
+Independent reference results at `57d1200`: all three pinned MAX families
+passed 42 checks each (126 total) including actual commit/readback. Each
+exhibited just the single new ROW_OVERFLOW above, original IN_ROW/LOB and
+heap identities intact, exact original physical rollback and the narrowly
+witnessed selected optimizer statistic rule. A separate closed product
+candidate binds the new physical effect into the historical fill review
+digest with the exact original native allocation inventory, heap,
+partition, and filegroup. MAX without that exact original shape is refused.
+The actual newly allocated ID is observed under the original writer
+transaction, retained in its one-use witness, and independently required
+unchanged after commit. Source, all unrelated native partition/allocation
+and statistic inventories, original DEFAULT association, ACL, counters,
+full selected row bytes and non-MAX unchanged-layout predicates remain
+strict. MAX requires an additional explicitly reviewed physical
+allocation confirmation; the checkbox wording describes creation of
+ROW_OVERFLOW, not a full table rewrite. Non-MAX and other routes do not
+accept that confirmation. Native and normal-Web admission remain closed;
+use the pinned independent native and Web fixtures on this candidate
+before any gate changes. No unsupported widening is inferred.

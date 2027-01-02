@@ -98,6 +98,27 @@ ORDER BY u.allocation_unit_id;""")
     def expected_after(self,node,c,old):
         return filled_rows(old,self.native_cert(node,c,c.literal))
 
+def native_fill_identity_effect(c,before,after):
+    # Independent admin catalog rows: exact named DEFAULT and heap partition,
+    # then all allocation IDs/type/container/filegroup. No normalization of
+    # changed allocation identities. Only the exact native reference effect
+    # on the MAX cohort can change the layout.
+    if c.full1 is None:return before==after
+    b=before.splitlines();a=after.splitlines()
+    if len(b)<4 or len(a)!=len(b)+1 or b[:-2]!=a[:-3]:return False
+    try:
+        p=tuple(map(int,b[-3].split()));old=tuple(tuple(map(int,x.split())) for x in b[-2:]);new=tuple(tuple(map(int,x.split())) for x in a[-3:])
+    except ValueError:return False
+    if len(p)!=5 or p[:2]!=(0,1) or p[2]<=0 or p[3]<=0 or p[4]!=0:return False
+    if any(len(x)!=4 or x[0]<=0 or x[3]<=0 for x in (*old,*new)) or len({x[0] for x in new})!=3:return False
+    if {x[1] for x in old}!={1,2} or not set(old)<set(new):return False
+    added=tuple(set(new)-set(old))
+    return len(added)==1 and added[0][1]==3 and added[0][2]==p[3] and all(x[2]==p[3 if x[1]==1 else 2] and x[3]==added[0][3] for x in old)
+
+def all_native_fill_identities(c,before,after):
+    b=dict(before);a=dict(after)
+    return b.keys()==a.keys() and c.name in b and all(native_fill_identity_effect(c,v,a[k]) if k==c.name else v==a[k] for k,v in b.items())
+
 def safe_driver_log(stdout,stderr):
     known=set(PASS_POS+PASS_NEG);lines=[];unexpected=[]
     for line in (stdout+'\n'+stderr).splitlines():
@@ -165,7 +186,7 @@ def run(h,cases,root,frozen,out,results,batch_snapshots):
                     else:
                         after=lab.state_columns(dst,names)
                         h.check(lab.catalog(dst,c.name)==lab.catalog(src,c.name) and lab.ordinal(dst,c.name)==lab.ordinal(src,c.name) and lab.table_identity(dst,c.name)==original_table and lab.physical(dst,c.name)==original_physical,'actual original native table and exact desired type/collation/default/ordinal/NOT NULL')
-                        h.check(after[2]==initial[2],'all selected and unselected original named DEFAULT associations, partition and allocation unit identities exact')
+                        h.check(all_native_fill_identities(c,initial[2],after[2]),'all named DEFAULT associations and all unrelated allocation identities exact; MAX only exact one ROW_OVERFLOW unit addition in original heap/filegroup')
                         h.check(tuple(sorted(lab.all_rows(dst,c.name).splitlines()))==expected and lab.nulls(dst,c)==0,'only confirmed historical NULL values replaced by exact existing native DEFAULT; every non-NULL tuple/seed/duplicate unchanged')
                         lab.max_history(dst,c);lab.future(dst,c)
                         h.check(lab.state_columns(dst,names)==after,'independent future omission/DEFAULT/explicit/NULL probes retain exact committed native graph and data')

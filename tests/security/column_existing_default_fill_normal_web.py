@@ -151,7 +151,7 @@ def commands(lab,name,case=None):
     return f'UPDATE {t} SET {col} = DEFAULT WHERE {col} IS NULL;\nALTER TABLE {t} ALTER COLUMN {col} {typ} NOT NULL;'
 def fill_body(r,writer,pg,legacy,**overrides):
     echo={} if pg or legacy else {SQL_EFFECT:r['ddl'][SQL_EFFECT],SQL_COUNT:r['ddl'][SQL_COUNT]}
-    return body(r,writer,**{'existingRowsConfirmed':True,**echo,**overrides})
+    return body(r,writer,**{'existingRowsConfirmed':True,'physicalRewriteConfirmed':bool((r.get('ddl') or {}).get('sqlNativeFillPhysicalEffectRequired')),**echo,**overrides})
 def fill_history_preserved(before,after,legacy):
     if not legacy:return exact_fill_attribute_revision(before,after)
     # The independent older route had a different physical revision contract.
@@ -179,6 +179,9 @@ def review(api,lab,name,case,identifier,mode,scope,admitted,literal):
         h.check(label==(PG_LABEL if lab.pg else SQL_LABEL) and re.fullmatch('[0-9a-f]{64}',d.get(key,'')) is not None and d.get(PG_COUNT if lab.pg else SQL_COUNT)==2,'native exact review identity and two affected historical NULL rows')
         if not lab.pg:h.check(re.fullmatch('[0-9a-f]{64}',d.get(SQL_EFFECT,'')) is not None,'exact separately bound historical effect hash')
     effect=r.get('existingRowsEffect','')
+    if scope=='additional':
+        max_effect=case.full1 is not None
+        h.check(bool(d.get('sqlNativeFillPhysicalEffectRequired'))==max_effect and ('ROW_OVERFLOW' in effect)==max_effect,'exact MAX-only separately reviewed physical allocation effect and confirmation')
     display_name=f'{lab.schema}.{name}.'+('n' if lab.pg or getattr(lab,'additional',False) else 'payload')
     h.check(isinstance(effect,str) and display_name in effect and literal in effect and '2 ' in effect and 'NOT NULL' in effect,'visible exact current literal, count and NOT NULL data effect')
     return r
@@ -271,6 +274,10 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                             old=lab.all_rows(dst,name);expected=lab.rows(dst,name,True);components=lab.components(dst,name)
                             h.check(lab.num_null(dst,c)==2 and len(old)==len(expected)==5,'exact complete original SQL tuple witness and two affected NULLs')
                         physical=lab.physical(dst,name);unrelated=lab.unrelated(dst,name,names)
+                        if additional:
+                            max_effect=c.full1 is not None
+                            code,e=api.req('apply',fill_body(r,writer,False,False,physicalRewriteConfirmed=not max_effect))
+                            h.check(code==409 and e.get('code')=='physical_rewrite_confirmation_required' and api.req('review')[1]['revisionId']==r['revisionId'] and state(dst)==initial,'MAX requires explicit physical effect consent; non-MAX rejects unexpected physical consent before dispatch')
                         if not auth_done:
                             for wrong in ({'backupConfirmed':False},{'existingRowsConfirmed':False},{'reviewHash':'0'*64}):
                                 code,err=api.req('apply',fill_body(r,writer,lab.pg,legacy,**wrong));h.check(code==409 and isinstance(err.get('code'),str),'invalid backup, effect confirmation or exact review binding refused')
@@ -302,7 +309,7 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                             ret='n' if not broad else f"encode(pg_catalog.{pg_module.CASES[name][1]}(n),'hex')"
                             h.check(lab.tx(dst,probe+' RETURNING '+ret+';','ROLLBACK')==str(current) and P.canonical(lab.rows(dst,name))==P.canonical(expected),'native future omission uses exact current DEFAULT, explicit NULL rejected and rollback exact')
                         elif additional:
-                            h.check(tuple(sorted(lab.all_rows(dst,name).splitlines()))==expected and lab.nulls(dst,c)==0 and lab.native_identity(dst,name)==components,'native exact full tuple byte digests, original DEFAULT association and physical allocation identities preserved')
+                            h.check(tuple(sorted(lab.all_rows(dst,name).splitlines()))==expected and lab.nulls(dst,c)==0 and SA.native_fill_identity_effect(c,components,lab.native_identity(dst,name)) and SA.all_native_fill_identities(c,initial[2],state(dst)[2]),'native exact full tuple byte digests, original DEFAULT association, exact unrelated and expected selected allocation identity effect')
                             lab.max_history(dst,c);lab.future(dst,c)
                             h.check(lab.counter(dst)==lab.counter(src)==lab.counter(backup)=='12','unrelated actual allocator unchanged')
                         else:

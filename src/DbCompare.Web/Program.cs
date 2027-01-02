@@ -868,7 +868,9 @@ sealed class Workspace
                     pgWider.ExpectedRewrite&&!r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("pg_scalar_widen_confirmation","Confirm the exact reviewed physical rewrite before dispatch.");
             if(!DdlApply.RewriteConsentAccepted(approval.Ddl,r.PhysicalRewriteConfirmed))
-                throw new PlanBlockedException("physical_rewrite_confirmation_required","Confirm the explicitly reviewed potential physical rewrite; unrelated operations do not accept this confirmation.");
+                throw new PlanBlockedException("physical_rewrite_confirmation_required",approval.Ddl?.SqlNativeFillPhysicalEffectRequired==true?
+                    "Confirm the explicitly reviewed ROW_OVERFLOW allocation addition in the original heap, partition and filegroup.":
+                    "Confirm the explicitly reviewed potential physical rewrite; unrelated operations do not accept this confirmation.");
             if(!DdlApply.NativeFillConsentAccepted(approval.Ddl,r.SqlNativeFillEffectSha256,r.SqlNativeFillNullCount,r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("native_existing_fill_confirmation","Confirm the exact historical NULL fill count and effect before dispatch.");
             if(!DdlApply.MultiDefaultConsentAccepted(approval.Ddl,r.SqlMultiDefaultAppendEffectSha256,r.SqlMultiDefaultAppendHistoricalRows,r.SqlMultiDefaultAppendRequiredCells,r.ExistingRowsConfirmed))

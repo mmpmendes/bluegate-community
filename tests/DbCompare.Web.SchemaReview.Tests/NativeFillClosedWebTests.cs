@@ -37,7 +37,7 @@ internal static class NativeFillClosedWebTests
         var method=ddl.GetMethod("NativeFillConsentAccepted",BindingFlags.NonPublic|BindingFlags.Static)!;
         bool Accept(string? hash,int? count,bool confirmed)=>(bool)method.Invoke(null,[spec,hash,count,confirmed])!;
         var hash=ModelJson.Hash("fixture");
-        if(!Accept(null,null,false)||Accept(hash,3,true)||Accept(hash,null,true)||Accept(null,3,true)||ModelJson.Serialize(spec).Contains("sqlNativeFillEffectSha256"))
+        if(!Accept(null,null,false)||Accept(hash,3,true)||Accept(hash,null,true)||Accept(null,3,true)||(ModelJson.Serialize(spec).Contains("sqlNativeFillEffectSha256")||ModelJson.Serialize(spec).Contains("sqlNativeFillPhysicalEffectRequired")))
             throw new InvalidOperationException("Unrelated operation gained historical fill acknowledgement or serialized fields.");
         Console.WriteLine("PASS unrelated Web review rejects unexpected historical fill hash/count and retains serialized shape");
         var wsType=web.GetType("Workspace",true)!;var path=Path.Combine(Path.GetTempPath(),"bluegate-native-fill-review-"+Guid.NewGuid().ToString("N"));
@@ -60,6 +60,20 @@ internal static class NativeFillClosedWebTests
             if(!ReferenceEquals(Get("review"),approval)||Get("active") is not null||((Array)Get("history")!.GetType().GetMethod("Read")!.Invoke(Get("history"),null)!).Length!=0)
                 throw new InvalidOperationException("Refused native fill fields consumed review or dispatched.");
             Console.WriteLine("PASS actual normal Apply rejects unrelated supplied historical fill hash and count before dispatch");
+            // Synthetic serialized review flag only: no product capability is
+            // created. Exercise the exact server predispatch rejection of a
+            // missing explicitly reviewed physical effect acknowledgement.
+            var physical=spec.GetType().GetProperty("SqlNativeFillPhysicalEffectRequired")!;
+            physical.SetValue(spec,(bool?)true);
+            try
+            {
+                wsType.GetMethod("StartApply")!.Invoke(ws,[req]);throw new InvalidOperationException("Unexpected dispatch without physical consent.");
+            }
+            catch(TargetInvocationException e) when(e.InnerException is PlanBlockedException {Code:"physical_rewrite_confirmation_required"}){}
+            finally{physical.SetValue(spec,null);}
+            if(!ReferenceEquals(Get("review"),approval)||Get("active") is not null||((Array)Get("history")!.GetType().GetMethod("Read")!.Invoke(Get("history"),null)!).Length!=0)
+                throw new InvalidOperationException("Refused physical allocation confirmation consumed review or dispatched.");
+            Console.WriteLine("PASS actual normal Apply refuses missing reviewed native fill physical confirmation before consume or dispatch");
         }
         finally
         {
