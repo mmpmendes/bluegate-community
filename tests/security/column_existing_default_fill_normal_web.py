@@ -9,6 +9,7 @@ from column_append_normal_web import body,preview,refused,selected_rows
 from table_compound_variable_normal_web import exact_build
 from table_compound_variable_writer_native import sha
 from schema_composition_variable_native import OWNER,inventory
+from pg_fill_native_attribute_revision import exact_fill_attribute_revision
 import pg_native_null_fill_typed as P
 import pg_broad_null_fill_typed_native as PB
 import sql_existing_default_fill_typed_native as S
@@ -124,6 +125,13 @@ def commands(lab,name,case=None):
 def fill_body(r,writer,pg,legacy,**overrides):
     echo={} if pg or legacy else {SQL_EFFECT:r['ddl'][SQL_EFFECT],SQL_COUNT:r['ddl'][SQL_COUNT]}
     return body(r,writer,**{'existingRowsConfirmed':True,**echo,**overrides})
+def fill_history_preserved(before,after,legacy):
+    if not legacy:return exact_fill_attribute_revision(before,after)
+    # The independent older route had a different physical revision contract.
+    # Retain exact old metadata and attrdef, permit only selected attribute
+    # nullability and its own revision fields to change.
+    ignored={'notnull','version','attrXmin','attrCtid'}
+    return before['notnull'] is False and after['notnull'] is True and {k:v for k,v in before.items() if k not in ignored}=={k:v for k,v in after.items() if k not in ignored}
 def find(api,lab,name):
     col='n' if lab.pg else 'payload'
     return selected_rows(api,lab,name,(col,))[col]
@@ -222,8 +230,8 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                         h.check(second['state']=='Different' and second['selectable'] and unsupported['state']=='Different' and not unsupported['selectable'],'only chosen legacy fill applied; other eligible and unsupported changes remain independent')
                     if lab.pg:
                         now=lab.history(dst,name)
-                        h.check(P.canonical(lab.rows(dst,name))==P.canonical(expected) and now['notnull'] and (legacy or now['version']!=hist['version']),'exact all historical tuples, only selected NULLs changed and native NOT NULL')
-                        h.check({k:v for k,v in now.items() if k not in ('notnull','version')}=={k:v for k,v in hist.items() if k not in ('notnull','version')} and lab.raw_metadata(dst,name,True)==raw and lab.permissions(dst,name)==acl,'native current default OID/tree, missing history, all permissions and other raw attributes intact')
+                        h.check(P.canonical(lab.rows(dst,name))==P.canonical(expected) and now['notnull'],'exact all historical tuples, only selected NULLs changed and native NOT NULL')
+                        h.check(fill_history_preserved(hist,now,legacy) and lab.raw_metadata(dst,name,True)==raw and lab.permissions(dst,name)==acl,'native current default OID/tree/revision, selected attribute revision, missing history, all permissions and other raw attributes intact')
                         n=lab.qname(name);fields='(n) VALUES(NULL)' if legacy else '(a,b,n) VALUES(99,98,NULL)'
                         lab.reject(dst,f'INSERT INTO {n}{fields};',OWNER,'null value')
                         probe=f'INSERT INTO {n} DEFAULT VALUES' if legacy else f'INSERT INTO {n}(a,b) VALUES(99,98)'
