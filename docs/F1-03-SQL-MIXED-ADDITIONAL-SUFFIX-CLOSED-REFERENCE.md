@@ -1,5 +1,8 @@
 # Mixed finite/additional SQL Server ordered append: closed
 
+> **Nota de estado do candidato local:** SQL sufixo misto finito/adicional não-MAX (198/198 Web); MAX misto ainda fechado. O conteúdo abaixo regista a preparação histórica dos contratos/fixtures antes da qualificação; não é a situação dos gates atualmente admitidos. Consultar [provas e limites](F1-03-COLUMN-OPERATIONS-EVIDENCE.md) e [restrições](CAPABILITY-RESTRICTIONS.md). A regressão integral e a CI continuam pendentes; não há publicação.
+
+
 An ordinary table with both finite and additional native scalar additions is not covered by the independently tested finite multi-DEFAULT append, single additional DEFAULT append, or additional-only plain nullable append contracts. In particular:
 
 * `SqlServerMultiDefaultAppend.Project` and `Read` use `NativeScalarColumn`/`NativeScalarValue` for every selected and old column. Its graph and complete typed row witness have no representation for real, float(53), money, smallmoney, legacy datetime/smalldatetime or MAX. Altering the kind allowlist cannot make its codec cover them.

@@ -1,5 +1,8 @@
 # PostgreSQL new nullable DEFAULT preserving historical NULL — closed native alternative
 
+> **Nota de estado do candidato local:** PG preservar NULL histórico no recorte explicitamente qualificado (308/308 Web). O conteúdo abaixo regista a preparação histórica dos contratos/fixtures antes da qualificação; não é a situação dos gates atualmente admitidos. Consultar [provas e limites](F1-03-COLUMN-OPERATIONS-EVIDENCE.md) e [restrições](CAPABILITY-RESTRICTIONS.md). A regressão integral e a CI continuam pendentes; não há publicação.
+
+
 The existing PostgreSQL `ADD COLUMN ... DEFAULT ...` historical fill behavior is unchanged, as is standalone F1-04 SET DEFAULT on an existing column. This explicitly selected separate F1-03 operation uses the reserved common intent `preserve_new_nullable_rows_as_null`. No public planner/dispatch/Web gate is added; `PreserveNewNullableHistoryNativeQualified` and `CanApply` are false, and the native entry point is guarded by the dedicated disposable lab selector. Missing/wrong intent rejects, separately confirmed historical-preservation effect/backup/maintenance are mandatory; mismatched native review intent consumes the review and cannot dispatch. Future API/UI integration must route the immutable `HistoricalDefaultIntent` selection before the ordinary ADD DEFAULT path, retain it in plan hash/fresh export and consent, and not infer it from engine or SQL. `null` continues to mean existing engine default behavior. This matches the shared selection-intent naming agreed with the SQL WITH VALUES work.
 
 The exact complete selected suffix contains only newly added nullable columns with native deterministic singleton literal defaults. In one actual owner's transaction under ACCESS EXCLUSIVE:

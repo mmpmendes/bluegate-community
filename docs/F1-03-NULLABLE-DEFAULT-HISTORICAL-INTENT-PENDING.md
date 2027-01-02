@@ -1,5 +1,8 @@
 # F1-03 — intenção explícita do efeito histórico na adição nullable com DEFAULT
 
+> **Nota de estado do candidato local:** SQL WITH VALUES individual (332/332 Web) e PG preservar NULL no perfil de leitor preexistente qualificado (308/308 Web). O conteúdo abaixo regista a preparação histórica dos contratos/fixtures antes da qualificação; não é a situação dos gates atualmente admitidos. Consultar [provas e limites](F1-03-COLUMN-OPERATIONS-EVIDENCE.md) e [restrições](CAPABILITY-RESTRICTIONS.md). A regressão integral e a CI continuam pendentes; não há publicação.
+
+
 ## Por que não se pode inferir da comparação
 
 A mesma definição de coluna nullable e a mesma associação named DEFAULT descrevem duas operações físicas/históricas diferentes. A escolha de sincronizar a estrutura do esquema não significa escolher preencher dados históricos. A definição observada da origem não prova qual delas o operador quer executar no destino.
