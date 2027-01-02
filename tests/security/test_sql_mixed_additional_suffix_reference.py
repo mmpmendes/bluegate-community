@@ -72,6 +72,8 @@ class MixedReferenceTests(unittest.TestCase):
         changed=list(raw);changed[idx]=changed[idx][:-2]+'00';self.assertNotEqual(row_tokens(chunk_rows(changed,7,3)),tokens)
         q=chunk_query(LargeMaxLab(H()),MAX_LARGE,'S',MAX_LARGE.prefix+MAX_LARGE.selected)
         self.assertNotIn('WHERE ',q);self.assertIn('ROW_NUMBER() OVER(ORDER BY id,n)',q);self.assertIn('varchar(200)',q)
+        self.assertIn('CROSS JOIN (VALUES '+','.join(f'({x})' for x in POSITIONS)+') [chunk_pos]([byte_offset])',q)
+        self.assertEqual(q.count('[chunk_pos].[byte_offset]'),3);self.assertNotRegex(q,r'(?i)\boff\b')
         for column in MAX_LARGE.prefix+MAX_LARGE.selected:self.assertIn(f'CONVERT(varbinary(max),{column})',q)
         self.assertIn('sys.allocation_units',stage_query(LargeMaxLab(H()),MAX_LARGE,'A'))
     def test_exact_compound_lob_and_overflow_ids_classify_not_normalize(self):

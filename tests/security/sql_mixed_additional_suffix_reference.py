@@ -64,10 +64,10 @@ def chunk_query(lab,c,stage,columns):
     # No data predicate: scan every row/cell/chunk, including all out-of-range
     # empty chunks. Each SQLCMD output cell is bounded to 200 hex chars.
     return f"""WITH numbered AS (SELECT ROW_NUMBER() OVER(ORDER BY id,n) AS rn,{projection} FROM {t})
-SELECT CONCAT('{stage}|K|',rn,'|',cells.ord,'|',COALESCE(CONVERT(varchar(20),cells.native_length),'N'),'|',COALESCE(CONVERT(varchar(20),DATALENGTH(cells.rawbytes)),'N'),'|',pos.off,'|',
-COALESCE(CONVERT(varchar(200),SUBSTRING(cells.rawbytes,pos.off,{CHUNK}),2),'N'))
-FROM numbered CROSS APPLY (VALUES {cells}) cells(ord,native_length,rawbytes) CROSS JOIN (VALUES {positions}) pos(off)
-ORDER BY rn,cells.ord,pos.off;"""
+SELECT CONCAT('{stage}|K|',rn,'|',cells.ord,'|',COALESCE(CONVERT(varchar(20),cells.native_length),'N'),'|',COALESCE(CONVERT(varchar(20),DATALENGTH(cells.rawbytes)),'N'),'|',[chunk_pos].[byte_offset],'|',
+COALESCE(CONVERT(varchar(200),SUBSTRING(cells.rawbytes,[chunk_pos].[byte_offset],{CHUNK}),2),'N'))
+FROM numbered CROSS APPLY (VALUES {cells}) cells(ord,native_length,rawbytes) CROSS JOIN (VALUES {positions}) [chunk_pos]([byte_offset])
+ORDER BY rn,cells.ord,[chunk_pos].[byte_offset];"""
 
 def chunk_rows(lines,width,count=None):
     assert width in (2,2+len(MAX_LARGE.selected))
