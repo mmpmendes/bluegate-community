@@ -44,4 +44,24 @@ class FillWebTests(unittest.TestCase):
         self.assertEqual(a['errorType'],'InvalidOperationException');self.assertFalse(a['hasPreview'])
         b=safe_status({'state':'blocked','message':'pg_native_fill_product_no_nulls: secret message','applyOutcome':{'state':'rejected','code':'guard_denied','changes':0}})
         self.assertEqual(b['blockedCode'],'pg_native_fill_product_no_nulls');self.assertEqual(b['terminalCode'],'guard_denied');self.assertNotIn('secret',str(b))
+    def test_negative_read_access_provisioned_before_web_observation(self):
+        from column_existing_default_fill_normal_web import seed_pg
+        class H:
+            def check(self,value,msg):assert value
+        class L:
+            h=H();names=('source','target');schema='synthetic'
+            def qname(self,name):return 'synthetic.'+name
+            def tx(self,node,sql,outcome):self.calls.append((node,sql,outcome))
+            def login(self,node,sql,user):self.reads.append((node,sql,user));return 't'
+        class M:
+            NEG=('no_default','no_nulls','mismatch')
+            @staticmethod
+            def seed(lab,name):lab.calls.append(('seed',name,'fresh'))
+        lab=L();lab.calls=[];lab.reads=[];seed_pg(lab,M,('positive',))
+        self.assertEqual(lab.calls[0],('seed','positive','fresh'))
+        self.assertEqual(len(lab.calls),9);self.assertEqual(len(lab.reads),6)
+        self.assertEqual(sum('GRANT USAGE ON SCHEMA synthetic' in s for _,s,_ in lab.calls[1:]),2)
+        self.assertEqual(sum('GRANT SELECT ON synthetic.' in s for _,s,_ in lab.calls[1:]),6)
+        self.assertTrue(all('TO dbcmp_reader' in s and 'UPDATE' not in s for _,s,_ in lab.calls[1:]))
+        self.assertTrue(all('count(*)=1 AND NOT has_table_privilege' in s and "'UPDATE'" in s and u=='dbcmp_reader' for _,s,u in lab.reads))
 if __name__=='__main__':unittest.main()

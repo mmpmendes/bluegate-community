@@ -104,6 +104,17 @@ class LegacyPgLab(P.FillLab):
             self.tx(node,f"CREATE TABLE {n}(n "+("text NOT NULL); INSERT INTO "+n+" VALUES('unrelated');" if source else "integer NULL); INSERT INTO "+n+" VALUES(NULL),(13);")+f" GRANT SELECT ON {n} TO dbcmp_reader;",'COMMIT')
 def seed_pg(lab,module,cases):
     module.seed(lab,cases[0])
+    # Closed native driver negatives use owner-only observations. The Web
+    # controls instead require an independently readable complete row set,
+    # while the ordinary comparison role still cannot mutate any table.
+    # Provision this scope only in fresh synthetic fixture setup, before
+    # comparison, backup or review; never change grants after observations.
+    for node in lab.names:
+        lab.tx(node,f'GRANT USAGE ON SCHEMA {lab.schema} TO dbcmp_reader;','COMMIT')
+        for name in module.NEG:
+            table=lab.qname(name)
+            lab.tx(node,f'GRANT SELECT ON {table} TO dbcmp_reader;','COMMIT')
+            lab.h.check(lab.login(node,f"SELECT count(*)=1 AND NOT has_table_privilege(current_user,'{table}','UPDATE') FROM {table};",'dbcmp_reader')=='t','fresh negative control reader observes actual row, no UPDATE privilege')
     # Reuse one native lab across selected positive scopes and create shared
     # negative tables only once; same exact native seed as closed fixture.
     src,dst=lab.names
