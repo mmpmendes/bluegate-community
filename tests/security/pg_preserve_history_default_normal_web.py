@@ -24,7 +24,7 @@ ROWS='pgPreserveHistoryDefaultRows'
 
 def expected_commands(lab,name):
     n=f'"{lab.schema}"."{name}"';q=f'ALTER TABLE {n} '
-    fields=list(lab.fields(name));types=('int4','float4','int8','bool');literals=("'7'::pg_catalog.int4","'2.5'::pg_catalog.float4","'8'::pg_catalog.int8",'true')
+    fields=list(lab.fields(name));types=('int4','float4','int8','bool');literals=("'7'::pg_catalog.int4","'2.5'::pg_catalog.float4","'8'::pg_catalog.int8",'true::pg_catalog.bool')
     return tuple(q+f'ADD COLUMN "{f.name}" pg_catalog.{typ} NULL;' for f,typ in zip(fields,types))+tuple(q+f'ALTER COLUMN "{f.name}" SET DEFAULT {lit};' for f,lit in zip(fields,literals))
 
 
@@ -35,6 +35,33 @@ def explicit_preview(api,ids,intent=INTENT,**overrides):
     if result.get('state')!='complete':return status,result,None,None
     ps,p=api.req('preview');rs,r=api.req('review');assert ps==rs==200
     return status,result,p,r
+
+
+SCRIPT_HEADER='-- PostgreSQL explicit preserve historical NULL; application-only atomic two-phase review.'
+
+
+def command_diagnostic(lab,name,plan,commands,admitted):
+    # Only show the safe shape of synthetic numeric/boolean fixture commands.
+    # Unexpected text is represented by length and digest, not raw content.
+    expected=[SCRIPT_HEADER,*('-- '+c for c in commands)];actual=plan.get('script','').splitlines()
+    prefix=re.escape(f'-- ALTER TABLE "{lab.schema}"."{name}" ')
+    escaped_names='|'.join(re.escape(f.name) for f in lab.fields(name));key=f'"(?:{escaped_names})"'
+    typ=r'(?:pg_catalog\.)?[a-zA-Z0-9_]+'
+    value=r"(?:E?'[-+0-9.eE]+'|true|false)(?:::[a-zA-Z0-9_.]+)?"
+    safe=re.compile(prefix+rf'(?:ADD COLUMN {key} {typ} NULL;|ALTER COLUMN {key} SET DEFAULT {value};)')
+    def display(line):
+        if line is None or line==SCRIPT_HEADER or safe.fullmatch(line):return line
+        return {'sha256':hashlib.sha256(line.encode()).hexdigest(),'length':len(line)}
+    count=max(len(actual),len(expected));diff=[]
+    for i in range(count):
+        a=actual[i] if i<len(actual) else None;e=expected[i] if i<len(expected) else None
+        if a!=e:diff.append({'line':i+1,'expected':display(e),'actual':display(a)})
+    labels=[c.get('selectionGranularity') for c in plan.get('changes',[])]
+    wanted=LABEL if admitted else DRAFT
+    def label(value):
+        return value if value in (LABEL,DRAFT,None) else {'sha256':hashlib.sha256(str(value).encode()).hexdigest()}
+    return {'expectedCommandCount':len(commands),'actualScriptLines':len(actual),'exactScript':plan.get('script')=='\n'.join(expected)+'\n',
+            'differences':diff,'expectedLabel':wanted,'actualLabels':[label(x) for x in labels],'exactLabels':all(x==wanted for x in labels)}
 
 
 def safe_preview_diagnostic(status,outcome,plan,review):
@@ -83,7 +110,9 @@ def exercise(api,lab,name,old,mode,writer,reader):
     print('Explicit preserve preview diagnostic: '+json.dumps(safe_preview_diagnostic(status,res,p,r)),flush=True)
     h.check(status==202 and res['state']=='complete' and p is not None and r is not None and p.get('historicalDefaultIntent')==INTENT,'explicit normal read-only review complete')
     h.check(p['requested']==p['included']==sorted(ids) and len(p['changes'])==len(ids) and not p['addedDependencies'] and not p['dependenciesAllowed'] and not p['destructiveAllowed'] and p['planSha256']==r['planHash'] and hashlib.sha256(p['script'].encode()).hexdigest()==p['scriptSha256'],'exact immutable full suffix selection and hashes')
-    h.check(p['script']=='-- PostgreSQL explicit preserve historical NULL; application-only atomic two-phase review.\n'+'\n'.join('-- '+q for q in commands)+'\n' and all(c['selectionGranularity']==(LABEL if admitted else DRAFT) for c in p['changes']),'exact ordered ADD all then SET all native commands')
+    command_check=command_diagnostic(lab,name,p,commands,admitted)
+    print('Explicit preserve command diagnostic: '+json.dumps(command_check),flush=True)
+    h.check(command_check['exactScript'] and command_check['exactLabels'],'exact ordered ADD all then SET all native commands')
     h.check(p.get('historicalDefaultRows')==count and isinstance(digest,str) and re.fullmatch('[0-9a-f]{64}',digest) and f'{count} linhas históricas' in r.get('existingRowsEffect',''),'actual independent read-only binary count/digest and typed reviewed historical effect')
     pg_public_metadata_safe(api,lab,('preview','review','status','history'))
     args={'historicalDefaultIntent':INTENT,EFFECT:digest,ROWS:count,'existingRowsConfirmed':True}
