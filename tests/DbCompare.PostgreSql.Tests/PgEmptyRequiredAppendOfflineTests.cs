@@ -66,7 +66,10 @@ internal static class PgEmptyRequiredAppendOfflineTests
             "PG exact closed required empty suffix projection ten native families and new TOAST");
         Check(draft!.Commands.SequenceEqual(suffix.Select(c=>"ALTER TABLE \"bg_id_scope\".\"bg_empty_req_broad\" ADD COLUMN \""+c.Key.Name+"\" "+c.Declaration.Sql+" NOT NULL;"))&&
             draft.TypedColumns.All(c=>!c.Nullable)&&draft.Before(left,right,src,dst,empty)&&
-            report.Differences.Where(d=>ids.Contains(d.Id)).All(d=>!d.ExportSupported),"PG ordered required no-DEFAULT SQL and no generic route");
+            report.Differences.Where(d=>ids.Contains(d.Id)).All(d=>d.ExportSupported&&
+                d.SelectionGranularity=="Independent PostgreSQL empty-table NOT NULL append (typed review)"),"PG ordered required no-DEFAULT SQL and exact specialized review only");
+        try{Plan(report,request);throw new Exception("generic empty required append accepted");}
+        catch(PlanBlockedException e){Check(e.Code=="pg_empty_required_append_web_review","PG ordered required no-DEFAULT generic route remains refused");}
         Check(BindEmptyRequiredAppendDraft(report,request,src,dst,nonempty)is null&&
             BindEmptyRequiredAppendDraft(report,request,src,dst,nonempty with{RowCount=0,ByteCount=0})is null&&
             !draft.Before(left,right,src,dst,nonempty),"PG actual exact zero rows required; nonempty and forged zero witness refused");
