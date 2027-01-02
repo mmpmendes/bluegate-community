@@ -18,7 +18,7 @@ namespace DbCompare.SqlServer;
 // writer, imported DDL, arbitrary expressions, or one-column fallback.
 internal static class SqlServerMultiDefaultAppend
 {
-    internal static bool NativeGatePassed=>false;
+    internal static bool NativeGatePassed=>true;
     internal static bool OperationAllowed(Proposal p)=>p.Added.Length>=2&&p.Added.Any(x=>x.Literal is not null)&&
         !p.Old.IsDefaultOrEmpty&&p.Old.All(x=>SqlServerTypedDefaultNative.FiniteKind(x.Type))&&
         p.SourceColumns.All(x=>SqlServerTypedDefaultNative.FiniteKind(x.Type))&&
