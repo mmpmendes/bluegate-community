@@ -231,6 +231,28 @@ internal static class SqlServerAdditionalNullableAppendTests
             !layout.EmptyAfter(maxLayout with{Units=[original,lob,new(102,3,14,1)]},true)&&
             !layout.EmptyAfter(maxLayout with{Heap=heap with{HobtId=15}},true),
             "unexpected replacement, container, ROW_OVERFLOW and partition drift fail closed");
+        var requiredState=SqlServerAdapter.CatalogOnly(requiredSource,requiredBefore,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",srcPhysical,dstPhysical);
+        var requiredReport=requiredState.Report;
+        var requiredRequest=new SelectionRequest(requiredReport.SourceFingerprint,requiredReport.TargetFingerprint,requiredIds,
+            SourceEndpoint:requiredReport.SourceEndpoint,TargetEndpoint:requiredReport.TargetEndpoint);
+        var requiredPlan=SqlServerAdapter.PlanCatalog(requiredState,requiredRequest);
+        Check(requiredReport.Differences.Where(d=>requiredIds.Contains(d.Id)).All(d=>d.SelectionGranularity==SqlServerAdditionalRequiredEmptyAppendReview.DraftLabel&&d.ExportSupported)&&
+            !requiredReport.Differences.Any(d=>d.Id==Table.Id)&&requiredPlan.Script.Contains(required.Proposal.Sql)&&requiredPlan.Script.Contains("Application-only review")&&
+            SqlServerAdditionalRequiredEmptyAppendReview.Prepare(requiredPlan,requiredReport) is null,
+            "actual adapter owns exact required additional group as guarded application-only plan");
+        Check(!SqlServerAdditionalRequiredEmptyAppendReview.WebQualified&&!SqlServerAdditionalRequiredEmptyAppendReview.MaxLayoutNativeQualified&&
+            !SqlServerAdditionalRequiredEmptyAppendReview.MaxLayoutWebQualified&&!SqlServerAdditionalRequiredEmptyAppend.NativeGatePassed,
+            "separate finite native/Web and MAX layout native/Web gates remain closed");
+        var forgedRequired=requiredPlan with{Changes=requiredPlan.Changes.Select(c=>c with{SelectionGranularity=SqlServerAdditionalRequiredEmptyAppendReview.ApplyLabel}).ToImmutableArray()};
+        var wrongRoute=requiredPlan with{Changes=requiredPlan.Changes.Select(c=>c with{SelectionGranularity=SqlServerRequiredEmptyAppendReview.ApplyLabel}).ToImmutableArray()};
+        Check(SqlServerAdditionalRequiredEmptyAppendReview.Prepare(forgedRequired,requiredReport) is null&&
+            SqlServerAdditionalRequiredEmptyAppendReview.OwnsSelection(wrongRoute,requiredReport)&&SqlServerAdditionalRequiredEmptyAppendReview.Prepare(wrongRoute,requiredReport) is null&&
+            SqlServerAdditionalRequiredEmptyAppendReview.OwnsSelection(requiredPlan with{Included=[Table.Id]},requiredReport)&&
+            !SqlServerRequiredEmptyAppendReview.OwnsDifference(requiredReport,requiredIds[0])&&!SqlServerAdditionalAppendReview.OwnsDifference(requiredReport,requiredIds[0]),
+            "forged admitted, finite, parent or nullable route cannot bypass extra required ownership");
+        bool RequiredBlocked(SelectionRequest q){try{SqlServerAdapter.PlanCatalog(requiredState,q);return false;}catch(PlanBlockedException){return true;}}
+        Check(RequiredBlocked(requiredRequest with{ObjectIds=[requiredIds[0]]})&&RequiredBlocked(requiredRequest with{ObjectIds=[requiredIds[1]]})&&
+            RequiredBlocked(requiredRequest with{AllowDestructive=true}),"partial/gapped or destructive extra required review blocked");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

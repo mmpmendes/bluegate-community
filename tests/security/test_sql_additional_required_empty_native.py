@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import Mock, patch
 from sql_additional_required_empty_native import RequiredLab, CASES, ONE, FINITE, MAX
-from sql_additional_required_empty_normal_web import exercise
+from sql_additional_required_empty_normal_web import exercise, expected_artifact
 
 class H:
     LAB='offline'
@@ -50,10 +50,13 @@ class RequiredAdditionalTests(unittest.TestCase):
         lab.allocation.return_value=('allocation',)
         api=Mock();results=[];failures=[]
         rows={name:{'state':'SourceOnly','differenceId':name} for name,_,_ in c.columns}
-        with patch('sql_additional_required_empty_normal_web.selected_rows',return_value=rows),patch('sql_additional_required_empty_normal_web.refused') as refused:
+        with patch('sql_additional_required_empty_normal_web.selected_rows',return_value=rows),patch('sql_additional_required_empty_normal_web.refused') as refused,patch('sql_additional_required_empty_normal_web.closed_review') as closed:
             exercise(api,lab,[c],[c.name],'writer',('graph',),('graph',),'restore',results,failures)
-            self.assertEqual(refused.call_count,3)
-            self.assertEqual(refused.call_args.args[2],list(reversed(list(rows))))
+            self.assertEqual(refused.call_count,2)
+            self.assertEqual(closed.call_args.args[3],list(reversed(list(rows))))
+            self.assertIn('Application-only review',expected_artifact(c))
+            self.assertIn('[tail_bmax] varbinary(max) NOT NULL;',expected_artifact(c))
+            self.assertNotIn(' DEFAULT',expected_artifact(c))
         self.assertEqual(results[0]['state'],'closed')
         self.assertEqual(failures,[])
         api.req.assert_not_called()

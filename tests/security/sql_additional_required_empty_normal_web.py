@@ -2,9 +2,9 @@
 """Closed-only ordinary Web negative matrix for additional required empty suffix. No gate/route or admission proof."""
 import argparse
 from contextlib import ExitStack
-import json,os,secrets,shutil,subprocess,tempfile,urllib.request
+import hashlib,json,os,secrets,shutil,subprocess,tempfile,urllib.request
 from pathlib import Path
-from column_append_normal_web import refused,selected_rows
+from column_append_normal_web import body,preview,refused,selected_rows
 from column_direct_null_normal_web import sql_diagnostic_digest
 from sql_additional_required_empty_native import RequiredLab,CASES
 from table_compound_variable_normal_web import exact_build
@@ -12,6 +12,25 @@ from table_compound_variable_writer_native import sha
 from schema_composition_variable_native import OWNER,inventory
 
 SELECTOR='BLUEGATE_F1_SQL_ADDITIONAL_REQUIRED_EMPTY_WEB_ONLY'
+DRAFT='Catalog-verified SQL Server additional native required append on empty table (application-only review)'
+
+def expected_artifact(c):
+    sql=f'ALTER TABLE [dbo].[{c.name}] ADD '+', '.join(f'[{name}] {typ} NOT NULL' for name,typ,_ in c.columns)+';'
+    return ("-- Application-only additional native required empty append review\nIF DB_NAME()<>N'dbcmp' THROW 50000, 'Review target database', 1;\n"
+            "THROW 50000, 'Application-only review; use Bluegate after native admission', 1;\n"+sql+"\n")
+
+def closed_review(api,h,c,selected,writer):
+    status,result,p,r=preview(api,selected)
+    h.check(status==202 and result['state']=='complete' and p is not None and r is not None,'complete exact additional required application-only preview')
+    h.check(set(p['requested'])==set(p['included'])==set(selected) and len(p['requested'])==len(p['included'])==len(selected)==len(p['changes']) and
+        not p['addedDependencies'] and p['dependenciesAllowed'] is False and p['destructiveAllowed'] is False and p['planSha256']==r['planHash'] and
+        hashlib.sha256(p['script'].encode()).hexdigest()==p['scriptSha256'] and all(x['selectionGranularity']==DRAFT for x in p['changes']),'bound exact selected group, request hashes and closed extra required scope')
+    h.check(p['script'].strip()==expected_artifact(c).strip(),'guarded exact typed extra required NOT NULL DDL, no DEFAULT or generic manual execution')
+    h.check(r['eligible'] is False and r.get('ddl') is None,'closed additional required draft has no writer spec')
+    code,err=api.req('apply',body(r,writer))
+    h.check(code==409 and err.get('code')=='approval_invalid','normal Apply refused before dispatch despite exact draft')
+    h.check(api.req('status')[1].get('applyOutcome') is None,'no terminal writer dispatch')
+
 
 def exercise(api,lab,cases,names,writer,source,restored,backup,results,failures):
     h=lab.h;src,dst=lab.names
@@ -27,7 +46,7 @@ def exercise(api,lab,cases,names,writer,source,restored,backup,results,failures)
             if len(selected)>1:
                 refused(api,h,selected[:-1],writer,name+' partial/skipped')
                 refused(api,h,selected[-1:],writer,name+' singleton')
-            refused(api,h,selected,writer,name+' complete required extra suffix')
+            closed_review(api,h,c,selected,writer)
             h.check(lab.state_columns(dst,names)==initial and all(lab.allocation(dst,n)==a for n,a in alloc.items()),'closed scope whole target graph/data/ACL/allocations unchanged')
             h.check(lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored,'source and independent restored baseline unchanged')
             results.append({'case':name,'state':'closed','checks':h.N-start,'targetBeforeSha256':sql_diagnostic_digest(initial),'targetAfterSha256':sql_diagnostic_digest(lab.state_columns(dst,names))})

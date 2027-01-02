@@ -11,7 +11,8 @@ internal static class RequiredEmptyAppendClosedWebTests
         var snapshot=CatalogSnapshot.Create(Engine.SqlServer,[],[]);
         var source=new EndpointIdentity("synthetic-source","dbcmp");var target=new EndpointIdentity("synthetic-target","dbcmp");
         var report=new ComparisonReport(Engine.SqlServer,snapshot,snapshot,[],[],SourceEndpoint:source,TargetEndpoint:target);
-        foreach(var label in new[]{"Catalog-verified SQL Server required append on empty table (application-only review)","Independently reviewed SQL Server required append on empty table"})
+        foreach(var label in new[]{"Catalog-verified SQL Server required append on empty table (application-only review)","Independently reviewed SQL Server required append on empty table",
+            "Catalog-verified SQL Server additional native required append on empty table (application-only review)","Independently reviewed SQL Server additional native required append on empty table"})
         {
             var plan=new ExportPlan(Engine.SqlServer,report.SourceFingerprint,report.TargetFingerprint,[key.Id],[key.Id],[],[],[],
                 [new(key.Id,key,ChangeAction.Add,[],[],label,null)],"ALTER TABLE [dbo].[fixture] ADD [payload] int NOT NULL;",source,target,false,false);

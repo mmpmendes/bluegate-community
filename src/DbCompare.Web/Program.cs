@@ -676,6 +676,9 @@ sealed class Workspace
                 if(ddlSpec?.SqlRequiredEmptyAppend is { } requiredEmptyAppend&&
                     !DdlApply.MatchesRequiredEmptyAppendPhysical((ExportPlan)planValue,requiredEmptyAppend,a,b,ddlSpec.SqlRequiredEmptyAppendEvidenceSha256,ddlSpec.SqlRequiredEmptyAppendHistoricalRows))
                     throw new PlanBlockedException("required_empty_physical","Exact required empty append review is not bound to physical endpoints and zero target rows.");
+                if(ddlSpec?.SqlAdditionalRequiredEmptyAppend is { } additionalRequiredEmptyAppend&&
+                    !DdlApply.MatchesAdditionalRequiredEmptyAppendPhysical((ExportPlan)planValue,additionalRequiredEmptyAppend,a,b,ddlSpec.SqlAdditionalRequiredEmptyAppendEvidenceSha256,ddlSpec.SqlAdditionalRequiredEmptyAppendHistoricalRows,ddlSpec.SqlAdditionalRequiredEmptyAppendPhysicalEffect))
+                    throw new PlanBlockedException("additional_required_empty_physical","Exact required empty append review is not bound to physical endpoints and zero target rows.");
                 if(ddlSpec?.SqlAdditionalAppend is { } additionalAppend&&
                     !DdlApply.MatchesAdditionalAppendPhysical((ExportPlan)planValue,additionalAppend,a,b,ddlSpec.SqlAdditionalAppendEvidenceSha256))
                     throw new PlanBlockedException("additional_append_physical","Exact native additional nullable append review is not bound to physical endpoints.");
