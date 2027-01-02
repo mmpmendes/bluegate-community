@@ -60,7 +60,7 @@ public sealed partial class PostgreSqlAdapter
         // Unlike ordinary ADD DEFAULT metadata preview, this explicit effect
         // requires complete target rows from the independent read-only reader
         // before consent. No owner credentials or row values are exposed here.
-        var b=await ReadMixedDefaultEndpoint(t,table,null,true,false,ct,captureJournal:true,independentReadRows:true);
+        var b=await ReadMixedDefaultEndpoint(t,table,null,true,false,ct,captureJournal:true,independentReadRows:true,preserveTargetReader:true);
         RequireAdditionalDefault(a.Catalog.Fingerprint==report.SourceFingerprint&&b.Catalog.Fingerprint==report.TargetFingerprint&&a.Principal!=a.Native.Scope.Environment.Owner&&
             b.Principal!=b.Native.Scope.Environment.Owner&&b.Read.Locked is not null&&a.Rows is null&&b.Rows is not null,"pg_preserve_history_default_web_metadata");
         var draft=BindPreserveHistoryDefaultDraft(report,selection,PreserveNewNullableHistoryIntent,a.Native,b.Native,b.Rows!);
@@ -135,7 +135,7 @@ public sealed partial class PostgreSqlAdapter
                 return("rejected","pg_preserve_history_default_web_approval");
             try
             {
-                var actual=await PreparePreserveHistoryDefaultReviewAsync(sourceReader,targetReader,writer,report,selection,PreserveNewNullableHistoryIntent,ct);
+                var actual=await PreparePreserveHistoryDefaultReviewAsync(sourceReader,targetReader,writer,report,selection,PreserveNewNullableHistoryIntent,ct,preserveTargetReader:true);
                 // Preserve reader identities and exact actual owner witness;
                 // actual target read has no rows, so use bound owner rows to
                 // reconstruct precisely the reviewed effect metadata.

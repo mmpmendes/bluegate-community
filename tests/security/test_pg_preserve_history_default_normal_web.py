@@ -20,3 +20,8 @@ class PreserveHistoryDefaultNormalWebTest(unittest.TestCase):
         self.assertEqual(api.body,{'mode':'ddl','selected':['b','a'],'historicalDefaultIntent':W.INTENT})
         self.assertEqual(W.explicit_preview(api,['a'],intent='fill_new_nullable_rows_with_default')[0],409)
         self.assertNotEqual(api.body['historicalDefaultIntent'],W.INTENT)
+
+    def test_preview_diagnostic_retains_only_safe_terminal_fields(self):
+        result=W.safe_preview_diagnostic(202,{'state':'blocked','message':'pg_preserve_history_default_target_reader: private connection','hasPreview':False},None,None)
+        self.assertEqual(result,{'http':202,'state':'blocked','code':'pg_preserve_history_default_target_reader','hasPreview':False,'planReturned':False,'reviewReturned':False})
+        self.assertIsNone(W.safe_preview_diagnostic(409,{'code':'secret private text'},None,None)['code'])

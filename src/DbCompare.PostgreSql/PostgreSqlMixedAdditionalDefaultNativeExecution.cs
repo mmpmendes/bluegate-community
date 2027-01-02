@@ -60,11 +60,12 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attn
         }
         return result.Count==table.Columns.Length?result.ToImmutable():[];
     }
-    private static async Task<MixedDefaultRead> ReadMixedDefaultEndpoint(NpgsqlConnectionStringBuilder b,ObjectKey table,int? original,bool withRows,bool normalize,CancellationToken ct,bool captureJournal=false,bool independentReadRows=false)
+    private static async Task<MixedDefaultRead> ReadMixedDefaultEndpoint(NpgsqlConnectionStringBuilder b,ObjectKey table,int? original,bool withRows,bool normalize,CancellationToken ct,bool captureJournal=false,bool independentReadRows=false,bool preserveTargetReader=false)
     {
         await using var db=new NpgsqlConnection(b.ConnectionString);await db.OpenAsync(ct);
         await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);await ClusterExecSetup(db,tx,true,ct);
-        var principal=await RelatedSchemaPrincipal(db,tx,false,ct);RequireAdditionalDefault(principal==b.Username,"pg_mixed_default_reader");
+        var principal=preserveTargetReader?await PreserveHistoryTargetReaderPrincipal(db,tx,table,ct):await RelatedSchemaPrincipal(db,tx,false,ct);
+        RequireAdditionalDefault(principal==b.Username&&(!independentReadRows||preserveTargetReader),preserveTargetReader?"pg_preserve_history_default_target_reader":"pg_mixed_default_reader");
         var catalog=await CatalogInTransaction(db,tx,ct);var native=await ReadAdditionalDefaultTable(db,tx,table,catalog,original,normalize,ct);
         RequireAdditionalDefault(native is not null&&native.Scope.Endpoint==ClusterEndpoint(b)&&(!withRows||principal==native.Scope.Environment.Owner||independentReadRows&&principal!=native.Scope.Environment.Owner),"pg_mixed_default_observation");
         var revisions=await ReadMixedDefaultRevisions(db,tx,native!,ct);RequireAdditionalDefault(revisions.Length==native!.Columns.Length,"pg_mixed_default_revisions");
@@ -83,7 +84,7 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attn
     }
     private static bool SameMixedMetadata(MixedDefaultRead a,MixedDefaultRead b)=>SameAdditionalDefaultMetadata(a.Read,b.Read)&&a.Revisions.SequenceEqual(b.Revisions);
     private static bool SameMixedRead(MixedDefaultRead a,MixedDefaultRead b)=>SameAdditionalDefaultRead(a.Read,b.Read)&&a.Revisions.SequenceEqual(b.Revisions);
-    internal static async Task<bool> MatchesLockedMixedDefaultTarget(NpgsqlConnectionStringBuilder b,MixedDefaultRead expected,CancellationToken ct)
+    internal static async Task<bool> MatchesLockedMixedDefaultTarget(NpgsqlConnectionStringBuilder b,MixedDefaultRead expected,CancellationToken ct,bool preserveTargetReader=false)
     {
         var locked=expected.Read.Locked;var scope=expected.Native.Scope;
         if(locked is null||expected.Principal!=b.Username||expected.Principal==scope.Environment.Owner||scope.Endpoint!=ClusterEndpoint(b)||
@@ -91,7 +92,7 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attn
             !NativeScalarContract.IsDigest(locked.Raw)||locked.Digest!=AdditionalDefaultJournalDigest(locked.Journal.Digest,scope,locked.Raw))return false;
         await using var db=new NpgsqlConnection(b.ConnectionString);await db.OpenAsync(ct);
         await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);await ClusterExecSetup(db,tx,true,ct);
-        if(await RelatedSchemaPrincipal(db,tx,false,ct)!=expected.Principal||!await locked.Journal.Matches(db,tx,ct))return false;
+        if((preserveTargetReader?await PreserveHistoryTargetReaderPrincipal(db,tx,scope.Table,ct):await RelatedSchemaPrincipal(db,tx,false,ct))!=expected.Principal||!await locked.Journal.Matches(db,tx,ct))return false;
         var actual=await ObserveAdditionalScope(db,tx,scope.Table,true,ct);
         if(actual is null||!SameAdditionalAppendScope(scope,actual))return false;
         if(await AdditionalDefaultRawDigest(db,tx,actual,actual.Columns.Length,false,expected.Native.Columns,ct)!=locked.Raw||

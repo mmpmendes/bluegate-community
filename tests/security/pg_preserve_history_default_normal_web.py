@@ -37,6 +37,30 @@ def explicit_preview(api,ids,intent=INTENT,**overrides):
     return status,result,p,r
 
 
+def safe_preview_diagnostic(status,outcome,plan,review):
+    if not isinstance(outcome,dict):outcome={}
+    message=outcome.get('message')
+    code=outcome.get('code') or (message.partition(':')[0] if isinstance(message,str) else None)
+    if not isinstance(code,str) or not re.fullmatch('[a-z0-9_]+',code):code=None
+    return {'http':status,'state':outcome.get('state'),'code':code,'hasPreview':outcome.get('hasPreview'),'planReturned':plan is not None,'reviewReturned':review is not None}
+
+
+def prepare_readonly_target(lab,node,name):
+    # Synthetic disposable fixture only. Product only observes pre-existing
+    # rights, never grants them. Keep selected table and schema ACL NULL.
+    acl=f"SELECT NOT has_schema_privilege(n.oid,'USAGE') AND NOT has_table_privilege(c.oid,'SELECT') AND c.relacl IS NULL AND n.nspacl IS NULL FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='{lab.schema}' AND c.relname='{name}';"
+    lab.h.check(lab.login(node,acl,'dbcmp_reader')=='t','ordinary fixture metadata reader has no row access without any selected ACL changes')
+    lab.admin(node,'GRANT pg_read_all_data TO dbcmp_reader WITH INHERIT TRUE; GRANT pg_read_all_data TO dbcmp_reader WITH SET FALSE;',False)
+    profile=f"""SELECT current_user=session_user AND m.inherit_option AND NOT m.set_option AND NOT m.admin_option AND g.rolname='pg_read_all_data' AND
+    (SELECT count(*) FROM pg_auth_members x WHERE x.member=r.oid)=1 AND has_schema_privilege(n.oid,'USAGE') AND NOT has_schema_privilege(n.oid,'CREATE') AND
+    has_table_privilege(c.oid,'SELECT') AND NOT has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AND c.relacl IS NULL AND n.nspacl IS NULL
+FROM pg_roles r JOIN pg_auth_members m ON m.member=r.oid JOIN pg_roles g ON g.oid=m.roleid
+JOIN pg_namespace n ON n.nspname='{lab.schema}' JOIN pg_class c ON c.relnamespace=n.oid AND c.relname='{name}' WHERE r.rolname=current_user;"""
+    lab.h.check(lab.login(node,profile,'dbcmp_reader')=='t','actual independent target reader has exact inherited read-only built-in data membership; no write/SET/admin or selected ACL change')
+    expect='0' if name in (CASES[2],CASES[5]) else '3'
+    lab.h.check(lab.login(node,f'SELECT count(*) FROM ONLY {lab.qname(name)};', 'dbcmp_reader')==expect,'actual independent reader can read every target row including exact zero')
+
+
 def exercise(api,lab,name,old,mode,writer,reader):
     h=lab.h;dst=lab.names[1];names=[f.name for f in lab.fields(name)];api.compare('ddl')
     status,page=api.req('ddl/page?filter=All&offset=0&limit=100&search='+name);assert status==200
@@ -49,9 +73,14 @@ def exercise(api,lab,name,old,mode,writer,reader):
         status,error,_,_=explicit_preview(api,ids);h.check(status==409 and error.get('code')=='historical_default_intent' and lab.complete(dst,name)==old,'required mixed member exact fail closed');return 'invalid'
     for separate,overrides in [(ids,{'intent':'fill_new_nullable_rows_with_default'}),(ids,{'includeDependencies':True})]+([(ids[:-1],{})] if len(ids)>1 else []):
         status,e,_,_=explicit_preview(api,separate,**overrides);h.check(status==409 and e.get('code')=='historical_default_intent','partial/opposite intent/dependency rejected')
-    if name==CASES[0] and rows[names[0]].get('selectable'):
-        status,result,p,r=preview(api,ids);h.check(status==202 and result['state']=='complete' and p is not None and not p.get('historicalDefaultIntent') and 'preserve historical NULL' not in p['script'],'ordinary PostgreSQL default still reviews prior historical behavior')
+    if name==CASES[0] and rows[names[0]]['row'].get('selectable'):
+        status,result,p,r=preview(api,ids)
+        # The strict ordinary paths can refuse this specialized row-reader
+        # profile; either outcome must never silently select preserve mode.
+        if p is not None:h.check(status==202 and result['state']=='complete' and not p.get('historicalDefaultIntent') and 'preserve historical NULL' not in p['script'],'ordinary PostgreSQL default remains its own historical behavior')
+        else:h.check(status in (400,409,422) or status==202 and result.get('state')=='blocked' and not result.get('hasPreview'),'ordinary path may reject specialized reader but cannot silently select preserve mode')
     status,res,p,r=explicit_preview(api,ids);commands=expected_commands(lab,name);admitted=mode=='admitted';count=len(old[3]);digest=p.get('historicalDefaultEffectSha256') if p else None
+    print('Explicit preserve preview diagnostic: '+json.dumps(safe_preview_diagnostic(status,res,p,r)),flush=True)
     h.check(status==202 and res['state']=='complete' and p is not None and r is not None and p.get('historicalDefaultIntent')==INTENT,'explicit normal read-only review complete')
     h.check(p['requested']==p['included']==sorted(ids) and len(p['changes'])==len(ids) and not p['addedDependencies'] and not p['dependenciesAllowed'] and not p['destructiveAllowed'] and p['planSha256']==r['planHash'] and hashlib.sha256(p['script'].encode()).hexdigest()==p['scriptSha256'],'exact immutable full suffix selection and hashes')
     h.check(p['script']=='-- PostgreSQL explicit preserve historical NULL; application-only atomic two-phase review.\n'+'\n'.join('-- '+q for q in commands)+'\n' and all(c['selectionGranularity']==(LABEL if admitted else DRAFT) for c in p['changes']),'exact ordered ADD all then SET all native commands')
@@ -82,7 +111,7 @@ def run_case(h,root,frozen,out,name,mode):
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
         for i,node in enumerate(lab.names):
             actual,_=h.launch('PostgreSql',('src','dst')[i]);assert actual==node;lab.initialize(node,i==0)
-        lab.seed(name);backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
+        lab.seed(name);prepare_readonly_target(lab,dst,name);backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
         source=lab.complete(src,name);initial=lab.complete(dst,name);restored=lab.complete(backup,name)
         h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and lab.case_logical(dst,name)==lab.case_logical(backup,name) and initial[3]==restored[3],'actual independent restore of exact old logical declarations and complete native binary rows')
         clusters=[lab.admin(n,'SELECT system_identifier FROM pg_catalog.pg_control_system();') for n in (src,dst,backup)]
