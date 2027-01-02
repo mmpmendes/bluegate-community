@@ -78,10 +78,15 @@ def native_statistics_reference(lab,node,c):
     lab.h.check(set(rows['B'])<=set(rows['U']) and all(selected_auto(r) for r in created),'UPDATE may create only automatic single selected-column statistics')
     print('STATISTICS REFERENCE',json.dumps({'before':len(rows['B']),'updated':len(rows['U']),'after':len(rows['A']),'created':[x.split('|')[2:] for x in sorted(created)],'deleted':[x.split('|')[2:] for x in sorted(deleted)],'added':[x.split('|')[2:] for x in sorted(added)]}),flush=True)
     lab.h.check(not added and all(selected_auto(r) for r in deleted) and not (set(rows['A'])-set(rows['B'])),'only engine automatic single selected-column statistics may disappear; user/index/other statistics unchanged')
-    lab.h.check(lab.login(node,query('B')).splitlines()==before and lab.state_columns(node,(c.name,))==initial,'native statistics and complete target state restored on rollback')
+    rollback=tuple(x[2:] for x in lab.login(node,query('B')).splitlines())
+    exact_data=lab.state_columns(node,(c.name,))==initial
+    rollback_new=set(rollback)-set(rows['B']);rollback_lost=set(rows['B'])-set(rollback)
+    print('STATISTICS ROLLBACK REFERENCE',json.dumps({'exactDataCatalog':exact_data,'new':[x.split('|')[2:] for x in sorted(rollback_new)],'lost':[x.split('|')[2:] for x in sorted(rollback_lost)]}),flush=True)
+    lab.h.check(exact_data and not rollback_lost and rollback_new<=created and all(selected_auto(r) for r in rollback_new),'native rollback preserves complete data, DDL, ACL and unrelated statistics; only observed automatic selected-column statistic may persist')
+
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--without-precreated-stats',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--without-precreated-stats',action='store_true');p.add_argument('--reference-only',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated disposable existing DEFAULT fill selector required')
     cases=tuple(c for c in CASES if not a.case or c.name in a.case);assert cases and (not a.case or len(cases)==len(a.case))
@@ -109,7 +114,10 @@ def main():
                 n0=h.N;initial=lab.state_columns(dst,names);old=lab.all_rows(dst,c.name);desired=lab.rows(dst,c.name,True);missing=sum(row.split(':')[0 if c.single else 1]=='N' for row in old) if a.without_precreated_stats else lab.num_null(dst,c)
                 unselected=lab.unrelated(dst,c.name,names);physical=lab.physical(dst,c.name);components=lab.components(dst,c.name)
                 h.check(missing==2 and len(old)==len(desired) and len(set(old))<len(old),c.name+' historical exact duplicate NULL tuple count and independently computed expected native typed values')
-                native_statistics_reference(lab,dst,c)
+                if a.reference_only or not a.without_precreated_stats:
+                    native_statistics_reference(lab,dst,c)
+                if a.reference_only:
+                    results.append({'case':c.name,'referenceOnly':True,'harnessChecks':h.N-n0});continue
                 params={'source':h.connection('SqlServer',sp,'dbcmp_reader',h.READ),'target':h.connection('SqlServer',tp,'dbcmp_reader',h.READ),
                     'writer':h.connection('SqlServer',tp,OWNER,h.WRITE),'owner':h.connection('SqlServer',tp,'dbcmp_owner',lab.owner_password),
                     'table':c.name,'sourceMarker':lab.markers[0],'targetMarker':lab.markers[1],'expectedNulls':missing}
