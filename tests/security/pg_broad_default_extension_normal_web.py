@@ -56,7 +56,7 @@ def exercise(api,lab,name,old,mode,writer,reader):
     pg_public_metadata_safe(api,lab,('status','history'));api.compare('ddl');h.check(all(x['state']=='Equal' for x in selected_rows(api,lab,name,names).values()),'fresh comparison verifies all exact native declarations');return 'committed'
 
 
-def run_case(h,root,frozen,out,name,mode):
+def run_case(h,root,frozen,out,name,mode,bounded=False):
     before=inventory(h);h.LAB='bluegate-sec-'+secrets.token_hex(5);h.LABEL='bluegate.security='+h.LAB;h.NETS=[h.LAB+'-net',h.LAB+'-alias']
     lab=N.Lab(h,'PostgreSql');src,dst=lab.names;made=False;n0=h.N;log=out/(name+'-web.log')
     try:
@@ -66,7 +66,12 @@ def run_case(h,root,frozen,out,name,mode):
         lab.seed(name);backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
         source=lab.complete(src,name);initial=lab.complete(dst,name);restore=lab.complete(backup,name)
         h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and lab.case_logical(dst,name)==lab.case_logical(backup,name) and initial[3]==restore[3],'actual independent restore of exact old declaration and rows')
-        expected=N.check_initial(h,lab,name,source,initial,restore)
+        expected=N.check_initial(h,lab,name,source,initial,restore,bounded=bounded)
+        if bounded:
+            catalog=[N.pinned_coercion_catalog(lab,node) for node in (src,dst,backup)]
+            (out/(name+'-coercion-identities.json')).write_text(json.dumps(catalog,indent=2)+'\n')
+            (out/(name+'-source-ast.json')).write_text(json.dumps(source[1][2:],indent=2)+'\n')
+            h.check(all(N.exact_coercion_catalog(c) for c in catalog) and catalog[0]==catalog[1]==catalog[2],'independently observed exact pinned self-cast function identity on three endpoints')
         with ExitStack() as stack:
             sp,tp=(stack.enter_context(h.relay_endpoint('PostgreSql',node,h.NETS[0])) for node in (src,dst));assert sp!=tp
             work=stack.enter_context(tempfile.TemporaryDirectory(prefix='web-',dir=out));port=h.freeport()
@@ -83,7 +88,7 @@ def run_case(h,root,frozen,out,name,mode):
                     if server.poll() is None:server.terminate()
                     try:server.wait(timeout=10)
                     except subprocess.TimeoutExpired:server.kill();server.wait(timeout=5)
-        if kind=='committed':N.check_after(h,lab,name,source,initial,lab.complete(dst,name),backup,restore,expected)
+        if kind=='committed':N.check_after(h,lab,name,source,initial,lab.complete(dst,name),backup,restore,expected,bounded)
         else:h.check(lab.complete(src,name)==source and lab.complete(dst,name)==initial and lab.complete(backup,name)==restore,'source, destination and actual restored exact closed state')
         return {'case':name,'mode':mode,'state':kind,'checks':h.N-n0,'webLogSha256':sha(log)}
     finally:
@@ -99,19 +104,20 @@ def run_case(h,root,frozen,out,name,mode):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--case',action='append',choices=CASES);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--case',action='append',choices=CASES);p.add_argument('--bounded-coercion-proof',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated broad DEFAULT extension normal Web selector required')
-    root=a.candidate.resolve();frozen=exact_build(root,a.src);cases=tuple(a.case or N.INTEGER_CASES+N.VARCHAR_CASES);assert len(set(cases))==len(cases)
+    root=a.candidate.resolve();frozen=exact_build(root,a.src);cases=tuple(a.case or (N.CASES if a.bounded_coercion_proof else N.INTEGER_CASES+N.VARCHAR_CASES));assert len(set(cases))==len(cases)
+    if a.bounded_coercion_proof and not set(cases).issubset(N.CASES):raise SystemExit("Bounded coercion normal Web proof requires exact original five-column fixture cohort only")
     assert shutil.disk_usage(root).free>=120*2**30 and shutil.disk_usage('/').free>=35*2**30
     assert next(int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:'))>=12*1024**2
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip(),'exclusive Docker slot required'
     import run as h
     h.cmd(['docker','image','inspect',h.PG_IMAGE]);before=inventory(h);out=Path(tempfile.mkdtemp(prefix='f103-pg-broad-default-extension-web.',dir=root.parent));print('Evidence:',out,flush=True);results=[]
     try:
-        for n in cases:results.append(run_case(h,root,frozen,out,n,a.mode))
+        for n in cases:results.append(run_case(h,root,frozen,out,n,a.mode,a.bounded_coercion_proof))
     finally:
-        receipt={'candidateCommit':frozen[0],'src':a.src,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'mode':a.mode,'results':results,'inventoryUnchanged':inventory(h)==before,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen,'scope':'Separate broad DEFAULT extension normal Web; existing gate unchanged'}
+        receipt={'candidateCommit':frozen[0],'src':a.src,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'mode':a.mode,'boundedCoercionProof':a.bounded_coercion_proof,'results':results,'inventoryUnchanged':inventory(h)==before,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen,'scope':'Separate broad DEFAULT extension normal Web; existing gate unchanged'}
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==len(cases) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()

@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using DbCompare.Core;
+using L=DbCompare.PostgreSql.PostgreSqlBroadDefaultLiteral;
 using A=DbCompare.PostgreSql.PostgreSqlAdapter;
 
 internal static class PgFillProductWebOffline
@@ -27,6 +28,17 @@ internal static class PgFillProductWebOffline
             try{A.Plan(r,req);throw new Exception("generic fill accepted");}catch(PlanBlockedException e){Check(e.Code=="pg_fill_product_review","generic fill refused "+type);}
             Check(A.FillProductCandidate(r,d with{TargetDefinition=Col("payload",2,type,storage,false,null).Definition}) is null,"missing/different DEFAULT refused "+type);
         }
+        var fid=Col("id",1,"integer","p",true);var ca=Col("payload",2,"character(4)","x",true,"'é   '::character(4)");var cb=Col("payload",2,"character(4)","x",false,"'é   '::character(4)");
+        var ct=CatalogSnapshot.Create(Engine.PostgreSql,[fid,ca],[]);var dt=CatalogSnapshot.Create(Engine.PostgreSql,[fid,cb],[]);
+        var cd=new Difference(ca.Id,ca.Key,ChangeAction.Change,ca.Definition,cb.Definition,true,null,[table.Id],[Risk.Locking]);
+        var cr=new ComparisonReport(Engine.PostgreSql,ct,dt,[cd],[],SourceEndpoint:se,TargetEndpoint:te);
+        Check(A.BoundedCharacterWebKeys(cr,[ca.Id],true).SetEquals([ca.Key])&&A.BoundedCharacterWebKeys(cr,[ca.Id],false).IsEmpty&&
+            A.BoundedCharacterWebKeys(cr,[ca.Id,ca.Id],true).IsEmpty,"bounded existing fill scope only selected proven typmod and exact distinct effects");
+        var nn=new L.NativeDefault(1,"native","display","abcd",ModelJson.Hash("default"),ModelJson.Hash("pinned"));
+        var vv=new L.Literal(new(Engine.PostgreSql,NativeScalarKind.Char,Length:4),"literal","abcd",ModelJson.Hash("literal"));
+        var bb=new L.BoundDefault(nn,vv,ModelJson.Hash("bound"));
+        Check(!A.BoundedCharacterExistingFillWebQualified&&!A.BoundedCharacterWebEvidenceAllowed(cr,[ca.Id],true,[(ca.Key,bb)])&&
+            A.BoundedCharacterWebEvidenceAllowed(cr,[ca.Id],true,[(ca.Key,bb with{Native=nn with{BoundedCharacterCoercionEvidenceSha256=null}})]),"closed bounded fill gate rejects actual coercion witness while singleton route remains unaffected");
         var create=new A.FillSchemaAclGrant(10,10,10,"CREATE",false,"owner",true,false,false);
         var usage=create with{Privilege="USAGE"};var reader=new A.FillSchemaAclGrant(10,10,20,"USAGE",false,"reader",true,true,true);
         bool Profile(string principal,params A.FillSchemaAclGrant[] g)=>A.FillSchemaAclProfile(10,"owner",principal,g);

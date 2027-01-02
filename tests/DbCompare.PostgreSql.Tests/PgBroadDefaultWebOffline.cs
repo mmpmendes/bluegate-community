@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using DbCompare.Core;
 using A=DbCompare.PostgreSql.PostgreSqlAdapter;
+using L=DbCompare.PostgreSql.PostgreSqlBroadDefaultLiteral;
 using E=DbCompare.PostgreSql.PostgreSqlBroadDefaultEffect;
 internal static class PgBroadDefaultWebOffline
 {
@@ -53,6 +54,22 @@ internal static class PgBroadDefaultWebOffline
             Check(A.RecognizedBroadDefaultWebSelection(p,r)&&A.IsBroadDefaultWebReview(detached)&&A.PrepareBroadDefaultWebExecution(detached,r) is null,"detached typed broad DEFAULT refused "+type+" "+op);
             try{A.Plan(r,req);throw new Exception("generic broad DEFAULT accepted");}catch(PlanBlockedException e){Check(e.Code=="pg_broad_default_web_review","no generic broad DEFAULT fallback "+type+" "+op);}
         }
+        var char4=Col("fixed_value",3,"character(4)","x",false,"'é   '::character(4)");
+        var varchar12=Col("bounded_value",4,"character varying(12)","x",false,"'Å''漢  '::character varying(12)");
+        var varchar=Col("tail",5,"character varying","x",false,"'Ω尾 '::character varying");
+        var boundedSource=CatalogSnapshot.Create(Engine.PostgreSql,[t,id,old,char4,varchar12,varchar],[]);
+        var boundedTarget=CatalogSnapshot.Create(Engine.PostgreSql,[t,id,old],[]);
+        var boundedDiffs=new[]{char4,varchar12,varchar}.Select(x=>new Difference(x.Id,x.Key,ChangeAction.Add,x.Definition,null,true,null,[table.Id],[Risk.Locking])).ToImmutableArray();
+        var boundedReport=new ComparisonReport(Engine.PostgreSql,boundedSource,boundedTarget,boundedDiffs,[],SourceEndpoint:se,TargetEndpoint:te);
+        var ids=boundedDiffs.Select(x=>x.Id).Reverse().ToImmutableArray();
+        Check(A.BoundedCharacterWebKeys(boundedReport,ids,false).SetEquals([char4.Key,varchar12.Key])&&A.BoundedCharacterWebKeys(boundedReport,ids.RemoveAt(0),false).IsEmpty&&
+            A.BoundedCharacterWebKeys(boundedReport,ids,true).IsEmpty,"bounded ADD scope is exact complete suffix and proven typmods only; excludes unbounded, partial or fill");
+        var n=new L.NativeDefault(11,"raw","display","abcd",ModelJson.Hash("native"),ModelJson.Hash("coercion"));
+        var v=new L.Literal(new(Engine.PostgreSql,NativeScalarKind.Char,Length:4),"literal","abcd",ModelJson.Hash("literal"));
+        var d=new L.BoundDefault(n,v,ModelJson.Hash("bound"));
+        Check(!A.BoundedCharacterAddDefaultWebQualified&&!A.BoundedCharacterExistingFillWebQualified&&
+            !A.BoundedCharacterWebEvidenceAllowed(boundedReport,ids,false,[(char4.Key,d)])&&
+            A.BoundedCharacterWebEvidenceAllowed(boundedReport,ids,false,[(char4.Key,d with{Native=n with{BoundedCharacterCoercionEvidenceSha256=null}})]),"bounded native evidence separately closed; prior singleton shape remains unaffected");
         Check(A.BroadRequiredDefaultWebQualified&&A.BroadNullableDefaultWebQualified&&A.BroadFutureDefaultWebQualified,"required/nullable ADD native qualified; existing text future SET independently qualified");
     }
 }

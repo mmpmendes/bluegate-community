@@ -234,7 +234,7 @@ def guard_negative(api,lab,name,writer,state,mode,case=None):
     h.check(state()==initial and api.req('status')[1].get('applyOutcome') is None,'negative scope no historical write dispatch or mutation')
 def pg_state(lab,node,names):
     return lab.state_columns(node,names),tuple(lab.raw_metadata(node,n) for n in names),tuple(lab.permissions(node,n) for n in names)
-def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,backup,results):
+def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,backup,results,bounded=False):
     h=lab.h;src,dst=lab.names;legacy=scope=='legacy';broad=scope in ('broad','broad-remaining','pg-additional','pg-broad-extension');additional=scope=='additional';pg_additional=lab.pg and scope=='pg-additional';pg_extension=lab.pg and scope=='pg-broad-extension'
     pg_module=PA if pg_additional else PB if broad else P
     state=lambda node:pg_state(lab,node,names) if lab.pg else lab.state_columns(node,names)
@@ -260,7 +260,7 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                 if lab.pg and legacy:
                     second=find(api,lab,LEGACY_PG_SECOND);unsupported=find(api,lab,LEGACY_PG_UNSUPPORTED)
                     h.check(rr['selectable'] and second['state']=='Different' and second['selectable'] and unsupported['state']=='Different' and not unsupported['selectable'],'two independent eligible legacy fills coexist with unrelated unsupported difference')
-                if not admitted and not rr['selectable']:
+                if not admitted and (bounded or not rr['selectable']):
                     refused(api,h,[identifier],writer,name);kind='closed'
                 else:
                     literal=('7' if legacy else PG_LITERALS[name] if broad else str(P.CASES[name])) if lab.pg else (native_literal(lab,c) if additional else '('+str(c.literal)+')' if broad else str(c.literal))
@@ -273,7 +273,7 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                                 current=lab.wire(dst,name,pg_module.CASES[name][3]);historical=lab.wire(dst,name,pg_module.CASES[name][2]);missing=bytes.fromhex(hist['missingWire'])
                                 h.check(current!=historical and hist['hasMissing'] and missing[24:].hex()==historical,'native broad old missing history and current typed default distinct')
                                 if pg_extension:
-                                    h.check(PB.extension_oracle(lab,dst,name,hist,historical,current),'exact extension native singleton, typmod/default collation, signed integer and padded bytes')
+                                    h.check(PB.extension_oracle(lab,dst,name,hist,historical,current,bounded),'exact extension native tree, typmod/default collation, signed integer and padded bytes')
                                     oid={'int2send':21,'int8send':20,'bpcharsend':1042,'varcharsend':1043}[pg_module.CASES[name][1]]
                                     h.check([int.from_bytes(missing[i:i+4],'big',signed=True) for i in range(0,24,4)]==[1,0,oid,1,1,len(missing)-24] and all(x[2]==historical for x in old if x[2] is not None),'exact native missing array and every historical non-NULL binary cell')
                                     source_binary=lab.rows(src,name);restore_binary=lab.rows(backup,name)
@@ -326,7 +326,7 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                             h.check(P.canonical(lab.rows(dst,name))==P.canonical(expected) and now['notnull'],'exact all historical tuples, only selected NULLs changed and native NOT NULL')
                             h.check(fill_history_preserved(hist,now,legacy) and lab.raw_metadata(dst,name,True)==raw and lab.permissions(dst,name)==acl,'native current default OID/tree/revision, selected attribute revision, missing history, all permissions and other raw attributes intact')
                             if pg_additional or pg_extension:h.check(lab.sibling_revisions(dst,name)==siblings,'all sibling native attribute revisions unchanged')
-                            if pg_extension:h.check(PB.extension_oracle(lab,dst,name,now,historical,current) and lab.rows(src,name)==source_binary and lab.rows(backup,name)==restore_binary,'exact typmod/collation and independent complete binary source/restore unchanged')
+                            if pg_extension:h.check(PB.extension_oracle(lab,dst,name,now,historical,current,bounded) and lab.rows(src,name)==source_binary and lab.rows(backup,name)==restore_binary,'exact typmod/collation and independent complete binary source/restore unchanged')
                             n=lab.qname(name);fields='(n) VALUES(NULL)' if legacy else '(a,b,n) VALUES(99,98,NULL)'
                             lab.reject(dst,f'INSERT INTO {n}{fields};',OWNER,'null value')
                             probe=f'INSERT INTO {n} DEFAULT VALUES' if legacy else f'INSERT INTO {n}(a,b) VALUES(99,98)'
@@ -358,9 +358,10 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
     return results
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('basic','broad','broad-remaining','legacy','additional','pg-additional','pg-broad-extension'),required=True);p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('basic','broad','broad-remaining','legacy','additional','pg-additional','pg-broad-extension'),required=True);p.add_argument('--batch-snapshots',action='store_true');p.add_argument('--bounded-coercion-proof',action='store_true');a=p.parse_args()
     if a.engine=='PostgreSql' and a.scope in ('additional','broad-remaining'):p.error('additional SQL Server scope only')
     if a.engine!='PostgreSql' and a.scope in ('pg-additional','pg-broad-extension'):p.error('additional PostgreSQL scope only')
+    if a.bounded_coercion_proof and (a.engine!='PostgreSql' or a.scope!='pg-broad-extension' or not a.case or not set(a.case).issubset({'bg_broad_fill_char','bg_broad_fill_varchar_bounded'})):p.error('bounded coercion proof requires exact selected bounded character PostgreSQL fill cases')
     if a.batch_snapshots and a.scope not in ('additional','broad-remaining'):p.error('batching currently restricted to additional or remaining finite SQL Server oracle')
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated historical NULL fill normal Web selector required')
@@ -400,6 +401,15 @@ def main():
             batcher=SnapshotBatcher(lab);lab.state_columns=batcher
         source=pg_state(lab,src,names) if pg else lab.state_columns(src,names);restored=pg_state(lab,backup,names) if pg else lab.state_columns(backup,names)
         h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and all(lab.catalog(dst,n)==lab.catalog(backup,n) and lab.all_rows(dst,n)==lab.all_rows(backup,n) for n in names),'actual independent restored target shape and old data')
+        if a.bounded_coercion_proof:
+            from pg_broad_default_extension_native import pinned_coercion_catalog,exact_coercion_catalog
+            catalogs=[pinned_coercion_catalog(lab,node) for node in (src,dst,backup)]
+            (out/'coercion-identities.json').write_text(json.dumps(catalogs,indent=2)+'\n')
+            h.check(all(exact_coercion_catalog(c) for c in catalogs) and catalogs[0]==catalogs[1]==catalogs[2],'exact independently observed self-cast catalog identities')
+            for name in cases:
+                own=lab.history(dst,name);current=lab.wire(dst,name,PB.CASES[name][3]);historical=lab.wire(dst,name,PB.CASES[name][2])
+                (out/(name+'-default-ast.json')).write_text(json.dumps(own,indent=2,default=str)+'\n')
+                h.check(PB.extension_oracle(lab,dst,name,own,historical,current,True),'actual native bounded AST and current/historical wire before normal Web review')
         with ExitStack() as stack:
             sp,tp=(stack.enter_context(h.relay_endpoint(engine,node,h.NETS[0])) for node in (src,dst));assert sp!=tp
             work=stack.enter_context(tempfile.TemporaryDirectory(prefix='web-',dir=out));port=h.freeport()
@@ -410,7 +420,7 @@ def main():
                     url=f'http://127.0.0.1:{port}';h.waitfor(lambda:urllib.request.urlopen(url,timeout=2).status==200,30);api=h.Api(url)
                     try:
                         reader=h.connection(engine,tp,'dbcmp_reader',h.READ);api.connect(engine,h.connection(engine,sp,'dbcmp_reader',h.READ),reader)
-                        exercise(api,lab,cases,names,a.scope,a.mode,h.connection(engine,tp,OWNER,h.WRITE),reader,h.connection(engine,tp,LOW,h.WRITE),source,restored,backup,results)
+                        exercise(api,lab,cases,names,a.scope,a.mode,h.connection(engine,tp,OWNER,h.WRITE),reader,h.connection(engine,tp,LOW,h.WRITE),source,restored,backup,results,a.bounded_coercion_proof)
                     finally:api.close()
                 finally:
                     if server.poll() is None:server.terminate()
@@ -426,7 +436,7 @@ def main():
             assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB
             h.cmd(['docker','network','rm',h.NETS[0]])
         clean=inventory(h)==before;h.check(clean,'exact Docker inventory restored')
-        receipt={'engine':engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'scope':a.scope,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen,'snapshotBatching':batcher.receipt() if batcher is not None else None}
+        receipt={'engine':engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'scope':a.scope,'boundedCoercionProof':a.bounded_coercion_proof,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen,'snapshotBatching':batcher.receipt() if batcher is not None else None}
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==len(cases)+(len(module.NEG) if pg and a.scope!='legacy' else 0) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()

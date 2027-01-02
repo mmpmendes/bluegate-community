@@ -81,4 +81,19 @@ BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_BROAD_NULL_FILL_ONLY=1 \
   --case bg_broad_fill_char --case bg_broad_fill_varchar_bounded
 ```
 
-As fixtures registam identidade nativa e AST separadas e ainda requerem todos os antigos testemunhos de linhas históricas/current DEFAULT, ordinal, bytes, ACL, heap/TOAST, rollback e commit. O modo padrão continua a exigir `CONST` único. Novas admissões Web exigem prova nativa positiva e integração/qualificação de produto própria (incluindo preservação do gate futuro-only). Ainda não há recibo nativo positivo para estas coerções.
+As fixtures registam identidade nativa e AST separadas e ainda requerem todos os antigos testemunhos de linhas históricas/current DEFAULT, ordinal, bytes, ACL, heap/TOAST, rollback e commit. O modo padrão continua a exigir `CONST` único. Novas admissões Web exigem prova nativa positiva e qualificação de produto própria (incluindo preservação do gate futuro-only). Ainda não há recibo nativo positivo para estas coerções.
+
+### Preparação Web separada (gates fechados)
+
+`BoundedCharacterAddDefaultWebQualified` e `BoundedCharacterExistingFillWebQualified` continuam falsos. O âmbito de observação Web, caso seja qualificado, é limitado aos IDs escolhidos da extensão de sufixo ADD inteira ou à coluna existente selecionada para corrigir apenas os NULL, e aos typmods iniciais `character(4)` e `character varying(12)`. O `SET DEFAULT` futuro-only, os prefixos/siblings não selecionados, o `varchar` sem typmod e as verificações singleton anteriores mantêm os seus percursos. A forma de coerção depende da árvore nativa real, não da declaração visível: rever uma árvore `CONST` anterior continua sujeito apenas ao gate anterior. A qualificação opaca do plano e a execução revalidam a nova identidade, o âmbito exato, as permissões e os dados sob lock do owner; as identidades nativas das coerções na origem e no destino têm de permanecer idênticas. O novo âmbito Web não pode ser estabelecido pelo ambiente de laboratório nem pelo payload do utilizador.
+
+```sh
+SRC=$(git rev-parse HEAD:src)
+BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_F1_PG_BROAD_DEFAULT_ADD_WEB_ONLY=1 \
+  python3 -B -u tests/security/pg_broad_default_extension_normal_web.py --candidate "$PWD" --src "$SRC" --mode closed --bounded-coercion-proof
+BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_F1_EXISTING_DEFAULT_FILL_WEB_ONLY=1 \
+  python3 -B -u tests/security/column_existing_default_fill_normal_web.py --engine PostgreSql --scope pg-broad-extension --candidate "$PWD" --src "$SRC" --mode closed --bounded-coercion-proof \
+  --case bg_broad_fill_char --case bg_broad_fill_varchar_bounded
+```
+
+As fixtures fechadas verificam o AST, os bytes e a identidade nativa independentemente, depois recusam a execução Web. Após recibos nativos positivos e abertura controlada do gate correspondente, `--mode admitted` exige os mesmos testemunhos e confirmações normais Web, bloqueia replays/writers incorretos, valida as alterações após commit e mantém os dados históricos/ACL/layout/ordinais exigidos pelo percurso anterior. Não executar o modo admitted com os gates fechados. Não há prova Web runtime nesta preparação.

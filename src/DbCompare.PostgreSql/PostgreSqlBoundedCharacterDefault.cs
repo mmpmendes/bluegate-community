@@ -1,5 +1,5 @@
-using System.Buffers.Binary;
-using System.Text.RegularExpressions;
+using System.Collections.Immutable;
+using System.Text.Json;
 using DbCompare.Core;
 using Npgsql;
 using T=DbCompare.PostgreSql.PostgreSqlBroadAppendType;
@@ -7,9 +7,9 @@ using L=DbCompare.PostgreSql.PostgreSqlBroadDefaultLiteral;
 
 namespace DbCompare.PostgreSql;
 
-// Closed native lab scope. Only the exact fixture driver can establish a
-// bounded-character review context; ordinary Web and all other callers retain
-// the existing singleton CONST contract. No generic expression evaluation.
+// Closed native lab and separately qualified normal Web contexts. No other
+// operation may observe coercion trees, and neither context permits expression
+// evaluation. Default Web policy remains the prior singleton CONST contract.
 public sealed partial class PostgreSqlAdapter
 {
     private static readonly AsyncLocal<string?> BoundedCharacterNativeLab=new();
@@ -25,7 +25,54 @@ public sealed partial class PostgreSqlAdapter
             throw new PlanBlockedException("pg_bounded_character_native_scope","Only the exact closed bounded character qualification fixture is allowed.");
         var prior=BoundedCharacterNativeLab.Value;BoundedCharacterNativeLab.Value=table;return new BoundedNativeScope(prior);
     }
-    private static bool BoundedCharacterObservedInScope(ObjectKey key)=>key.Schema=="bg_id_scope"&&key.Parent is not null&&BoundedCharacterNativeLab.Value==key.Parent;
+    public static bool BoundedCharacterAddDefaultWebQualified=>false;
+    public static bool BoundedCharacterExistingFillWebQualified=>false;
+    private static readonly AsyncLocal<ImmutableHashSet<ObjectKey>?> BoundedCharacterWebReview=new();
+    private sealed class BoundedWebScope(ImmutableHashSet<ObjectKey>? previous):IDisposable
+    {public void Dispose()=>BoundedCharacterWebReview.Value=previous;}
+    // Initial qualification is only the exact independently proven typmods.
+    // Preserve singleton behavior even for other bounded native declarations.
+    private static bool BoundedCharacterWebType(ColumnDef c)=>c.TypeSchema=="pg_catalog"&&c.Type is "character(4)" or "character varying(12)"&&
+        c.Default is not null&&c.Collation is null&&c.CollationSchema is null;
+    internal static ImmutableHashSet<ObjectKey> BoundedCharacterWebKeys(ComparisonReport report,ImmutableArray<string> selection,bool fill)
+    {
+        try
+        {
+            if(report.Engine!=Engine.PostgreSql||selection.IsDefaultOrEmpty||selection.Distinct(StringComparer.Ordinal).Count()!=selection.Length)return [];
+            var diff=report.Differences.Where(d=>selection.Contains(d.Id,StringComparer.Ordinal)).ToArray();
+            if(diff.Length!=selection.Length||diff.Any(d=>d.Key.Kind!=ObjectKind.Column||d.Key.Parent is null)||diff.Select(d=>(d.Key.Schema,d.Key.Parent)).Distinct().Count()!=1)return [];
+            if(fill?(diff.Length!=1||FillProductCandidate(report,diff[0])!=true):diff.Any(d=>BroadDefaultWebCandidate(report,d) is not(PostgreSqlBroadDefaultEffect.Operation.AddRequiredDefault or PostgreSqlBroadDefaultEffect.Operation.AddNullableDefault)))return [];
+            if(!fill)
+            {
+                var table=new ObjectKey(ObjectKind.Table,diff[0].Key.Schema,diff[0].Key.Parent!);
+                var a=OrderedAppendColumns(report.Source,table);var b=OrderedAppendColumns(report.Target,table);
+                if(!a.Skip(b.Length).Select(o=>o.Id).ToHashSet(StringComparer.Ordinal).SetEquals(selection))return [];
+            }
+            return diff.Where(d=>d.SourceDefinition is not null&&BoundedCharacterWebType(Parse<ColumnDef>(d.SourceDefinition))).Select(d=>d.Key).ToImmutableHashSet();
+        }
+        catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return [];}
+    }
+    private static IDisposable BeginBoundedCharacterWebReview(ComparisonReport report,ImmutableArray<string> selected,bool fill)
+    {
+        var prior=BoundedCharacterWebReview.Value;
+        BoundedCharacterWebReview.Value=(fill?BoundedCharacterExistingFillWebQualified:BoundedCharacterAddDefaultWebQualified)?BoundedCharacterWebKeys(report,selected,fill):null;
+        return new BoundedWebScope(prior);
+    }
+    private static bool BoundedCharacterObservedInScope(ObjectKey key)=>(key.Schema=="bg_id_scope"&&key.Parent is not null&&BoundedCharacterNativeLab.Value==key.Parent)||
+        BoundedCharacterWebReview.Value?.Contains(key)==true;
+    // The provider-owned actual observations, not the visible declaration,
+    // identify the separately qualified route. Any detached or non-selected
+    // coercion witness is invalid; singleton-only reviews preserve old gates.
+    internal static bool BoundedCharacterWebEvidenceAllowed(ComparisonReport report,ImmutableArray<string> selected,bool fill,
+        IEnumerable<(ObjectKey Key,L.BoundDefault? Current)> observed)
+    {
+        var coercions=observed.Where(x=>x.Current?.Native.BoundedCharacterCoercionEvidenceSha256 is not null).ToArray();
+        if(coercions.Length==0)return true;
+        if(!(fill?BoundedCharacterExistingFillWebQualified:BoundedCharacterAddDefaultWebQualified))return false;
+        var allowed=BoundedCharacterWebKeys(report,selected,fill);
+        return coercions.All(x=>allowed.Contains(x.Key)&&NativeScalarContract.IsDigest(x.Current!.Native.BoundedCharacterCoercionEvidenceSha256!))&&
+            coercions.GroupBy(x=>x.Key).All(g=>g.Select(x=>x.Current!.Native.BoundedCharacterCoercionEvidenceSha256).Distinct(StringComparer.Ordinal).Count()==1);
+    }
 
     // Exactly pg_catalog bpchar/varchar self-typmod coercion observed on 17.12.
     // Never use the original deparse or raw tree as SQL. Verify function AND

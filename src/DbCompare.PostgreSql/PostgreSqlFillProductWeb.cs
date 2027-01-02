@@ -133,13 +133,14 @@ public sealed partial class PostgreSqlAdapter
         }
         else if(broad)
         {
+            using var bounded=BeginBoundedCharacterWebReview(report,selection.ObjectIds,true);
             c=await ReadBroadFillEndpoint(s,key,false,ct);e=await ReadBroadFillProductTarget(t,key,ct);
             var sc=c.Scope.Effect.Table.Columns.Single(x=>x.Scalar.Key==key);var dc=e.Scope.Effect.Table.Columns.Single(x=>x.Scalar.Key==key);
             RequireBroadFill(c.Catalog.Fingerprint==report.SourceFingerprint&&e.Catalog.Fingerprint==report.TargetFingerprint&&
                 c.Principal!=c.Scope.Physical.Environment.Owner&&c.Scope.Effect.Table.NonColumnLogicalSha256==e.Scope.Effect.Table.NonColumnLogicalSha256&&
                 c.Scope.Physical.Environment.Owner==e.Scope.Physical.Environment.Owner&&DistinctIdentityDatabases(c.Scope.Physical.Environment.Database,e.Scope.Physical.Environment.Database)&&
                 !sc.Scalar.Nullable&&dc.Scalar.Nullable&&sc.CurrentDefault is not null&&dc.CurrentDefault is not null&&
-                sc.CurrentDefault.Value==dc.CurrentDefault.Value,"pg_broad_fill_product_metadata");
+                sc.CurrentDefault.Value==dc.CurrentDefault.Value&&BoundedCharacterFillEvidenceAllowed(report,selection.ObjectIds,c,e),"pg_broad_fill_product_metadata");
             literal=dc.CurrentDefault!.Value.Sql;rows=BroadFillRows(e);
             count=e.Rows!.Values.LongCount(r=>r[dc.Scalar.Ordinal-1].Kind==NativeScalarValueKind.Null);
             RequireBroadFill(count>0,"pg_broad_fill_product_no_nulls");
@@ -168,6 +169,8 @@ public sealed partial class PostgreSqlAdapter
         // witness hash binds them; actual owner observations re-create it.
         FillProductPlans.Add(plan,new(plan,report,key,table,expected,commands,broad,proof,literal,count,rows,a,b is null?null:b with{Rows=null},c,e is null?null:e with{Rows=null},x,y is null?null:y with{Rows=null},additionalRows));return plan;
     }
+    private static bool BoundedCharacterFillEvidenceAllowed(ComparisonReport report,ImmutableArray<string> selected,BroadFillRead source,BroadFillRead target)=>BoundedCharacterWebEvidenceAllowed(report,selected,true,
+        source.Scope.Effect.Table.Columns.Concat(target.Scope.Effect.Table.Columns).Select(x=>(x.Scalar.Key,x.CurrentDefault)));
     public static FillProductWebExecution? PrepareFillProductWebExecution(ExportPlan plan,ComparisonReport report)=>
         FillProductPlans.TryGetValue(plan,out var value)&&value.Qualified&&value.MatchesPlan(plan)&&value.MatchesReport(report)?value:null;
     public sealed class FillProductWebExecution
@@ -183,7 +186,7 @@ public sealed partial class PostgreSqlAdapter
             bool broad,string proof,string literal,long count,NativeScalarRowWitness? rows,FillNativeRead? source,FillNativeRead? target,BroadFillRead? broadSource,BroadFillRead? broadTarget,AdditionalFillRead? additionalSource,AdditionalFillRead? additionalTarget,S.RowWitness? additionalRows)
         {this.plan=plan;this.report=report;this.key=key;Table=table;this.expected=expected;this.commands=commands;this.broad=broad;EvidenceSha256=proof;
             this.literal=literal;Affected=count;this.rows=rows;this.source=source;this.target=target;this.broadSource=broadSource;this.broadTarget=broadTarget;this.additionalSource=additionalSource;this.additionalTarget=additionalTarget;this.additionalRows=additionalRows;planHash=plan.PlanSha256;}
-        internal bool Qualified=>Additional?AdditionalNullProductQualified(report,key,true):FillProductQualified(broad);
+        internal bool Qualified=>Additional?AdditionalNullProductQualified(report,key,true):FillProductQualified(broad)&&(!broad||broadSource is not null&&broadTarget is not null&&BoundedCharacterFillEvidenceAllowed(report,plan.Requested,broadSource,broadTarget));
         public string EvidenceSha256{get;}
         public string Sql=>string.Join("\n",commands);
         public ObjectKey Table{get;}
@@ -226,7 +229,9 @@ public sealed partial class PostgreSqlAdapter
                 }
                 else if(broad)
                 {
+                    using var bounded=BeginBoundedCharacterWebReview(report,request.ObjectIds,true);
                     var actual=await PrepareBroadFillProductReviewAsync(sourceReader,targetReader,writer,report,request,ct);
+                    if(!BoundedCharacterFillEvidenceAllowed(report,request.ObjectIds,actual.Source,actual.Target))return("rejected","pg_bounded_character_fill_web_gate");
                     if(actual.Effect.Before!=rows||actual.Effect.NullCount!=Affected||actual.Effect.ExistingDefault.Value.Sql!=literal||
                         BroadFillProductMetadata(actual.Source,actual.Target,actual.Expected,actual.Commands,actual.Effect.Before,actual.Effect.NullCount,literal)!=EvidenceSha256||
                         !SameBroadFillRead(broadSource!,actual.Source)||!SameBroadFillRead(broadTarget!,actual.Target))return("rejected","pg_broad_fill_product_stale_review");

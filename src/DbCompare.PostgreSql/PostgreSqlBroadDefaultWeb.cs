@@ -130,6 +130,9 @@ public sealed partial class PostgreSqlAdapter
         var s=ClusterConnection(source);var t=ClusterConnection(target);
         RequireBroadDefault(ClusterEndpoint(s)==report.SourceEndpoint&&ClusterEndpoint(t)==report.TargetEndpoint&&ClusterEndpoint(s)!=ClusterEndpoint(t),"pg_broad_default_web_endpoint");
         int? futureOrdinal=op==E.Operation.SetFutureDefault?Parse<ColumnDef>(selected.Single().TargetDefinition!).Position:null;
+        // The separate bounded coercion scope is limited to complete selected
+        // ADD suffix keys; future-only SET and existing prefix are excluded.
+        using var bounded=BeginBoundedCharacterWebReview(report,selection.ObjectIds,false);
         var a=await ReadBroadDefaultEndpoint(s,table,null,false,false,false,futureOrdinal,ct);
         var initial=await ReadBroadDefaultEndpoint(t,table,null,false,false,false,futureOrdinal,ct);
         var transition=op!=E.Operation.SetFutureDefault&&initial.Native.Scope.Toast is null&&a.Native.Scope.Toast is not null;
@@ -143,7 +146,7 @@ public sealed partial class PostgreSqlAdapter
         var placeholder=new E.Rows(b.Native.Effect.RelationOid,b.Native.Effect.MetadataSha256,[],true,
             ModelJson.Hash(ModelJson.Serialize(new{Scope="broad_default_shape_only_pending_owner",b.Native.Effect.MetadataSha256})));
         var draft=BindBroadDefaultDraft(report,selection,op,a.Native,b.Native,placeholder);
-        RequireBroadDefault(draft is not null&&draft.CreatesToast==transition&&(op!=E.Operation.SetFutureDefault||QualifiedFutureDefaultNative(draft)),"pg_broad_default_web_scope");
+        RequireBroadDefault(draft is not null&&draft.CreatesToast==transition&&BoundedCharacterAddEvidenceAllowed(draft)&&(op!=E.Operation.SetFutureDefault||QualifiedFutureDefaultNative(draft)),"pg_broad_default_web_scope");
         var proof=BroadDefaultWebExecution.MetadataDigest(draft!,a,b,op);
         var plan=Planning.CreatePlan(report,selection,included,BroadDefaultWebScript(draft!),
             [op==E.Operation.SetFutureDefault?"SET DEFAULT applies only to future omitted values; all existing destination rows and the previous historical missing values must remain unchanged.":
@@ -153,6 +156,8 @@ public sealed partial class PostgreSqlAdapter
              "Scoped typed broad DEFAULT metadata SHA-256: "+proof]);
         BroadDefaultWebPlans.Add(plan,new(plan,report,draft!,a,b,op,proof));return plan;
     }
+    private static bool BoundedCharacterAddEvidenceAllowed(BroadDefaultDraft draft)=>BoundedCharacterWebEvidenceAllowed(draft.Report,draft.Selection.ObjectIds,false,
+        draft.Source.Defaults.Concat(draft.Target.Defaults).Select(x=>(x.Key,x.Current)));
     public static BroadDefaultWebExecution? PrepareBroadDefaultWebExecution(ExportPlan plan,ComparisonReport report)=>
         BroadDefaultWebPlans.TryGetValue(plan,out var value)&&value.Qualified&&value.MatchesPlan(plan)&&value.MatchesReport(report)?value:null;
     public sealed class BroadDefaultWebExecution
@@ -163,7 +168,7 @@ public sealed partial class PostgreSqlAdapter
         internal BroadDefaultWebExecution(ExportPlan plan,ComparisonReport report,BroadDefaultDraft draft,BroadDefaultRead source,BroadDefaultRead target,E.Operation operation,string proof)
         {this.plan=plan;this.report=report;this.draft=draft;this.source=source;this.target=target;this.operation=operation;EvidenceSha256=proof;planHash=plan.PlanSha256;}
         internal bool Qualified=>draft.Selection.ObjectIds.All(id=>report.Differences.SingleOrDefault(d=>d.Id==id) is {} difference&&
-            BroadDefaultQualified(operation,report,difference.Key))&&(operation!=E.Operation.SetFutureDefault||QualifiedFutureDefaultNative(draft));
+            BroadDefaultQualified(operation,report,difference.Key))&&BoundedCharacterAddEvidenceAllowed(draft)&&(operation!=E.Operation.SetFutureDefault||QualifiedFutureDefaultNative(draft));
         public string EvidenceSha256{get;}
         public string Operation=>BroadDefaultOperation(operation);
         public bool HistoricalEffect=>operation!=E.Operation.SetFutureDefault;
@@ -207,7 +212,9 @@ public sealed partial class PostgreSqlAdapter
             try
             {
                 var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
+                using var bounded=BeginBoundedCharacterWebReview(report,request.ObjectIds,false);
                 var actual=await PrepareBroadDefaultExecutionReviewAsync(sourceReader,targetReader,writer,report,request,operation,ct);
+                if(!BoundedCharacterAddEvidenceAllowed(actual.Draft))return("rejected","pg_bounded_character_add_web_gate");
                 if(operation==E.Operation.SetFutureDefault&&!QualifiedFutureDefaultNative(actual.Draft))return("rejected","pg_broad_default_web_gate");
                 if(MetadataDigest(actual.Draft,actual.Source,actual.Target,operation)!=EvidenceSha256)return("rejected","pg_broad_default_web_stale_metadata");
                 if(!SameBroadDefaultRead(source,actual.Source))return("rejected","pg_broad_default_web_stale_source");

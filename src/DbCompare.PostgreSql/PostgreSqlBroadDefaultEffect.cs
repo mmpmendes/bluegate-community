@@ -46,7 +46,8 @@ internal static class PostgreSqlBroadDefaultEffect
     private static bool Pair(Table a,Table b)=>Good(a)&&Good(b)&&a.Key==b.Key&&a.Owner==b.Owner&&
         (a.Cluster,a.DatabaseOid)!=(b.Cluster,b.DatabaseOid)&&a.NonColumnLogicalSha256==b.NonColumnLogicalSha256&&a.PermissionSha256==b.PermissionSha256;
     private static bool Logical(Column a,Column b)=>a.Scalar==b.Scalar&&a.Native==b.Native&&
-        a.CurrentDefault?.Value==b.CurrentDefault?.Value; // history and physical default OIDs intentionally not equated across DBs
+        a.CurrentDefault?.Value==b.CurrentDefault?.Value&&
+        a.CurrentDefault?.Native.BoundedCharacterCoercionEvidenceSha256==b.CurrentDefault?.Native.BoundedCharacterCoercionEvidenceSha256; // history and physical default OIDs intentionally not equated across DBs
     private static bool ValidRows(Rows r,Table t)=>r is not null&&r.Complete&&r.RelationOid==t.RelationOid&&r.TableMetadataSha256==t.MetadataSha256&&Hash(r.NativeEvidenceSha256)&&!r.Values.IsDefault;
     private static NativeScalarRowWitness Capture(IEnumerable<Column> columns,IEnumerable<ImmutableArray<NativeScalarValue>> rows)=>
         NativeScalarWitness.Capture(columns.Select(c=>c.Scalar).ToImmutableArray(),rows,mode:NativeScalarWitnessMode.NativeStorageExact,projection:"pg_pinned_binary_send_v1");

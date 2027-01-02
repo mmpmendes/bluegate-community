@@ -44,7 +44,8 @@ internal static class PostgreSqlBroadNullFillEffect
     }
     private static bool Logical(D.Column a,D.Column b,bool selected)=>a.Scalar.Key==b.Scalar.Key&&a.Scalar.Ordinal==b.Scalar.Ordinal&&
         a.Scalar.Type==b.Scalar.Type&&a.Scalar.NativeDefinitionSha256==b.Scalar.NativeDefinitionSha256&&
-        (selected||a.Scalar.Nullable==b.Scalar.Nullable)&&a.Native==b.Native&&a.CurrentDefault?.Value==b.CurrentDefault?.Value;
+        (selected||a.Scalar.Nullable==b.Scalar.Nullable)&&a.Native==b.Native&&a.CurrentDefault?.Value==b.CurrentDefault?.Value&&
+        a.CurrentDefault?.Native.BoundedCharacterCoercionEvidenceSha256==b.CurrentDefault?.Native.BoundedCharacterCoercionEvidenceSha256;
     private static bool ValidRows(D.Rows r,Scope s)=>r is not null&&r.Complete&&r.RelationOid==s.Table.RelationOid&&r.TableMetadataSha256==s.Table.MetadataSha256&&
         Hash(r.NativeEvidenceSha256)&&!r.Values.IsDefault;
     private static NativeScalarRowWitness Capture(IEnumerable<D.Column> cols,IEnumerable<ImmutableArray<NativeScalarValue>> rows)
