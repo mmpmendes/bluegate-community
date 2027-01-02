@@ -157,7 +157,7 @@ internal static class AdditionalExistingDefaultFillLab
             await Attempt(r!,src,dst,owner,writer,i,true,token);
             Pass("actual typed existing DEFAULT fill + NOT NULL then complete independently verified rollback including old row multiset");
             var fresh=await Capture(src,dst,owner,i,token);
-            Need(fresh is not null&&fresh.Digest==r!.Digest,"fresh_review_changed_after_rollback");
+            Need(SqlServerAdditionalExistingDefaultFill.FreshAfterRollback(r!,fresh),"fresh_review_changed_after_rollback");
             Pass("fresh independent native review after rollback");
             await Attempt(fresh!,src,dst,owner,writer,i,false,token);
             Pass("actual typed existing DEFAULT fill + NOT NULL committed; independent native projection and full expected filled tuple multiset preserved");

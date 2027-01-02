@@ -1,5 +1,5 @@
 import hashlib,unittest
-from sql_additional_literal_default_typed_native import CASES,FAMILIES,AdditionalDefaultLab,decode_chunks,certificate,CERT
+from sql_additional_literal_default_typed_native import CASES,FAMILIES,AdditionalDefaultLab,decode_chunks,chunks_for_seed,certificate,CERT
 class H:LAB='offline'
 class AdditionalDefaultOracleTests(unittest.TestCase):
     def test_exact_pinned_matrix(self):
@@ -29,6 +29,9 @@ class AdditionalDefaultOracleTests(unittest.TestCase):
         self.assertIn('SUBSTRING',q)
         self.assertIn('(9001)',q)
         self.assertNotIn('varbinary(8000)',q)
+        self.assertNotIn(' WHERE ',q)
+        self.assertEqual(chunks_for_seed(['91|1|00FF','92|1|N','91|101|AA'],91),['1|00FF','101|AA'])
+        with self.assertRaises(AssertionError):chunks_for_seed(['91|1|N'],91)
         self.assertIn('HASHBYTES',lab.cert_expr('n'))
         self.assertIn('DATALENGTH',lab.cert_expr('n'))
 if __name__=='__main__':unittest.main()

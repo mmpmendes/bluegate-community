@@ -211,13 +211,13 @@ internal static class SqlServerAdditionalDefaultNative
     }
     internal static Task<Observation?> Read(SqlConnection db,SqlTransaction tx,Proposal p,bool present,bool locked,CancellationToken token)
         =>ReadObserved(db,tx,Scope(p),present,locked,token);
-    internal static async Task<Observation?> ReadObserved(SqlConnection db,SqlTransaction tx,ReadScope p,bool present,bool locked,CancellationToken token)
+    internal static async Task<Observation?> ReadObserved(SqlConnection db,SqlTransaction tx,ReadScope p,bool present,bool locked,CancellationToken token,bool additionalFill=false)
     {
         if(tx.Connection!=db||locked&&tx.IsolationLevel!=IsolationLevel.Serializable)return null;
         var e=p;var t=e.Table;
         // Reuse the previously narrow independent heap/dependency/ACL/default
         // association reader; it does not authorize the new typed family.
-        var bound=await SqlServerAddNullableDefaultEvidence.Read(db,tx,t,e.Seed,e.Column,e.Constraint,present,token);
+        var bound=await SqlServerAddNullableDefaultEvidence.Read(db,tx,t,e.Seed,e.Column,e.Constraint,present,token,additionalFill);
         if(bound is null||present&&(bound.Shape.Definition is not {} definition||ModelJson.Hash(definition)!=e.Literal.ObservedDefinitionSha256||
             SqlServerAdditionalLiteralDefault.Parse(p.ColumnDefinition,definition)?.ValueSha256!=e.Literal.ValueSha256))return null;
         int high;
@@ -268,19 +268,19 @@ FROM sys.sequences ORDER BY object_id FOR JSON PATH,INCLUDE_NULL_VALUES;
         return new(bound,high,cols,ModelJson.Hash(ModelJson.Serialize(parts.Take(3))),ModelJson.Hash(ModelJson.Serialize(parts.Skip(3))),added,witness,rows);
     }
 
-    internal static bool Same(Observation a,Observation? b,ObjectKey table)=>b is not null&&
-        SqlServerAddNullableDefaultEvidence.MatchesBefore(a.Bound,b.Bound,table)&&a.HighWater==b.HighWater&&a.Columns.SequenceEqual(b.Columns)&&
+    internal static bool Same(Observation a,Observation? b,ObjectKey table,ObjectKey? additionalFillColumn=null)=>b is not null&&
+        SqlServerAddNullableDefaultEvidence.MatchesBefore(a.Bound,b.Bound,table,additionalFillColumn)&&a.HighWater==b.HighWater&&a.Columns.SequenceEqual(b.Columns)&&
         a.SecuritySha256==b.SecuritySha256&&a.CountersSha256==b.CountersSha256&&a.Added==b.Added&&
         a.RowsWitness==b.RowsWitness&&CaptureRows(a.Rows,a.Added)==a.RowsWitness&&CaptureRows(b.Rows,b.Added)==b.RowsWitness;
     internal static string Digest(Observation o)=>ModelJson.Hash(ModelJson.Serialize(new{o.Bound.Catalog.Fingerprint,o.Bound.Physical.Identity,o.Bound.Physical.DdlSafe,
         Objects=o.Bound.Physical.Objects.OrderBy(x=>x.Key,Ordinal).Select(x=>x.Value),o.Bound.Statistics,o.Bound.Shape,o.HighWater,o.Columns,o.SecuritySha256,o.CountersSha256,o.Added,o.RowsWitness}));
     static bool ValidSide(Observation o,Proposal p,bool present)=>ValidObservedSide(o,Scope(p),present);
-    internal static bool ValidObservedSide(Observation o,ReadScope p,bool present)
+    internal static bool ValidObservedSide(Observation o,ReadScope p,bool present,bool additionalFill=false)
     {
         var bound=o.Bound;var sh=bound.Shape;
         return bound.Physical.DdlSafe&&bound.Physical.Identity is not null&&bound.Physical.Objects.TryGetValue(p.Table.Id,out var physical)&&
             physical.ObjectId==sh.TableId&&physical.SchemaId==sh.SchemaId&&sh.SeedId==1&&!string.IsNullOrWhiteSpace(sh.TableCreated)&&
-            SqlServerWideningStatistics.Empty(bound.Statistics,p.Table)&&bound.Statistics.ObjectId==sh.TableId&&
+            (additionalFill&&present?SqlServerAdditionalFillStatistics.Valid(bound.Statistics,p.Table,p.Column):SqlServerWideningStatistics.Empty(bound.Statistics,p.Table))&&bound.Statistics.ObjectId==sh.TableId&&
             o.HighWater==(present?2:1)&&o.Columns.Length==o.HighWater&&SeedMatches(o.Columns[0],p)&&
             (present?sh.ColumnId==2&&sh.DefaultId is >0&&!string.IsNullOrWhiteSpace(sh.DefaultCreated)&&
                 sh.Definition is {} def&&ModelJson.Hash(def)==p.Literal.ObservedDefinitionSha256&&o.Added is not null&&BindAdded(o.Columns[1],p,sh.DefaultId)==o.Added:

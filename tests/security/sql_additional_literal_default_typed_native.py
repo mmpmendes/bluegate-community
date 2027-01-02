@@ -57,6 +57,20 @@ def decode_chunks(lines,length):
     assert len(data)==length
     return bytes(data)
 
+def chunks_for_seed(lines,seed):
+    # The oracle scans all rows without a WHERE on a data column, then
+    # chooses the known independent synthetic seed here. SQL Server could
+    # otherwise create optimizer statistics on the unrelated seed *during*
+    # an observation, preventing a valid exact stats-free review.
+    selected=[]
+    for line in lines:
+        m=re.fullmatch(r'(-?[0-9]+)\|([0-9]+)\|((?:[0-9A-Fa-f]{2})*|N)',line)
+        assert m is not None
+        if int(m[1])==seed:
+            assert m[3] and m[3]!='N'
+            selected.append(m[2]+'|'+m[3])
+    return selected
+
 class AdditionalDefaultLab(TypedLab):
     def __init__(self,h):super().__init__(h);self.cases=CASES
     def qname(self,name):
@@ -93,7 +107,17 @@ class AdditionalDefaultLab(TypedLab):
     def chunk_query(self,c,seed,length):
         assert c.full1 is not None and isinstance(seed,int) and 0<length<=10000
         positions=','.join(f'({x})' for x in range(1,length+1,100))
-        return f"SELECT CONVERT(varchar(20),v.pos)+'|'+CONVERT(varchar(200),SUBSTRING(CONVERT(varbinary(max),t.n),v.pos,100),2) FROM {self.qname(c.name)} t CROSS JOIN (VALUES {positions}) v(pos) WHERE seed={seed} ORDER BY v.pos;"
+        return f"SELECT CONVERT(varchar(30),t.seed)+'|'+CONVERT(varchar(20),v.pos)+'|'+COALESCE(CONVERT(varchar(200),SUBSTRING(CONVERT(varbinary(max),t.n),v.pos,100),2),'N') FROM {self.qname(c.name)} t CROSS JOIN (VALUES {positions}) v(pos) ORDER BY t.seed,v.pos;"
+    def statistics_inventory(self,node,names):
+        # Independent complete statistics and statistic-column inventory for
+        # fixture-owned tables. This queries only native catalog views.
+        assert names and all(re.fullmatch(r'[a-z0-9_]+',n) for n in names)
+        terms=','.join("N'"+n+"'" for n in names)
+        return self.admin(node,f"""SELECT t.name,st.stats_id,st.name,CONVERT(int,st.auto_created),CONVERT(int,st.user_created),CONVERT(int,st.no_recompute),CONVERT(int,st.has_filter),
+ sc.stats_column_id,sc.column_id,c.name FROM sys.stats st JOIN sys.tables t ON t.object_id=st.object_id
+ JOIN sys.schemas s ON s.schema_id=t.schema_id JOIN sys.stats_columns sc ON sc.object_id=st.object_id AND sc.stats_id=st.stats_id
+ JOIN sys.columns c ON c.object_id=sc.object_id AND c.column_id=sc.column_id
+ WHERE s.name=N'dbo' AND t.name IN ({terms}) ORDER BY t.name,st.stats_id,sc.stats_column_id;""")
     def source_exact(self,node,c):
         a=self.native_cert(node,c,c.explicit);b=self.native_cert(node,c,c.explicit2)
         d=self.native_cert(node,c,c.literal)
@@ -101,7 +125,7 @@ class AdditionalDefaultLab(TypedLab):
         self.h.check(self.all_rows(node,c.name)==f'91|{a}\n92|{b}','two distinct source fixtures use non-default exact native binary values')
         if c.full1 is not None:
             for seed,value,cert in ((91,c.full1,a),(92,c.full2,b)):
-                raw=decode_chunks(self.admin(node,self.chunk_query(c,seed,len(value))).splitlines(),len(value))
+                raw=decode_chunks(chunks_for_seed(self.admin(node,self.chunk_query(c,seed,len(value))).splitlines(),seed),len(value))
                 self.h.check(raw==value and certificate(raw)==cert,'full >8000 MAX source bytes independently reconstructed, no prefix/truncation')
     def historical(self,node,c,old):
         wanted=self.native_cert(node,c,c.literal) if c.required else 'N'
@@ -113,7 +137,7 @@ class AdditionalDefaultLab(TypedLab):
             stmt=f'INSERT {t}(seed) OUTPUT {cert} VALUES(111);' if mode=='omitted' else f'INSERT {t}(seed,n) OUTPUT {cert} VALUES(111,'+('DEFAULT' if mode=='default' else expr)+');'
             if c.full1 is not None and mode=='explicit':
                 output=self.tx(node,self.batch(stmt)+self.batch(self.chunk_query(c,111,len(c.full1))),'ROLLBACK').splitlines()
-                value=decode_chunks(output[1:],len(c.full1))
+                value=decode_chunks(chunks_for_seed(output[1:],111),len(c.full1))
                 self.h.check(value==c.full1 and certificate(value)==output[0]==self.native_cert(node,c,expr),'future explicit >8000 MAX complete byte reconstruction')
             else:
                 self.h.check(self.tx(node,self.batch(stmt),'ROLLBACK')==self.native_cert(node,c,expr),'future '+mode+' exact independent native length/binary digest')

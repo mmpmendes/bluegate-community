@@ -16,6 +16,7 @@ namespace DbCompare.SqlServer;
 internal static class SqlServerAdditionalExistingDefaultFill
 {
     internal static bool NativeGatePassed=>false;
+    internal static bool WebQualified(Proposal p)=>false; // native and normal-Web evidence required before admission
     internal sealed record Proposal(N.ReadScope Before,N.ReadScope After,string Update,string Tighten,CatalogSnapshot ExpectedTarget,
         ImmutableArray<CatalogObject> ExpectedSelected)
     {internal bool CanApply=>false;}
@@ -33,7 +34,7 @@ internal static class SqlServerAdditionalExistingDefaultFill
     internal sealed class Witness(Review review,SqlConnection writer,SqlTransaction transaction)
     {
         internal Review Review{get;}=review;internal SqlConnection Writer{get;}=writer;internal SqlTransaction Transaction{get;}=transaction;
-        internal bool Updated{get;set;}internal Side? Verified{get;set;}
+        internal bool Updated{get;set;}internal Side? UpdatedSide{get;set;}internal Side? Verified{get;set;}
     }
     static string Q(string s)=>"["+s.Replace("]","]]",StringComparison.Ordinal)+"]";
     static string? S(JsonNode? n,string k)=>n?[k]?.GetValue<string>();
@@ -130,7 +131,7 @@ internal static class SqlServerAdditionalExistingDefaultFill
     static void Need(bool ok,string code){if(!ok)throw new PlanBlockedException(code,"Exact confirmed additional native DEFAULT fill unavailable.");}
     internal static async Task<Side?> Read(SqlConnection db,SqlTransaction tx,N.ReadScope scope,bool locked,CancellationToken token)
     {
-        var native=await N.ReadObserved(db,tx,scope,true,locked,token);if(native is null)return null;
+        var native=await N.ReadObserved(db,tx,scope,true,locked,token,additionalFill:true);if(native is null)return null;
         Association association;string layout;
         await using(var q=Query(db,tx,"""
 SELECT d.object_id,d.parent_object_id,d.parent_column_id,d.name,d.definition,CONVERT(varchar(30),o.create_date,126),CONVERT(varchar(30),o.modify_date,126)
@@ -170,15 +171,21 @@ ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
         return new(native,association,layout);
     }
     static string Digest(Side s)=>ModelJson.Hash(ModelJson.Serialize(new{Native=N.Digest(s.Native),s.Association,s.LayoutSha256}));
-    static bool Valid(Side s,N.ReadScope p)=>N.ValidObservedSide(s.Native,p,true)&&
+    static bool Valid(Side s,N.ReadScope p)=>N.ValidObservedSide(s.Native,p,true,additionalFill:true)&&
         NativeScalarContract.IsDigest(s.LayoutSha256)&&s.Association.DefaultId==s.Native.Bound.Shape.DefaultId&&
         s.Association.TableId==s.Native.Bound.Shape.TableId&&s.Association.Ordinal==2&&s.Association.Name==p.Constraint.Name&&
         s.Association.Definition==s.Native.Bound.Shape.Definition&&s.Association.Created==s.Native.Bound.Shape.DefaultCreated&&
         !string.IsNullOrWhiteSpace(s.Association.Modified);
     internal static bool Same(Side a,Side? b)=>b is not null&&a.Native.Added is {} bound&&a.Association==b.Association&&a.LayoutSha256==b.LayoutSha256&&
-        N.Same(a.Native,b.Native,new(ObjectKind.Table,bound.Shape.Key.Schema,bound.Shape.Key.Parent!));
-    static bool SameStructure(Side a,Side? b,ObjectKey table)=>b is not null&&a.Association==b.Association&&a.LayoutSha256==b.LayoutSha256&&
-        N.Same(a.Native,b.Native with{Rows=a.Native.Rows,RowsWitness=a.Native.RowsWitness},table);
+        N.Same(a.Native,b.Native,new(ObjectKind.Table,bound.Shape.Key.Schema,bound.Shape.Key.Parent!),bound.Shape.Key);
+    static Side WithStatistics(Side s,SqlServerWideningStatistics.Observation stats)=>s with{Native=s.Native with{Bound=s.Native.Bound with{Statistics=stats}}};
+    static bool SameStructure(Side a,Side? b,ObjectKey table,ObjectKey col,bool updated)=>b is not null&&a.Association==b.Association&&a.LayoutSha256==b.LayoutSha256&&
+        (!updated||SqlServerAdditionalFillStatistics.Updated(a.Native.Bound.Statistics,b.Native.Bound.Statistics,table,col))&&
+        N.Same(a.Native,(updated?WithStatistics(b,a.Native.Bound.Statistics):b).Native with{Rows=a.Native.Rows,RowsWitness=a.Native.RowsWitness},table,col);
+    internal static bool FreshAfterRollback(Review a,Review? b)=>b is not null&&a.Effect==b.Effect&&Same(a.Source,b.Source)&&
+        SqlServerAdditionalFillStatistics.Updated(a.Target.Native.Bound.Statistics,b.Target.Native.Bound.Statistics,a.Proposal.Before.Table,a.Proposal.Before.Column)&&
+        Same(a.Target,WithStatistics(b.Target,a.Target.Native.Bound.Statistics))&&a.Proposal.Update==b.Proposal.Update&&a.Proposal.Tighten==b.Proposal.Tighten&&
+        ((a.Digest==b.Digest)==SqlServerAdditionalFillStatistics.Same(a.Target.Native.Bound.Statistics,b.Target.Native.Bound.Statistics,a.Proposal.Before.Table,a.Proposal.Before.Column));
     internal static Review? Bind(ComparisonReport report,SelectionRequest request,Proposal p,Side? source,Side? target)
     {
         try
@@ -234,7 +241,7 @@ ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
             actual.Columns[1]!=old.Columns[1] with{Nullable=false}||actual.Added!=r.Source.Native.Added||
             actual.SecuritySha256!=old.SecuritySha256||actual.CountersSha256!=old.CountersSha256||actual.RowsWitness!=r.Effect.Tightened||
             actual.Bound.Physical.Identity!=old.Bound.Physical.Identity||actual.Bound.Physical.Objects.Count!=old.Bound.Physical.Objects.Count||
-            !SqlServerWideningStatistics.SameEmptyTable(old.Bound.Statistics,actual.Bound.Statistics,p.Before.Table))return false;
+            !SqlServerAdditionalFillStatistics.Tightened(old.Bound.Statistics,actual.Bound.Statistics,p.Before.Table,p.Before.Column))return false;
         return old.Bound.Physical.Objects.All(x=>actual.Bound.Physical.Objects.TryGetValue(x.Key,out var observed)&&
             (x.Key==p.Before.Table.Id?!string.IsNullOrWhiteSpace(observed.Modified)&&observed==x.Value with{Modified=observed.Modified}:observed==x.Value));
     }
@@ -244,7 +251,7 @@ ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
         await CheckWriter(r,writer,wt,token);
         var a=await Read(src,st,r.Proposal.After,false,token);var b=await Read(writer,wt,phase==2?r.Proposal.After:r.Proposal.Before,true,token);
         Need(Same(r.Source,a)&&b is not null&&(phase==2?Post(r,b):
-            SameStructure(r.Target,b,r.Proposal.Before.Table)&&b.Native.RowsWitness==(phase==0?r.Effect.Before:r.Effect.Updated)),"additional_fill_boundary");
+            SameStructure(r.Target,b,r.Proposal.Before.Table,r.Proposal.Before.Column,phase==1)&&b.Native.RowsWitness==(phase==0?r.Effect.Before:r.Effect.Updated)),"additional_fill_boundary");
         return b!;
     }
     internal static async Task<Witness> VerifyBefore(Review r,Approval approval,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
@@ -262,16 +269,21 @@ ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
     internal static async Task VerifyUpdated(Review r,Witness w,int affected,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
     {
         Need(w.Review==r&&w.Writer==writer&&w.Transaction==wt&&!w.Updated&&affected==r.Effect.NullCount,"additional_fill_count");
-        await Boundary(r,src,st,writer,wt,1,token);w.Updated=true;
+        w.UpdatedSide=await Boundary(r,src,st,writer,wt,1,token);w.Updated=true;
     }
     internal static async Task VerifyAfter(Review r,Witness w,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
     {
         Need(w.Review==r&&w.Writer==writer&&w.Transaction==wt&&w.Updated&&w.Verified is null,"additional_fill_witness");
-        w.Verified=await Boundary(r,src,st,writer,wt,2,token);
+        var post=await Boundary(r,src,st,writer,wt,2,token);
+        Need(w.UpdatedSide is not null&&SqlServerAdditionalFillStatistics.Tightened(w.UpdatedSide.Native.Bound.Statistics,post.Native.Bound.Statistics,r.Proposal.Before.Table,r.Proposal.Before.Column),"additional_fill_statistics_after_update");
+        w.Verified=post;
     }
     internal static async Task VerifyRolledBack(Review r,Witness w,SqlConnection read,SqlTransaction tx,CancellationToken token)
     {
-        Need(w.Review==r&&w.Verified is not null&&Same(r.Target,await Read(read,tx,r.Proposal.Before,false,token)),"additional_fill_rollback");
+        var actual=await Read(read,tx,r.Proposal.Before,false,token);
+        Need(w.Review==r&&w.Verified is not null&&w.UpdatedSide is not null&&actual is not null&&
+            SqlServerAdditionalFillStatistics.RolledBack(r.Target.Native.Bound.Statistics,w.UpdatedSide.Native.Bound.Statistics,actual.Native.Bound.Statistics,r.Proposal.Before.Table,r.Proposal.Before.Column)&&
+            Same(r.Target,WithStatistics(actual,r.Target.Native.Bound.Statistics)),"additional_fill_rollback");
     }
     internal static async Task VerifyCommitted(Review r,Witness w,SqlConnection read,SqlTransaction tx,CancellationToken token)
     {

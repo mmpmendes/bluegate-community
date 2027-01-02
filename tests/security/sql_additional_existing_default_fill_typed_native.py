@@ -5,7 +5,7 @@ from contextlib import ExitStack
 from dataclasses import replace
 import hashlib,json,os,re,secrets,shutil,subprocess,tempfile
 from pathlib import Path
-from sql_additional_literal_default_typed_native import (AdditionalDefaultLab,Case,CASES as ADD_CASES,GUARD,decode_chunks,certificate)
+from sql_additional_literal_default_typed_native import (AdditionalDefaultLab,Case,CASES as ADD_CASES,GUARD,decode_chunks,chunks_for_seed,certificate)
 from table_compound_variable_writer_native import exact_candidate,sha
 from schema_composition_variable_native import OWNER,inventory
 
@@ -93,7 +93,7 @@ ORDER BY u.allocation_unit_id;""")
         if c.full1 is None:return
         for seed,value,mult in ((9,c.full1,2),(10,c.full2,1)):
             output=self.admin(node,self.chunk_query(c,seed,len(value))).splitlines()
-            actual=decode_duplicate_chunks(output,len(value),mult)
+            actual=decode_duplicate_chunks(chunks_for_seed(output,seed),len(value),mult)
             self.h.check(actual==value,'every existing >8000 MAX duplicate/native payload independently reconstructed in complete chunks')
     def expected_after(self,node,c,old):
         return filled_rows(old,self.native_cert(node,c,c.literal))
@@ -144,6 +144,7 @@ def run(h,cases,root,frozen,out,results,batch_snapshots):
         source=lab.state_columns(src,names);restore=lab.state_columns(backup,names)
         h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and lab.counter(src)==lab.counter(dst)==lab.counter(backup)=='12' and all(lab.catalog(dst,n)==lab.catalog(backup,n) and lab.all_rows(dst,n)==lab.all_rows(backup,n) for n in names),'actual independent restored target native catalog, exact old tuples and live unrelated allocator')
         for c in cases:lab.max_history(backup,c)
+        h.check(all(lab.statistics_inventory(n,names)=='' for n in (src,dst,backup)),'initial source target restore complete selected fixture statistics-free inventory')
         with ExitStack() as stack:
             sp,tp,rp=(stack.enter_context(h.relay_endpoint('SqlServer',n,h.NETS[0])) for n in (src,dst,backup));assert len({sp,tp,rp})==3
             for c in cases:
@@ -170,6 +171,7 @@ def run(h,cases,root,frozen,out,results,batch_snapshots):
                         h.check(lab.state_columns(dst,names)==after,'independent future omission/DEFAULT/explicit/NULL probes retain exact committed native graph and data')
                     h.check(lab.unrelated(dst,c.name,names)==unselected and lab.snapshot_exact(dst)[0][1:3]==initial[0][0][1:3] and lab.marker(dst)==initial[0][1] and lab.counter(dst)=='12','unselected data, metadata, ACL/roles and actual allocator untouched')
                     h.check(lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restore and lab.counter(src)==lab.counter(backup)=='12','source and physically independent original restored backup exact')
+                    h.check(all(lab.statistics_inventory(n,names)=='' for n in (src,dst,backup)),'independent original and committed complete statistics inventories unchanged; selected automatic residue not retained after commit')
                     if c.full1 is not None:lab.max_history(backup,c)
                     results.append({'case':c.name,'driverPassLines':count,'harnessChecks':h.N-start,'expectedRejected':c.reject,'affectedNulls':null_count(c),'driverLogSha256':sha(log)})
                 except Exception as failed:

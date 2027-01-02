@@ -17,6 +17,14 @@ class FillWebTests(unittest.TestCase):
         self.assertIn('WHERE [payload] IS NULL;',sql)
         self.assertIn(c.typ+' COLLATE '+c.collation+' NOT NULL;',sql)
         self.assertNotIn('WITH VALUES',sql)
+    def test_additional_sql_fill_exact_two_typed_statements(self):
+        from sql_additional_existing_default_fill_typed_native import CASES as ADDITIONAL
+        lab=Lab();lab.pg=False;lab.additional=True
+        c=next(x for x in ADDITIONAL if x.name=='bg_af_nvmax')
+        self.assertEqual(commands(lab,c.name,c),
+            'UPDATE [dbo].[bg_af_nvmax] SET [n] = DEFAULT WHERE [n] IS NULL;\nALTER TABLE [dbo].[bg_af_nvmax] ALTER COLUMN [n] nvarchar(max) COLLATE Latin1_General_100_CI_AS_SC NOT NULL;')
+        self.assertEqual(sum(not x.reject for x in ADDITIONAL),9)
+        self.assertEqual(sum(x.reject for x in ADDITIONAL),4)
     def test_legacy_multi_difference_witnesses_separate(self):
         self.assertEqual(LEGACY_PG_NAMES[0],LEGACY_PG)
         self.assertEqual(len(set(LEGACY_PG_NAMES)),3)

@@ -14,6 +14,8 @@ import pg_native_null_fill_typed as P
 import pg_broad_null_fill_typed_native as PB
 import sql_existing_default_fill_typed_native as S
 import sql_broad_existing_default_fill_native as SB
+import sql_additional_existing_default_fill_typed_native as SA
+from sql_additional_literal_default_normal_web import native_literal
 
 SELECTOR='BLUEGATE_F1_EXISTING_DEFAULT_FILL_WEB_ONLY'
 SQL_LABEL='Independently reviewed SQL Server native existing DEFAULT fill'
@@ -97,6 +99,11 @@ class BroadLab(SB.FillLab):
     def initialize(self,node,source):super().initialize(node,source);low_user(self,node)
     def seed(self,node,c,source):sql_seed(self,node,c,source,True)
 
+class AdditionalLab(SA.FillLab):
+    additional=True
+    def initialize(self,node,source):super().initialize(node,source);low_user(self,node)
+    def seed(self,node,c,source):self.tx(node,self.create_case(c,source),'COMMIT');self.insert_case(node,c,source)
+
 class LegacyPgLab(P.FillLab):
     def qname(self,name):assert name in LEGACY_PG_NAMES;return self.schema+'.'+name
     def seed(self):
@@ -135,7 +142,7 @@ def commands(lab,name,case=None):
     if lab.pg:
         t=f'"{lab.schema}"."{name}"';col='"n"'
         return f'UPDATE ONLY {t} SET {col} = DEFAULT WHERE {col} IS NULL;\nALTER TABLE ONLY {t} ALTER COLUMN {col} SET NOT NULL;'
-    t=f'[dbo].[{name}]';col='[payload]';typ=case.typ+(' COLLATE '+case.collation if getattr(case,'collation',None) else '')
+    t=f'[dbo].[{name}]';col='[n]' if getattr(lab,'additional',False) else '[payload]';collation=getattr(case,'collation',None) or getattr(case,'coll',None);typ=case.typ+(' COLLATE '+collation if collation else '')
     return f'UPDATE {t} SET {col} = DEFAULT WHERE {col} IS NULL;\nALTER TABLE {t} ALTER COLUMN {col} {typ} NOT NULL;'
 def fill_body(r,writer,pg,legacy,**overrides):
     echo={} if pg or legacy else {SQL_EFFECT:r['ddl'][SQL_EFFECT],SQL_COUNT:r['ddl'][SQL_COUNT]}
@@ -148,7 +155,7 @@ def fill_history_preserved(before,after,legacy):
     ignored={'notnull','version','attrXmin','attrCtid'}
     return before['notnull'] is False and after['notnull'] is True and {k:v for k,v in before.items() if k not in ignored}=={k:v for k,v in after.items() if k not in ignored}
 def find(api,lab,name):
-    col='n' if lab.pg else 'payload'
+    col='n' if lab.pg or getattr(lab,'additional',False) else 'payload'
     return selected_rows(api,lab,name,(col,))[col]
 def review(api,lab,name,case,identifier,mode,scope,admitted,literal):
     h=lab.h;status,result,p,r=preview(api,[identifier])
@@ -167,7 +174,7 @@ def review(api,lab,name,case,identifier,mode,scope,admitted,literal):
         h.check(label==(PG_LABEL if lab.pg else SQL_LABEL) and re.fullmatch('[0-9a-f]{64}',d.get(key,'')) is not None and d.get(PG_COUNT if lab.pg else SQL_COUNT)==2,'native exact review identity and two affected historical NULL rows')
         if not lab.pg:h.check(re.fullmatch('[0-9a-f]{64}',d.get(SQL_EFFECT,'')) is not None,'exact separately bound historical effect hash')
     effect=r.get('existingRowsEffect','')
-    display_name=f'{lab.schema}.{name}.'+('n' if lab.pg else 'payload')
+    display_name=f'{lab.schema}.{name}.'+('n' if lab.pg or getattr(lab,'additional',False) else 'payload')
     h.check(isinstance(effect,str) and display_name in effect and literal in effect and '2 ' in effect and 'NOT NULL' in effect,'visible exact current literal, count and NOT NULL data effect')
     return r
 def state_digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()).hexdigest()
@@ -210,7 +217,7 @@ def guard_negative(api,lab,name,writer,state,mode,case=None):
 def pg_state(lab,node,names):
     return lab.state_columns(node,names),tuple(lab.raw_metadata(node,n) for n in names),tuple(lab.permissions(node,n) for n in names)
 def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,backup,results):
-    h=lab.h;src,dst=lab.names;legacy=scope=='legacy';broad=scope=='broad'
+    h=lab.h;src,dst=lab.names;legacy=scope=='legacy';broad=scope=='broad';additional=scope=='additional'
     state=lambda node:pg_state(lab,node,names) if lab.pg else lab.state_columns(node,names)
     auth_done=False
     if lab.pg and not legacy:
@@ -224,7 +231,7 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
     for c in cases:
         name=c if lab.pg else c.name;start=h.N;initial=state(dst)
         try:
-            if not lab.pg and (c.acl or getattr(c,'reject',None)):
+            if not lab.pg and (getattr(c,'acl',False) or getattr(c,'reject',None)):
                 guard_negative(api,lab,name,writer,lambda:state(dst),mode,c);kind='blocked'
             else:
                 api.compare('ddl');rr=find(api,lab,name);assert rr['state']=='Different';identifier=rr['differenceId'] or rr['id'];admitted=mode=='admitted' or legacy
@@ -234,7 +241,7 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                 if not admitted and not rr['selectable']:
                     refused(api,h,[identifier],writer,name);kind='closed'
                 else:
-                    literal=('7' if legacy else PG_LITERALS[name] if broad else str(P.CASES[name])) if lab.pg else ('('+str(c.literal)+')' if broad else str(c.literal))
+                    literal=('7' if legacy else PG_LITERALS[name] if broad else str(P.CASES[name])) if lab.pg else (native_literal(lab,c) if additional else '('+str(c.literal)+')' if broad else str(c.literal))
                     r=review(api,lab,name,None if lab.pg else c,identifier,mode,scope,admitted,literal)
                     if not admitted:api.apply(r,writer,'export-only');kind='closed'
                     else:
@@ -249,6 +256,11 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                                 current=7 if legacy else P.CASES[name]
                                 expected=[dict(x,n=current) if x['n'] is None else x for x in old]
                                 h.check(sum(x['n'] is None for x in old)==2 and len(old)==5 and (legacy or hist['hasMissing'] and hist['missing']=='{8}' and hist['default']==P.literal(current)),'exact independent current default and historical missing distinction')
+                        elif additional:
+                            old=lab.all_rows(dst,name);expected=lab.expected_after(dst,c,old);components=lab.native_identity(dst,name)
+                            h.check(tuple(sorted(old.splitlines()))==lab.target_original(dst,c),'independent exact native fixture original tuple witness')
+                            h.check(lab.nulls(dst,c)==2 and len(old.splitlines())==len(expected)==5,'exact complete original SQL additional tuple witness and two affected NULLs')
+                            lab.max_history(dst,c)
                         else:
                             old=lab.all_rows(dst,name);expected=lab.rows(dst,name,True);components=lab.components(dst,name)
                             h.check(lab.num_null(dst,c)==2 and len(old)==len(expected)==5,'exact complete original SQL tuple witness and two affected NULLs')
@@ -282,6 +294,10 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                             probe=f'INSERT INTO {n} DEFAULT VALUES' if legacy else f'INSERT INTO {n}(a,b) VALUES(99,98)'
                             ret='n' if not broad else f"encode(pg_catalog.{PB.CASES[name][1]}(n),'hex')"
                             h.check(lab.tx(dst,probe+' RETURNING '+ret+';','ROLLBACK')==str(current) and P.canonical(lab.rows(dst,name))==P.canonical(expected),'native future omission uses exact current DEFAULT, explicit NULL rejected and rollback exact')
+                        elif additional:
+                            h.check(tuple(sorted(lab.all_rows(dst,name).splitlines()))==expected and lab.nulls(dst,c)==0 and lab.native_identity(dst,name)==components,'native exact full tuple byte digests, original DEFAULT association and physical allocation identities preserved')
+                            lab.max_history(dst,c);lab.future(dst,c)
+                            h.check(lab.counter(dst)==lab.counter(src)==lab.counter(backup)=='12','unrelated actual allocator unchanged')
                         else:
                             h.check(lab.all_rows(dst,name)==expected and lab.num_null(dst,c)==0 and lab.components(dst,name)==components,'native exact complete tuple bytes and DEFAULT/other physical components preserved')
                             lab.future(dst,c)
@@ -291,13 +307,16 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                         kind='committed'
                 if kind=='closed':h.check(state(dst)==initial,'closed native state exact')
             h.check(state(src)==source and state(backup)==restored,'exact original source and independently restored old target')
+            if additional:h.check(all(lab.statistics_inventory(n,names)=='' for n in (src,dst,backup)),'independent original and committed complete fixture statistics inventories unchanged')
             results.append({'case':name,'state':kind,'checks':h.N-start})
         except Exception as failed:
             diag=failure_readback(api,lab,state,initial,source,restored,backup);results.append({'case':name,'state':'failed','checks':h.N-start,'failureType':type(failed).__name__,'diagnostics':diag});print('DIAGNOSTIC historical fill '+json.dumps(diag),flush=True);raise
     return results
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('basic','broad','legacy'),required=True);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('basic','broad','legacy','additional'),required=True);p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
+    if a.engine=='PostgreSql' and a.scope=='additional':p.error('additional SQL Server scope only')
+    if a.batch_snapshots and a.scope!='additional':p.error('batching currently restricted to additional SQL Server oracle')
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated historical NULL fill normal Web selector required')
     root=a.candidate.resolve();frozen=exact_build(root,a.src)
@@ -312,10 +331,10 @@ def main():
         candidates=(LEGACY_PG,) if a.scope=='legacy' else tuple(module.CASES)
         cases=tuple(c for c in candidates if not a.case or c in a.case);names=LEGACY_PG_NAMES if a.scope=='legacy' else cases+module.NEG
     else:
-        lab=BroadLab(h) if a.scope=='broad' else SignedLab(h,a.scope=='legacy')
-        cases=tuple(c for c in lab.cases if not a.case or c.name in a.case);names=tuple(c.name for c in cases)+((SB.GUARD,) if a.scope=='broad' else ())
+        lab=AdditionalLab(h) if a.scope=='additional' else BroadLab(h) if a.scope=='broad' else SignedLab(h,a.scope=='legacy')
+        cases=tuple(c for c in lab.cases if not a.case or c.name in a.case);names=tuple(c.name for c in cases)+((SA.GUARD,) if a.scope=='additional' else (SB.GUARD,) if a.scope=='broad' else ())
     src,dst=lab.names;assert cases and (not a.case or len(cases)==len(a.case))
-    out=Path(tempfile.mkdtemp(prefix='f103-historical-null-fill-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[];made=False;log=out/'web.log'
+    out=Path(tempfile.mkdtemp(prefix='f103-historical-null-fill-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[];made=False;log=out/'web.log';batcher=None
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
         for i,node in enumerate(lab.names):
@@ -327,6 +346,12 @@ def main():
         else:
             for c in cases:lab.seed(src,c,True);lab.seed(dst,c,False)
         backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
+        if a.scope=='additional':
+            for c in cases:lab.source_exact(src,c);lab.target_original(dst,c);lab.max_history(backup,c)
+            h.check(all(lab.statistics_inventory(n,names)=='' for n in (src,dst,backup)),'initial complete fixture statistics-free native inventory')
+        if a.batch_snapshots:
+            from native_snapshot_batch import SnapshotBatcher
+            batcher=SnapshotBatcher(lab);lab.state_columns=batcher
         source=pg_state(lab,src,names) if pg else lab.state_columns(src,names);restored=pg_state(lab,backup,names) if pg else lab.state_columns(backup,names)
         h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and all(lab.catalog(dst,n)==lab.catalog(backup,n) and lab.all_rows(dst,n)==lab.all_rows(backup,n) for n in names),'actual independent restored target shape and old data')
         with ExitStack() as stack:
@@ -355,7 +380,7 @@ def main():
             assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB
             h.cmd(['docker','network','rm',h.NETS[0]])
         clean=inventory(h)==before;h.check(clean,'exact Docker inventory restored')
-        receipt={'engine':engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'scope':a.scope,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
+        receipt={'engine':engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'scope':a.scope,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen,'snapshotBatching':batcher.receipt() if batcher is not None else None}
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==len(cases)+(len(module.NEG) if pg and a.scope!='legacy' else 0) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()

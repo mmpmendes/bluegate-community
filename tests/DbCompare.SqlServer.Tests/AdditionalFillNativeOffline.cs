@@ -123,7 +123,38 @@ internal static class AdditionalFillNativeOffline
             Bind(report,request,p0 with{Before=p0.Before with{Literal=p0.Before.Literal with{Value=cellKeep}}},a,b)is null,
             "forged literal/stale rows or catalog cannot bind historical effect");
         Check(Same(b,b)&&!Same(b,b with{LayoutSha256=ModelJson.Hash("replacement")}),"rollback verifies exact native layout and rows");
-        Check(!NativeGatePassed,"additional native existing fill remains closed");
+        var oldStats=b.Native.Bound.Statistics;
+        var auto=oldStats with{Rows=[new(2,"_WA_Sys_n",true,false,1,2,"n",false,false,false)]};
+        var another=auto with{Rows=[auto.Rows[0] with{StatisticsId=3,StatisticsName="different"}]};
+        var unrelatedStats=auto with{Rows=[auto.Rows[0] with{ColumnId=1,ColumnName="seed"}]};
+        var userStats=auto with{Rows=[auto.Rows[0] with{UserCreated=true,AutoCreated=false}]};
+        var filtered=auto with{Rows=[auto.Rows[0] with{HasFilter=true}]};
+        var unknown=auto with{Rows=[auto.Rows[0] with{NoRecompute=null}]};
+        var index=auto with{Rows=[auto.Rows[0] with{IndexBacked=true}]};
+        Check(SqlServerAdditionalFillStatistics.Valid(oldStats,table,column)&&SqlServerAdditionalFillStatistics.Valid(auto,table,column)&&
+            !SqlServerAdditionalFillStatistics.Valid(unrelatedStats,table,column)&&!SqlServerAdditionalFillStatistics.Valid(userStats,table,column)&&
+            !SqlServerAdditionalFillStatistics.Valid(filtered,table,column)&&!SqlServerAdditionalFillStatistics.Valid(unknown,table,column)&&
+            !SqlServerAdditionalFillStatistics.Valid(index,table,column)&&!SqlServerAdditionalFillStatistics.Valid(auto with{Rows=[auto.Rows[0],another.Rows[0]]},table,column),
+            "only complete automatic selected-column statistic on independent heap admitted for closed fill");
+        Check(SqlServerAdditionalFillStatistics.Updated(oldStats,auto,table,column)&&!SqlServerAdditionalFillStatistics.Updated(auto,another,table,column)&&
+            !SqlServerAdditionalFillStatistics.Updated(auto,oldStats,table,column)&&SqlServerAdditionalFillStatistics.Tightened(auto,oldStats,table,column)&&
+            !SqlServerAdditionalFillStatistics.Tightened(oldStats,auto,table,column)&&SqlServerAdditionalFillStatistics.RolledBack(oldStats,auto,oldStats,table,column)&&
+            SqlServerAdditionalFillStatistics.RolledBack(oldStats,auto,auto,table,column)&&!SqlServerAdditionalFillStatistics.RolledBack(oldStats,auto,another,table,column),
+            "only exact observed selected automatic-statistic transition and rollback residue accepted");
+        var changedStats=b with{Native=b.Native with{Bound=b.Native.Bound with{Statistics=auto}}};
+        var fresh=Bind(report,request,p0,a,changedStats);
+        Check(fresh is not null&&fresh.Digest!=review.Digest&&FreshAfterRollback(review,fresh)&&!Same(b,changedStats)&&
+            !N.ValidObservedSide(changedStats.Native,p0.Before,true)&&N.ValidObservedSide(changedStats.Native,p0.Before,true,additionalFill:true),
+            "fresh review binds exact new statistic; append DEFAULT observation remains stats-free");
+        var candidate=SqlServerNativeFillReview.Describe(report,column);
+        Check(candidate is {Additional:not null,Admitted:false}&&candidate.Column==column&&candidate.Table==table&&candidate.Update==p0.Update&&candidate.Tighten==p0.Tighten,
+            "ordinary Web dispatcher recognizes exact additional fill draft without admission");
+        var promoted=SqlServerNativeFillReview.Promote(report);
+        var plan=SqlServerNativeFillReview.Plan(promoted,request);
+        Check(SqlServerNativeFillReview.IsScope(plan)&&SqlServerNativeFillReview.Prepare(plan,promoted)is null&&
+            !plan.Script.Split('\n').Any(line=>line.TrimStart().StartsWith("UPDATE",StringComparison.Ordinal)),
+            "closed Web draft cannot dispatch writes or provide an executable script");
+        Check(!NativeGatePassed&&!WebQualified(p0),"additional native existing fill remains closed");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

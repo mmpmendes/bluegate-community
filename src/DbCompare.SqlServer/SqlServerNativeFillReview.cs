@@ -13,24 +13,32 @@ internal static class SqlServerNativeFillReview
 {
     internal const string DraftLabel="Catalog-verified native existing DEFAULT fill (application-only review)";
     internal const string ApplyLabel="Independently reviewed SQL Server native existing DEFAULT fill";
-    internal sealed record Candidate(SqlServerNativeExistingDefaultFill.Proposal? Signed,SqlServerTypedNullFill.Proposal? Typed)
+    internal sealed record Candidate(SqlServerNativeExistingDefaultFill.Proposal? Signed,SqlServerTypedNullFill.Proposal? Typed,SqlServerAdditionalExistingDefaultFill.Proposal? Additional=null)
     {
-        internal SqlServerDirectNullabilityContract.Proposal Direct=>Signed?.Direct??Typed!.Direct;
-        internal string Update=>Signed?.Update??Typed!.Update;
-        internal string Tighten=>Direct.Sql;
-        internal string Literal=>Signed?.Literal.Value.ToString(CultureInfo.InvariantCulture)??Typed!.Literal.Sql;
-        internal bool Admitted=>Signed is not null?SqlServerNativeExistingDefaultFill.NativeGatePassed:Typed is not null&&SqlServerTypedNullFill.WebQualified(Typed);
+        internal SqlServerDirectNullabilityContract.Proposal? Direct=>Signed?.Direct??Typed?.Direct;
+        internal ObjectKey Column=>Direct?.Column??Additional!.Before.Column;
+        internal ObjectKey Table=>Direct?.Table??Additional!.Before.Table;
+        internal CatalogSnapshot ExpectedTarget=>Direct?.ExpectedTarget??Additional!.ExpectedTarget;
+        internal ImmutableArray<CatalogObject> ExpectedSelected=>Direct?.ExpectedSelected??Additional!.ExpectedSelected;
+        internal string Update=>Signed?.Update??Typed?.Update??Additional!.Update;
+        internal string Tighten=>Direct?.Sql??Additional!.Tighten;
+        internal string Literal=>Signed?.Literal.Value.ToString(CultureInfo.InvariantCulture)??Typed?.Literal.Sql??Additional!.Before.Literal.Sql;
+        internal bool Admitted=>Signed is not null?SqlServerNativeExistingDefaultFill.NativeGatePassed:Typed is not null?SqlServerTypedNullFill.WebQualified(Typed):
+            Additional is not null&&SqlServerAdditionalExistingDefaultFill.WebQualified(Additional);
     }
     private sealed record Draft(ExportPlan Plan,ComparisonReport Report,SelectionRequest Request,Candidate Candidate);
-    internal sealed class Bound(ExportPlan plan,Candidate candidate,SqlServerNativeExistingDefaultFill.Review? signed,SqlServerTypedNullFill.Review? typed)
+    internal sealed class Bound(ExportPlan plan,Candidate candidate,SqlServerNativeExistingDefaultFill.Review? signed,SqlServerTypedNullFill.Review? typed,SqlServerAdditionalExistingDefaultFill.Review? additional=null)
     {
         internal ExportPlan Plan{get;}=plan;internal Candidate Candidate{get;}=candidate;
         internal SqlServerNativeExistingDefaultFill.Review? Signed{get;}=signed;internal SqlServerTypedNullFill.Review? Typed{get;}=typed;
-        internal SqlServerNativeDirectNullability.Review Native=>Signed?.Native??Typed!.Native;
-        internal string Digest=>Signed?.Digest??Typed!.Digest;
-        internal string EffectSha256=>Signed is not null?ModelJson.Hash(ModelJson.Serialize(Signed.Effect)):Typed!.Effect.EffectSha256;
-        internal int NullCount=>Signed?.Effect.NullCount??Typed!.Effect.NullCount;
-        internal int Rows=>Signed?.Effect.Rows??Typed!.Effect.Rows;
+        internal SqlServerAdditionalExistingDefaultFill.Review? Additional{get;}=additional;
+        internal SqlServerNativeDirectNullability.Review? Native=>Signed?.Native??Typed?.Native;
+        internal ObservedSqlDatabase? SourceIdentity=>Native?.Source.Acl.Physical.Identity??Additional?.Source.Native.Bound.Physical.Identity;
+        internal ObservedSqlDatabase? TargetIdentity=>Native?.Target.Acl.Physical.Identity??Additional?.Target.Native.Bound.Physical.Identity;
+        internal string Digest=>Signed?.Digest??Typed?.Digest??Additional!.Digest;
+        internal string EffectSha256=>Signed is not null?ModelJson.Hash(ModelJson.Serialize(Signed.Effect)):Typed?.Effect.EffectSha256??ModelJson.Hash(ModelJson.Serialize(Additional!.Effect));
+        internal int NullCount=>Signed?.Effect.NullCount??Typed?.Effect.NullCount??Additional!.Effect.NullCount;
+        internal int Rows=>Signed?.Effect.Rows??Typed?.Effect.Rows??Additional!.Effect.Rows;
         int used;internal bool Consumed=>Volatile.Read(ref used)!=0;
         internal bool Consume()=>Interlocked.CompareExchange(ref used,1,0)==0;
     }
@@ -53,7 +61,8 @@ internal static class SqlServerNativeFillReview
         var signed=SqlServerNativeExistingDefaultFill.Analyze(report.Source,report.Target,column);
         var typed=signed is null?SqlServerTypedNullFill.Analyze(report.Source,report.Target,column):null;
         var p=signed?.Direct??typed?.Direct;
-        if(p is null||p.SourceAcl.Profile!=SqlServerDirectNullabilityContract.AclProfile.Ordinary||
+        if(p is null)return SqlServerAdditionalExistingDefaultFill.Analyze(report.Source,report.Target,column)is {} add?new(null,null,add):null;
+        if(p.SourceAcl.Profile!=SqlServerDirectNullabilityContract.AclProfile.Ordinary||
             p.TargetAcl.Profile!=SqlServerDirectNullabilityContract.AclProfile.Ordinary||
             p.PreservedComponents.Any(c=>c.Kind!=ObjectKind.Column&&c!=(signed?.Constraint??typed!.Constraint)))return null;
         // Only ordinary heap, named unchanged selected DEFAULT, no other
@@ -64,7 +73,7 @@ internal static class SqlServerNativeFillReview
     {
         if(report.Engine!=Engine.SqlServer)return report;
         var found=report.Differences.Where(d=>!d.ExportSupported&&d.SelectionGranularity is null&&d.Key.Kind==ObjectKind.Column&&d.Action==ChangeAction.Change)
-            .Select(d=>Describe(report,d.Key)).OfType<Candidate>().ToDictionary(c=>c.Direct.Column.Id,StringComparer.Ordinal);
+            .Select(d=>Describe(report,d.Key)).OfType<Candidate>().ToDictionary(c=>c.Column.Id,StringComparer.Ordinal);
         return found.Count==0?report:report with{Differences=report.Differences.Select(d=>found.ContainsKey(d.Id)?d with
             {ExportSupported=true,UnsupportedReason=null,Dependencies=[],Risks=[Risk.Locking,Risk.Dependency,Risk.Security],SelectionGranularity=DraftLabel}:d).ToImmutableArray()};
     }
@@ -80,7 +89,8 @@ internal static class SqlServerNativeFillReview
         var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[column.Id],false,false,report.SourceEndpoint,report.TargetEndpoint);
         var signed=c.Signed is not null?await SqlServerNativeExistingDefaultFill.Capture(report,request,column,source,st,target,tt,token):null;
         var typed=c.Typed is not null?await SqlServerTypedNullFill.Capture(report,request,column,source,st,target,tt,token):null;
-        var count=signed?.Effect.NullCount??typed?.Effect.NullCount;
+        var additional=c.Additional is not null?await SqlServerAdditionalExistingDefaultFill.Capture(report,request,column,source,st,target,tt,token):null;
+        var count=signed?.Effect.NullCount??typed?.Effect.NullCount??additional?.Effect.NullCount;
         if(count is not >0)return report;
         var raw=report.Source.Objects.Single(o=>o.Key==column).Definition;
         return report with{Differences=report.Differences.Replace(delta,delta with{SourceDefinition=raw,ExportSupported=true,UnsupportedReason=null,
@@ -114,18 +124,20 @@ internal static class SqlServerNativeFillReview
     {
         if(!Drafts.TryGetValue(p,out var draft)||!ReferenceEquals(p,draft.Plan)||!draft.Candidate.Admitted)return p;
         var c=draft.Candidate;
-        var signed=c.Signed is not null?await SqlServerNativeExistingDefaultFill.Capture(draft.Report,draft.Request,c.Direct.Column,source,st,target,tt,token):null;
-        var typed=c.Typed is not null?await SqlServerTypedNullFill.Capture(draft.Report,draft.Request,c.Direct.Column,source,st,target,tt,token):null;
-        if((signed is null)==(typed is null))return p;
-        var native=signed?.Native??typed!.Native;
-        if(native.Contract.Proposal.Sql!=c.Tighten||native.Contract.Proposal.ExpectedTarget.Fingerprint!=c.Direct.ExpectedTarget.Fingerprint||
-            (signed?.Proposal.Update??typed!.Proposal.Update)!=c.Update)return p;
-        var count=signed?.Effect.NullCount??typed!.Effect.NullCount;
-        var digest=signed?.Digest??typed!.Digest;
-        var effect=signed is not null?ModelJson.Hash(ModelJson.Serialize(signed.Effect)):typed!.Effect.EffectSha256;
+        var signed=c.Signed is not null?await SqlServerNativeExistingDefaultFill.Capture(draft.Report,draft.Request,c.Column,source,st,target,tt,token):null;
+        var typed=c.Typed is not null?await SqlServerTypedNullFill.Capture(draft.Report,draft.Request,c.Column,source,st,target,tt,token):null;
+        var additional=c.Additional is not null?await SqlServerAdditionalExistingDefaultFill.Capture(draft.Report,draft.Request,c.Column,source,st,target,tt,token):null;
+        if((signed is not null?1:0)+(typed is not null?1:0)+(additional is not null?1:0)!=1)return p;
+        var native=signed?.Native??typed?.Native;
+        if((native?.Contract.Proposal.Sql??additional!.Proposal.Tighten)!=c.Tighten||
+            (native?.Contract.Proposal.ExpectedTarget.Fingerprint??additional!.Proposal.ExpectedTarget.Fingerprint)!=c.ExpectedTarget.Fingerprint||
+            (signed?.Proposal.Update??typed?.Proposal.Update??additional!.Proposal.Update)!=c.Update)return p;
+        var count=signed?.Effect.NullCount??typed?.Effect.NullCount??additional!.Effect.NullCount;
+        var digest=signed?.Digest??typed?.Digest??additional!.Digest;
+        var effect=signed is not null?ModelJson.Hash(ModelJson.Serialize(signed.Effect)):typed?.Effect.EffectSha256??ModelJson.Hash(ModelJson.Serialize(additional!.Effect));
         var review=p with{Changes=p.Changes.Select(x=>x with{SelectionGranularity=ApplyLabel}).ToImmutableArray(),
             Warnings=p.Warnings.Add("Exact affected NULL rows: "+count.ToString(CultureInfo.InvariantCulture)+". Effect SHA-256: "+effect+". Review SHA-256: "+digest+".")};
-        var bound=new Bound(review,c,signed,typed);
+        var bound=new Bound(review,c,signed,typed,additional);
         Qualified.Add(review,bound);return review;
     }
     internal static SqlServerNativeFillExecution? Prepare(ExportPlan p,ComparisonReport report)
@@ -138,7 +150,7 @@ internal static class SqlServerNativeFillReview
             selected.Risks.Contains(Risk.PossibleDataLoss)||report.Differences.SingleOrDefault(d=>d.Id==id) is not {SelectionGranularity:DraftLabel,Action:ChangeAction.Change} delta||
             delta.Key!=selected.Key||!delta.Risks.SequenceEqual(selected.Risks)||Describe(report,selected.Key) is not {} current||
             current.Update!=b.Candidate.Update||current.Tighten!=b.Candidate.Tighten||current.Literal!=b.Candidate.Literal||
-            current.Direct.ExpectedTarget.Fingerprint!=b.Candidate.Direct.ExpectedTarget.Fingerprint)return null;
+            current.ExpectedTarget.Fingerprint!=b.Candidate.ExpectedTarget.Fingerprint)return null;
         return new(b);
     }
     internal static bool Matches(Bound old,ExportPlan fresh)=>old.Candidate.Admitted&&!old.Consumed&&Qualified.TryGetValue(fresh,out var next)&&!next.Consumed&&
@@ -147,12 +159,12 @@ internal static class SqlServerNativeFillReview
 
 internal sealed class SqlServerNativeFillExecution(SqlServerNativeFillReview.Bound bound)
 {
-    internal ObjectKey Table=>bound.Candidate.Direct.Table;
-    internal ObjectKey Column=>bound.Candidate.Direct.Column;
+    internal ObjectKey Table=>bound.Candidate.Table;
+    internal ObjectKey Column=>bound.Candidate.Column;
     internal string Update=>bound.Candidate.Update;
     internal string Tighten=>bound.Candidate.Tighten;
     internal string Sql=>Update+"\n"+Tighten;
-    internal ImmutableArray<CatalogObject> Expected=>bound.Candidate.Direct.ExpectedSelected;
+    internal ImmutableArray<CatalogObject> Expected=>bound.Candidate.ExpectedSelected;
     internal string EvidenceSha256=>bound.Digest;
     internal string EffectSha256=>bound.EffectSha256;
     internal int NullCount=>bound.NullCount;
@@ -164,22 +176,26 @@ internal sealed class SqlServerNativeFillExecution(SqlServerNativeFillReview.Bou
         " Efeito SHA-256: "+EffectSha256+".";
     internal bool Accepts(string? effect,bool confirmed)=>confirmed&&effect==Effect&&NullCount>0&&Rows>=NullCount&&bound.Candidate.Admitted;
     internal bool MatchesPlan(ExportPlan p)=>SqlServerNativeFillReview.Matches(bound,p);
-    internal bool MatchesPhysical(ObservedSqlDatabase a,ObservedSqlDatabase b)=>bound.Native.Source.Acl.Physical.Identity==a&&bound.Native.Target.Acl.Physical.Identity==b;
-    internal sealed record Witness(SqlServerNativeExistingDefaultFill.Witness? Signed,SqlServerTypedNullFill.Witness? Typed);
+    internal bool MatchesPhysical(ObservedSqlDatabase a,ObservedSqlDatabase b)=>bound.SourceIdentity==a&&bound.TargetIdentity==b;
+    internal sealed record Witness(SqlServerNativeExistingDefaultFill.Witness? Signed,SqlServerTypedNullFill.Witness? Typed,SqlServerAdditionalExistingDefaultFill.Witness? Additional=null);
     internal async Task<Witness> VerifyBefore(SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,
         string? effect,bool confirmed,CancellationToken ct)
     {
         if(!Accepts(effect,confirmed)||!bound.Consume())throw new PlanBlockedException("native_existing_fill_consent","Exact unconsumed historical fill approval required.");
         if(bound.Signed is {} s)return new(await SqlServerNativeExistingDefaultFill.VerifyBefore(s,new(s.Digest,s.Effect.NullCount,true,true,true,true),src,st,writer,wt,ct),null);
-        var t=bound.Typed!;return new(null,await SqlServerTypedNullFill.VerifyBefore(t,new(t.Digest,t.Effect.EffectSha256,t.Effect.NullCount,true,true,true,true),src,st,writer,wt,ct));
+        if(bound.Typed is {} t)return new(null,await SqlServerTypedNullFill.VerifyBefore(t,new(t.Digest,t.Effect.EffectSha256,t.Effect.NullCount,true,true,true,true),src,st,writer,wt,ct));
+        var a=bound.Additional!;return new(null,null,await SqlServerAdditionalExistingDefaultFill.VerifyBefore(a,new(a.Digest,a.Effect.NullCount,true,true,true,true),src,st,writer,wt,ct));
     }
     internal Task VerifyUpdated(Witness w,int count,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken ct)=>
         bound.Signed is {} s&&w.Signed is {} sw?SqlServerNativeExistingDefaultFill.VerifyUpdated(s,sw,count,src,st,writer,wt,ct):
-        bound.Typed is {} t&&w.Typed is {} tw?SqlServerTypedNullFill.VerifyUpdated(t,tw,count,src,st,writer,wt,ct):throw new PlanBlockedException("native_existing_fill_witness","Exact native witness required.");
+        bound.Typed is {} t&&w.Typed is {} tw?SqlServerTypedNullFill.VerifyUpdated(t,tw,count,src,st,writer,wt,ct):
+        bound.Additional is {} a&&w.Additional is {} aw?SqlServerAdditionalExistingDefaultFill.VerifyUpdated(a,aw,count,src,st,writer,wt,ct):throw new PlanBlockedException("native_existing_fill_witness","Exact native witness required.");
     internal Task VerifyAfter(Witness w,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken ct)=>
         bound.Signed is {} s&&w.Signed is {} sw?SqlServerNativeExistingDefaultFill.VerifyAfter(s,sw,src,st,writer,wt,ct):
-        bound.Typed is {} t&&w.Typed is {} tw?SqlServerTypedNullFill.VerifyAfter(t,tw,src,st,writer,wt,ct):throw new PlanBlockedException("native_existing_fill_witness","Exact native witness required.");
+        bound.Typed is {} t&&w.Typed is {} tw?SqlServerTypedNullFill.VerifyAfter(t,tw,src,st,writer,wt,ct):
+        bound.Additional is {} a&&w.Additional is {} aw?SqlServerAdditionalExistingDefaultFill.VerifyAfter(a,aw,src,st,writer,wt,ct):throw new PlanBlockedException("native_existing_fill_witness","Exact native witness required.");
     internal Task VerifyCommitted(Witness w,SqlConnection read,SqlTransaction tx,CancellationToken ct)=>
         bound.Signed is {} s&&w.Signed is {} sw?SqlServerNativeExistingDefaultFill.VerifyCommitted(s,sw,read,tx,ct):
-        bound.Typed is {} t&&w.Typed is {} tw?SqlServerTypedNullFill.VerifyCommitted(t,tw,read,tx,ct):throw new PlanBlockedException("native_existing_fill_witness","Exact native witness required.");
+        bound.Typed is {} t&&w.Typed is {} tw?SqlServerTypedNullFill.VerifyCommitted(t,tw,read,tx,ct):
+        bound.Additional is {} a&&w.Additional is {} aw?SqlServerAdditionalExistingDefaultFill.VerifyCommitted(a,aw,read,tx,ct):throw new PlanBlockedException("native_existing_fill_witness","Exact native witness required.");
 }

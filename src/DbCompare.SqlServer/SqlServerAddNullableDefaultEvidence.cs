@@ -10,14 +10,14 @@ internal static class SqlServerAddNullableDefaultEvidence
     internal sealed record Shape(int TableId,int SchemaId,string TableCreated,int SeedId,int? ColumnId,int? DefaultId,string? DefaultCreated,string? Definition);
     internal sealed record Bound(CatalogSnapshot Catalog,DropObservation Physical,SqlServerWideningStatistics.Observation Statistics,Shape Shape);
     internal sealed record Review(Bound Source,Bound Target,SqlServerAddNullableDefaultProposal Proposal,string Digest);
-    internal static async Task<Bound?> Read(SqlConnection db,SqlTransaction tx,ObjectKey table,ObjectKey seed,ObjectKey column,ObjectKey constraint,bool present,CancellationToken token)
+    internal static async Task<Bound?> Read(SqlConnection db,SqlTransaction tx,ObjectKey table,ObjectKey seed,ObjectKey column,ObjectKey constraint,bool present,CancellationToken token,bool additionalFill=false)
     {
         if(tx.Connection!=db||table.Kind!=ObjectKind.Table||table.Schema!="dbo"||seed.Kind!=ObjectKind.Column||column.Kind!=ObjectKind.Column||constraint.Kind!=ObjectKind.Constraint||
             new[]{seed,column,constraint}.Any(k=>k.Schema!=table.Schema||k.Parent!=table.Name)||seed.Name==column.Name)return null;
         var observed=await SqlServerAdapter.ObserveCatalogInTransaction(db,tx,token);
         if(observed.Drop.Identity is null||!observed.Drop.DdlSafe||!observed.Drop.Objects.TryGetValue(table.Id,out var identity)||identity.Type!="U")return null;
-        var statistics=await SqlServerWideningStatistics.Read(db,tx,table,token);
-        if(!SqlServerWideningStatistics.Empty(statistics,table)||statistics!.ObjectId!=identity.ObjectId)return null;
+        var statistics=await SqlServerWideningStatistics.Read(db,tx,table,token,additionalFill&&present);
+        if(!(additionalFill&&present?SqlServerAdditionalFillStatistics.Valid(statistics,table,column):SqlServerWideningStatistics.Empty(statistics,table))||statistics!.ObjectId!=identity.ObjectId)return null;
         await using var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=45;
         q.CommandText="""
 SELECT t.object_id,s.schema_id,CONVERT(nvarchar(30),t.create_date,126),seed.column_id,n.column_id,d.object_id,CONVERT(nvarchar(30),d.create_date,126),d.definition
@@ -62,8 +62,9 @@ WHERE CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         var digest=ModelJson.Hash(ModelJson.Serialize(new{Version=1,Source=Evidence(source),Target=Evidence(target),proposal.Column,proposal.Constraint,proposal.Sql,Expected=proposal.ExpectedTarget.Fingerprint}));
         return new(source,target,proposal,digest);
     }
-    internal static bool MatchesBefore(Bound? reviewed,Bound? fresh,ObjectKey table)=>reviewed is not null&&fresh is not null&&reviewed.Catalog.Fingerprint==fresh.Catalog.Fingerprint&&reviewed.Shape==fresh.Shape&&
-        SqlServerDropExport.SameObservation(reviewed.Physical,fresh.Physical)&&SqlServerWideningStatistics.SameEmptyTable(reviewed.Statistics,fresh.Statistics,table);
+    internal static bool MatchesBefore(Bound? reviewed,Bound? fresh,ObjectKey table,ObjectKey? additionalFillColumn=null)=>reviewed is not null&&fresh is not null&&reviewed.Catalog.Fingerprint==fresh.Catalog.Fingerprint&&reviewed.Shape==fresh.Shape&&
+        SqlServerDropExport.SameObservation(reviewed.Physical,fresh.Physical)&&(additionalFillColumn is null?SqlServerWideningStatistics.SameEmptyTable(reviewed.Statistics,fresh.Statistics,table):
+            SqlServerAdditionalFillStatistics.Same(reviewed.Statistics,fresh.Statistics,table,additionalFillColumn));
     internal static bool MatchesAfter(Review reviewed,Bound? source,Bound? writer)
     {
         var p=reviewed.Proposal;var prior=reviewed.Target;
