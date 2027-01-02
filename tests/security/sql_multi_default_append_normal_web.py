@@ -61,8 +61,10 @@ def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup):
         ids=[rows[x]['differenceId'] or rows[x]['id'] for x in reversed(c.selected)]
         start=h.N;initial=lab.state_columns(dst,names)
         if c.negative or (mode=='closed' and any(not x['selectable'] for x in rows.values())):
+            if c.name=='bg_multi_default_varchar_trailing':h.check(not rows['tail_varchar']['selectable'] and 'trailing ASCII space' in rows['tail_varchar'].get('unsupportedReason',''),'mixed required VARCHAR trailing space explicitly blocked before dispatch')
             refused(api,h,ids,writer,c.name);h.check(lab.state_columns(dst,names)==initial,'invalid/closed group leaves existing native state intact')
             state='blocked' if c.negative else 'closed'
+            if c.name=='bg_multi_default_varchar_trailing':h.check(api.req('status')[1].get('applyOutcome') is None,'mixed required VARCHAR trailing space has no native write dispatch')
         else:
             r=review(api,h,c,ids,mode=='admitted')
             if mode=='closed':

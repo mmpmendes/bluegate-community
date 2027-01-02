@@ -37,7 +37,7 @@ internal static class MultiDefaultAppendNativeLab
             actual.Literal?.ValueSha256==literal.ValueSha256);
     static readonly Dictionary<string,string[]> Negatives=new(StringComparer.Ordinal)
     {
-        ["bg_multi_default_gap"]=["tail_b","tail_c"],["bg_multi_default_expression"]=["tail_a","tail_b"]
+        ["bg_multi_default_gap"]=["tail_b","tail_c"],["bg_multi_default_expression"]=["tail_a","tail_b"],["bg_multi_default_varchar_trailing"]=["tail_varchar","tail_bit"]
     };
     static void Need(bool ok,string code){if(!ok)throw new InvalidOperationException(code);}
     static void Pass(string label)=>Console.WriteLine("PASS "+label);

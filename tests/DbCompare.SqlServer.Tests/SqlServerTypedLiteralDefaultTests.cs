@@ -92,6 +92,21 @@ internal static class SqlServerTypedLiteralDefaultTests
         Check(required is {CanApply:false,Historical:HistoricalEffect.AppendLiteral,RequiresHistoricalConfirmation:true,Commands.Length:1}&&
             required.Commands[0].Contains("[n]]ame] nvarchar(8) COLLATE Latin1_General_100_CI_AS_SC NOT NULL",StringComparison.Ordinal),
             "required Unicode append exact typed command and historical effect");
+        // A proven engine-16 required VARCHAR ADD with trailing ASCII space
+        // changes existing bytes. Parsing the future literal remains exact;
+        // refuse only the required historical append operation.
+        var requiredVarchar=desired with{Type=varchar};
+        var trailingVarchar=Parse(varchar,false,"('ASCII ')")!;
+        Check(trailingVarchar.Value.Bytes[^1]==0x20&&RequiredVarCharTrailingSpace(Operation.AppendRequired,trailingVarchar)&&
+            BindEffect(Operation.AppendRequired,table,constraint,[seed,second],requiredVarchar,"('ASCII ')") is null&&
+            BindEffect(Operation.AppendRequired,table,constraint,[seed,second],requiredVarchar,"(' ')") is null&&
+            BindEffect(Operation.AppendRequired,table,constraint,[seed,second],requiredVarchar,"('A SCI')") is {Historical:HistoricalEffect.AppendLiteral},
+            "required VARCHAR trailing ASCII space refused without trimming; exact internal-space literal remains supported");
+        Check(BindEffect(Operation.AppendNullable,table,constraint,[seed,second],requiredVarchar with{Nullable=true},"('ASCII ')") is {Historical:HistoricalEffect.AppendNull} nullableSpace&&
+            nullableSpace.Literal.Value.Bytes[^1]==0x20&&nullableSpace.Literal.Sql=="('ASCII ')"&&
+            BindEffect(Operation.ExistingAdd,table,constraint,[seed,second],second,"('ASCII ')") is {Historical:HistoricalEffect.PreserveRows}&&
+            BindEffect(Operation.AppendRequired,table,constraint,[seed,second],desired with{Type=chr},"('a  ')") is {Historical:HistoricalEffect.AppendLiteral},
+            "nullable future literal, existing DEFAULT and exact fixed-width CHAR preserve trailing space; no blanket rule");
         var other=apostrophe!.Value;
         var rows=ImmutableArray.Create<ImmutableArray<NativeScalarValue>>([NativeScalarValue.Integer(7),other],[NativeScalarValue.Integer(9),NativeScalarValue.Null]);
         var review=ReviewRows(required!,rows);

@@ -22,7 +22,7 @@ internal static class SqlServerMultiDefaultAppend
         p.SourceColumns.All(x=>SqlServerTypedDefaultNative.FiniteKind(x.Type))&&
         p.Added.All(x=>SqlServerTypedDefaultNative.FiniteKind(x.Column.Type)&&
             (x.Literal is null?x.Column.Nullable&&x.Constraint is null:
-                x.Constraint is not null&&x.Literal.Type==x.Column.Type&&(x.Column.Nullable||x.Literal.Value.Kind!=NativeScalarValueKind.Null)));
+                x.Constraint is not null&&x.Literal.Type==x.Column.Type&&(x.Column.Nullable||x.Literal.Value.Kind!=NativeScalarValueKind.Null&&!RequiredVarCharTrailingSpace(Operation.AppendRequired,x.Literal))));
     internal static bool WebQualified(Proposal p)=>NativeGatePassed&&OperationAllowed(p);
     internal sealed record Entry(NativeScalarColumn Column,CatalogObject Raw,CatalogObject? Constraint,Literal? Literal,string Definition)
     {

@@ -235,6 +235,16 @@ internal static class SqlServerAppendNullableColumnsOffline
             SqlServerMultiDefaultAppend.Project(mixed,before,Table,[da.Id,dd.Id]) is null&&
             SqlServerMultiDefaultAppend.Project(mixed,before,Table,[da.Id,da.Id]) is null&&
             SqlServerMultiDefaultAppend.Project(mixed,before,Table,[da.Id]) is null,"gaps, skipped ordinal and duplicate/legacy single selections cannot become this group route");
+        var trailing=Col(dd.Key.Name,5,"varchar",false,8,0,0,"Latin1_General_100_CI_AS_SC",def:"('ASCII ')");
+        var trailingMixed=Snap([id,n,da,db,trailing,dp,de],[..components,defs[0],defs[1],Default("df_big",trailing,"('ASCII ')"),defs[3]]);
+        Check(SqlServerMultiDefaultAppend.Project(trailingMixed,before,Table,requestIds)is null,
+            "mixed suffix cannot append required VARCHAR trailing space under a historical exact-literal review");
+        var trailingState=State(trailingMixed,before);
+        Check(trailingState.Report.Differences.Single(x=>x.Id==trailing.Id) is {ExportSupported:false,UnsupportedReason:SqlServerTypedLiteralDefault.RequiredVarCharTrailingSpaceReason},
+            "mixed required VARCHAR trailing space visible as specifically blocked");
+        var cleanVarchar=Col(dd.Key.Name,5,"varchar",false,8,0,0,"Latin1_General_100_CI_AS_SC",def:"('A SCI')");
+        Check(SqlServerMultiDefaultAppend.Project(Snap([id,n,da,db,cleanVarchar,dp,de],[..components,defs[0],defs[1],Default("df_big",cleanVarchar,"('A SCI')"),defs[3]]),before,Table,requestIds)is not null,
+            "mixed required VARCHAR exact nontrailing bytes remain a closed logical candidate");
         var badDefault=Change(dd,j=>j["defaultDefinition"]="(ABS(7))");
         Check(SqlServerMultiDefaultAppend.Project(Snap([id,n,da,db,badDefault,dp,de],[..components,defs[0],defs[1],Default("df_big",badDefault,"(ABS(7))"),defs[3]]),before,Table,requestIds) is null,
             "arbitrary expression is not a typed literal even when named DEFAULT agrees");

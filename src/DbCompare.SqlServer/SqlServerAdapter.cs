@@ -647,6 +647,17 @@ ORDER BY s.name,t.name;
             am.TryGetValue(id,out var a);bm.TryGetValue(id,out var b);
             if(a?.Definition==b?.Definition)continue;
             var key=(a??b!).Key;var action=a is null?ChangeAction.Remove:b is null?ChangeAction.Add:ChangeAction.Change;
+            // The affected existing-table required VARCHAR default is
+            // deliberately unsupported even if an unrelated generic path
+            // could describe the column. Never hide a native historical
+            // byte mismatch behind a selectable structural preview.
+            if(proven&&action==ChangeAction.Add&&a is not null&&key.Kind==ObjectKind.Column&&key.Parent is not null&&
+                bm.ContainsKey(new ObjectKey(ObjectKind.Table,key.Schema,key.Parent).Id)&&SqlServerTypedDefaultNative.RefusesRequiredVarCharTrailingSpace(a))
+            {
+                diffs.Add(new(id,key,action,a.Definition,b?.Definition,false,SqlServerTypedLiteralDefault.RequiredVarCharTrailingSpaceReason,[],
+                    [Risk.Locking,Risk.Dependency,Risk.Security,Risk.Unsupported]));
+                continue;
+            }
             if(mixedDefaultColumns.Contains(id))
             {
                 diffs.Add(new(id,key,action,"-- Ordered mixed DEFAULT append: select the contiguous missing suffix from the next native ordinal.",b?.Definition,true,null,[],

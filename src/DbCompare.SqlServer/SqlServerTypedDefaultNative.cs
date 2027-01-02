@@ -27,7 +27,17 @@ internal static class SqlServerTypedDefaultNative
         NativeScalarKind.UniqueIdentifier or NativeScalarKind.Char or NativeScalarKind.VarChar or NativeScalarKind.NChar or NativeScalarKind.NVarChar or
         NativeScalarKind.Binary or NativeScalarKind.VarBinary or NativeScalarKind.Decimal or NativeScalarKind.Numeric or
         NativeScalarKind.Date or NativeScalarKind.Time or NativeScalarKind.DateTime2 or NativeScalarKind.DateTimeOffset;
-    internal static bool OperationAllowed(Proposal p)=>FiniteKind(p.Effect.Column.Type)&&
+    internal static bool RefusesRequiredVarCharTrailingSpace(CatalogObject column)
+    {
+        try
+        {
+            return column.Key.Kind==ObjectKind.Column&&JsonNode.Parse(column.Definition) is JsonObject raw&&Flag(raw,"is_nullable",false)&&
+                SqlServerAppendColumnType.FromCatalog(raw) is {} shape&&Parse(shape.Spec,false,S(raw,"defaultDefinition")) is {} literal&&
+                RequiredVarCharTrailingSpace(Operation.AppendRequired,literal);
+        }
+        catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or FormatException or PlanBlockedException){return false;}
+    }
+    internal static bool OperationAllowed(Proposal p)=>FiniteKind(p.Effect.Column.Type)&&!RequiredVarCharTrailingSpace(p.Effect.Operation,p.Effect.Literal)&&
         p.Effect.Column.Type.Kind is not (NativeScalarKind.Int or NativeScalarKind.BigInt)&&
         (p.Effect.Operation==Operation.AppendNullable&&p.Effect.Column.Nullable&&p.Effect.Historical==HistoricalEffect.AppendNull||
          p.Effect.Operation==Operation.AppendRequired&&!p.Effect.Column.Nullable&&p.Effect.Historical==HistoricalEffect.AppendLiteral&&

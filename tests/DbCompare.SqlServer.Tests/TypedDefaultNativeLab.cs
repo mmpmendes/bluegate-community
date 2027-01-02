@@ -36,7 +36,8 @@ internal static class TypedDefaultNativeLab
         ["bg_td_small_null"]=new(T(NativeScalarKind.SmallInt),"(32767)",false),
         ["bg_td_char_req"]=new(T(NativeScalarKind.Char,4,coll:Collation),"('A''B ')",true),
         ["bg_td_char_null"]=new(T(NativeScalarKind.Char,4,coll:Collation),"('X   ')",false),
-        ["bg_td_vc_req"]=new(T(NativeScalarKind.VarChar,8,coll:Collation),"('ASCII ')",true),
+        ["bg_td_vc_req"]=new(T(NativeScalarKind.VarChar,8,coll:Collation),"('ASCII ')",true,true),
+        ["bg_td_vc_req_exact"]=new(T(NativeScalarKind.VarChar,8,coll:Collation),"('A SCI')",true),
         ["bg_td_vc_null"]=new(T(NativeScalarKind.VarChar,8,coll:Collation),"('A''B ')",false),
         ["bg_td_nchar_req"]=new(T(NativeScalarKind.NChar,6,coll:Collation),"(N'Å漢𝄞  ')",true),
         ["bg_td_nchar_null"]=new(T(NativeScalarKind.NChar,6,coll:Collation),"(N'other ')",false),
@@ -47,7 +48,9 @@ internal static class TypedDefaultNativeLab
         ["bg_td_time_null"]=new(T(NativeScalarKind.Time,scale:0),"('23:59:59')",false),
         ["bg_td_dt_null"]=new(T(NativeScalarKind.DateTime2,scale:7),"('2024-02-29T12:30:41.1234567')",false),
         ["bg_td_dto_null"]=new(T(NativeScalarKind.DateTimeOffset,scale:7),"('2024-02-29T12:30:41.1234567-04:00')",false),
-        ["bg_td_utf8_req"]=new(T(NativeScalarKind.VarChar,8,coll:Utf8Collation),"('ASCII ')",true),
+        ["bg_td_utf8_req"]=new(T(NativeScalarKind.VarChar,8,coll:Utf8Collation),"('ASCII ')",true,true),
+        ["bg_td_utf8_req_exact"]=new(T(NativeScalarKind.VarChar,8,coll:Utf8Collation),"('A SCI')",true),
+        ["bg_td_utf8_vc_null"]=new(T(NativeScalarKind.VarChar,8,coll:Utf8Collation),"('ASCII ')",false),
         ["bg_td_utf8_null"]=new(T(NativeScalarKind.Char,4,coll:Utf8Collation),"('A''B ')",false),
         ["bg_td_literal_null"]=new(T(NativeScalarKind.NVarChar,8,coll:Collation),"(NULL)",false),
         ["bg_td_round_num"]=new(T(NativeScalarKind.Decimal,precision:6,scale:2),"(1.234)",true,true),
@@ -155,7 +158,7 @@ internal static class TypedDefaultNativeLab
             if(expected.Reject)
             {
                 Need(r is null,"negative_candidate_unexpectedly_recognised");
-                Pass("invalid literal expression or namespace collision rejected before dispatch");
+                Pass("unsupported historical literal, expression or namespace collision rejected before dispatch");
                 var sf=await Catalog(src,i.SourceMarker,token);var tf=await Catalog(dst,i.TargetMarker,token);
                 Need(sa.Snapshot.Fingerprint==sf.Snapshot.Fingerprint&&tb.Snapshot.Fingerprint==tf.Snapshot.Fingerprint&&
                     SqlServerDropExport.SameObservation(sa.Drop,sf.Drop)&&SqlServerDropExport.SameObservation(tb.Drop,tf.Drop),"negative_state_changed");

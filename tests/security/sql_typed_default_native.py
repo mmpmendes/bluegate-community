@@ -55,7 +55,8 @@ CASES = (
     Case('bg_td_small_null', 'smallint', '32767', '-32768', False),
     Case('bg_td_char_req', 'char(4)', "'A''B '", "'XY  '", True, COLLATION),
     Case('bg_td_char_null', 'char(4)', "'X   '", "'ABCD'", False, COLLATION),
-    Case('bg_td_vc_req', 'varchar(8)', "'ASCII '", "'other'", True, COLLATION),
+    Case('bg_td_vc_req', 'varchar(8)', "'ASCII '", "'other'", True, COLLATION, reject='trailing-space'),
+    Case('bg_td_vc_req_exact', 'varchar(8)', "'A SCI'", "'other'", True, COLLATION),
     Case('bg_td_vc_null', 'varchar(8)', "'A''B '", "'other'", False, COLLATION),
     Case('bg_td_nchar_req', 'nchar(6)', "N'Å漢𝄞  '", "N'other '", True, COLLATION),
     Case('bg_td_nchar_null', 'nchar(6)', "N'other '", "N'Å漢𝄞  '", False, COLLATION),
@@ -66,7 +67,9 @@ CASES = (
     Case('bg_td_time_null', 'time(0)', "'23:59:59'", "'00:00:00'", False),
     Case('bg_td_dt_null', 'datetime2(7)', "'2024-02-29T12:30:41.1234567'", "'2000-01-02T00:00:00.0000000'", False),
     Case('bg_td_dto_null', 'datetimeoffset(7)', "'2024-02-29T12:30:41.1234567-04:00'", "'2000-01-02T00:00:00.0000000+05:30'", False),
-    Case('bg_td_utf8_req', 'varchar(8)', "'ASCII '", "'other'", True, 'Latin1_General_100_CI_AS_SC_UTF8'),
+    Case('bg_td_utf8_req', 'varchar(8)', "'ASCII '", "'other'", True, 'Latin1_General_100_CI_AS_SC_UTF8', reject='trailing-space'),
+    Case('bg_td_utf8_req_exact', 'varchar(8)', "'A SCI'", "'other'", True, 'Latin1_General_100_CI_AS_SC_UTF8'),
+    Case('bg_td_utf8_vc_null', 'varchar(8)', "'ASCII '", "'other'", False, 'Latin1_General_100_CI_AS_SC_UTF8'),
     Case('bg_td_utf8_null', 'char(4)', "'A''B '", "'XY  '", False, 'Latin1_General_100_CI_AS_SC_UTF8'),
     Case('bg_td_literal_null', 'nvarchar(8)', 'NULL', "N'other'", False, COLLATION),
     Case('bg_td_round_num', 'decimal(6,2)', '1.234', '2.50', True, reject='rounding'),
@@ -199,7 +202,7 @@ PASS_POS=(
     'PASS fresh independent exact native review after rollback',
     'PASS actual typed native commit, exact old tuple/effect and independent readback, ACL and counters',
     'PASS fresh actual comparison exact selected catalogue projection')
-PASS_NEG=(PASS_POS[0],'PASS invalid literal expression or namespace collision rejected before dispatch','PASS independent native source and target catalogues unchanged')
+PASS_NEG=(PASS_POS[0],'PASS unsupported historical literal, expression or namespace collision rejected before dispatch','PASS independent native source and target catalogues unchanged')
 def safe_driver_log(stdout,stderr):
     lines=[]
     for line in (stdout+'\n'+stderr).splitlines():

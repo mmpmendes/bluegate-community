@@ -202,6 +202,16 @@ internal static class SqlServerTypedLiteralDefault
         NativeScalarKind.DateTimeOffset=>"datetimeoffset("+N(t.Scale!.Value)+")",
         _=>throw new ArgumentException("Unknown finite SQL scalar.")
     };
+    // Actual SQL Server 16 independently observed native ADD NOT NULL
+    // VARCHAR historical rows strip a final ASCII space while the named
+    // DEFAULT and future literal remain the original bytes. This operation
+    // promises one identical literal, not distinct historical/future values.
+    // Refuse the exact affected type and operation; never trim or normalize.
+    internal const string RequiredVarCharTrailingSpaceReason="Required VARCHAR ADD DEFAULT with a trailing ASCII space is unsupported: SQL Server can remove that space from historical values. The exact reviewed literal cannot be guaranteed.";
+    internal static bool RequiredVarCharTrailingSpace(Operation op,Literal literal)=>
+        op==Operation.AppendRequired&&literal.Type.Engine==Engine.SqlServer&&literal.Type.Kind==NativeScalarKind.VarChar&&!literal.Type.Unbounded&&
+        literal.Value.Kind==NativeScalarValueKind.NativeBytes&&!literal.Value.Bytes.IsDefaultOrEmpty&&literal.Value.Bytes[^1]==0x20;
+
     // Pure typed model. Actual provider catalogue must separately prove named
     // constraint/column identity, old association/absence and any dependency.
     // WITH VALUES is not inferred from the source's DEFAULT definition.
@@ -221,7 +231,7 @@ internal static class SqlServerTypedLiteralDefault
                 before.Select(c=>c.Key.Name).Distinct(Fold).Count()!=before.Length||
                 desired.Key.Schema!=table.Schema||desired.Key.Parent!=table.Name||!Name(desired.Key.Name)||
                 !Finite(NativeScalarContract.ValidateColumn(desired).Type)||
-                Parse(desired.Type,desired.Nullable,observedDefinition) is not {} literal)return null;
+                Parse(desired.Type,desired.Nullable,observedDefinition) is not {} literal||RequiredVarCharTrailingSpace(op,literal))return null;
             var append=op is Operation.AppendNullable or Operation.AppendRequired or Operation.AppendNullableWithValues;
             Literal? old=null;
             ImmutableArray<NativeScalarColumn> after;

@@ -67,12 +67,14 @@ FINITE2=(
 )
 GAP=(Col('tail_a','int','7',True,source_value='8'),Col('tail_b','int','1',source_value='2'),Col('tail_c','int',source_value='3'))
 EXPR=(Col('tail_a','int','ABS(7)',source_value='12'),Col('tail_b','int','1',source_value='2'))
+TRAILING=(Col('tail_varchar','varchar(8)',"'ASCII '",True,'Latin1_General_100_CI_AS_SC',"'other'"),Col('tail_bit','bit','1',source_value='0'))
 CASES=(
     Case('bg_multi_default_mixed',('id','n'),MIXED,tuple(c.name for c in MIXED[:4]),identity=True),
     Case('bg_multi_default_nullable',('id',),NULLABLE,tuple(c.name for c in NULLABLE)),
     Case('bg_multi_default_required',('id','n'),REQUIRED,tuple(c.name for c in REQUIRED)),
     Case('bg_multi_default_gap',('id',),GAP,('tail_b','tail_c'),True),
     Case('bg_multi_default_expression',('id',),EXPR,('tail_a','tail_b'),True),
+    Case('bg_multi_default_varchar_trailing',('id',),TRAILING,('tail_varchar','tail_bit'),True),
     Case('bg_multi_default_finite1',('id',),FINITE1,tuple(c.name for c in FINITE1[:4])),
     Case('bg_multi_default_finite2',('id','n'),FINITE2,tuple(c.name for c in FINITE2)),
 )

@@ -49,8 +49,10 @@ def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup):
         api.compare('ddl');rr=selected_rows(api,lab,c.name,('n',))['n'];assert rr['state']=='SourceOnly'
         identifier=rr['differenceId'] or rr['id'];start=h.N;initial=lab.state_columns(dst,names)
         if c.reject or mode=='closed' and not rr['selectable']:
+            if c.reject=='trailing-space':h.check(not rr['selectable'] and 'trailing ASCII space' in rr.get('unsupportedReason',''),'required VARCHAR trailing space explicitly blocked before dispatch')
             refused(api,h,[identifier],writer,c.name);state='blocked' if c.reject else 'closed'
             h.check(lab.state_columns(dst,names)==initial,'rejected or closed broad DEFAULT target exact')
+            if c.reject=='trailing-space':h.check(api.req('status')[1].get('applyOutcome') is None,'required VARCHAR trailing space has no native write dispatch')
         else:
             r=review(api,h,c,identifier,mode=='admitted')
             if mode=='closed':api.apply(r,writer,'export-only');state='closed';h.check(lab.state_columns(dst,names)==initial,'closed reviewed operation no mutation')

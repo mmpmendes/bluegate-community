@@ -48,7 +48,7 @@ internal static class TypedDefaultNativeOffline
             ("tinyint",1,3,0,"(255)",null,NativeScalarKind.TinyInt),
             ("smallint",2,5,0,"(-32768)",null,NativeScalarKind.SmallInt),
             ("char",4,0,0,"('A''B ')",coll,NativeScalarKind.Char),
-            ("varchar",8,0,0,"('ASCII ')","Latin1_General_100_CI_AS_SC_UTF8",NativeScalarKind.VarChar),
+            ("varchar",8,0,0,"('A SCI')","Latin1_General_100_CI_AS_SC_UTF8",NativeScalarKind.VarChar),
             ("nchar",12,0,0,"(N'Å漢𝄞  ')",coll,NativeScalarKind.NChar),
             ("binary",4,0,0,"(0x00AF00FF)",null,NativeScalarKind.Binary),
             ("numeric",9,12,3,"(-123.450)",null,NativeScalarKind.Numeric),
@@ -72,6 +72,27 @@ internal static class TypedDefaultNativeOffline
         }
         Check(Describe(Source("nvarchar",15,0,0,true,"(N'x')",coll),target,column,constraint,true)is null,"malformed Unicode native byte length refused");
         Check(Describe(Source("bit",1,1,0,true,"(ABS(-1))"),target,column,constraint,true)is null,"function expression cannot become typed literal");
+        foreach(var codepageCollation in new[]{coll,"Latin1_General_100_CI_AS_SC_UTF8"})
+        {
+            var trailing=Source("varchar",8,0,0,true,"('ASCII ')",codepageCollation);
+            var nullableTrailing=Source("varchar",8,0,0,false,"('ASCII ')",codepageCollation);
+            Check(Describe(trailing,target,column,constraint,true)is null&&RefusesRequiredVarCharTrailingSpace(trailing.Objects.Single(x=>x.Key==column))&&
+                Describe(nullableTrailing,target,column,constraint,false)is {} nspace&&nspace.Effect.Literal.Value.Bytes[^1]==0x20&&
+                !RefusesRequiredVarCharTrailingSpace(nullableTrailing.Objects.Single(x=>x.Key==column))&&
+                Describe(Source("varchar",8,0,0,true,"('A SCI')",codepageCollation),target,column,constraint,true)is {} clean&&OperationAllowed(clean),
+                "exact native required VARCHAR trailing space refusal and unaffected nullable/internal space "+codepageCollation);
+            var blocked=SqlServerAdapter.CatalogOnly(trailing,target,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp");
+            var forbidden=blocked.Report.Differences.Single(x=>x.Key==column);
+            Check(!forbidden.ExportSupported&&forbidden.UnsupportedReason==SqlServerTypedLiteralDefault.RequiredVarCharTrailingSpaceReason&&
+                !SqlServerTypedDefaultReview.Candidates(trailing,target).ContainsKey(column.Id),
+                "actual comparison no dispatch and precise required VARCHAR historical byte reason "+codepageCollation);
+            try
+            {
+                _=SqlServerAdapter.PlanCatalog(blocked,new SelectionRequest(blocked.Report.SourceFingerprint,blocked.Report.TargetFingerprint,[column.Id],false,false,blocked.Report.SourceEndpoint,blocked.Report.TargetEndpoint));
+                throw new Exception("required trailing VARCHAR unexpectedly planned");
+            }
+            catch(PlanBlockedException){Check(true,"blocked required VARCHAR cannot enter generic preview "+codepageCollation);}
+        }
         var unicode=Source("nvarchar",16,0,0,true,"(N'Å漢𝄞 ')",coll);
         var p0=Describe(unicode,target,column,constraint,true)!;
         Check(!OperationAllowed(p0 with{Effect=p0.Effect with{Operation=SqlServerTypedLiteralDefault.Operation.ExistingAdd}})&&

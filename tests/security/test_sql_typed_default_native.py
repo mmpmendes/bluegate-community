@@ -46,6 +46,13 @@ class TypedDefaultFixtureTests(unittest.TestCase):
         self.assertTrue(all({c.required for c in positive if c.typ.split('(')[0]==typ}=={True,False} for typ in families))
         self.assertTrue(any(c.literal=='NULL' and not c.required for c in positive))
         self.assertTrue({c.reject for c in CASES if c.reject}>={'collision','expression','encoding','padding','rounding'})
+    def test_required_varchar_trailing_negative_and_exact_positive_profiles(self):
+        for suffix in ('vc','utf8'):
+            bad=next(c for c in CASES if c.name=='bg_td_'+suffix+'_req')
+            good=next(c for c in CASES if c.name=='bg_td_'+suffix+'_req_exact')
+            self.assertTrue(bad.required and bad.literal.endswith(" '") and bad.reject=='trailing-space')
+            self.assertTrue(good.required and not good.literal.endswith(" '") and good.reject is None)
+        self.assertTrue(all(not c.reject and not c.required and c.literal.endswith(" '") for c in CASES if c.name in ('bg_td_vc_null','bg_td_utf8_vc_null')))
     def test_ascii_fixed_native_reference_and_association(self):
         lab=object.__new__(TypedLab)
         c=next(c for c in CASES if c.name=='bg_td_char_req')

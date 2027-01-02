@@ -47,3 +47,53 @@ The optional second exact pinned reference is `--case bg_td_utf8_req`.
 Retain the actual receipts and exclusive disposable lab disk/RAM guards.
 No product fix or admission is justified until actual native evidence is
 observed. Neither native nor Web lab ran on the preparation branch.
+
+## Observed SQL Server 16 mismatch and narrow refusal
+
+Exact diagnostic on `ac01960`: `typed_default_native_after_target_appended_native_value`.
+Independent reference receipt
+`3a41706c1d625cba28679304f69019fa2f47e5523224430c0f25713e3342baf6`
+showed native source literal bytes `415343494920` (ASCII followed by one
+space), but all three historical target rows after actual required ADD
+had `4153434949`. The native named DEFAULT association and raw definition,
+column type, original seed multiset, heap/partition/all allocations,
+permissions, counters and unrelated native state were unchanged as
+reviewed. Actual rollback restored the exact original target; reference
+commit was not attempted because exact reviewed expectation failed.
+
+The exact contract now refuses only finite **VARCHAR required append with
+DEFAULT** whose parsed native byte token ends in ASCII `0x20`. No
+trim, padding inference, substitute rendered literal or changed
+historical expectation. This refusal also applies to a required member
+in a mixed atomic suffix and explicitly appears as the unsupported
+reason in the comparison. The literal parser retains every original
+byte; nullable append (future-only DEFAULT), existing-column DEFAULT,
+fixed CHAR/NCHAR, NVARCHAR, VARBINARY, other types and explicit
+separately closed nullable WITH VALUES operation are not inferred to
+share this observed failure. An empty target is not an implicit override
+of this exact required ADD contract. A different historical/future
+effect, if explicitly requested and independently established, would
+need a separate reviewed contract binding both distinct native byte
+values and the exact affected history; no such product change here.
+
+The original `bg_td_vc_req` and `bg_td_utf8_req` literal cases are now
+pinned negative no-dispatch fixtures. Their positive nontrailing
+counterparts are `bg_td_vc_req_exact` and `bg_td_utf8_req_exact`, with
+an internal ASCII space preserved. `bg_td_vc_null` and new
+`bg_td_utf8_vc_null` retain trailing spaces in future-only named DEFAULTs;
+their historical rows must remain NULL and future omission/DEFAULT probes
+must return exact original bytes. Mixed negative
+`bg_multi_default_varchar_trailing` refuses the atomic suffix, not an
+independent partial change. Actual native and normal Web confirmation
+remain required on this candidate before any gate changes.
+
+```sh
+BLUEGATE_SQL_TYPED_DEFAULT_NATIVE_ONLY=1 python3 -B -u tests/security/sql_typed_default_native.py --candidate "$PWD" --src "$(git rev-parse HEAD:src)" --case bg_td_vc_req --case bg_td_utf8_req --case bg_td_vc_req_exact --case bg_td_utf8_req_exact --case bg_td_vc_null --case bg_td_utf8_vc_null --batch-snapshots
+BLUEGATE_SQL_MULTI_DEFAULT_APPEND_NATIVE_ONLY=1 python3 -B -u tests/security/sql_multi_default_append_typed_native.py --candidate "$PWD" --src "$(git rev-parse HEAD:src)" --case bg_multi_default_varchar_trailing --batch-snapshots
+```
+
+The same pinned negative/positive selections can be reviewed with the
+respective normal Web selectors in closed mode, or on a separate
+native-proven admission candidate in admitted mode. The old reference-only
+fixture remains available with the original synthetic trailing literal
+names to reproduce the engine behavior, not to dispatch product Apply.
