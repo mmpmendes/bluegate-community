@@ -1,5 +1,5 @@
 import unittest
-from sql_additional_direct_null_normal_web import expected_sql,expected_script,DRAFT,LABEL,EVIDENCE
+from sql_additional_direct_null_normal_web import expected_sql,expected_script,DRAFT,LABEL,EVIDENCE,PHYSICAL,direct_body
 from sql_additional_direct_null_typed_native import CASES
 class AdditionalDirectWebOracleTests(unittest.TestCase):
     def test_exact_native_same_type_both_directions(self):
@@ -12,4 +12,11 @@ class AdditionalDirectWebOracleTests(unittest.TestCase):
     def test_distinct_opaque_label_and_existing_exact_evidence(self):
         self.assertNotEqual(DRAFT,LABEL);self.assertIn('additional',DRAFT);self.assertIn('additional',LABEL)
         self.assertEqual(EVIDENCE,'sqlNativeNullabilityEvidenceSha256')
+    def test_exact_direct_physical_consent_echo_only(self):
+        r={'revisionId':'r','reviewHash':'h','planHash':'p','confirmation':'c','ddl':{PHYSICAL:True}}
+        self.assertTrue(direct_body(r,'writer')['physicalRewriteConfirmed'])
+        self.assertFalse(direct_body(r,'writer',physicalRewriteConfirmed=False)['physicalRewriteConfirmed'])
+        r['ddl']={}
+        self.assertFalse(direct_body(r,'writer')['physicalRewriteConfirmed'])
+        self.assertNotIn('existingRowsConfirmed',direct_body(r,'writer'))
 if __name__=='__main__':unittest.main()

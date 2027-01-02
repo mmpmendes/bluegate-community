@@ -191,17 +191,18 @@ internal sealed class SqlServerNativeNullabilityExecution
     internal ImmutableArray<CatalogObject> Expected=>bound?.Native.Contract.Proposal.ExpectedSelected??extra!.Review.Proposal.ExpectedSelected;
     internal string EvidenceSha256=>bound is not null?SqlServerNativeDirectNullability.Digest(bound.Native):extra!.Review.Digest;
     internal bool Tightening=>bound?.Native.Contract.Proposal.RequiresNoHistoricalNulls??extra!.Review.Proposal.Tighten;
+    internal bool PhysicalEffectRequired=>extra?.Review.Physical is not null;
     internal bool Admitted=>bound is not null?SqlServerNativeNullabilityReview.BoundAdmitted(bound):SqlServerAdditionalDirectNullReview.BoundAdmitted(extra!);
     internal bool MatchesPlan(ExportPlan p)=>bound is not null?SqlServerNativeNullabilityReview.Matches(bound,p):SqlServerAdditionalDirectNullReview.Matches(extra!,p);
     internal bool MatchesPhysical(ObservedSqlDatabase a,ObservedSqlDatabase b)=>bound is not null?
         bound.Native.Source.Acl.Physical.Identity==a&&bound.Native.Target.Acl.Physical.Identity==b:extra!.Review.Source.Graph.Physical.Identity==a&&extra.Review.Target.Graph.Physical.Identity==b;
     internal sealed record Witness(SqlServerNativeDirectNullability.Witness? Existing,SqlServerAdditionalDirectNullability.Witness? Additional);
-    internal async Task<Witness> VerifyBefore(SqlConnection source,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
+    internal async Task<Witness> VerifyBefore(SqlConnection source,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token,bool physicalEffectConfirmed=false)
     {
-        if(!Admitted||!(bound?.Consume()??extra!.Consume()))
+        if(!Admitted||physicalEffectConfirmed!=PhysicalEffectRequired||!(bound?.Consume()??extra!.Consume()))
             throw new PlanBlockedException("native_direct_nullability_review","Exact unconsumed direct nullability review required.");
         if(bound is not null)return new(await SqlServerNativeDirectNullability.VerifyBefore(bound.Native,source,st,writer,wt,token),null);
-        var a=extra!.Review;return new(null,await SqlServerAdditionalDirectNullability.VerifyBefore(a,new(a.Digest,true,true,true),source,st,writer,wt,token));
+        var a=extra!.Review;return new(null,await SqlServerAdditionalDirectNullability.VerifyBefore(a,new(a.Digest,true,true,true,physicalEffectConfirmed),source,st,writer,wt,token));
     }
     internal async Task CheckBoundary(Witness witness,SqlConnection source,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
     {

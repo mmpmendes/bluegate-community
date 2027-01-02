@@ -63,14 +63,14 @@ internal static class AdditionalDirectNullabilityLab
             await using(var read=await DataSession.Open(src,true,token))
             {
                 Need(await read.ActualIdentity(token)==sa,"source_identity_changed");await Marker(read,i.SourceMarker,token);await read.CheckDdlTriggerSafety(token);
-                var approval=new D.Approval(r.Digest,true,true,true);
+                var approval=new D.Approval(r.Digest,true,true,true,r.Physical is not null);
                 async Task Refuse(D.Approval value)
                 {
                     bool blocked=false;
                     try{_=await D.VerifyBefore(r,value,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)w.Connection,(SqlTransaction)w.Transaction,token);}catch(PlanBlockedException){blocked=true;}
                     Need(blocked,"wrong_or_replayed_consent_not_refused");
                 }
-                if(rollback)await Refuse(approval with{BackupConfirmed=false});
+                if(rollback){await Refuse(approval with{BackupConfirmed=false});await Refuse(approval with{PhysicalEffectConfirmed=!approval.PhysicalEffectConfirmed});}
                 witness=await D.VerifyBefore(r,approval,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,(SqlConnection)w.Connection,(SqlTransaction)w.Transaction,token);
                 if(rollback)await Refuse(approval);
             }
@@ -111,7 +111,7 @@ internal static class AdditionalDirectNullabilityLab
             Pass("exact native additional scalar metadata and original complete historical tuples");
             await Attempt(r!,src,dst,writer,i,true,token);Pass("review consent and replay refused; actual direct ALTER rolled back with exact old native tuples and identity");
             var fresh=await Capture(src,dst,i,token);Need(fresh is not null&&fresh.Digest==r!.Digest,"fresh_review_changed_after_rollback");Pass("fresh independent native review after rollback");
-            await Attempt(fresh!,src,dst,writer,i,false,token);Pass("actual direct ALTER committed; all old tuple bytes and physical/security identity preserved");
+            await Attempt(fresh!,src,dst,writer,i,false,token);Pass("actual direct ALTER committed; exact reviewed physical effect and all old tuple bytes/security preserved");
             var final=await new SqlServerAdapter().CompareAsync(src,dst,token);Need(final.TargetFingerprint==fresh!.Proposal.ExpectedTarget.Fingerprint&&!final.Differences.Any(d=>d.Key==fresh.Proposal.Column),"committed_recompare_differences");Pass("fresh actual comparison reproduces exact target projection");return 0;
         }
         catch(SqlException e){Console.WriteLine("additional_direct_sql:"+e.Number);return 2;}

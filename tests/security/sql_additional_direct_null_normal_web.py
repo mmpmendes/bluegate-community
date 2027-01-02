@@ -5,19 +5,21 @@ from contextlib import ExitStack
 import hashlib,json,os,re,shutil,secrets,subprocess,tempfile,urllib.request
 from pathlib import Path
 from column_append_normal_web import body,preview,refused,selected_rows
-from column_direct_null_normal_web import auth,apply
+
 from column_existing_default_fill_normal_web import low_user,LOW,safe_status,state_digest
 from column_widen_normal_web import command_matches
 from table_compound_variable_normal_web import exact_build
 from table_compound_variable_writer_native import sha
 from schema_composition_variable_native import OWNER,inventory
 from native_snapshot_batch import SnapshotBatcher
-from sql_additional_direct_null_typed_native import CASES,DirectLab,GUARD
+from sql_additional_direct_null_typed_native import CASES,DirectLab,GUARD,requires_overflow,direct_identity_effect,all_direct_identities
 
 SELECTOR='BLUEGATE_F1_SQL_ADDITIONAL_DIRECT_WEB_ONLY'
 DRAFT='Catalog-verified additional native direct nullability (application-only review)'
 LABEL='Independently reviewed SQL Server additional native direct nullability'
 EVIDENCE='sqlNativeNullabilityEvidenceSha256'
+PHYSICAL='sqlNativeNullabilityPhysicalEffectRequired'
+def direct_body(r,writer,**changes):return body(r,writer,**{'physicalRewriteConfirmed':bool((r.get('ddl') or {}).get(PHYSICAL)),**changes})
 
 def expected_sql(c):return f'ALTER TABLE [dbo].[{c.name}] ALTER COLUMN [n] '+c.typ+(' COLLATE '+c.coll if c.coll else '')+(' NOT NULL;' if c.required else ' NULL;')
 def expected_script(c):return "-- Application-only exact additional native direct nullability review\nIF DB_NAME()<>N'dbcmp' THROW 50000, 'Review target database', 1;\nTHROW 50000, 'Application-only review; use Bluegate after native admission', 1;\n"+expected_sql(c)+'\n'
@@ -28,9 +30,11 @@ def review(api,lab,c,identifier,admitted):
     h.check(p['requested']==p['included']==[identifier] and len(p['changes'])==1 and not p['addedDependencies'] and not p['dependenciesAllowed'] and not p['destructiveAllowed'] and r['planHash']==p['planSha256'] and hashlib.sha256(p['script'].encode()).hexdigest()==p['scriptSha256'],'exact selected column, no dependencies/destruction, bound review and script hashes')
     h.check(p['script'].replace('\r\n','\n')==expected_script(c),'displayed one guarded same-native-type direct ALTER; no fill or rebuild')
     h.check(p['changes'][0]['selectionGranularity']==(LABEL if admitted else DRAFT),'distinct additional direct label, never generic fallback')
+    h.check(any('ROW_OVERFLOW' in x for x in p['warnings'])==requires_overflow(c),'MAX tighten only includes reviewed physical effect warning, relax and non-MAX unchanged')
     if admitted:
         d=r.get('ddl') or {}
         h.check(r['eligible'] and not r['destructive'] and command_matches(d.get('sql',''),expected_sql(c)) and not r.get('existingRowsEffect'),'normal exact executable direct scalar nullability command; no historical fill')
+        h.check(bool(d.get(PHYSICAL))==requires_overflow(c),'exact MAX direct tightening only physical consent field')
         h.check(re.fullmatch('[0-9a-f]{64}',d.get(EVIDENCE,'')) and r['source'] and r['target'] and r['source']!=r['target'],'exact opaque native additional direct evidence and distinct endpoints')
     else:h.check(r['eligible'] is False and r.get('ddl') is None,'closed additional direct review has no executable Apply specification')
     return r
@@ -61,20 +65,29 @@ def exercise(api,lab,cases,names,mode,writer,reader,low,source,restored,backup,r
                 if not admitted:
                     api.apply(r,writer,'export-only');kind='blocked'
                 else:
+                    code,e=api.req('apply',direct_body(r,writer,physicalRewriteConfirmed=not requires_overflow(c)))
+                    h.check(code==409 and e.get('code')=='physical_rewrite_confirmation_required' and api.req('review')[1]['revisionId']==r['revisionId'] and state(dst)==initial,'MAX tightening requires explicit physical effect consent; relax and non-MAX reject unexpected consent before dispatch')
                     if not auth_done:
-                        auth(api,lab,r,writer,reader,lambda:state(dst))
-                        code,e=api.req('apply',body(r,writer,maintenanceConfirmed=False))
+                        code,e=api.req('apply',direct_body(r,writer,backupConfirmed=False))
+                        h.check(code==409 and e.get('code')=='confirmation_required','missing backup rejected before dispatch')
+                        code,e=api.req('apply',direct_body(r,reader))
+                        h.check(code==409 and e.get('code')=='separate_writer','same comparison credential refused before dispatch')
+                        code,e=api.req('apply',direct_body(r,writer,maintenanceConfirmed=False))
                         h.check(code==409 and isinstance(e.get('code'),str),'missing maintenance confirmation refused before dispatch')
                         h.check(api.req('review')[1]['revisionId']==r['revisionId'] and state(dst)==initial,'confirmation refusal preserves exact review and target')
-                        code,e=api.req('apply',body(r,low))
+                        code,e=api.req('apply',direct_body(r,low))
                         if code==202:
                             outcome=api.wait()['applyOutcome'];h.check(outcome['state'] in ('rejected','rolled_back') and outcome['changes']==0,'distinct insufficient writer rejected without mutation')
-                            api.assert_consumed(r,low);api.compare('ddl');r=review(api,lab,c,identifier,True)
+                            code,e=api.req('apply',direct_body(r,low));h.check(code==409 and e.get('code')=='approval_invalid','insufficient writer consumed exact review');api.compare('ddl');r=review(api,lab,c,identifier,True)
                         else:h.check(code==409 and isinstance(e.get('code'),str),'distinct insufficient writer denied before dispatch')
                         h.check(state(dst)==initial,'insufficient writer leaves complete actual target unchanged');auth_done=True
-                    apply(api,h,r,writer,'ok');api.compare('ddl');h.check(find(api,lab,c)['state']=='Equal','fresh normal selected direct nullability equal')
-                    h.check(lab.catalog(dst,c.name)==lab.catalog(src,c.name) and lab.all_rows(dst,c.name)==old and lab.physical(dst,c.name)==physical and lab.native_identity(dst,c.name)==identity,'actual native desired declaration, original full tuple bytes, heap partition and allocation identities preserved')
-                    lab.max_direct_history(dst,c);lab.future_direct(dst,c)
+                    code,_=api.req('apply',direct_body(r,writer));h.check(code==202,'normal exact direct reviewed Apply accepted')
+                    outcome=api.wait()['applyOutcome'];h.check(outcome['state']=='committed' and outcome['code']=='ok' and outcome['changes']==1,'exact direct native terminal committed one selected column')
+                    code,e=api.req('apply',direct_body(r,writer));h.check(code==409 and e.get('code')=='approval_invalid','exact consumed revision cannot replay')
+                    api.compare('ddl');h.check(find(api,lab,c)['state']=='Equal','fresh normal selected direct nullability equal')
+                    h.check(lab.catalog(dst,c.name)==lab.catalog(src,c.name) and lab.all_rows(dst,c.name)==old and lab.physical(dst,c.name)==physical and direct_identity_effect(c,identity,lab.native_identity(dst,c.name)) and all_direct_identities(c,initial[2],state(dst)[2]),'actual native desired declaration, original full tuple bytes and heap/allocations; only MAX tightening exact one reviewed ROW_OVERFLOW addition')
+                    committed=state(dst);lab.max_direct_history(dst,c);lab.future_direct(dst,c)
+                    h.check(state(dst)==committed,'future native probes preserve exact committed physical and historical state')
                     h.check(lab.unrelated(dst,c.name,names)==unselected and lab.snapshot_exact(dst)[0][1:3]==initial[0][0][1:3] and lab.counter(dst)=='12' and lab.marker(dst)==initial[0][1],'unselected data, raw ACL/roles and actual allocator retained');kind='committed'
             if kind=='blocked':h.check(state(dst)==initial and api.req('status')[1].get('applyOutcome') is None,'closed or incompatible scope has no write dispatch and exact unchanged native target')
             h.check(state(src)==source and state(backup)==restored and lab.counter(src)==lab.counter(backup)=='12','exact original source and independent restored target remain intact')

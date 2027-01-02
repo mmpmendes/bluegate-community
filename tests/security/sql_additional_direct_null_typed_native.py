@@ -18,7 +18,7 @@ PASS_POS=( 'PASS distinct actual fixture identities and marker',
  'PASS exact native additional scalar metadata and original complete historical tuples',
  'PASS review consent and replay refused; actual direct ALTER rolled back with exact old native tuples and identity',
  'PASS fresh independent native review after rollback',
- 'PASS actual direct ALTER committed; all old tuple bytes and physical/security identity preserved',
+ 'PASS actual direct ALTER committed; exact reviewed physical effect and all old tuple bytes/security preserved',
  'PASS fresh actual comparison reproduces exact target projection')
 PASS_NEG=(PASS_POS[0],'PASS incompatible existing NULL rejected before dispatch','PASS independent catalogue identities unchanged')
 
@@ -28,6 +28,28 @@ def safe_driver_log(stdout,stderr):
         if line in known or re.fullmatch(r'additional_direct_(?:sql|blocked|failed):[A-Za-z0-9_:-]{1,128}',line):lines.append(line)
         elif line:lines.append('UNRECOGNIZED_OUTPUT_OMITTED')
     return '\n'.join(lines)+'\n'
+
+def requires_overflow(c):return c.full1 is not None and c.required and not c.reject
+
+def direct_identity_effect(c,before,after):
+    # Independent admin native identity rows: no DEFAULT. Exact original
+    # heap partition and both original units remain; MAX tighten only adds
+    # one new ROW_OVERFLOW in the same HOBT and filegroup.
+    if not requires_overflow(c):return before==after
+    b=before.splitlines();a=after.splitlines()
+    if len(b)!=3 or len(a)!=4 or b[0]!=a[0]:return False
+    try:
+        p=tuple(map(int,b[0].split()));old=tuple(tuple(map(int,x.split())) for x in b[1:]);new=tuple(tuple(map(int,x.split())) for x in a[1:])
+    except ValueError:return False
+    if len(p)!=5 or p[:2]!=(0,1) or p[2]<=0 or p[3]<=0 or p[4]!=0:return False
+    if any(len(x)!=4 or x[0]<=0 or x[3]<=0 for x in (*old,*new)) or len({x[0] for x in new})!=3:return False
+    if {x[1] for x in old}!={1,2} or not set(old)<set(new):return False
+    added=tuple(set(new)-set(old))
+    return len(added)==1 and added[0][1]==3 and added[0][2]==p[3] and all(x[2]==p[3 if x[1]==1 else 2] and x[3]==added[0][3] for x in old)
+
+def all_direct_identities(c,before,after):
+    b=dict(before);a=dict(after)
+    return b.keys()==a.keys() and c.name in b and all(direct_identity_effect(c,v,a[k]) if k==c.name else v==a[k] for k,v in b.items())
 
 class DirectLab(FillLab):
     def __init__(self,h):super().__init__(h);self.cases=CASES
@@ -96,8 +118,9 @@ def main():
                 h.check(result.returncode==0 and passes==(PASS_NEG if c.reject else PASS_POS),'complete actual native direct driver proof sequence')
                 if c.reject:h.check(lab.state_columns(dst,names)==initial,'NULL incompatible negative leaves all native state unchanged')
                 else:
-                    h.check(lab.catalog(dst,c.name)==lab.catalog(src,c.name) and lab.all_rows(dst,c.name)==old and lab.physical(dst,c.name)==physical and lab.native_identity(dst,c.name)==identity,'actual exact selected shape and all old row bytes, heap partition and allocation identities preserved')
-                    lab.max_direct_history(dst,c);lab.future_direct(dst,c)
+                    h.check(lab.catalog(dst,c.name)==lab.catalog(src,c.name) and lab.all_rows(dst,c.name)==old and lab.physical(dst,c.name)==physical and direct_identity_effect(c,identity,lab.native_identity(dst,c.name)) and all_direct_identities(c,initial[2],lab.state_columns(dst,names)[2]),'actual exact selected shape and all old row bytes, original heap partition and allocations preserved; only MAX tightening exact ROW_OVERFLOW addition')
+                    committed=lab.state_columns(dst,names);lab.max_direct_history(dst,c);lab.future_direct(dst,c)
+                    h.check(lab.state_columns(dst,names)==committed,"future native probes preserve exact committed physical and historical state")
                 h.check(lab.unrelated(dst,c.name,names)==unselected and lab.snapshot_exact(dst)[0][1:3]==initial[0][0][1:3] and lab.counter(dst)=='12' and lab.marker(dst)==initial[0][1],'unselected data, metadata, ACL, roles and allocator exact')
                 h.check(lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored and lab.counter(src)==lab.counter(backup)=='12','exact original source and independently restored backup unchanged')
                 h.check(all(lab.statistics_inventory(n,names)=='' for n in (src,dst,backup)),'complete independent statistics inventory remains unchanged')

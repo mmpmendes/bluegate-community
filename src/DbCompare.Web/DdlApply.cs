@@ -22,6 +22,7 @@ sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,Immuta
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? SqlNativeFillPhysicalEffectRequired=null,
     [property:System.Text.Json.Serialization.JsonIgnore] SqlServerNativeNullabilityExecution? SqlNativeNullability=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlNativeNullabilityEvidenceSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? SqlNativeNullabilityPhysicalEffectRequired=null,
     [property:System.Text.Json.Serialization.JsonIgnore] SqlServerNativeWideningExecution? SqlNativeWidening=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlNativeWideningEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? SqlNativeWideningRewriteRequired=null,
@@ -249,7 +250,7 @@ static class DdlApply
     internal static bool MatchesNativeWideningPhysical(ExportPlan plan,SqlServerNativeWideningExecution execution,PhysicalDatabase a,PhysicalDatabase b,string? evidence)=>
         execution.MatchesPlan(plan)&&evidence==execution.EvidenceSha256&&execution.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
 
-    internal static bool RewriteConsentAccepted(DdlExecutionSpec? spec,bool confirmed)=>confirmed==(spec?.SqlNativeWideningRewriteRequired==true||spec?.SqlNativeFillPhysicalEffectRequired==true);
+    internal static bool RewriteConsentAccepted(DdlExecutionSpec? spec,bool confirmed)=>confirmed==(spec?.SqlNativeWideningRewriteRequired==true||spec?.SqlNativeFillPhysicalEffectRequired==true||spec?.SqlNativeNullabilityPhysicalEffectRequired==true);
     internal static bool MatchesMultiDefaultPhysical(ExportPlan plan,SqlServerMultiDefaultAppendExecution execution,PhysicalDatabase a,PhysicalDatabase b,string? evidence)=>
         execution.MatchesPlan(plan)&&evidence==execution.EvidenceSha256&&execution.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
 
@@ -358,7 +359,7 @@ static class DdlApply
             return native is null?null:new(native.Sql,[new TableRef(native.Table.Schema,native.Table.Name)],
                 native.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
                 RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,NullabilityChange:true,SqlServerNullabilityTightening:native.Tightening,
-                SqlNativeNullability:native,SqlNativeNullabilityEvidenceSha256:native.EvidenceSha256);
+                SqlNativeNullability:native,SqlNativeNullabilityEvidenceSha256:native.EvidenceSha256,SqlNativeNullabilityPhysicalEffectRequired:native.PhysicalEffectRequired?true:null);
         }
         if(plan.Engine==Engine.SqlServer&&SqlServerNativeWideningReview.OwnsSelection(plan,report))
         {
@@ -1717,7 +1718,8 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
              !MatchesNativeFillPhysical(plan,nativeFill,reviewedSource,reviewedTarget,spec.SqlNativeFillEvidenceSha256)))
             throw new PlanBlockedException("native_existing_fill_review","Exact native existing DEFAULT fill effect and review required.");
         if(SqlServerNativeNullabilityReview.IsScope(plan)!=(spec.SqlNativeNullability is not null)||
-            (spec.SqlNativeNullability is null)!=(spec.SqlNativeNullabilityEvidenceSha256 is null)||spec.SqlNativeNullability is { } nativeNull&&
+            (spec.SqlNativeNullability is null)!=(spec.SqlNativeNullabilityEvidenceSha256 is null)||
+            spec.SqlNativeNullabilityPhysicalEffectRequired!=(spec.SqlNativeNullability?.PhysicalEffectRequired==true?true:(bool?)null)||spec.SqlNativeNullability is { } nativeNull&&
             (!nativeNull.Admitted||plan.Engine!=Engine.SqlServer||!requiredReviewed||!requiredBackupConfirmed||!requiredMaintenanceConfirmed||
              !spec.NullabilityChange||spec.SqlServerNullabilityTightening!=nativeNull.Tightening||spec.Sql!=nativeNull.Sql||
              spec.SqlFill is not null||spec.ExplicitAcl is not null||spec.Tables is not [var nullTable]||nullTable!=new TableRef(nativeNull.Table.Schema,nativeNull.Table.Name)||
@@ -2079,7 +2081,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 {
                     stage="native_direct_nullability_pre";
                     nativeNullabilityWitness=await nativeNullability.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
-                        (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                        (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token,physicalRewriteConfirmed);
                 }
                 if(spec.SqlNativeWidening is { } nativeWiden)
                 {

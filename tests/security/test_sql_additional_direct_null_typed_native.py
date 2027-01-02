@@ -1,5 +1,5 @@
 import unittest
-from sql_additional_direct_null_typed_native import CASES,PASS_POS,PASS_NEG,safe_driver_log,DirectLab
+from sql_additional_direct_null_typed_native import CASES,PASS_POS,PASS_NEG,safe_driver_log,DirectLab,requires_overflow,direct_identity_effect,all_direct_identities
 class H:LAB='offline'
 class AdditionalDirectOracleTests(unittest.TestCase):
     def test_pinned_matrix(self):
@@ -8,6 +8,23 @@ class AdditionalDirectOracleTests(unittest.TestCase):
         self.assertEqual(sum(not c.reject and not c.required for c in CASES),9)
         self.assertEqual(sum(c.reject for c in CASES),1)
         self.assertEqual(len(PASS_POS),6);self.assertEqual(len(PASS_NEG),3)
+    def test_direct_max_tighten_only_narrow_native_allocation(self):
+        c=next(x for x in CASES if x.name=='bg_adn_vmax_tight')
+        relax=next(x for x in CASES if x.name=='bg_adn_vmax_relax')
+        finite=next(x for x in CASES if x.name=='bg_adn_real_tight')
+        self.assertEqual(sum(requires_overflow(x) for x in CASES),3)
+        before='0 1 101 102 0\n201 1 102 1\n202 2 101 1'
+        after=before+'\n203 3 102 1'
+        self.assertTrue(direct_identity_effect(c,before,after))
+        self.assertFalse(direct_identity_effect(c,before,before))
+        for x in (relax,finite):
+            self.assertTrue(direct_identity_effect(x,before,before))
+            self.assertFalse(direct_identity_effect(x,before,after))
+        for bad in (after.replace('202 2','204 2'),after.replace('203 3 102 1','203 3 101 1'),
+                    after.replace('203 3 102 1','203 3 102 2'),after+'\n204 3 102 1',after.replace('203 3','202 3')):
+            self.assertFalse(direct_identity_effect(c,before,bad))
+        self.assertTrue(all_direct_identities(c,[(c.name,before),('other','old')],[(c.name,after),('other','old')]))
+        self.assertFalse(all_direct_identities(c,[(c.name,before),('other','old')],[(c.name,after),('other','changed')]))
     def test_redacted_driver(self):
         result=safe_driver_log('\n'.join(PASS_POS),'credential secret')
         self.assertTrue(all(x in result for x in PASS_POS));self.assertNotIn('secret',result)

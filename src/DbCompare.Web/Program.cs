@@ -871,7 +871,7 @@ sealed class Workspace
                     pgWider.ExpectedRewrite&&!r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("pg_scalar_widen_confirmation","Confirm the exact reviewed physical rewrite before dispatch.");
             if(!DdlApply.RewriteConsentAccepted(approval.Ddl,r.PhysicalRewriteConfirmed))
-                throw new PlanBlockedException("physical_rewrite_confirmation_required",approval.Ddl?.SqlNativeFillPhysicalEffectRequired==true?
+                throw new PlanBlockedException("physical_rewrite_confirmation_required",(approval.Ddl?.SqlNativeFillPhysicalEffectRequired==true||approval.Ddl?.SqlNativeNullabilityPhysicalEffectRequired==true)?
                     "Confirm the explicitly reviewed ROW_OVERFLOW allocation addition in the original heap, partition and filegroup.":
                     "Confirm the explicitly reviewed potential physical rewrite; unrelated operations do not accept this confirmation.");
             if(!DdlApply.NativeFillConsentAccepted(approval.Ddl,r.SqlNativeFillEffectSha256,r.SqlNativeFillNullCount,r.ExistingRowsConfirmed))

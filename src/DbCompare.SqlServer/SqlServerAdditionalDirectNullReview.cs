@@ -44,7 +44,8 @@ internal static class SqlServerAdditionalDirectNullReview
     static ImmutableArray<string> Warnings(D.Proposal p)=>[
         p.Tighten?"Direct NOT NULL: existing NULL values prevent this operation. No values will be filled or modified. Existing ordinary ALTER, SELECT and UPDATE required.":
             "Direct NULL relaxation: historical values unchanged; future NULL permitted. Existing ordinary ALTER and SELECT required.",
-        "Exact same native scalar type, collation, ordinal, all native value bytes, heap/partition/allocation identities and ACL/roles retained. No DEFAULT, data copy, reconstruction or conversion. Verified backup and exclusive maintenance required."
+        p.PhysicalEffectRequired?D.OverflowWarning+" Exact same scalar type, collation, ordinal and ACL/roles retained. Verified backup and exclusive maintenance required.":
+            "Exact same native scalar type, collation, ordinal, all native value bytes, heap/partition/allocation identities and ACL/roles retained. No DEFAULT, data copy, reconstruction or conversion. Verified backup and exclusive maintenance required."
     ];
     internal static async Task<ExportPlan> Qualify(ExportPlan p,string source,string target,CancellationToken token)
     {
@@ -55,7 +56,7 @@ internal static class SqlServerAdditionalDirectNullReview
             await using var b=new SqlConnection(new SqlConnectionStringBuilder(target){Pooling=false}.ConnectionString);await a.OpenAsync(token);await b.OpenAsync(token);
             await using var st=(SqlTransaction)await a.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);await using var tt=(SqlTransaction)await b.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
             var review=await D.Capture(draft.Report,draft.Request,draft.Column,a,st,b,tt,token);
-            if(review is null||!SqlServerDropExport.SameObservation(draft.Source,review.Source.Graph.Physical)||!SqlServerDropExport.SameObservation(draft.Target,review.Target.Graph.Physical)||
+            if(review is null||proposal.PhysicalEffectRequired!=(review.Physical is not null)||!SqlServerDropExport.SameObservation(draft.Source,review.Source.Graph.Physical)||!SqlServerDropExport.SameObservation(draft.Target,review.Target.Graph.Physical)||
                 proposal.Sql!=review.Proposal.Sql||proposal.ExpectedTarget.Fingerprint!=review.Proposal.ExpectedTarget.Fingerprint)return p;
             await st.CommitAsync(token);await tt.CommitAsync(token);
             var reviewed=p with{Changes=p.Changes.Select(x=>x with{SelectionGranularity=ApplyLabel}).ToImmutableArray(),Warnings=Warnings(proposal)};
@@ -63,7 +64,7 @@ internal static class SqlServerAdditionalDirectNullReview
         }
         catch(Exception e) when(e is SqlException or InvalidOperationException or PlanBlockedException){return p;}
     }
-    internal static bool BoundAdmitted(Bound bound)=>!bound.Consumed&&Qualified.TryGetValue(bound.Plan,out var registered)&&ReferenceEquals(registered,bound)&&WebQualified(bound.Review.Proposal);
+    internal static bool BoundAdmitted(Bound bound)=>!bound.Consumed&&Qualified.TryGetValue(bound.Plan,out var registered)&&ReferenceEquals(registered,bound)&&WebQualified(bound.Review.Proposal)&&bound.Review.Proposal.PhysicalEffectRequired==(bound.Review.Physical is not null);
     internal static bool Matches(Bound old,ExportPlan fresh)=>BoundAdmitted(old)&&Qualified.TryGetValue(fresh,out var next)&&BoundAdmitted(next)&&fresh.PlanSha256==old.Plan.PlanSha256&&fresh.Script==old.Plan.Script&&old.Review.Digest==next.Review.Digest;
     internal static SqlServerNativeNullabilityExecution? Prepare(ExportPlan p,ComparisonReport report)
     {
