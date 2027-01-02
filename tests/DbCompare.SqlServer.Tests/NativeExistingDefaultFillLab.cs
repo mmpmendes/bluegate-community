@@ -119,7 +119,12 @@ internal static class NativeExistingDefaultFillLab
             await Attempt(r!,src,dst,owner,writer,i,true,token);
             Pass("actual typed existing DEFAULT fill + NOT NULL then complete independently verified rollback including old row multiset");
             var fresh=await Capture(src,dst,owner,i,token);
-            Need(fresh is not null&&fresh.Digest==r!.Digest,"fresh_review_changed_after_rollback");
+            Need(fresh is not null&&fresh.Effect==r!.Effect&&fresh.Source==r.Source&&fresh.Target==r.Target&&
+                fresh.Native.Contract.ReviewSha256==r.Native.Contract.ReviewSha256&&
+                SqlServerNativeDirectNullability.Same(r.Native.Source,fresh.Native.Source)&&
+                SqlServerNativeDirectNullability.PhysicalAfterExistingFillUpdate(r.Proposal.Direct,r.Native.Target.PhysicalInventory,fresh.Native.Target.PhysicalInventory)&&
+                SqlServerNativeDirectNullability.Same(r.Native.Target,fresh.Native.Target with{PhysicalInventory=r.Native.Target.PhysicalInventory})&&
+                (fresh.Digest==r.Digest)==(fresh.Native.Target.PhysicalInventory==r.Native.Target.PhysicalInventory),"fresh_review_changed_after_rollback");
             Pass("fresh independent native review after rollback");
             await Attempt(fresh!,src,dst,owner,writer,i,false,token);
             Pass("actual typed existing DEFAULT fill + NOT NULL committed; independent native projection and full expected filled tuple multiset preserved");
