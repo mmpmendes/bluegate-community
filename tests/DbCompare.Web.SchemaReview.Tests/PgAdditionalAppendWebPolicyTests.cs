@@ -52,7 +52,7 @@ internal static class PgAdditionalAppendWebPolicyTests
             var requiredReport=new ComparisonReport(Engine.PostgreSql,requiredSource,b,requiredDiffs,[],SourceEndpoint:se,TargetEndpoint:te);
             var requiredIds=required.Select(c=>c.Id).ToImmutableArray();var requiredRequest=new SelectionRequest(requiredSource.Fingerprint,b.Fingerprint,requiredIds,false,false,se,te);
             var unreviewed=Planning.CreatePlan(requiredReport,requiredRequest,requiredIds,"-- unreviewed empty required suffix",[]);
-            Check(!PostgreSqlAdapter.AdditionalEmptyRequiredAppendWebQualified&&PostgreSqlAdapter.RecognizedAdditionalAppendSelection(unreviewed,requiredReport)&&Prepare(unreviewed,requiredReport) is null,"Web required additional generic fallback denied independently");
+            Check(PostgreSqlAdapter.AdditionalEmptyRequiredAppendWebQualified&&PostgreSqlAdapter.RecognizedAdditionalAppendSelection(unreviewed,requiredReport)&&Prepare(unreviewed,requiredReport) is null,"Qualified Web required additional scope still denies generic fallback independently");
             foreach(var label in new[]{"Independent ordered PostgreSQL additional empty required append (typed review)","Independent ordered PostgreSQL additional nullable append (typed review)"})
             {
                 var forged=unreviewed with{Changes=unreviewed.Changes.Select(c=>c with{SelectionGranularity=label}).ToImmutableArray()};
