@@ -12,6 +12,7 @@ from schema_composition_variable_native import OWNER,inventory
 from pg_fill_native_attribute_revision import exact_fill_attribute_revision
 import pg_native_null_fill_typed as P
 import pg_broad_null_fill_typed_native as PB
+import pg_additional_null_fill_typed_native as PA
 import sql_existing_default_fill_typed_native as S
 import sql_broad_existing_default_fill_native as SB
 import sql_additional_existing_default_fill_typed_native as SA
@@ -42,6 +43,10 @@ PG_LITERALS={
  'bg_broad_fill_time':"E'00:00:01.234567'::pg_catalog.time",
  'bg_broad_fill_stamp':"E'1999-12-31T23:59:59.999999'::pg_catalog.timestamp",
  'bg_broad_fill_tz':"E'2000-01-01T00:00:00.001000+00'::pg_catalog.timestamptz",
+ 'bg_extra_fill_real':"'-0'::pg_catalog.float4",
+ 'bg_extra_fill_double':"'-0'::pg_catalog.float8",
+ 'bg_extra_fill_timetz':"'24:00:00.000000+05:30:00'::pg_catalog.timetz",
+ 'bg_extra_fill_interval':"'-2 mons 3 days -1234567 microseconds'::pg_catalog.interval",
 }
 
 def low_user(lab,node):
@@ -134,7 +139,7 @@ def seed_pg(lab,module,cases):
         if module is P:
             typ='integer';historical='8';current=P.literal(P.CASES[case]);source_values=f"INSERT INTO {n} VALUES (99,NULL,17),(NULL,21,19);"
         else:
-            typ,_,historical,current=PB.CASES[case];source_values=f"INSERT INTO {n}(a,b) VALUES (99,NULL),(NULL,21);"
+            typ,_,historical,current=module.CASES[case];source_values=f"INSERT INTO {n}(a,b) VALUES (99,NULL),(NULL,21);"
         acl=f' GRANT SELECT ON {n} TO dbcmp_reader; GRANT SELECT(b) ON {n} TO dbcmp_reader;'
         lab.tx(src,f'CREATE TABLE {n}(a integer NULL,b integer NULL,n {typ} DEFAULT {current} NOT NULL); '+source_values+acl,'COMMIT')
         lab.tx(dst,f'CREATE TABLE {n}(a integer NULL,b integer NULL); INSERT INTO {n} VALUES (1,2),(1,2),(NULL,-3); ALTER TABLE {n} ADD COLUMN n {typ} DEFAULT {historical}; ALTER TABLE {n} ALTER COLUMN n SET DEFAULT {current}; INSERT INTO {n}(a,b,n) VALUES (7,NULL,NULL),(NULL,4,NULL);'+acl,'COMMIT')
@@ -217,11 +222,12 @@ def guard_negative(api,lab,name,writer,state,mode,case=None):
 def pg_state(lab,node,names):
     return lab.state_columns(node,names),tuple(lab.raw_metadata(node,n) for n in names),tuple(lab.permissions(node,n) for n in names)
 def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,backup,results):
-    h=lab.h;src,dst=lab.names;legacy=scope=='legacy';broad=scope=='broad';additional=scope=='additional'
+    h=lab.h;src,dst=lab.names;legacy=scope=='legacy';broad=scope in ('broad','pg-additional');additional=scope=='additional';pg_additional=lab.pg and scope=='pg-additional'
+    pg_module=PA if pg_additional else PB if broad else P
     state=lambda node:pg_state(lab,node,names) if lab.pg else lab.state_columns(node,names)
     auth_done=False
     if lab.pg and not legacy:
-        for name in (PB.NEG if broad else P.NEG):
+        for name in pg_module.NEG:
             start=h.N;initial=state(dst)
             try:
                 guard_negative(api,lab,name,writer,lambda:state(dst),mode)
@@ -246,9 +252,9 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                     if not admitted:api.apply(r,writer,'export-only');kind='closed'
                     else:
                         if lab.pg:
-                            old=lab.rows(dst,name);hist=lab.history(dst,name);raw=lab.raw_metadata(dst,name,True);acl=lab.permissions(dst,name)
+                            old=lab.rows(dst,name);hist=lab.history(dst,name);raw=lab.raw_metadata(dst,name,True);acl=lab.permissions(dst,name);siblings=lab.sibling_revisions(dst,name) if pg_additional else None
                             if broad:
-                                current=lab.wire(dst,name,PB.CASES[name][3]);historical=lab.wire(dst,name,PB.CASES[name][2]);missing=bytes.fromhex(hist['missingWire'])
+                                current=lab.wire(dst,name,pg_module.CASES[name][3]);historical=lab.wire(dst,name,pg_module.CASES[name][2]);missing=bytes.fromhex(hist['missingWire'])
                                 h.check(current!=historical and hist['hasMissing'] and missing[24:].hex()==historical,'native broad old missing history and current typed default distinct')
                                 expected=[x[:2]+[current] if x[2] is None else x for x in old]
                                 h.check(sum(x[2] is None for x in old)==2 and len(old)==5,'exact independent historical binary NULL count')
@@ -278,7 +284,7 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                             code,e=api.req('apply',fill_body(r,low,lab.pg,legacy));h.check(code==409 and e.get('code')=='approval_invalid','insufficient write attempt consumed revision')
                             api.compare('ddl');r=review(api,lab,name,None if lab.pg else c,identifier,mode,scope,True,literal);auth_done=True
                         code,_=api.req('apply',fill_body(r,writer,lab.pg,legacy));h.check(code==202,'normal reviewed historical fill Apply accepted')
-                        terminal='ok' if not lab.pg or legacy else 'pg_broad_fill_commit_verified' if broad else 'pg_native_fill_commit_verified'
+                        terminal='ok' if not lab.pg or legacy else 'pg_additional_fill_commit_verified' if pg_additional else 'pg_broad_fill_commit_verified' if broad else 'pg_native_fill_commit_verified'
                         outcome=api.wait()['applyOutcome'];h.check(outcome['state']=='committed' and outcome['code']==terminal and outcome['changes']==1,'exact historical fill committed terminal, one selected column')
                         code,e=api.req('apply',fill_body(r,writer,lab.pg,legacy));h.check(code==409 and e.get('code')=='approval_invalid','consumed historical effect cannot replay')
                         api.compare('ddl');h.check(find(api,lab,name)['state']=='Equal','fresh normal selected NOT NULL equal')
@@ -289,10 +295,11 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                             now=lab.history(dst,name)
                             h.check(P.canonical(lab.rows(dst,name))==P.canonical(expected) and now['notnull'],'exact all historical tuples, only selected NULLs changed and native NOT NULL')
                             h.check(fill_history_preserved(hist,now,legacy) and lab.raw_metadata(dst,name,True)==raw and lab.permissions(dst,name)==acl,'native current default OID/tree/revision, selected attribute revision, missing history, all permissions and other raw attributes intact')
+                            if pg_additional:h.check(lab.sibling_revisions(dst,name)==siblings,'all sibling native attribute revisions unchanged')
                             n=lab.qname(name);fields='(n) VALUES(NULL)' if legacy else '(a,b,n) VALUES(99,98,NULL)'
                             lab.reject(dst,f'INSERT INTO {n}{fields};',OWNER,'null value')
                             probe=f'INSERT INTO {n} DEFAULT VALUES' if legacy else f'INSERT INTO {n}(a,b) VALUES(99,98)'
-                            ret='n' if not broad else f"encode(pg_catalog.{PB.CASES[name][1]}(n),'hex')"
+                            ret='n' if not broad else f"encode(pg_catalog.{pg_module.CASES[name][1]}(n),'hex')"
                             h.check(lab.tx(dst,probe+' RETURNING '+ret+';','ROLLBACK')==str(current) and P.canonical(lab.rows(dst,name))==P.canonical(expected),'native future omission uses exact current DEFAULT, explicit NULL rejected and rollback exact')
                         elif additional:
                             h.check(tuple(sorted(lab.all_rows(dst,name).splitlines()))==expected and lab.nulls(dst,c)==0 and lab.native_identity(dst,name)==components,'native exact full tuple byte digests, original DEFAULT association and physical allocation identities preserved')
@@ -314,8 +321,9 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
     return results
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('basic','broad','legacy','additional'),required=True);p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('basic','broad','legacy','additional','pg-additional'),required=True);p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
     if a.engine=='PostgreSql' and a.scope=='additional':p.error('additional SQL Server scope only')
+    if a.engine!='PostgreSql' and a.scope=='pg-additional':p.error('additional PostgreSQL scope only')
     if a.batch_snapshots and a.scope!='additional':p.error('batching currently restricted to additional SQL Server oracle')
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated historical NULL fill normal Web selector required')
@@ -325,7 +333,7 @@ def main():
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip()
     import run as h
     engine=a.engine;pg=engine=='PostgreSql';h.cmd(['docker','image','inspect',h.PG_IMAGE if pg else h.SQL_IMAGE]);before=inventory(h)
-    module=PB if a.scope=='broad' else P
+    module=PA if a.scope=='pg-additional' else PB if a.scope=='broad' else P
     if pg:
         lab=LegacyPgLab(h) if a.scope=='legacy' else module.FillLab(h)
         candidates=(LEGACY_PG,) if a.scope=='legacy' else tuple(module.CASES)

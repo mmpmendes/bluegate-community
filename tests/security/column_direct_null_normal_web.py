@@ -19,6 +19,7 @@ import sql_direct_nullability_typed_native as S
 import sql_direct_nullability_family_typed_native as SF
 import pg_direct_null_typed_native as P
 import pg_broad_direct_null_typed_native as PF
+import pg_additional_direct_null_typed_native as PA
 from native_snapshot_batch import SnapshotBatcher
 
 SELECTOR='BLUEGATE_F1_DIRECT_NULL_WEB_ONLY'
@@ -26,6 +27,7 @@ PG_LABEL='Independent PostgreSQL direct nullability (typed review)'
 PG_EVIDENCE='pgDirectNullProductEvidenceSha256'
 PG_BASIC='pg_direct_null_commit_verified'
 PG_BROAD='pg_broad_direct_commit_verified'
+PG_ADDITIONAL='pg_additional_direct_commit_verified'
 SQL_INCOMPATIBLE_CODE='native_direct_nullability_pre:native_nullability_historical_null'
 
 @dataclass(frozen=True)
@@ -287,8 +289,9 @@ def pg_exercise(api,lab,cases,module,names,mode,bridge,source,restored,backup,re
             negative(api,lab,n,writer,state,i==0 and mode=='admitted',bridge)
             results.append({'case':n,'state':'blocked','checks':h.N-start})
     for i,n in enumerate(cases):
-        start=h.N;initial=state();old=pg_values(lab,dst,n,module is PF and not legacy)
+        start=h.N;initial=state();old=pg_values(lab,dst,n,module in (PF,PA) and not legacy)
         acl=lab.permissions(dst,n);raw=lab.raw_affected(dst,n,True);physical=lab.physical(dst,n);native=lab.selected_native(dst,n)
+        siblings=lab.sibling_revisions(dst,n) if module is PA and not legacy else None
         unrelated=lab.unrelated(dst,n,names);typ,tight=('integer',i==0) if legacy else module.CASES[n][:2]
         api.compare('ddl');rr=find(api,lab,n);assert rr['state']=='Different'
         identifier=rr['differenceId'] or rr['id'];admitted=mode=='admitted' or legacy
@@ -304,15 +307,16 @@ def pg_exercise(api,lab,cases,module,names,mode,bridge,source,restored,backup,re
                 api.compare('ddl');h.check(find(api,lab,n)['state']=='Equal','fresh normal direct NULL comparison equal')
                 after=lab.selected_native(dst,n)
                 h.check(after.split('|')[0]==('t' if tight else 'f') and native.split('|')[0]!=after.split('|')[0],'native attnotnull changed exact direction')
-                if module is PF and not legacy:
+                if module in (PF,PA) and not legacy:
                     old_rev,new_rev=native.split('|'),after.split('|')
                     h.check(len(old_rev)==len(new_rev)==4 and old_rev[1]==new_rev[1] and old_rev[2]!=new_rev[2] and old_rev[3]!=new_rev[3],
                         'native stable attoptions and independently revised xmin/ctid')
-                h.check(lab.catalog(src,n)==lab.catalog(dst,n) and pg_values(lab,dst,n,module is PF and not legacy)==old and lab.raw_affected(dst,n,True)==raw and lab.permissions(dst,n)==acl and lab.physical(dst,n)==physical,'native complete values, physical heap, other metadata and ACL exactly preserved')
+                if module is PA and not legacy:h.check(lab.sibling_revisions(dst,n)==siblings,'all sibling native attribute revisions unchanged')
+                h.check(lab.catalog(src,n)==lab.catalog(dst,n) and pg_values(lab,dst,n,module in (PF,PA) and not legacy)==old and lab.raw_affected(dst,n,True)==raw and lab.permissions(dst,n)==acl and lab.physical(dst,n)==physical,'native complete values, physical heap, other metadata and ACL exactly preserved')
                 q=f'INSERT INTO {lab.qname(n)}(n) VALUES (NULL);' if legacy else f'INSERT INTO {lab.qname(n)}(n,sentinel,flag) VALUES(NULL,9191,true);'
                 if tight:lab.reject(dst,q,OWNER,'null value')
                 else:lab.tx(dst,q,'ROLLBACK')
-                h.check(pg_values(lab,dst,n,module is PF and not legacy)==old,'independent future NULL insertion semantics, no persisted probe')
+                h.check(pg_values(lab,dst,n,module in (PF,PA) and not legacy)==old,'independent future NULL insertion semantics, no persisted probe')
                 h.check(lab.unrelated(dst,n,names)==unrelated and lab.security(dst)==initial[0][0][0][1] and lab.marker(dst)==initial[0][0][1],'unrelated native rows/catalogue ACL and marker unchanged')
                 kind='committed'
         if kind!='committed':h.check(state()==initial,'nonadmitted native target exact')
@@ -321,23 +325,25 @@ def pg_exercise(api,lab,cases,module,names,mode,bridge,source,restored,backup,re
     return results
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('initial','families','compatible','families-acl','legacy','legacy-acl','legacy-empty'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append')
+    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('initial','families','compatible','families-acl','legacy','legacy-acl','legacy-empty','pg-additional'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append')
     p.add_argument('--label');p.add_argument('--evidence-key');p.add_argument('--terminal-code');p.add_argument('--acl-target-owner',action='store_true');p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated disposable direct NULL normal Web selector required')
     pg=a.engine=='PostgreSql';legacy=a.scope.startswith('legacy');acl=a.scope=='legacy-acl'
     compatible=a.scope in ('compatible','families-acl')
     if pg and (compatible or a.acl_target_owner or a.scope=='legacy-empty'):p.error('SQL explicit ACL owner reference scope only')
+    if not pg and a.scope=='pg-additional':p.error('PostgreSQL additional scalar scope only')
     families=a.scope in ('families','families-acl')
+    additional=pg and a.scope=='pg-additional'
     bridge=Bridge(a.label or (PG_LABEL if pg else SQL_LABEL),a.evidence_key or (PG_EVIDENCE if pg else SQL_EVIDENCE),
-                  a.terminal_code or (PG_BROAD if pg and families else PG_BASIC if pg else 'ok'),a.acl_target_owner or compatible)
+                  a.terminal_code or (PG_ADDITIONAL if additional else PG_BROAD if pg and families else PG_BASIC if pg else 'ok'),a.acl_target_owner or compatible)
     root=a.candidate.resolve();frozen=exact_build(root,a.src)
     assert shutil.disk_usage(root).free>=120*2**30 and shutil.disk_usage('/').free>=35*2**30
     assert next(int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:'))>=12*1024**2
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip()
     import run as h
     h.cmd(['docker','image','inspect',h.PG_IMAGE if pg else h.SQL_IMAGE]);before=inventory(h)
-    module=(PF if families else P) if pg else (SF if families else S)
+    module=(PA if additional else PF if families else P) if pg else (SF if families else S)
     if pg:
         lab=LegacyPgLab(h,acl) if legacy else module.NullLab(h)
         all_cases=lab.legacy_names if legacy else tuple(module.CASES)
