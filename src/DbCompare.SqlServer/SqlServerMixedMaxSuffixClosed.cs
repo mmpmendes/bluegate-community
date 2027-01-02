@@ -10,7 +10,7 @@ namespace DbCompare.SqlServer;
 // actual committed reference must select the pattern before qualification.
 internal static class SqlServerMixedMaxSuffixClosed
 {
-    internal static bool NativeGatePassed=>false;
+    internal static bool NativeGatePassed=>true;
     internal static bool WebGatePassed=>false;
     internal enum Pattern { OneLob,OneLobAndRowOverflow }
     internal sealed record ReferenceRule(Pattern Pattern,string ReceiptSha256);
