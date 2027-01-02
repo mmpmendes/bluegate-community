@@ -78,3 +78,15 @@ for a real intervening existing-row update after review; it must reject
 with zero changes and preserve the legitimate late row. No native or Web
 gate is opened by this preparation; no claims for mixed MAX or new
 historical WITH VALUES composition.
+
+### Independent compound MAX large-byte reference (not an admission)
+
+The `bg_mixed_extra_max_large` profile is **reference-only** and is deliberately absent from the `CASES` manifest consumed by native product and normal Web fixtures. It uses the same atomic mixed finite / MAX suffix (nullable `varchar(max)` named DEFAULT, plain nullable `nvarchar(max)`, required `varbinary(max)` named DEFAULT and finite columns), but actual source fixtures contain two distinct >8,000-byte strings/byte arrays in **all three MAX families** (including duplicate complete source tuples), with explicit independent Python byte values. Source and future explicit/nullable-null probes reconstruct actual native payloads by numbered complete tuple, column ordinal, DATALENGTH, each consecutive 100-byte chunk and exact trailing length; no selected data predicates, prefix sampling or hash-only substitution. The bounded SQL output uses at most 200 hex characters per chunk. The receipt includes complete source/historical tuple bytes and actual/expected future probe bytes, required NULL rejection and independent rollback. Existing short-reference and closed product negative cases are unchanged.
+
+For the compound physical effect the reference records original/result allocation unit IDs, actual type, container, filegroup, original heap/partition and native `lob_data_space_id`. The only eligible reference commit classifications for the large case are (1) exactly one fresh LOB type2 unit or (2) exactly one fresh LOB type2 and one fresh ROW_OVERFLOW type3 unit, in the same original heap/partition/filegroup, all original units intact, no other allocation change and complete logical/ACL/statistics checks exact. These are **possible reference classifications**, not claims of observed behavior or a product rule. Other outcomes remain recorded as rollback-only counterexamples. A separate actual commit trial must reproduce the observed class, bind its own actual fresh IDs and independently re-observe those exact IDs and every byte, with source/restored backup untouched.
+
+```sh
+BLUEGATE_SQL_MIXED_ADDITIONAL_SUFFIX_REFERENCE_ONLY=1 python3 -B -u tests/security/sql_mixed_additional_suffix_reference.py --candidate "$PWD" --src "$(git rev-parse HEAD:src)" --case bg_mixed_extra_max_large --verify-commit-reference
+```
+
+Run only with the approved disposable lab terms and exclusive Docker resource/inventory requirements. No product gate, native writer or Web dispatch is enabled by this fixture. Actual evidence remains required before designing a narrowly reviewed compound MAX physical effect.
