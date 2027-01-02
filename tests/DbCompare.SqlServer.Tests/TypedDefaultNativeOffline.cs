@@ -69,7 +69,28 @@ internal static class TypedDefaultNativeOffline
             Check(p is {CanApply:false}&&p.Effect.Column.Type.Kind==c.Kind&&p.Effect.RequiresHistoricalConfirmation==required&&p.Effect.Commands.Length==1&&OperationAllowed(p)&&WebQualified(p)&&
                 p.ExpectedTarget.Objects.Single(o=>o.Key==other).Definition==unrelated.Definition,
                 "exact native shape and typed append descriptor "+c.Type+"/required="+required);
+            var fresh=Describe(source,target,column,constraint,required)!;
+            Check(SqlServerTypedDefaultReview.SameProposal(p!,fresh),"exact Web proposal comparison preserves all raw scalar fields "+c.Type+"/required="+required);
+
         }
+        var bitProposal=Describe(Source("bit",1,1,0,true,"((1))"),target,column,constraint,true)!;
+        bool defaultByteSerializationThrows=false;
+        try{_=ModelJson.Serialize(bitProposal);}catch(InvalidOperationException){defaultByteSerializationThrows=true;}
+        Check(defaultByteSerializationThrows&&bitProposal.Effect.Literal.Value.Bytes.IsDefault,
+            "legacy whole Proposal JSON fails for default ImmutableArray native bit cell");
+        var bitLiteral=bitProposal.Effect.Literal;
+        Check(SqlServerTypedDefaultReview.SameProposal(bitProposal,Describe(Source("bit",1,1,0,true,"((1))"),target,column,constraint,true)!)&&
+            !SqlServerTypedDefaultReview.SameProposal(bitProposal,bitProposal with{Effect=bitProposal.Effect with{Literal=bitLiteral with{Value=bitLiteral.Value with{Bytes=[]}}}})&&
+            !SqlServerTypedDefaultReview.SameProposal(bitProposal,bitProposal with{Effect=bitProposal.Effect with{Literal=bitLiteral with{Value=bitLiteral.Value with{Text="0"}}}})&&
+            !SqlServerTypedDefaultReview.SameProposal(bitProposal,bitProposal with{Effect=bitProposal.Effect with{Literal=bitLiteral with{ObservedDefinitionSha256=ModelJson.Hash("changed")}}})&&
+            !SqlServerTypedDefaultReview.SameProposal(bitProposal,bitProposal with{ExpectedTarget=target})&&
+            !SqlServerTypedDefaultReview.SameProposal(bitProposal,bitProposal with{ExpectedSelected=bitProposal.ExpectedSelected.Reverse().ToImmutableArray()}),
+            "exact Web proposal equality refuses absent/empty byte confusion, changed literal text/hash, catalog and ordered selected scope");
+        var nullSource=Source("bit",1,1,0,false,"(NULL)");
+        var nullProposal=Describe(nullSource,target,column,constraint,false)!;
+        Check(SqlServerTypedDefaultReview.SameProposal(nullProposal,Describe(nullSource,target,column,constraint,false)!)&&
+            !SqlServerTypedDefaultReview.SameProposal(bitProposal,nullProposal),"native NULL and non-byte literal re-derived without default-array exception");
+
         Check(Describe(Source("nvarchar",15,0,0,true,"(N'x')",coll),target,column,constraint,true)is null,"malformed Unicode native byte length refused");
         Check(Describe(Source("bit",1,1,0,true,"(ABS(-1))"),target,column,constraint,true)is null,"function expression cannot become typed literal");
         foreach(var codepageCollation in new[]{coll,"Latin1_General_100_CI_AS_SC_UTF8"})

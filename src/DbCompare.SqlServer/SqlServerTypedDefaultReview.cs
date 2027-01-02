@@ -97,6 +97,28 @@ internal static class SqlServerTypedDefaultReview
         }
         catch(Exception e) when(e is SqlException or InvalidOperationException or PlanBlockedException){return p;}
     }
+    // NativeScalarValue.Bytes is intentionally default for non-byte cells;
+    // the generic JSON collection converter cannot enumerate that value.
+    // Do not serialize the raw proposal (it throws for bit/numeric/temporal
+    // and NULL). Compare the entire exact proposal through a closed projection
+    // that preserves every scalar field and distinguishes absent from empty
+    // bytes. No change to native parser, value digest, catalog or plan binding.
+    static object? ComparableLiteral(Literal? literal)=>literal is null?null:new
+    {
+        literal.Type,Value=new{literal.Value.Kind,literal.Value.Text,literal.Value.Scale,
+            Bytes=literal.Value.Bytes.IsDefault?null:Convert.ToHexString(literal.Value.Bytes.AsSpan())},
+        literal.Sql,literal.ObservedDefinitionSha256,literal.ValueSha256
+    };
+    static string ComparableProposal(SqlServerTypedDefaultNative.Proposal p)
+    {
+        var e=p.Effect;
+        return ModelJson.Serialize(new{Effect=new{e.Table,e.Constraint,e.Operation,e.Historical,e.Before,e.After,e.Column,
+            Literal=ComparableLiteral(e.Literal),OldLiteral=ComparableLiteral(e.OldLiteral),e.Commands,e.EffectIdentitySha256},
+            p.SeedShape,p.AddedShape,p.ExpectedTarget,p.ExpectedSelected});
+    }
+    internal static bool SameProposal(SqlServerTypedDefaultNative.Proposal a,SqlServerTypedDefaultNative.Proposal b)=>
+        string.Equals(ComparableProposal(a),ComparableProposal(b),StringComparison.Ordinal);
+
     internal static SqlServerTypedDefaultExecution? Prepare(ExportPlan p,ComparisonReport report)
     {
         if(!Qualified.TryGetValue(p,out var bound)||!SqlServerTypedDefaultNative.WebQualified(bound.Review.Proposal)||bound.Consumed||!ReferenceEquals(bound.Plan,p)||
@@ -105,7 +127,7 @@ internal static class SqlServerTypedDefaultReview
             p.Included is not [var id]||!p.Requested.SequenceEqual(p.Included)||p.Changes is not [var c]||c.Key.Id!=id||c.SelectionGranularity!=ApplyLabel||
             !c.Dependencies.IsEmpty||c.Risks.Contains(Risk.PossibleDataLoss)||report.Differences.SingleOrDefault(x=>x.Id==id) is not {SelectionGranularity:DraftLabel} d||
             d.Key!=c.Key||d.Action!=c.Action||!d.Dependencies.SequenceEqual(c.Dependencies)||!d.Risks.SequenceEqual(c.Risks)||
-            !Candidates(report.Source,report.Target).TryGetValue(id,out var candidate)||ModelJson.Serialize(candidate)!=ModelJson.Serialize(bound.Review.Proposal))return null;
+            !Candidates(report.Source,report.Target).TryGetValue(id,out var candidate)||!SameProposal(candidate,bound.Review.Proposal))return null;
         return new(bound);
     }
     internal static bool Matches(Bound old,ExportPlan fresh)=>SqlServerTypedDefaultNative.WebQualified(old.Review.Proposal)&&!old.Consumed&&
