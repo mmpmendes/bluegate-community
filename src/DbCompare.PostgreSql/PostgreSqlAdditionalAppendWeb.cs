@@ -10,7 +10,7 @@ public sealed partial class PostgreSqlAdapter
 {
     private const string AdditionalAppendGranularity="Independent ordered PostgreSQL additional nullable append (typed review)";
     private const string AdditionalEmptyRequiredAppendGranularity="Independent ordered PostgreSQL additional empty required append (typed review)";
-    public static bool AdditionalEmptyRequiredAppendWebQualified=>false;
+    public static bool AdditionalEmptyRequiredAppendWebQualified=>true;
     private static string AdditionalAppendLabel(bool required)=>required?AdditionalEmptyRequiredAppendGranularity:AdditionalAppendGranularity;
     private static bool AdditionalAppendGate(bool required)=>required?AdditionalEmptyRequiredAppendWebQualified:AdditionalAppendWebQualified;
     private static readonly ConditionalWeakTable<ExportPlan,AdditionalAppendWebExecution> AdditionalAppendWebPlans=new();

@@ -74,7 +74,7 @@ internal static class PgAdditionalAppendWebOffline
         {
             var required=Shape(prefix,requiredTail,false);var selected=required.Differences.Select(d=>d.Id).ToImmutableArray();
             Check(A.AdditionalAppendWebSuffix(required,table,true).Length==requiredTail.Length&&A.QualifiedAdditionalAppendWebShape(required,table,true)&&
-                !A.QualifiedAdditionalAppendWebShape(required,table)&&!A.AdditionalEmptyRequiredAppendWebQualified,"independent closed required additional native suffix recognition");
+                !A.QualifiedAdditionalAppendWebShape(required,table)&&A.AdditionalEmptyRequiredAppendWebQualified,"independent native-proven required additional suffix Web trial");
             var request=new SelectionRequest(required.SourceFingerprint,required.TargetFingerprint,selected,false,false,se,te);
             var forged=Planning.CreatePlan(required,request,selected,"-- forged required additional",[]);
             forged=forged with{Changes=forged.Changes.Select(d=>d with{SelectionGranularity="Independent ordered PostgreSQL additional empty required append (typed review)"}).ToImmutableArray()};
