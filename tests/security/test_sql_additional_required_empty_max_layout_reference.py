@@ -1,7 +1,7 @@
 """Offline-only checks for the MAX required-empty independent reference."""
 import unittest
 from unittest.mock import Mock
-from sql_additional_required_empty_max_layout_reference import CASE,MAX,stage_query,classify,common_ok,can_repeat_commit
+from sql_additional_required_empty_max_layout_reference import CASE,MAX,stage_query,classify,common_ok,can_repeat_commit,compare_future_snapshot,parse_future_certificate,future_certificate
 
 class RequiredMaxReferenceTests(unittest.TestCase):
     def states(self):
@@ -34,6 +34,32 @@ class RequiredMaxReferenceTests(unittest.TestCase):
             self.assertFalse(can_repeat_commit(classify(b,bad,b,s)))
         self.assertFalse(can_repeat_commit(classify(b,a,b|{'count':1},s)))
         self.assertFalse(can_repeat_commit(classify(b,a|{'allocations':b['allocations']},b,s)))
+    def test_future_counters_not_identity(self):
+        b,a,source=self.states()
+        changed=a|{'pageCounters':((100,1,14,1,9,2,1),(101,2,13,1,9,5,0))}
+        d=compare_future_snapshot(a,changed)
+        self.assertTrue(d['nativeIdentityAndCatalogExact'])
+        self.assertFalse(d['pageCountersUnchanged'])
+        self.assertEqual(d['changedFields'],['pageCounters'])
+        for bad in (changed|{'count':1},changed|{'allocations':((99,1,14,1),(101,2,13,1))},changed|{'columns':()},changed|{'hashes':{}}):
+            self.assertFalse(compare_future_snapshot(a,bad)['nativeIdentityAndCatalogExact'])
+    def test_future_certificate_complete_payload_and_rollback(self):
+        raw=''.join(f'{n}:{i*64};' for n,i in zip((4,4,9001,9006,9001),'ABCDE'))+'|'+'F'*64
+        cert=parse_future_certificate(raw)
+        self.assertEqual([x[0] for x in cert['cells']],[4,4,9001,9006,9001])
+        self.assertEqual(cert['tupleHash'],'F'*64)
+        for bad in (raw.replace('9006','9004'),raw[:-1],raw.replace('9001','8000',1)):
+            with self.assertRaises(AssertionError):parse_future_certificate(bad)
+        lab=Mock();lab.qname.return_value='dbo.bg_extra_req_max';lab.batch.side_effect=lambda x:x
+        lab.tx.return_value=raw;lab.admin.return_value=raw
+        self.assertEqual(future_certificate(lab,'src'),raw)
+        self.assertEqual(future_certificate(lab,'dst',True),raw)
+        node,sql,outcome=lab.tx.call_args.args
+        self.assertEqual((node,outcome),('dst','ROLLBACK'))
+        for name,_,value in MAX:
+            self.assertIn('DATALENGTH(['+name+'])',sql)
+            self.assertIn('CONVERT(varbinary(max),['+name+'])',sql)
+            self.assertIn(value,sql)
     def test_query_exact_native_scope(self):
         lab=Mock();lab.qname.return_value='dbo.bg_extra_req_max';lab.batch.side_effect=lambda x:x
         q=stage_query(lab,'A')

@@ -104,6 +104,41 @@ def common_ok(x):
 def can_repeat_commit(x):
     return common_ok(x) and (x['exactOneNewLobUnit'] or x['exactNewLobAndRowOverflowUnits'])
 
+# A SQL rollback can retain allocated/reserved pages after a later test
+# INSERT. Those mutable counters are not allocation-unit identity. The
+# DDL transaction itself still requires exact before/rollback and A/C
+# snapshots, including page counters. Record later future-DML page
+# counters separately, never erase an identity, row or catalog mismatch.
+def compare_future_snapshot(before,after):
+    keys=set(before)|set(after)
+    return {'nativeIdentityAndCatalogExact':set(before)==set(after) and all(before[k]==after[k] for k in keys-{'pageCounters'}),
+        'pageCountersUnchanged':before.get('pageCounters')==after.get('pageCounters'),
+        'pageCountersBefore':before.get('pageCounters'),'pageCountersAfter':after.get('pageCounters'),
+        'changedFields':sorted(k for k in keys if before.get(k)!=after.get(k))}
+
+def future_certificate(lab,node,probe=False):
+    names=('id','keep',*(name for name,_,_ in MAX));t=lab.qname(CASE.name)
+    fields=[f"CONVERT(varchar(20),DATALENGTH([{name}]))+':'+CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(varbinary(max),[{name}])),2)" for name in names]
+    # One row, complete per-cell native byte length and digest. The combined
+    # native row hash also binds original id/keep and column association.
+    concat="+';'+".join(fields)+"+';'"
+    query=lab.batch("SELECT "+concat+"+'|'+CONVERT(varchar(64),HASHBYTES('SHA2_256',"+concat+"),2) FROM "+t+";")
+    if probe:
+        insert=lab.batch("INSERT INTO "+t+"("+','.join(names)+") VALUES(99,8,"+','.join(value for _,_,value in MAX)+");")
+        return lab.tx(node,insert+query,'ROLLBACK')
+    return lab.admin(node,query)
+
+def parse_future_certificate(raw):
+    assert isinstance(raw,str)
+    per_cell,sep,whole=raw.partition('|')
+    assert sep and re.fullmatch('[0-9A-Fa-f]{64}',whole) and per_cell.endswith(';')
+    cells=[]
+    for segment in per_cell[:-1].split(';'):
+        length,sep,h=segment.partition(':');assert sep and length.isascii() and length.isdigit() and re.fullmatch('[0-9A-Fa-f]{64}',h)
+        cells.append((int(length),h.upper()))
+    assert [n for n,_ in cells]==[4,4,9001,9006,9001]
+    return {'cells':cells,'tupleHash':whole.upper()}
+
 def main():
     p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--verify-commit-reference',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
@@ -148,9 +183,25 @@ def main():
             h.check(trial['B']==observed['R'] and trial['A']==trial['C'] and can_repeat_commit(transition) and transition['newUnitTypes']==result['transition']['newUnitTypes'],'actual second transaction commits independently witnessed same physical class and exact committed IDs')
             h.check(lab.catalog(dst,CASE.name)==lab.catalog(src,CASE.name) and lab.no_defaults(dst,CASE.name) and lab.all_rows(dst,CASE.name)==(),'native exact required suffix, empty target, source rows not copied')
             post=lab.state_columns(dst,names)
+            future={}
+            result['commitReference']['futureProbe']=future
             lab.reject(dst,lab.batch(f'INSERT INTO {t}(id,keep) VALUES(17,NULL);'),OWNER,'515')
-            expected=lab.future_witness(src,CASE);actual=lab.future_witness(dst,CASE,True)
-            h.check(bool(re.fullmatch('[0-9A-Fa-f]{64}',expected)) and expected==actual and lab.state_columns(dst,names)==post and parse_stages(lab.login(dst,stage_query(lab,'C')),('C',))['C']==trial['C'],'native future omission rejected, complete >8 KiB typed bytes equal source and rollback leaves exact committed empty heap')
+            omission=parse_stages(lab.login(dst,stage_query(lab,'C')),('C',))['C']
+            future['omission']={'native515':True,'targetStateExact':lab.state_columns(dst,names)==post,**compare_future_snapshot(trial['C'],omission)}
+            print('MAX REQUIRED EMPTY OMISSION '+json.dumps(future['omission'],sort_keys=True),flush=True)
+            h.check(future['omission']['targetStateExact'] and future['omission']['nativeIdentityAndCatalogExact'],'native future omission rejected with 515; exact committed native identities/catalogue/zero rows')
+            expected_raw=future_certificate(lab,src);actual_raw=future_certificate(lab,dst,True)
+            # Retain exact synthetic oracle output before parsing or assertions.
+            future['expectedCertificate']=expected_raw;future['actualCertificate']=actual_raw
+            inserted=parse_stages(lab.login(dst,stage_query(lab,'C')),('C',))['C']
+            future['insertRollback']={'targetStateExact':lab.state_columns(dst,names)==post,**compare_future_snapshot(trial['C'],inserted)}
+            try:
+                expected=parse_future_certificate(expected_raw);actual=parse_future_certificate(actual_raw)
+                future['payload']={'exact':actual==expected,'perCellExact':[a==b for a,b in zip(actual['cells'],expected['cells'])],'tupleHashExact':actual['tupleHash']==expected['tupleHash']}
+            except AssertionError:future['payload']={'exact':False,'certificateMalformed':True}
+            print('MAX REQUIRED EMPTY FUTURE '+json.dumps(future,sort_keys=True),flush=True)
+            h.check(future['payload']['exact'],'native complete typed explicit tuple including >8000 bytes per MAX equals independent source lengths, per-cell hashes and combined hash')
+            h.check(future['insertRollback']['targetStateExact'] and future['insertRollback']['nativeIdentityAndCatalogExact'],'future insert rollback retains exact empty native target catalog/ACL/heap and allocation unit identities; mutable page counts observed separately')
             h.check(lab.state_columns(src,names)==source_state and lab.state_columns(backup,names)==restored and source==parse_stages(lab.login(src,stage_query(lab,'S')),('S',))['S'] and restore==parse_stages(lab.login(backup,stage_query(lab,'B')),('B',))['B'],'source/restore remain independently unchanged after optional actual commit probe')
             result['commitReference']['verified']=True
         result['referenceComplete']=True
