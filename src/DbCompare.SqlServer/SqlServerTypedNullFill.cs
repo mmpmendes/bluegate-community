@@ -235,7 +235,7 @@ FROM sys.sequences ORDER BY object_id FOR JSON PATH,INCLUDE_NULL_VALUES;
         Need(src!=writer&&st.Connection==src&&wt.Connection==writer&&wt.IsolationLevel==IsolationLevel.Serializable,"typed_null_fill_transaction");
         var a=await SqlServerNativeDirectNullability.Read(src,st,p,r.Native.SourceCatalog,p.After,token,fillStatistics:true);
         var b=await SqlServerNativeDirectNullability.Read(writer,wt,p,post?p.ExpectedTarget:r.Native.TargetCatalog,post?p.After:p.Before,token,fillStatistics:true);
-        Need(a is not null&&b is not null,"typed_null_fill_boundary_unobserved");
+        if(a is null||b is null)throw new PlanBlockedException("typed_null_fill_boundary_unobserved","Exact separately confirmed typed existing DEFAULT fill evidence unavailable.");
         Need(SqlServerNativeDirectNullability.Same(r.Native.Source,a)&&SqlServerDirectNullabilityContract.WriterMatches(r.Native.Contract,b!.Acl,post),"typed_null_fill_boundary_identity");
         Need(post?SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,r.Native.Target.PhysicalInventory,b.PhysicalInventory):
             updated?SqlServerNativeDirectNullability.PhysicalAfterExistingFillUpdate(p,r.Native.Target.PhysicalInventory,b.PhysicalInventory):r.Native.Target.PhysicalInventory==b.PhysicalInventory,
