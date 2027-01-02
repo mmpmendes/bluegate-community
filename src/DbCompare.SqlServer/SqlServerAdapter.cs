@@ -551,8 +551,10 @@ ORDER BY s.name,t.name;
         bool ProvenVersion(CatalogSnapshot c)=>c.CoverageLimits.Any(x=>x is "SQL Server catalog major version: 16" or "SQL Server catalog major version: 17");
         var proven=ProvenVersion(ac)&&ProvenVersion(bc);
         var mixedExtra=proven?SqlServerMixedAdditionalSuffixReview.Groups(ac,bc):[];
+        var mixedMax=proven?SqlServerMixedMaxSuffixReview.Groups(ac,bc):[];
+        var mixedMaxTables=mixedMax.Select(g=>g.Table.Id).ToHashSet(StringComparer.Ordinal);
         var mixedExtraColumns=mixedExtra.SelectMany(g=>g.Columns.Select(c=>(c.Id,Group:g))).ToDictionary(x=>x.Id,x=>x.Group,StringComparer.Ordinal);
-        foreach(var group in mixedExtra.Where(g=>g.Proposal is not null))
+        foreach(var group in mixedExtra.Where(g=>g.Proposal is not null||mixedMaxTables.Contains(g.Table.Id)))
         {
             explained.Add(group.Table.Id);foreach(var c in group.Defaults)explained.Add(c.Id);
         }
@@ -666,11 +668,12 @@ ORDER BY s.name,t.name;
             }
             if(mixedExtraColumns.TryGetValue(id,out var mixedExtraGroup))
             {
-                bool exact=mixedExtraGroup.Proposal is not null;
-                diffs.Add(new(id,key,action,"-- Mixed finite/additional native ordered suffix: select all missing columns together.",b?.Definition,exact,
+                bool max=mixedMaxTables.Contains(mixedExtraGroup.Table.Id);
+                bool exact=mixedExtraGroup.Proposal is not null||max;
+                diffs.Add(new(id,key,action,max?"-- Exact mixed MAX native suffix: select all five missing columns together; separate physical effect proof required.":"-- Mixed finite/additional native ordered suffix: select all missing columns together.",b?.Definition,exact,
                     exact?null:"Mixed native suffix requires its complete independently qualified typed contract; MAX and other unproved shapes remain blocked.",[],
                     exact?[Risk.Locking,Risk.Dependency,Risk.Security]:[Risk.Locking,Risk.Dependency,Risk.Security,Risk.Unsupported],null,
-                    exact?SqlServerMixedAdditionalSuffixReview.DraftLabel:null));
+                    max?SqlServerMixedMaxSuffixReview.DraftLabel:exact?SqlServerMixedAdditionalSuffixReview.DraftLabel:null));
                 continue;
             }
             if(mixedDefaultColumns.Contains(id))
@@ -1262,6 +1265,8 @@ ORDER BY s.name,t.name;
     public async Task<ExportPlan> ExportAsync(Endpoint source,Endpoint target,SelectionRequest selection,CancellationToken cancellationToken)
     {
         var state=await BuildState(source,target,cancellationToken);
+        if(selection.HistoricalDefaultIntent is not null&&SqlServerMixedMaxSuffixReview.Owns(state.Report,selection.ObjectIds))
+            throw new PlanBlockedException("mixed_max_selection","Alternate historical intent cannot split the mixed MAX suffix.");
         if(selection.HistoricalDefaultIntent is not null)
         {
             var reviewed=SqlServerNullableWithValuesReview.Plan(state.Report,selection,state.SourceDrop,state.TargetDrop);
@@ -1336,6 +1341,8 @@ ORDER BY s.name,t.name;
             var fresh=await SqlServerNamedCheckTableApply.Capture(a,b,state.Report,state.SourceDrop,state.TargetDrop,cancellationToken);
             if(SqlServerNamedCheckTableApply.SameReview(checkedTable,fresh))SqlServerNamedCheckTableApply.RememberPlan(plan,checkedTable);
         }
+        if(stable&&SqlServerMixedMaxSuffixReview.IsScope(plan))
+            return await SqlServerMixedMaxSuffixReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerMixedAdditionalSuffixReview.IsScope(plan))
             return await SqlServerMixedAdditionalSuffixReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerMultiDefaultAppendReview.IsScope(plan))
@@ -1366,6 +1373,11 @@ ORDER BY s.name,t.name;
     }
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)
     {
+        if(SqlServerMixedMaxSuffixReview.Owns(state.Report,selection.ObjectIds))
+        {
+            if(selection.HistoricalDefaultIntent is not null)throw new PlanBlockedException("mixed_max_selection","Alternate historical intent cannot split the mixed MAX suffix.");
+            return SqlServerMixedMaxSuffixReview.Plan(state.Report,selection,Planning.CloseSelection(state.Report,selection),state.SourceDrop,state.TargetDrop);
+        }
         if(SqlServerMixedAdditionalSuffixReview.Owns(state.Report,selection.ObjectIds))
         {
             if(selection.HistoricalDefaultIntent is not null)throw new PlanBlockedException("mixed_extra_selection","Alternate historical intent cannot split the mixed native suffix.");

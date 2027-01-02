@@ -106,8 +106,18 @@ def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup,sourc
             h.check(lab.state_columns(dst,names)==initial and native_stage(lab,dst,c,'B')==before,'gap and singleton selection refuse without any native state change')
             if c.name=='bg_mixed_extra_max' or gap:
                 if c.name=='bg_mixed_extra_max':
-                    h.check(all(not x['selectable'] for x in rows.values()),'MAX compound every missing column blocked; no finite singleton fallback')
-                    refused(api,h,ids,writer,'unsupported MAX mixed complete suffix')
+                    if any(x['selectable'] for x in rows.values()):
+                        # Native MAX size eligibility is not inferable from
+                        # identical catalogue metadata. The separate MAX
+                        # scope may show a guarded draft but small data must
+                        # never produce an executable specification.
+                        status,result,p,r=preview(api,ids)
+                        h.check(all(x['selectable'] for x in rows.values()) and status==202 and result['state']=='complete' and p is not None and r is not None and
+                            all(x['selectionGranularity']=='Catalog-verified mixed MAX native suffix (application-only review)' for x in p['changes']) and
+                            set(p['included'])==set(ids) and p['script']==expected_display(c).replace('mixed finite/additional native suffix review','mixed MAX native suffix review') and
+                            r['eligible'] is False and r.get('ddl') is None,'small same-catalogue MAX source produces only exact distinct guarded MAX draft, no finite singleton fallback')
+                    else:h.check(all(not x['selectable'] for x in rows.values()),'unqualified mixed MAX shape blocked')
+                    refused(api,h,ids,writer,'unsupported small MAX mixed complete suffix')
                 state='blocked'
             else:
                 stage='exact normal review'

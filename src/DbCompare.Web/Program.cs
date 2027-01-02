@@ -117,6 +117,10 @@ record DataRequest(string Schema, string Table, string[]? Key, bool AllowLocking
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 record ApplyRequest(string RevisionId,string ReviewHash,string PlanHash,string Confirmation,string? DestructiveConfirmation,bool BackupConfirmed,bool Reviewed,bool MaintenanceConfirmed,string Writer,bool ExistingRowsDefaultConfirmed=false,bool ExistingRowsConfirmed=false,bool PhysicalRewriteConfirmed=false,string? SqlIntegerDefaultEffectSha256=null,int? SqlIntegerDefaultHistoricalRows=null,string? SqlMultiDefaultAppendEffectSha256=null,int? SqlMultiDefaultAppendHistoricalRows=null,long? SqlMultiDefaultAppendRequiredCells=null,string? SqlTypedDefaultEffectSha256=null,int? SqlTypedDefaultHistoricalRows=null,string? SqlNativeFillEffectSha256=null,int? SqlNativeFillNullCount=null,string? SqlAdditionalDefaultEffectSha256=null,int? SqlAdditionalDefaultHistoricalRows=null)
 {
+    public string? SqlMixedMaxSuffixEffectSha256{get;init;}
+    public int? SqlMixedMaxSuffixHistoricalRows{get;init;}
+    public long? SqlMixedMaxSuffixRequiredCells{get;init;}
+    public string? SqlMixedMaxSuffixPhysicalEffectSha256{get;init;}
     public string? SqlMixedAdditionalSuffixEffectSha256{get;init;}
     public int? SqlMixedAdditionalSuffixHistoricalRows{get;init;}
     public long? SqlMixedAdditionalSuffixRequiredCells{get;init;}
@@ -675,7 +679,7 @@ sealed class Workspace
         if(ddlSpec is null&&planValue is ExportPlan pgPreservePlan&&PostgreSqlAdapter.IsPreserveHistoryDefaultWebScope(pgPreservePlan))
             reason=PostgreSqlAdapter.CapturedPreserveHistoryDefaultEffect(pgPreservePlan) is null?"Explicit preserve-historical-NULL review is closed; complete native reader evidence unavailable. No execution.":
                 "Explicit PostgreSQL preserve historical NULL read-only review: exact historical row effect observed, native and normal Web execution admission remain closed.";
-        var existingRowsEffect=ddlSpec?.SqlNullableWithValues?.Effect??(planValue is ExportPlan withValuesPlan?SqlServerNullableWithValuesReview.CapturedEffect(withValuesPlan):null)??ddlSpec?.SqlNativeFill?.Effect??ddlSpec?.SqlAdditionalDefault?.Effect??ddlSpec?.SqlTypedDefault?.Effect??ddlSpec?.SqlMixedAdditionalSuffix?.Effect??ddlSpec?.SqlMultiDefaultAppend?.Effect??ddlSpec?.SqlIntegerDefault?.Effect??(sqlFill is not null?sqlFill.Effect:fill is not null?fill.Effect:planValue is ExportPlan requiredPlan&&report is ComparisonReport requiredReport
+        var existingRowsEffect=ddlSpec?.SqlNullableWithValues?.Effect??(planValue is ExportPlan withValuesPlan?SqlServerNullableWithValuesReview.CapturedEffect(withValuesPlan):null)??ddlSpec?.SqlNativeFill?.Effect??ddlSpec?.SqlAdditionalDefault?.Effect??ddlSpec?.SqlTypedDefault?.Effect??ddlSpec?.SqlMixedMaxSuffix?.Effect??ddlSpec?.SqlMixedAdditionalSuffix?.Effect??ddlSpec?.SqlMultiDefaultAppend?.Effect??ddlSpec?.SqlIntegerDefault?.Effect??(sqlFill is not null?sqlFill.Effect:fill is not null?fill.Effect:planValue is ExportPlan requiredPlan&&report is ComparisonReport requiredReport
             ?SqlServerAddRequiredDefaultApply.ExistingRowsEffect(requiredPlan,requiredReport):null);
         if(ddlSpec?.PgScalarWiden is {} scalarWiden)existingRowsEffect=scalarWiden.RewriteEffect;
         if(ddlSpec?.PgRequiredDefaultProduct is {} pgRequiredDefault)existingRowsEffect=pgRequiredDefault.ExistingRowsEffect;
@@ -736,6 +740,9 @@ sealed class Workspace
                 if(ddlSpec?.SqlNativeWidening is { } nativeWidening&&
                     !DdlApply.MatchesNativeWideningPhysical((ExportPlan)planValue,nativeWidening,a,b,ddlSpec.SqlNativeWideningEvidenceSha256))
                     throw new PlanBlockedException("native_widen_physical","Exact native widening review is not bound to physical endpoints.");
+                if(ddlSpec?.SqlMixedMaxSuffix is {} mixedMax&&
+                    !DdlApply.MatchesMixedMaxPhysical((ExportPlan)planValue,mixedMax,a,b,ddlSpec))
+                    throw new PlanBlockedException("mixed_max_physical","Exact mixed MAX native review not bound to independent physical endpoints and allocation effect.");
                 if(ddlSpec?.SqlMixedAdditionalSuffix is { } mixedExtra&&
                     !DdlApply.MatchesMixedExtraPhysical((ExportPlan)planValue,mixedExtra,a,b,ddlSpec.SqlMixedAdditionalSuffixEvidenceSha256))
                     throw new PlanBlockedException("mixed_extra_physical","Exact mixed native suffix review not bound to independent physical endpoints.");
@@ -919,11 +926,15 @@ sealed class Workspace
                     pgWider.ExpectedRewrite&&!r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("pg_scalar_widen_confirmation","Confirm the exact reviewed physical rewrite before dispatch.");
             if(!DdlApply.RewriteConsentAccepted(approval.Ddl,r.PhysicalRewriteConfirmed))
-                throw new PlanBlockedException("physical_rewrite_confirmation_required",(approval.Ddl?.SqlNativeFillPhysicalEffectRequired==true||approval.Ddl?.SqlNativeNullabilityPhysicalEffectRequired==true)?
+                throw new PlanBlockedException("physical_rewrite_confirmation_required",approval.Ddl?.SqlMixedMaxSuffixPhysicalEffectRequired==true?
+                    "Confirm the explicitly reviewed LOB and ROW_OVERFLOW additions in the original heap, partition and filegroup.":(approval.Ddl?.SqlNativeFillPhysicalEffectRequired==true||approval.Ddl?.SqlNativeNullabilityPhysicalEffectRequired==true)?
                     "Confirm the explicitly reviewed ROW_OVERFLOW allocation addition in the original heap, partition and filegroup.":
                     "Confirm the explicitly reviewed potential physical rewrite; unrelated operations do not accept this confirmation.");
             if(!DdlApply.NativeFillConsentAccepted(approval.Ddl,r.SqlNativeFillEffectSha256,r.SqlNativeFillNullCount,r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("native_existing_fill_confirmation","Confirm the exact historical NULL fill count and effect before dispatch.");
+            if(!DdlApply.MixedMaxConsentAccepted(approval.Ddl,r.SqlMixedMaxSuffixEffectSha256,r.SqlMixedMaxSuffixHistoricalRows,r.SqlMixedMaxSuffixRequiredCells,
+                r.SqlMixedMaxSuffixPhysicalEffectSha256,r.ExistingRowsConfirmed,r.PhysicalRewriteConfirmed))
+                throw new PlanBlockedException("mixed_max_effect_confirmation","Confirm the exact historical row/cell effect and independent physical MAX effect digest.");
             if(!DdlApply.MixedExtraConsentAccepted(approval.Ddl,r.SqlMixedAdditionalSuffixEffectSha256,r.SqlMixedAdditionalSuffixHistoricalRows,r.SqlMixedAdditionalSuffixRequiredCells,r.ExistingRowsConfirmed))
                 throw new PlanBlockedException("mixed_extra_effect_confirmation","Confirm the exact reviewed row count, required historical cell count and combined per-column effect digest.");
             if(!DdlApply.MultiDefaultConsentAccepted(approval.Ddl,r.SqlMultiDefaultAppendEffectSha256,r.SqlMultiDefaultAppendHistoricalRows,r.SqlMultiDefaultAppendRequiredCells,r.ExistingRowsConfirmed))

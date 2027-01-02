@@ -204,8 +204,20 @@ internal static class MixedAdditionalSuffixOffline
             P.ProjectMax(source,before,Table,ids) is null&&P.ProjectMax(Snap([id,n,maxSmall,Change(maxV,j=>j["collation_name"]=unicodeColl),maxNv,maxB,maxBit],maxDefs),before,Table,maxIds) is null,
             "MAX profile rejects gaps, duplicate, non-MAX and unproved codepage declaration");
         var maxWeb=SqlServerAdapter.CatalogOnly(maxSource,before,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",srcPhysical,dstPhysical);
-        Check(SqlServerMixedAdditionalSuffixReview.Groups(maxSource,before) is [{Proposal:null}]&&maxWeb.Report.Differences.Where(x=>maxIds.Contains(x.Id)).All(x=>!x.ExportSupported)&&
-            Blocked(maxWeb,Request(maxWeb,maxIds.ToArray())),"real adapter still owns and blocks complete MAX group before normal dispatch");
+        var maxWebPlan=SqlServerAdapter.PlanCatalog(maxWeb,Request(maxWeb,maxIds.Reverse().ToArray()));
+        Check(SqlServerMixedAdditionalSuffixReview.Groups(maxSource,before) is [{Proposal:null}]&&
+            SqlServerMixedMaxSuffixReview.Groups(maxSource,before) is [{Proposal:not null}]&&
+            maxWeb.Report.Differences.Where(x=>maxIds.Contains(x.Id)).Count()==5&&
+            maxWeb.Report.Differences.Where(x=>maxIds.Contains(x.Id)).All(x=>x.ExportSupported&&x.SelectionGranularity==SqlServerMixedMaxSuffixReview.DraftLabel)&&
+            !maxWeb.Report.Differences.Any(x=>x.Key==Table||maxDefs.Any(d=>d.Id==x.Id))&&
+            maxWebPlan.Script.Contains(closedMax!.Sql)&&SqlServerMixedMaxSuffixReview.IsScope(maxWebPlan)&&
+            SqlServerMixedMaxSuffixReview.Prepare(maxWebPlan,maxWeb.Report) is null&&!SqlServerMixedMaxSuffixReview.GateReady&&
+            SqlServerMixedAdditionalSuffixReview.Prepare(maxWebPlan,maxWeb.Report) is null,
+            "complete MAX profile has separate guarded Web draft but no generic/native dispatch before actual qualification");
+        Check(Blocked(maxWeb,Request(maxWeb,maxIds.Skip(1).ToArray()))&&Blocked(maxWeb,Request(maxWeb,maxIds[0]))&&
+            Blocked(maxWeb,Request(maxWeb,maxDefs[0].Id))&&Blocked(maxWeb,Request(maxWeb,Table.Id))&&
+            Blocked(maxWeb,Request(maxWeb,maxIds.ToArray()) with{HistoricalDefaultIntent=HistoricalDefaultIntents.FillNewNullableRowsWithDefault}),
+            "MAX gap, singleton, DEFAULT, parent or alternate intent cannot split group");
         var maxMeta=closedMax!.All.Select(c=>{
             var ex=c.Extra;var finiteShape=c.FiniteShape;int code=ex?.SystemTypeId??finiteShape!.SystemTypeId;
             return new A.NativeMetadata(16,c.Ordinal,code,code,ex?.CatalogBytes??finiteShape!.Bytes,ex?.Precision??finiteShape!.Precision,ex?.Scale??finiteShape!.Scale,c.Nullable,
