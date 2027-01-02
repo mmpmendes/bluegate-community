@@ -300,6 +300,31 @@ internal static class SqlServerAppendNullableColumnsOffline
             SqlServerMultiDefaultAppend.HistoricalFailure(effect!,afterValues.SetItem(1,afterValues[1].SetItem(4,NativeScalarValue.Integer(1))))=="appended_native_value",
             "fixed group diagnostics distinguish missing rows/width, old tuple drift and new historical typed values");
 
+        // Pure digest fixture only: the native read/safety and opaque Web
+        // qualification are not fabricated. Reproduce the actual request
+        // reconstruction that canonicalizes selection on preview then Apply.
+        var digestState=State(mixed,before);var sortedIds=requestIds.Order(StringComparer.Ordinal).ToImmutableArray();
+        var unsortedIds=sortedIds.Reverse().ToImmutableArray();
+        var initialRequest=Request(digestState.Report,unsortedIds.ToArray());
+        var digestPlan=SqlServerAdapter.PlanCatalog(digestState,initialRequest);
+        var freshRequest=Request(digestState.Report,digestPlan.Requested.ToArray());
+        var initialProposal=SqlServerMultiDefaultAppend.Project(mixed,before,Table,initialRequest.ObjectIds)!;
+        var freshProposal=SqlServerMultiDefaultAppend.Project(mixed,before,Table,freshRequest.ObjectIds)!;
+        var baseProof=new SqlServerMultiDefaultAppend.Side(beforeSide with{Catalog=before},[],ModelJson.Hash("acl"),ModelJson.Hash("allocation"),effect!.Before,values);
+        var sourceProof=baseProof with{Native=srcSide with{Catalog=mixed}};
+        string Proof(SqlServerMultiDefaultAppend.Proposal proposal,SelectionRequest request,SqlServerMultiDefaultAppend.Side targetProof,SqlServerMultiDefaultAppend.RowReview rowProof)=>
+            SqlServerMultiDefaultAppend.ReviewDigest(proposal,digestState.Report,request,sourceProof,targetProof,rowProof);
+        var originalDigest=Proof(initialProposal,initialRequest,baseProof,effect);
+        Check(!initialRequest.ObjectIds.SequenceEqual(freshRequest.ObjectIds)&&freshRequest.ObjectIds.SequenceEqual(sortedIds)&&
+            ModelJson.Serialize(initialRequest.ObjectIds)!=ModelJson.Serialize(freshRequest.ObjectIds)&&
+            initialProposal.Digest==freshProposal.Digest&&initialProposal.Added.Select(x=>x.Column.Ordinal).SequenceEqual(freshProposal.Added.Select(x=>x.Column.Ordinal))&&
+            originalDigest==Proof(freshProposal,freshRequest,baseProof,effect),
+            "actual Web Plan canonicalizes arbitrary input ID order; fresh mixed digest retains exact canonical selection and native ordinal effects");
+        Check(originalDigest!=Proof(initialProposal,initialRequest with{ObjectIds=initialRequest.ObjectIds.RemoveAt(0)},baseProof,effect)&&
+            originalDigest!=Proof(initialProposal,initialRequest with{ObjectIds=initialRequest.ObjectIds.Add(initialRequest.ObjectIds[0])},baseProof,effect)&&
+            originalDigest!=Proof(initialProposal,initialRequest,baseProof with{SecuritySha256=ModelJson.Hash("changed acl")},effect)&&
+            originalDigest!=Proof(initialProposal,initialRequest,baseProof,effect with{ConfirmationSha256=ModelJson.Hash("changed effect")}),
+            "canonical digest does not ignore missing/duplicate IDs, ACL evidence or historical confirmation");
         var consent=new SqlServerMultiDefaultAppend.Consent(effect!.ConfirmationSha256,3,6,true,true,true,true);
         Check(SqlServerMultiDefaultAppend.Accepts(effect,consent)&&!SqlServerMultiDefaultAppend.Accepts(effect,consent with{RequiredHistoricalCells=5})&&
             !SqlServerMultiDefaultAppend.Accepts(effect,consent with{HistoricalEffectConfirmed=false})&&

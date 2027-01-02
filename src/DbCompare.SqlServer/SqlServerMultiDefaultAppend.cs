@@ -341,6 +341,15 @@ WHERE p.object_id=@oid ORDER BY p.index_id,p.partition_number,a.allocation_unit_
     static string Digest(Side s)=>ModelJson.Hash(ModelJson.Serialize(new{s.Native.Catalog.Fingerprint,s.Native.Physical.Identity,
         Objects=s.Native.Physical.Objects.OrderBy(x=>x.Key,Ordinal).Select(x=>x.Value),s.Native.Native,s.Defaults,s.SecuritySha256,s.AllocationSha256,s.Rows}));
     internal static bool Same(Side? a,Side? b)=>a is not null&&b is not null&&Digest(a)==Digest(b)&&SqlServerDropExport.SameObservation(a.Native.Physical,b.Native.Physical);
+    // Planning.CreatePlan commits to a canonical exact ID set (sorted by
+    // ordinal string comparer), while Project binds the selected SQL suffix
+    // and effects in observed native ordinal order. The fresh Web request
+    // uses plan.Requested, not the arbitrary arrival order of the initial
+    // request. Hash the complete ID array in the same canonical order; do
+    // not deduplicate, replace, widen or reorder native ordinal effects.
+    internal static string ReviewDigest(Proposal p,ComparisonReport report,SelectionRequest request,Side source,Side target,RowReview historical)=>
+        ModelJson.Hash(ModelJson.Serialize(new{p.Digest,report.SourceEndpoint,report.TargetEndpoint,
+            ObjectIds=request.ObjectIds.Order(Ordinal).ToImmutableArray(),Source=Digest(source),Target=Digest(target),historical.ConfirmationSha256}));
     internal static async Task<Review?> Capture(ComparisonReport report,SelectionRequest request,ObjectKey table,SqlConnection source,SqlTransaction st,
         SqlConnection target,SqlTransaction tt,CancellationToken token)
     {
@@ -354,7 +363,7 @@ WHERE p.object_id=@oid ORDER BY p.index_id,p.partition_number,a.allocation_unit_
         if(a is null||b is null||!SqlServerDropExport.Distinct(a.Native.Physical.Identity,b.Native.Physical.Identity)||
             a.Native.Physical.Identity!.Database!=report.SourceEndpoint.Database||b.Native.Physical.Identity!.Database!=report.TargetEndpoint.Database||
             ReviewRows(p,b.Values) is not {} historical)return null;
-        var digest=ModelJson.Hash(ModelJson.Serialize(new{p.Digest,report.SourceEndpoint,report.TargetEndpoint,request.ObjectIds,Source=Digest(a),Target=Digest(b),historical.ConfirmationSha256}));
+        var digest=ReviewDigest(p,report,request,a,b,historical);
         return new(p,a,b,historical,digest);
     }
     internal static bool After(Review r,Side? side)=>AfterFailure(r,side) is null;
