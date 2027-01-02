@@ -154,6 +154,22 @@ SELECT ISNULL((SELECT stats_id,name,auto_created,user_created,no_recompute,has_f
         }
         catch(Exception e) when(e is System.Text.Json.JsonException or InvalidOperationException or ArgumentException){return false;}
     }
+    internal static string PhysicalAfterMismatch(SqlServerDirectNullabilityContract.Proposal p,string before,string after)
+    {
+        try
+        {
+            var a=System.Text.Json.JsonSerializer.Deserialize<string[]>(before);var b=System.Text.Json.JsonSerializer.Deserialize<string[]>(after);
+            if(a is not {Length:8}||b is not {Length:8})return "inventory";
+            var old=JsonNode.Parse(a[1])!.AsArray();var next=JsonNode.Parse(b[1])!.AsArray();var ix=p.Before.Single(c=>c.Key==p.Column).Ordinal-1;
+            if(ix<0||ix>=old.Count||old.Count!=next.Count||old[ix]?["is_nullable"]?.GetValue<bool>()!=p.Before[ix].Nullable||
+                next[ix]?["is_nullable"]?.GetValue<bool>()!=p.After[ix].Nullable)return "column_nullability";
+            old[ix]!["is_nullable"]=p.After[ix].Nullable;
+            if(!JsonNode.DeepEquals(old,next))return "columns";
+            string[] labels=["table","columns","components","indexes","partitions","allocation","index_columns","statistics"];
+            return string.Join("_",Enumerable.Range(0,8).Where(j=>j!=1&&a[j]!=b[j]).Select(j=>labels[j]));
+        }
+        catch(Exception e) when(e is System.Text.Json.JsonException or InvalidOperationException or ArgumentException){return "inventory";}
+    }
     internal static async Task<Review?> Capture(ComparisonReport report,SelectionRequest request,ObjectKey column,SqlConnection src,SqlTransaction st,
         SqlConnection target,SqlTransaction tt,CancellationToken token)
     {
