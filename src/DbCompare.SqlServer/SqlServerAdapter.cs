@@ -550,6 +550,12 @@ ORDER BY s.name,t.name;
         // the entire export engine. Never infer native DDL for an inventory delta.
         bool ProvenVersion(CatalogSnapshot c)=>c.CoverageLimits.Any(x=>x is "SQL Server catalog major version: 16" or "SQL Server catalog major version: 17");
         var proven=ProvenVersion(ac)&&ProvenVersion(bc);
+        var mixedExtra=proven?SqlServerMixedAdditionalSuffixReview.Groups(ac,bc):[];
+        var mixedExtraColumns=mixedExtra.SelectMany(g=>g.Columns.Select(c=>(c.Id,Group:g))).ToDictionary(x=>x.Id,x=>x.Group,StringComparer.Ordinal);
+        foreach(var group in mixedExtra.Where(g=>g.Proposal is not null))
+        {
+            explained.Add(group.Table.Id);foreach(var c in group.Defaults)explained.Add(c.Id);
+        }
         var mixedDefault=proven?SqlServerMultiDefaultAppendReview.Candidates(ac,bc):new Dictionary<string,SqlServerMultiDefaultAppend.Proposal>(StringComparer.Ordinal);
         var mixedDefaultColumns=mixedDefault.Values.SelectMany(x=>x.Added).Select(x=>x.Column.Key.Id).ToHashSet(StringComparer.Ordinal);
         foreach(var p in mixedDefault.Values)
@@ -656,6 +662,15 @@ ORDER BY s.name,t.name;
             {
                 diffs.Add(new(id,key,action,a.Definition,b?.Definition,false,SqlServerTypedLiteralDefault.RequiredVarCharTrailingSpaceReason,[],
                     [Risk.Locking,Risk.Dependency,Risk.Security,Risk.Unsupported]));
+                continue;
+            }
+            if(mixedExtraColumns.TryGetValue(id,out var mixedExtraGroup))
+            {
+                bool exact=mixedExtraGroup.Proposal is not null;
+                diffs.Add(new(id,key,action,"-- Mixed finite/additional native ordered suffix: select all missing columns together.",b?.Definition,exact,
+                    exact?null:"Mixed native suffix requires its complete independently qualified typed contract; MAX and other unproved shapes remain blocked.",[],
+                    exact?[Risk.Locking,Risk.Dependency,Risk.Security]:[Risk.Locking,Risk.Dependency,Risk.Security,Risk.Unsupported],null,
+                    exact?SqlServerMixedAdditionalSuffixReview.DraftLabel:null));
                 continue;
             }
             if(mixedDefaultColumns.Contains(id))
@@ -1321,6 +1336,8 @@ ORDER BY s.name,t.name;
             var fresh=await SqlServerNamedCheckTableApply.Capture(a,b,state.Report,state.SourceDrop,state.TargetDrop,cancellationToken);
             if(SqlServerNamedCheckTableApply.SameReview(checkedTable,fresh))SqlServerNamedCheckTableApply.RememberPlan(plan,checkedTable);
         }
+        if(stable&&SqlServerMixedAdditionalSuffixReview.IsScope(plan))
+            return await SqlServerMixedAdditionalSuffixReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerMultiDefaultAppendReview.IsScope(plan))
             return await SqlServerMultiDefaultAppendReview.Qualify(plan,a,b,cancellationToken);
         if(stable&&SqlServerAdditionalDefaultReview.IsScope(plan))
@@ -1349,6 +1366,11 @@ ORDER BY s.name,t.name;
     }
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)
     {
+        if(SqlServerMixedAdditionalSuffixReview.Owns(state.Report,selection.ObjectIds))
+        {
+            if(selection.HistoricalDefaultIntent is not null)throw new PlanBlockedException("mixed_extra_selection","Alternate historical intent cannot split the mixed native suffix.");
+            return SqlServerMixedAdditionalSuffixReview.Plan(state.Report,selection,Planning.CloseSelection(state.Report,selection),state.SourceDrop,state.TargetDrop);
+        }
         if(selection.HistoricalDefaultIntent is not null)
             return SqlServerNullableWithValuesReview.Plan(state.Report,selection,state.SourceDrop,state.TargetDrop);
         var selected=Planning.CloseSelection(state.Report,selection);

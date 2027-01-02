@@ -37,6 +37,7 @@ NativeFillClosedWebTests.Run(assembly);
 TypedDefaultClosedWebTests.Run(assembly);
 AdditionalDefaultClosedWebTests.Run(assembly);
 MultiDefaultClosedWebTests.Run(assembly);
+MixedAdditionalSuffixClosedWebTests.Run(assembly);
 PgNullableAppendWebPolicyTests.Run();
 PgScalarWidenWebPolicyTests.Run();
 PgRequiredDefaultProductPolicyTests.Run();

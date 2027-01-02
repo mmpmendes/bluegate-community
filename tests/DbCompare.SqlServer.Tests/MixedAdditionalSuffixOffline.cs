@@ -101,6 +101,32 @@ internal static class MixedAdditionalSuffixOffline
         var srcPhysical=Physical("src","172.18.0.2",101);var dstPhysical=Physical("dst","172.18.0.3",102);
         Check(N.Describe(source,before,Table,ids,srcPhysical,dstPhysical) is not null&&N.Describe(source,before,Table,ids,srcPhysical,srcPhysical) is null,
             "physical endpoint distinctness mandatory before native proof");
+        var web=SqlServerAdapter.CatalogOnly(source,before,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",srcPhysical,dstPhysical);
+        SelectionRequest Request(SqlServerAdapter.State st,params string[] selected)=>new(st.Report.SourceFingerprint,st.Report.TargetFingerprint,selected.ToImmutableArray(),false,false,st.Report.SourceEndpoint,st.Report.TargetEndpoint);
+        bool Blocked(SqlServerAdapter.State st,SelectionRequest r){try{_=SqlServerAdapter.PlanCatalog(st,r);return false;}catch(PlanBlockedException){return true;}}
+        var groups=SqlServerMixedAdditionalSuffixReview.Groups(source,before);
+        Check(groups is [{Proposal:not null}]&&groups[0].Columns.Length==8&&groups[0].Defaults.Length==7&&
+            web.Report.Differences.Where(x=>ids.Contains(x.Id)).Count()==8&&web.Report.Differences.Where(x=>ids.Contains(x.Id)).All(x=>x.ExportSupported&&x.SelectionGranularity==SqlServerMixedAdditionalSuffixReview.DraftLabel)&&
+            !web.Report.Differences.Any(x=>x.Key==Table||defaults.Any(d=>d.Id==x.Id)),
+            "actual comparison owns whole mixed suffix and folds every named DEFAULT into the typed group");
+        var webPlan=SqlServerAdapter.PlanCatalog(web,Request(web,ids.Reverse().ToArray()));
+        Check(webPlan.Changes.Length==8&&webPlan.Script.Contains("Application-only review")&&webPlan.Script.Contains(p!.Sql)&&
+            !SqlServerMixedAdditionalSuffixReview.WebQualified&&SqlServerMixedAdditionalSuffixReview.IsScope(webPlan)&&
+            SqlServerMixedAdditionalSuffixReview.Prepare(webPlan,web.Report) is null,
+            "actual mixed native guarded preview, closed independent Web gate and no generic execution");
+        Check(Blocked(web,Request(web,ids.Skip(1).ToArray()))&&Blocked(web,Request(web,ids[0]))&&Blocked(web,Request(web,defaults[0].Id))&&
+            Blocked(web,Request(web,Table.Id))&&Blocked(web,Request(web,ids.ToArray()) with{HistoricalDefaultIntent=HistoricalDefaultIntents.FillNewNullableRowsWithDefault}),
+            "gap, partial, DEFAULT-only, whole parent, and alternate historical intent cannot split group");
+        var maxState=SqlServerAdapter.CatalogOnly(Snap([id,n,fi,max],[defaults[0]]),before,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",srcPhysical,dstPhysical);
+        Check(SqlServerMixedAdditionalSuffixReview.Groups(maxState.Report.Source,before) is [{Proposal:null}]&&
+            maxState.Report.Differences.Where(d=>d.Id==fi.Id||d.Id==max.Id).All(d=>!d.ExportSupported)&&
+            Blocked(maxState,Request(maxState,fi.Id))&&Blocked(maxState,Request(maxState,fi.Id,max.Id)),
+            "MAX compound is owned but unqualified; no finite singleton or mixed dispatch fallback");
+        var plainState=SqlServerAdapter.CatalogOnly(Snap([id,n,plainFinite,plainExtra,plainText]),before,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",srcPhysical,dstPhysical);
+        var plainPlan=SqlServerAdapter.PlanCatalog(plainState,Request(plainState,plainText.Id,plainExtra.Id,plainFinite.Id));
+        Check(plainPlan.Script.Contains(plain!.Sql)&&plainPlan.Changes.Length==3&&SqlServerMixedAdditionalSuffixReview.Prepare(plainPlan,plainState.Report)is null&&
+            SqlServerMixedAdditionalSuffixReview.Groups(Snap([id,n,plainFinite]),before).IsEmpty,
+            "plain mixed complete group stays closed without affecting homogeneous finite lane");
         (G.Side Graph,ImmutableArray<N.NativeMeta> Meta,ImmutableArray<N.NativeDefault> Defs) Native(bool full)
         {
             var entries=full?p!.All:p!.Old;int tableId=full?101:102;var physical=full?srcPhysical:dstPhysical;

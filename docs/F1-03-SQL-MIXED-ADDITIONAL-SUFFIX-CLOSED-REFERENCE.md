@@ -31,3 +31,50 @@ BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_SQL_MIXED_ADDITIONAL_SUFFIX_NATIVE_ONLY=1
 ```
 
 Repeat separately for `bg_mixed_extra_plain`, `bg_mixed_extra_max` (intentional closed negative), and `--case bg_mixed_extra_scalar --gap-negative` (partial selection refused). The fixture uses explicit fixed table/column/type/literal manifest, independent native byte/ordinal/default/layout oracle and an actual restored backup. It verifies all future omission/DEFAULT/explicit/NULL probes after synthetic commit, with rollback. If the engine yields different native evidence, keep the counterexample; don't weaken the scope. Runtime proof not yet run. Normal Web binding and admission, existing additional/finite mixed old-prefix variants, MAX compound layout and explicit historical WITH VALUES composition are separate recuts, not established by this preparation.
+
+## Normal Web binding prepared, admissions still closed
+
+The independent mixed-native review owns the entire recognized mixed
+finite/additional suffix, including an unqualified mixed MAX shape. Only
+the exact whole non-MAX proposal can generate the application-only guarded
+artifact; a table/constraint-only selection, singleton, gap, altered
+historical intent, or unsupported MAX group cannot reach the generic
+writer. The separate Web route recaptures source/target native evidence,
+seals the complete proposal/selection and row/cell effect, and exposes
+each historical literal/NULL and future DEFAULT in its normal review.
+The opaque execution spec binds the independent native evidence digest,
+effect SHA-256, exact row/required-cell counts and typed per-column effects.
+Required literals demand explicit confirmation; the plain nullable group
+must echo its exact count/digest but reject false historical-fill
+acknowledgment. Old finite-only and additional-only writers retain their
+own scopes and consent fields.
+
+The writer requires separate legitimate credentials, backup/maintenance,
+unchanged physical endpoints and metadata, fresh identical native
+evidence, and single-use review. The native witness is checked under its
+actual serializable writer lock and again immediately at the command
+boundary. The ordinary transaction observes exact native postconditions
+before commit and independently re-observes the target after commit or
+rollback; missing rollback evidence gives unknown, never success.
+
+Dedicated disposable normal Web fixture (same terms, pinned Release build,
+resource/inventory guards as native; no live proof in this preparation):
+
+```sh
+BLUEGATE_F1_SQL_MIXED_ADDITIONAL_SUFFIX_WEB_ONLY=1 python3 -B -u tests/security/sql_mixed_additional_suffix_normal_web.py --candidate "$PWD" --src "$(git rev-parse HEAD:src)" --mode closed
+```
+
+Only after both corresponding native proofs and an isolated candidate with
+both native and Web scope flags enabled, run `--mode admitted`. It expects
+commits from `bg_mixed_extra_scalar` and `bg_mixed_extra_plain`, always
+blocks `bg_mixed_extra_max` and partial/gapped selections, and checks
+backup/maintenance/reader, exact historical digest/count/effect and replay
+controls. Native values, default associations, all old tuple multiplicity,
+ACL/statistics/original allocations and source/restored backup are verified
+independently, as are future omission/DEFAULT/explicit/NULL probes with
+rollback. Use `--case bg_mixed_extra_scalar --gap-negative` to isolate gap
+refusal, and `--mode admitted --case bg_mixed_extra_scalar --late-negative`
+for a real intervening existing-row update after review; it must reject
+with zero changes and preserve the legitimate late row. No native or Web
+gate is opened by this preparation; no claims for mixed MAX or new
+historical WITH VALUES composition.

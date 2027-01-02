@@ -26,6 +26,13 @@ sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,Immuta
     [property:System.Text.Json.Serialization.JsonIgnore] SqlServerNativeWideningExecution? SqlNativeWidening=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlNativeWideningEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? SqlNativeWideningRewriteRequired=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] SqlServerMixedAdditionalSuffixExecution? SqlMixedAdditionalSuffix=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlMixedAdditionalSuffixEvidenceSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlMixedAdditionalSuffixEffectSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? SqlMixedAdditionalSuffixHistoricalRows=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] long? SqlMixedAdditionalSuffixRequiredCells=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? SqlMixedAdditionalSuffixHistoryRequired=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ImmutableArray<SqlServerMultiDefaultEffectItem>? SqlMixedAdditionalSuffixEffects=null,
     [property:System.Text.Json.Serialization.JsonIgnore] SqlServerMultiDefaultAppendExecution? SqlMultiDefaultAppend=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlMultiDefaultAppendEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlMultiDefaultAppendEffectSha256=null,
@@ -294,6 +301,33 @@ static class DdlApply
         execution.MatchesPlan(plan)&&evidence==execution.EvidenceSha256&&execution.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
 
     internal static bool RewriteConsentAccepted(DdlExecutionSpec? spec,bool confirmed)=>confirmed==(spec?.SqlNativeWideningRewriteRequired==true||spec?.SqlNativeFillPhysicalEffectRequired==true||spec?.SqlNativeNullabilityPhysicalEffectRequired==true);
+    internal static bool MatchesMixedExtraPhysical(ExportPlan plan,SqlServerMixedAdditionalSuffixExecution execution,PhysicalDatabase a,PhysicalDatabase b,string? evidence)=>
+        execution.MatchesPlan(plan)&&evidence==execution.EvidenceSha256&&execution.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
+
+    internal static bool MixedExtraConsentAccepted(DdlExecutionSpec? spec,string? hash,int? rows,long? cells,bool confirmed)
+    {
+        if(spec?.SqlMixedAdditionalSuffixHistoryRequired is null)return hash is null&&rows is null&&cells is null;
+        return spec.SqlMixedAdditionalSuffixEffectSha256 is {Length:64} effect&&spec.SqlMixedAdditionalSuffixHistoricalRows is int count&&count>=0&&
+            spec.SqlMixedAdditionalSuffixRequiredCells is long affected&&affected>=0&&spec.SqlMixedAdditionalSuffixEffects is { } effects&&!effects.IsDefaultOrEmpty&&
+            affected==(long)count*effects.Count(x=>!x.HistoricalNull)&&spec.SqlMixedAdditionalSuffixHistoryRequired==effects.Any(x=>!x.HistoricalNull)&&
+            hash==effect&&rows==count&&cells==affected&&confirmed==spec.SqlMixedAdditionalSuffixHistoryRequired.Value;
+    }
+
+    internal static DdlExecutionSpec MixedExtraSpec(SqlServerMixedAdditionalSuffixExecution mixed)=>
+        new(mixed.Sql,[new TableRef(mixed.Table.Schema,mixed.Table.Name)],
+            mixed.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+            RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,SqlMixedAdditionalSuffix:mixed,
+            SqlMixedAdditionalSuffixEvidenceSha256:mixed.EvidenceSha256,SqlMixedAdditionalSuffixEffectSha256:mixed.EffectSha256,
+            SqlMixedAdditionalSuffixHistoricalRows:mixed.HistoricalRows,SqlMixedAdditionalSuffixRequiredCells:mixed.RequiredHistoricalCells,
+            SqlMixedAdditionalSuffixHistoryRequired:mixed.RequiresHistoricalConfirmation,SqlMixedAdditionalSuffixEffects:mixed.Effects);
+    internal static bool MatchesMixedExtraSpec(DdlExecutionSpec spec,SqlServerMixedAdditionalSuffixExecution mixed)
+    {
+        var expected=MixedExtraSpec(mixed);
+        return spec with{Tables=expected.Tables,ExpectedDefinitions=expected.ExpectedDefinitions,SqlMixedAdditionalSuffixEffects=expected.SqlMixedAdditionalSuffixEffects}==expected&&
+            spec.Tables.SequenceEqual(expected.Tables)&&spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions)&&
+            spec.SqlMixedAdditionalSuffixEffects is {} items&&items.SequenceEqual(mixed.Effects);
+    }
+
     internal static bool MatchesMultiDefaultPhysical(ExportPlan plan,SqlServerMultiDefaultAppendExecution execution,PhysicalDatabase a,PhysicalDatabase b,string? evidence)=>
         execution.MatchesPlan(plan)&&evidence==execution.EvidenceSha256&&execution.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
 
@@ -348,6 +382,8 @@ static class DdlApply
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report,bool allowNullableGuidApply=true,
         PostgreSqlAdapter.NullFillReview? fill=null,SqlServerNullFillExecution? sqlFill=null,SqlServerExplicitAclNullability? explicitAcl=null)
     {
+        if(plan.Engine==Engine.SqlServer&&SqlServerMixedAdditionalSuffixReview.OwnsSelection(plan,report))
+            return fill is null&&sqlFill is null&&explicitAcl is null&&SqlServerMixedAdditionalSuffixReview.Prepare(plan,report) is {} mixedExtra?MixedExtraSpec(mixedExtra):null;
         if(PostgreSqlAdapter.IsPreserveHistoryDefaultWebScope(plan))
             return fill is null&&sqlFill is null&&explicitAcl is null&&PostgreSqlAdapter.PreparePgAdditionalDefaultWebExecution(plan,report) is {} preserve?PgAdditionalDefaultSpec(preserve):null;
         if(SqlServerNullableWithValuesReview.IsScope(plan))
@@ -1818,6 +1854,18 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
              !spec.ExpectedDefinitions.SequenceEqual(spec.NamedCheckTable.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)))||
              !spec.ExpectedAddedCoverage.SequenceEqual(spec.NamedCheckTable.ExpectedCoverage)))
             throw new PlanBlockedException("create_check_review_evidence","Named CHECK table review does not bind exact execution and namespace evidence");
+        if(SqlServerMixedAdditionalSuffixReview.IsScope(plan)!=(spec.SqlMixedAdditionalSuffix is not null)||
+            (spec.SqlMixedAdditionalSuffix is null)!=(spec.SqlMixedAdditionalSuffixEvidenceSha256 is null)||
+            spec.SqlMixedAdditionalSuffixEffectSha256!=spec.SqlMixedAdditionalSuffix?.EffectSha256||
+            spec.SqlMixedAdditionalSuffixHistoricalRows!=spec.SqlMixedAdditionalSuffix?.HistoricalRows||
+            spec.SqlMixedAdditionalSuffixRequiredCells!=spec.SqlMixedAdditionalSuffix?.RequiredHistoricalCells||
+            spec.SqlMixedAdditionalSuffixHistoryRequired!=spec.SqlMixedAdditionalSuffix?.RequiresHistoricalConfirmation||
+            (spec.SqlMixedAdditionalSuffixEffects is null)!=(spec.SqlMixedAdditionalSuffix is null)||
+            spec.SqlMixedAdditionalSuffix is {} mixedExtra&&
+            (!requiredReviewed||!requiredBackupConfirmed||!requiredMaintenanceConfirmed||!mixedExtra.Accepts(approvedRequiredEffect,requiredEffectConfirmed)||
+             plan.Engine!=Engine.SqlServer||!MatchesMixedExtraPhysical(plan,mixedExtra,reviewedSource,reviewedTarget,spec.SqlMixedAdditionalSuffixEvidenceSha256)||
+             !MatchesMixedExtraSpec(spec,mixedExtra)))
+            throw new PlanBlockedException("mixed_extra_review_evidence","Exact native mixed suffix, complete historical effect and approvals required.");
         if(SqlServerMultiDefaultAppendReview.IsScope(plan)!=(spec.SqlMultiDefaultAppend is not null)||
             (spec.SqlMultiDefaultAppend is null)!=(spec.SqlMultiDefaultAppendEvidenceSha256 is null)||
             spec.SqlMultiDefaultAppendEffectSha256!=spec.SqlMultiDefaultAppend?.EffectSha256||
@@ -1979,6 +2027,9 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         if(spec.Widening is not null&&!spec.Widening.MatchesFreshPlan(fresh))throw new PlanBlockedException("widening_review_evidence","Fresh widening evidence differs from the reviewed scope");
         if(spec.ClusteredPrimaryKey is not null&&!spec.ClusteredPrimaryKey.MatchesFreshPlan(fresh))throw new PlanBlockedException("clustered_review_evidence","Fresh clustered key evidence differs from review");
         if(spec.NamedCheckTable is not null&&!spec.NamedCheckTable.MatchesFreshPlan(fresh))throw new PlanBlockedException("create_check_review_evidence","Fresh CHECK table evidence differs from review");
+        if(SqlServerMixedAdditionalSuffixReview.IsScope(fresh)!=(spec.SqlMixedAdditionalSuffix is not null)||
+            spec.SqlMixedAdditionalSuffix is {} freshMixedExtra&&!freshMixedExtra.MatchesPlan(fresh))
+            throw new PlanBlockedException("mixed_extra_stale_review","Fresh complete mixed native suffix or row effect changed; recompare.");
         if(SqlServerMultiDefaultAppendReview.IsScope(fresh)!=(spec.SqlMultiDefaultAppend is not null)||
             spec.SqlMultiDefaultAppend is { } freshMixed&&!freshMixed.MatchesPlan(fresh))
             throw new PlanBlockedException("multi_default_stale_review","Fresh mixed DEFAULT append metadata, historical rows or physical evidence differs from review.");
@@ -2017,6 +2068,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         SqlServerNativeFillExecution.Witness? nativeFillWitness=null;
         SqlServerNativeNullabilityExecution.Witness? nativeNullabilityWitness=null;
         SqlServerNativeWideningWriter.Witness? nativeWidenWitness=null;
+        SqlServerMixedAdditionalSuffixNative.Witness? mixedExtraWitness=null;
         SqlServerMultiDefaultAppend.Witness? mixedDefaultWitness=null;
         SqlServerAdditionalDefaultExecution.Witness? additionalDefaultWitness=null;
         SqlServerTypedDefaultExecution.Witness? typedDefaultWitness=null;
@@ -2163,6 +2215,12 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     stage="native_widen_pre";
                     nativeWidenWitness=await nativeWiden.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
                         (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,physicalRewriteConfirmed,token);
+                }
+                if(spec.SqlMixedAdditionalSuffix is { } nativeMixedExtra)
+                {
+                    stage="mixed_extra_native_pre";
+                    mixedExtraWitness=await nativeMixedExtra.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
+                        (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,approvedRequiredEffect,requiredEffectConfirmed,token);
                 }
                 if(spec.SqlMultiDefaultAppend is { } nativeMixed)
                 {
@@ -2434,6 +2492,23 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 stage="nullable_with_values_native_command";token.ThrowIfCancellationRequested();sent=true;
                 await session.ExecuteApproved(sql,[],token);
             }
+            else if(spec.SqlMixedAdditionalSuffix is { } mixedExtraCommand)
+            {
+                stage="mixed_extra_native_boundary";
+                if(mixedExtraWitness is null)throw new PlanBlockedException("mixed_extra_witness","Exact locked mixed row witness required.");
+                DatabaseGuard.Check(sa,tb,await session.ActualIdentity(token));
+                if(await session.ActualPrincipal(token)!=principal||await session.ActualDatabasePrincipal(token)!=effectivePrincipal)
+                    throw new PlanBlockedException("principal_changed","Writer changed before mixed native suffix.");
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("stale_source","Source identity changed before mixed native suffix.");
+                await read.CheckDdlTriggerSafety(token);
+                var sql=await mixedExtraCommand.BeginDispatch(mixedExtraWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
+                    (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                if(sql!=spec.Sql)throw new PlanBlockedException("mixed_extra_command","Exact reviewed mixed native ADD differs.");
+                await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token,false);
+                stage="mixed_extra_native_command";token.ThrowIfCancellationRequested();
+                sent=true;await session.ExecuteApproved(sql,[],token);
+            }
             else if(spec.SqlAdditionalRequiredEmptyAppend is { } additionalRequiredEmptyCommand)
             {
                 stage="additional_required_empty_native_boundary";
@@ -2654,6 +2729,17 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     throw new PlanBlockedException("stale_source","Source catalog changed before native widening commit.");
                 await read.CheckDdlTriggerSafety(token);
                 await nativeWidenPost.VerifyAfter(nativeWidenWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
+                    (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+            }
+            if(spec.SqlMixedAdditionalSuffix is { } mixedExtraPost)
+            {
+                stage="mixed_extra_native_post";
+                if(mixedExtraWitness is null)throw new PlanBlockedException("mixed_extra_witness","Exact complete native mixed native suffix precondition unavailable.");
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)
+                    throw new PlanBlockedException("stale_source","Source changed before native mixed native suffix commit.");
+                await read.CheckDdlTriggerSafety(token);
+                await mixedExtraPost.VerifyAfter(mixedExtraWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
                     (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
             }
             if(spec.SqlMultiDefaultAppend is { } nativeMixedPost)
@@ -2882,6 +2968,16 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 await read.CheckDdlTriggerSafety(verifyToken);
                 await nativeWidenCommitted.VerifyCommitted(nativeWidenWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
             }
+            if(spec.SqlMixedAdditionalSuffix is { } mixedExtraCommitted)
+            {
+                stage="mixed_extra_native_committed";
+                if(mixedExtraWitness is null)throw new PlanBlockedException("mixed_extra_witness","Exact native mixed native suffix precondition unavailable.");
+                using var verifyTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));var verifyToken=verifyTimeout.Token;
+                await using var read=await DataSession.Open(target,true,verifyToken);
+                if(await read.ActualIdentity(verifyToken)!=tb)throw new PlanBlockedException("destination_identity","Destination changed during independent mixed native suffix verification.");
+                await read.CheckDdlTriggerSafety(verifyToken);
+                await mixedExtraCommitted.VerifyCommitted(mixedExtraWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
+            }
             if(spec.SqlMultiDefaultAppend is { } nativeMixedCommitted)
             {
                 stage="multi_default_native_committed";
@@ -3016,6 +3112,19 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     await failedEmpty.VerifyRollbackAfterFailure(requiredEmptyWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
                 }
                 catch{return new("unknown",0,"required_empty_rollback_unconfirmed:"+code,"Independent rollback observation unavailable; inspect destination and recompare. Do not retry.");}
+            }
+            if(sent&&spec.SqlMixedAdditionalSuffix is { } failedMixedExtra)
+            {
+                try
+                {
+                    if(mixedExtraWitness is null)throw new PlanBlockedException("mixed_extra_witness","Exact rollback witness unavailable.");
+                    using var verifyTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));var verifyToken=verifyTimeout.Token;
+                    await using var read=await DataSession.Open(target,true,verifyToken);
+                    if(await read.ActualIdentity(verifyToken)!=tb)throw new PlanBlockedException("destination_identity","Destination changed during independent mixed native suffix rollback verification.");
+                    await read.CheckDdlTriggerSafety(verifyToken);
+                    await failedMixedExtra.VerifyRollback(mixedExtraWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
+                }
+                catch{return new("unknown",0,"mixed_extra_rollback_unconfirmed:"+code,"Independent rollback observation unavailable; inspect destination and recompare. Do not retry.");}
             }
             if(sent&&spec.SqlNullableWithValues is { } failedWithValues)
             {
