@@ -21,13 +21,17 @@ class RequiredAdditionalTests(unittest.TestCase):
     def test_independent_allocation_inventory_exact(self):
         lab=RequiredLab(H())
         initial=lab.parse_allocations('0 1 13 14 100 1 14 1')
-        max_after=lab.parse_allocations('0 1 13 14 100 1 14 1\n0 1 13 14 101 2 13 1')
+        max_after=lab.parse_allocations('0 1 13 14 100 1 14 1\n0 1 13 14 101 2 13 1\n0 1 13 14 102 3 14 1')
         self.assertTrue(lab.allocations_exact(initial,initial,CASES[0]))
         self.assertFalse(lab.allocations_exact(initial,max_after,CASES[1]))
         self.assertTrue(lab.allocations_exact(initial,max_after,CASES[2]))
         self.assertFalse(lab.allocations_exact(initial,initial,CASES[2]))
-        self.assertFalse(lab.allocations_exact(initial,((0,1,13,14,99,1,14,1),max_after[1]),CASES[2]))
-        self.assertFalse(lab.allocations_exact(initial,(initial[0],(0,1,13,14,101,2,14,1)),CASES[2]))
+        self.assertFalse(lab.allocations_exact(initial,max_after[:2],CASES[2]))
+        self.assertFalse(lab.allocations_exact(initial,((0,1,13,14,99,1,14,1),*max_after[1:]),CASES[2]))
+        self.assertFalse(lab.allocations_exact(initial,(initial[0],(0,1,13,14,101,2,14,1),max_after[2]),CASES[2]))
+        self.assertFalse(lab.allocations_exact(initial,(initial[0],max_after[1],(0,1,13,14,102,3,13,1)),CASES[2]))
+        self.assertFalse(lab.allocations_exact(initial,(initial[0],max_after[1],(0,1,13,14,101,3,14,1)),CASES[2]))
+        self.assertFalse(lab.allocations_exact(initial,(initial[0],max_after[1],(0,1,13,14,102,3,14,2)),CASES[2]))
         for bad in ('','0 1 13 14 100 7 14 1','0 1 13 14 100 1 13 1','0 1 13 14 100 1 14 1\n0 1 13 14 100 2 13 1'):
             with self.assertRaises(AssertionError):lab.parse_allocations(bad)
     def test_exact_max_probe_native_hash_length_no_truncation(self):

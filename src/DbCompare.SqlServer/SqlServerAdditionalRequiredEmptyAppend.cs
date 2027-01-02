@@ -18,20 +18,21 @@ internal static class SqlServerAdditionalRequiredEmptyAppend
     internal sealed record Scope(P.Proposal Proposal,CatalogSnapshot Source,CatalogSnapshot Target,DropObservation SourcePhysical,DropObservation TargetPhysical)
     { internal bool CanApply=>false; }
     internal sealed record Unit(long Id,int Type,long Container,int Filegroup);
-    internal sealed record Layout(G.NativePartition Heap,int Filegroup,ImmutableArray<Unit> Units)
+    internal sealed record Layout(G.NativePartition Heap,int Filegroup,ImmutableArray<Unit> Units,int LobFilegroup=0)
     {
         internal bool Valid=>Heap is {IndexId:0,Number:1,PartitionId:>0,HobtId:>0,Compression:0}&&Filegroup>0&&
             !Units.IsDefaultOrEmpty&&Units.Select(x=>x.Id).Distinct().Count()==Units.Length&&Units.Select(x=>x.Type).Distinct().Count()==Units.Length&&
             Units.SequenceEqual(Units.OrderBy(x=>x.Id))&&Units.Any(x=>x.Type==1)&&Units.All(x=>x.Id>0&&x.Filegroup==Filegroup&&x.Type is >=1 and <=3&&
-                x.Container==(x.Type==2?Heap.PartitionId:Heap.HobtId));
-        internal bool Same(Layout? other)=>other is not null&&Valid&&other.Valid&&Heap==other.Heap&&Filegroup==other.Filegroup&&Units.SequenceEqual(other.Units);
-        // Initial fixed-column heap with no LOB. Exact permitted effect is
-        // retention of all units (finite), or one new LOB allocation (MAX).
-        // If a server exhibits a different physical effect this candidate
-        // fails closed and needs separate observation, not normalization.
+                x.Container==(x.Type==2?Heap.PartitionId:Heap.HobtId))&&LobFilegroup==(Units.Any(x=>x.Type==2)?Filegroup:0);
+        internal bool Same(Layout? other)=>other is not null&&Valid&&other.Valid&&Heap==other.Heap&&Filegroup==other.Filegroup&&LobFilegroup==other.LobFilegroup&&Units.SequenceEqual(other.Units);
+        // Observed only for the exact triple MAX suffix described below:
+        // original IN_ROW retained; one new LOB + one new ROW_OVERFLOW,
+        // native containers/filegroup and old heap/partition stay identical.
+        // One-LOB-only, replacement, extra unit or any other effect refuses.
         internal bool EmptyAfter(Layout? other,bool max)=>other is not null&&Valid&&other.Valid&&Heap==other.Heap&&Filegroup==other.Filegroup&&
-            Units.Length==1&&Units[0].Type==1&&
-            (max?other.Units.Length==2&&other.Units.Contains(Units[0])&&other.Units.Any(x=>x.Type==2&&x.Id!=Units[0].Id):Same(other));
+            Units.Length==1&&Units[0].Type==1&&LobFilegroup==0&&
+            (max?other.Units.Length==3&&other.Units.Contains(Units[0])&&other.LobFilegroup==Filegroup&&
+                other.Units.Select(x=>x.Type).ToHashSet().SetEquals([1,2,3])&&other.Units.Where(x=>x.Type is 2 or 3).All(x=>x.Id!=Units[0].Id):Same(other));
     }
     internal sealed record Side(G.Side Graph,Layout Layout,ImmutableArray<A.NativeMetadata> Added,long? EmptyRows);
     internal sealed record Review(Scope Scope,P.Bound Bound,Side Source,Side Target);
@@ -47,6 +48,21 @@ internal static class SqlServerAdditionalRequiredEmptyAppend
     }
     static void Need(bool b,string code){if(!b)throw new PlanBlockedException(code,"Exact native empty additional required append unavailable.");}
     internal static bool Empty(long? count)=>count==0;
+    // Reference on actual SQL Server 16 proves only this complete ordered
+    // triple MAX suffix on an independent two-column int heap. Do not infer
+    // the same layout for one MAX, mixed finite/MAX, another order/collation,
+    // a different old prefix, or other physical components.
+    internal static bool ObservedMaxEffectScope(P.Proposal p)=>p is not null&&
+        p.Old is [var first,var second]&&first.Ordinal==1&&second.Ordinal==2&&
+        first.Type.Kind==NativeScalarKind.Int&&second.Type.Kind==NativeScalarKind.Int&&!first.Nullable&&second.Nullable&&p.OldComponents.IsEmpty&&
+        p.Added is [var v,var nv,var bytes]&&v is {Kind:A.Kind.VarCharMax,Ordinal:3,Nullable:false,Collation:"Latin1_General_100_CI_AS_SC"}&&
+        nv is {Kind:A.Kind.NVarCharMax,Ordinal:4,Nullable:false,Collation:"Latin1_General_100_CI_AS_SC"}&&
+        bytes is {Kind:A.Kind.VarBinaryMax,Ordinal:5,Nullable:false,Collation:null};
+    internal static bool ExactMaxNativeLayout(P.Proposal p,Layout layout,ImmutableArray<A.NativeMetadata> meta)=>
+        ObservedMaxEffectScope(p)&&layout.Valid&&layout.Units.Length==3&&layout.LobFilegroup==layout.Filegroup&&
+        layout.Units.Select(x=>x.Type).ToHashSet().SetEquals([1,2,3])&&
+        !meta.IsDefaultOrEmpty&&meta is [{CodePage:1252},{CodePage:1252},{CodePage:null}];
+
     internal static Scope? Describe(CatalogSnapshot source,CatalogSnapshot target,ObjectKey table,ImmutableArray<string> selection,DropObservation? left,DropObservation? right)
     {
         if(left is not {DdlSafe:true,Identity:not null}||right is not {DdlSafe:true,Identity:not null}||!SqlServerDropExport.Distinct(left.Identity,right.Identity)||
@@ -64,21 +80,23 @@ internal static class SqlServerAdditionalRequiredEmptyAppend
     {
         if(n.Partitions is not [var heap]||n.Indexes.Length!=1||n.Statistics.Length!=0)return null;
         await using var q=Query(db,tx,"""
-SELECT a.allocation_unit_id,CONVERT(int,a.type),a.container_id,a.data_space_id
-FROM sys.partitions p JOIN sys.allocation_units a ON (a.type IN(1,3) AND a.container_id=p.hobt_id) OR (a.type=2 AND a.container_id=p.partition_id)
+SELECT a.allocation_unit_id,CONVERT(int,a.type),a.container_id,a.data_space_id,t.lob_data_space_id
+FROM sys.partitions p JOIN sys.tables t ON t.object_id=p.object_id JOIN sys.allocation_units a ON (a.type IN(1,3) AND a.container_id=p.hobt_id) OR (a.type=2 AND a.container_id=p.partition_id)
 WHERE p.object_id=@oid AND p.index_id=0 AND p.partition_number=1
  AND HAS_PERMS_BY_NAME('sys.allocation_units','OBJECT','SELECT')=1
 ORDER BY a.allocation_unit_id;
 """);
         q.Parameters.Add("@oid",SqlDbType.Int).Value=n.Id;
-        var units=ImmutableArray.CreateBuilder<Unit>();
+        var units=ImmutableArray.CreateBuilder<Unit>();int? lobFilegroup=null;
         await using var r=await q.ExecuteReaderAsync(ct);
         while(await r.ReadAsync(ct))
         {
-            if(units.Count>=3||Enumerable.Range(0,4).Any(r.IsDBNull))return null;
+            if(units.Count>=3||Enumerable.Range(0,5).Any(r.IsDBNull))return null;
+            int lob=r.GetInt32(4);if(lobFilegroup is not null&&lobFilegroup!=lob)return null;lobFilegroup=lob;
             units.Add(new(r.GetInt64(0),r.GetInt32(1),r.GetInt64(2),r.GetInt32(3)));
         }
-        var layout=new Layout(heap,n.Filegroup,units.ToImmutable());
+        if(lobFilegroup is null)return null;
+        var layout=new Layout(heap,n.Filegroup,units.ToImmutable(),lobFilegroup.Value);
         return layout.Valid?layout:null;
     }
 
@@ -115,7 +133,8 @@ ORDER BY a.allocation_unit_id;
         var meta=full?await Metadata(db,tx,p,side,ct):ImmutableArray<A.NativeMetadata>.Empty;
         if(full&&(meta.IsDefault||P.BindRequiredEmpty(p,meta) is null))return null;
         if(!full&&(layout.Units.Length!=1||layout.Units[0].Type!=1))return null;
-        if(full&&p.Added.Any(c=>c.IsMax)!=layout.Units.Any(x=>x.Type==2))return null;
+        if(full&&(p.Added.Any(c=>c.IsMax)!=layout.Units.Any(x=>x.Type==2)||
+            p.Added.Any(c=>c.IsMax)&&!ExactMaxNativeLayout(p,layout,meta)))return null;
         return new(side,layout,meta,count);
     }
     static bool Same(Side a,Side? b)=>b is not null&&a.Graph.Catalog.Fingerprint==b.Graph.Catalog.Fingerprint&&
@@ -124,6 +143,7 @@ ORDER BY a.allocation_unit_id;
     internal static async Task<Review?> Capture(Scope scope,SqlConnection source,SqlTransaction st,SqlConnection target,SqlTransaction tt,CancellationToken ct)
     {
         if(source==target||st.Connection!=source||tt.Connection!=target||
+            scope.Proposal.Added.Any(c=>c.IsMax)&&!ObservedMaxEffectScope(scope.Proposal)||
             Describe(scope.Source,scope.Target,scope.Proposal.Table,scope.Proposal.Added.Select(c=>c.Key.Id).ToImmutableArray(),scope.SourcePhysical,scope.TargetPhysical) is not {} fresh||
             fresh.Proposal.ReviewSha256!=scope.Proposal.ReviewSha256)return null;
         var a=await Read(source,st,scope,true,false,false,ct);var b=await Read(target,tt,scope,false,false,false,ct);
@@ -155,6 +175,7 @@ ORDER BY a.allocation_unit_id;
     {
         var p=r.Scope.Proposal;
         Need(source!=writer&&st.Connection==source&&Empty(r.Target.EmptyRows)&&
+            (!p.Added.Any(c=>c.IsMax)||ExactMaxNativeLayout(p,r.Source.Layout,r.Source.Added))&&
             Describe(r.Scope.Source,r.Scope.Target,p.Table,p.Added.Select(c=>c.Key.Id).ToImmutableArray(),r.Scope.SourcePhysical,r.Scope.TargetPhysical) is {} fresh&&
             fresh.Proposal.ReviewSha256==p.ReviewSha256&&P.BindRequiredEmpty(p,r.Source.Added)?.BoundSha256==r.Bound.BoundSha256,"additional_required_empty_binding");
         await G.Writer(writer,wt,p.Table,ct);

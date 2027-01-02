@@ -48,7 +48,10 @@ internal static class AdditionalRequiredEmptyAppendNativeLab
         var ids=i.Columns.Select(n=>new ObjectKey(ObjectKind.Column,"dbo",n,t.Name).Id).ToImmutableArray();
         var scope=SqlServerAdditionalRequiredEmptyAppend.Describe(a.Snapshot,b.Snapshot,t,ids,a.Drop,b.Drop);
         Need(scope is not null&&!scope.Proposal.CanApply&&scope.Proposal.Added.Select(c=>c.Key.Name).SequenceEqual(i.Columns)&&
-            scope.Proposal.Added.All(c=>!c.Nullable)&&!scope.CanApply&&!SqlServerAdditionalRequiredEmptyAppend.NativeGatePassed,"exact_required_empty_scope");
+            scope.Proposal.Added.All(c=>!c.Nullable)&&!scope.CanApply&&
+            (i.Table=="bg_extra_req_max"?SqlServerAdditionalRequiredEmptyAppend.ObservedMaxEffectScope(scope.Proposal)&&
+                !SqlServerAdditionalRequiredEmptyAppendReview.MaxLayoutNativeQualified&&!SqlServerAdditionalRequiredEmptyAppendReview.MaxLayoutWebQualified:
+                !SqlServerAdditionalRequiredEmptyAppend.NativeGatePassed),"exact_required_empty_scope");
         await using var sr=await DataSession.Open(src,true,token);await Marker(sr,i.SourceMarker,token);await sr.CheckDdlTriggerSafety(token);
         await using var dr=await DataSession.Open(dst,true,token);await Marker(dr,i.TargetMarker,token);await dr.CheckDdlTriggerSafety(token);
         return await SqlServerAdditionalRequiredEmptyAppend.Capture(scope!, (SqlConnection)sr.Connection,(SqlTransaction)sr.Transaction,

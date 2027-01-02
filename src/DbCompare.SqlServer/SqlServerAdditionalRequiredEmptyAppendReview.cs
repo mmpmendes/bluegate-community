@@ -12,8 +12,8 @@ namespace DbCompare.SqlServer;
 internal static class SqlServerAdditionalRequiredEmptyAppendReview
 {
     internal const string DraftLabel="Catalog-verified SQL Server additional native required append on empty table (application-only review)";
-    // Separate finite and MAX evidence gates. Neither is admitted on this
-    // preparation. In particular MAX's allocation effect is still a hypothesis.
+    // Finite append has independent native and Web evidence. MAX retains
+    // separate gates for the observed narrow native layout and Web qualification.
     internal static bool WebQualified=>true;
     internal static bool MaxLayoutNativeQualified=>false;
     internal static bool MaxLayoutWebQualified=>false;
@@ -48,7 +48,9 @@ internal static class SqlServerAdditionalRequiredEmptyAppendReview
         "Direct NOT NULL suffix without DEFAULT: target must be genuinely empty at review and again under the exact serializable writer lock. No historical row will be filled, copied or deleted.",
         "Select the complete contiguous suffix. Every prior native column, physical identity, key/index/allocator and unaffected object must remain exact. Existing ALTER and SELECT permissions, verified backup and exclusive maintenance required.",
         p.Added.Any(c=>c.IsMax)?
-        "MAX layout is unqualified: expected, but not yet proved, one new LOB allocation in the original heap, partition and filegroup with all old allocation identities retained; any different effect fails closed.":
+        (N.ObservedMaxEffectScope(p)?
+        "The exact triple MAX reference observed one new LOB and one new ROW_OVERFLOW allocation in the original heap/partition/filegroup, all old identities retained. Typed native and normal Web qualification are separate; any different effect fails closed.":
+        "This MAX suffix is outside the independently observed triple shape and remains closed; no allocation effect is inferred.") :
         "Additional finite scalar suffix requires exact retention of the old native allocation inventory. No claim of absence of a physical rewrite."];
     internal static ExportPlan Plan(ComparisonReport report,SelectionRequest request,ImmutableArray<string> included,DropObservation? source,DropObservation? target)
     {
@@ -74,7 +76,7 @@ internal static class SqlServerAdditionalRequiredEmptyAppendReview
     // The native proof must be registered, complete, exact and unconsumed.
     internal static bool Admitted(N.Review native)=>N.NativeGatePassed&&WebQualified&&N.Empty(native.Target.EmptyRows)&&
         !native.Scope.Proposal.Added.IsDefaultOrEmpty&&native.Scope.Proposal.Added.All(c=>!c.Nullable)&&
-        (!native.Scope.Proposal.Added.Any(c=>c.IsMax)||(MaxLayoutNativeQualified&&MaxLayoutWebQualified))&&
+        (!native.Scope.Proposal.Added.Any(c=>c.IsMax)||(MaxLayoutNativeQualified&&MaxLayoutWebQualified&&N.ExactMaxNativeLayout(native.Scope.Proposal,native.Source.Layout,native.Source.Added)))&&
         native.Source.Graph.Catalog.Fingerprint==native.Scope.Source.Fingerprint&&native.Target.Graph.Catalog.Fingerprint==native.Scope.Target.Fingerprint&&
         SqlServerDropExport.SameObservation(native.Scope.SourcePhysical,native.Source.Graph.Physical)&&
         SqlServerDropExport.SameObservation(native.Scope.TargetPhysical,native.Target.Graph.Physical)&&
@@ -86,7 +88,7 @@ internal static class SqlServerAdditionalRequiredEmptyAppendReview
     internal static async Task<ExportPlan> Qualify(ExportPlan p,string source,string target,CancellationToken token)
     {
         if(!N.NativeGatePassed||!WebQualified||!Drafts.TryGetValue(p,out var draft)||!ReferenceEquals(p,draft.Plan)||
-            draft.Scope.Proposal.Added.Any(c=>c.IsMax)&&!(MaxLayoutNativeQualified&&MaxLayoutWebQualified))return p;
+            draft.Scope.Proposal.Added.Any(c=>c.IsMax)&&!(MaxLayoutNativeQualified&&MaxLayoutWebQualified&&N.ObservedMaxEffectScope(draft.Scope.Proposal)))return p;
         try
         {
             await using var a=new SqlConnection(new SqlConnectionStringBuilder(source){Pooling=false}.ConnectionString);
@@ -128,7 +130,7 @@ internal sealed class SqlServerAdditionalRequiredEmptyAppendExecution(SqlServerA
     internal ObjectKey Table=>bound.Native.Scope.Proposal.Table;
     internal ImmutableArray<CatalogObject> Expected=>bound.Native.Scope.Proposal.ExpectedSelected;
     internal string EvidenceSha256=>N.Digest(bound.Native);
-    internal string PhysicalEffect=>bound.Native.Scope.Proposal.Added.Any(c=>c.IsMax)?"sql16_empty_required_add_one_lob_unit_v1":"sql16_empty_required_preserve_allocation_units_v1";
+    internal string PhysicalEffect=>bound.Native.Scope.Proposal.Added.Any(c=>c.IsMax)?"sql16_empty_required_add_lob_and_row_overflow_units_v2":"sql16_empty_required_preserve_allocation_units_v1";
     internal long HistoricalRows=>bound.Native.Target.EmptyRows??throw new InvalidOperationException("Exact empty target unavailable.");
     internal bool Admitted=>SqlServerAdditionalRequiredEmptyAppendReview.BoundAdmitted(bound);
     internal bool MatchesFreshPlan(ExportPlan p)=>SqlServerAdditionalRequiredEmptyAppendReview.Matches(bound,p);

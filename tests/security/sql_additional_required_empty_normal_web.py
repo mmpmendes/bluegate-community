@@ -18,7 +18,7 @@ EVIDENCE='sqlAdditionalRequiredEmptyAppendEvidenceSha256'
 ROWS='sqlAdditionalRequiredEmptyAppendHistoricalRows'
 PHYSICAL='sqlAdditionalRequiredEmptyAppendPhysicalEffect'
 FINITE_EFFECT='sql16_empty_required_preserve_allocation_units_v1'
-MAX_EFFECT='sql16_empty_required_add_one_lob_unit_v1'
+MAX_EFFECT='sql16_empty_required_add_lob_and_row_overflow_units_v2'
 MODES=('closed','finite-admitted','admitted')
 
 def expected_eligible(mode,c):
@@ -147,7 +147,7 @@ def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup,sourc
                         stage='native committed readback'
                         api.compare('ddl');after=selected_rows(api,lab,name,[n for n,_,_ in c.columns]);h.check(all(x['state']=='Equal' for x in after.values()),'fresh normal comparison every exact appended column equal')
                         h.check(lab.ordinal(dst,name)[:len(ordinal)]==ordinal and lab.ordinal(dst,name)==lab.ordinal(src,name) and lab.catalog(dst,name)==lab.catalog(src,name) and lab.no_defaults(dst,name),'native exact ordered required suffix and source type/size/scale/collation equality, no copied DEFAULT')
-                        h.check(lab.all_rows(dst,name)==old==() and lab.physical(dst,name)==physical and lab.declarations(dst,name).splitlines()[:len(ordinal)]==declarations.splitlines() and lab.high_water(dst,name)==len(lab.ordinal(src,name)) and lab.allocations_exact(allocation,lab.allocation(dst,name),c) and statistics(lab,dst,name)==stats,'old heap identity and prefix intact, exact finite retained/MAX one-new-LOB unit allocation, native high-water/statistics unchanged except append; target genuinely empty, source row not copied')
+                        h.check(lab.all_rows(dst,name)==old==() and lab.physical(dst,name)==physical and lab.declarations(dst,name).splitlines()[:len(ordinal)]==declarations.splitlines() and lab.high_water(dst,name)==len(lab.ordinal(src,name)) and lab.allocations_exact(allocation,lab.allocation(dst,name),c) and statistics(lab,dst,name)==stats,'old heap identity and prefix intact, exact finite retained/MAX exact new LOB + ROW_OVERFLOW units, native high-water/statistics unchanged except append; target genuinely empty, source row not copied')
                         post=state();post_inventory=physical_inventory(lab,dst,names);stage='independent future insertion probes'
                         lab.reject(dst,lab.batch(f'INSERT INTO {lab.qname(name)}(id,keep) VALUES(17,NULL);'),OWNER,'Msg 515')
                         h.check(state()==post and physical_inventory(lab,dst,names)==post_inventory,'future missing required value SQL Server 515 rejects; postcommit catalog and rows intact')

@@ -74,7 +74,7 @@ WHERE p.object_id=OBJECT_ID(N'{n}') ORDER BY a.allocation_unit_id;""")
     def allocations_exact(self,before,after,case):
         assert len(before)==1 and before[0][5]==1
         if case.columns!=MAX:return before==after
-        return len(after)==2 and before[0] in after and any(x[:4]==before[0][:4] and x[4]!=before[0][4] and x[5]==2 and x[6]==x[2] and x[7]==before[0][7] for x in after)
+        return len(after)==3 and before[0] in after and len({x[4] for x in after})==3 and {x[5] for x in after}=={1,2,3} and all(x[:4]==before[0][:4] and x[4]!=before[0][4] and x[6]==(x[2] if x[5]==2 else x[3]) and x[7]==before[0][7] for x in after if x[5] in (2,3))
     def declarations(self,node,name):
         n=self.qname(name)
         return self.admin(node,f"""SELECT c.column_id,c.name,c.is_nullable,c.default_object_id,c.is_identity,c.is_computed,c.rule_object_id

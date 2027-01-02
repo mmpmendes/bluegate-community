@@ -236,14 +236,34 @@ internal static class SqlServerAdditionalNullableAppendTests
         var original=new SqlServerAdditionalRequiredEmptyAppend.Unit(100,1,14,1);
         var lob=new SqlServerAdditionalRequiredEmptyAppend.Unit(101,2,13,1);
         var layout=new SqlServerAdditionalRequiredEmptyAppend.Layout(heap,1,[original]);
-        var maxLayout=layout with{Units=[original,lob]};
+        var overflow=new SqlServerAdditionalRequiredEmptyAppend.Unit(102,3,14,1);
+        var maxLayout=layout with{Units=[original,lob,overflow],LobFilegroup=1};
         Check(layout.EmptyAfter(layout,false)&&layout.EmptyAfter(maxLayout,true)&&!layout.EmptyAfter(maxLayout,false)&&!layout.EmptyAfter(layout,true),
-            "fixed layout preserves all allocation identities, MAX permits exactly one new LOB unit");
-        Check(!layout.EmptyAfter(maxLayout with{Units=[original with{Id=99},lob]},true)&&
-            !layout.EmptyAfter(maxLayout with{Units=[original,lob with{Container=14}]},true)&&
-            !layout.EmptyAfter(maxLayout with{Units=[original,lob,new(102,3,14,1)]},true)&&
+            "fixed layout preserves all allocation identities, observed triple MAX requires exactly new LOB plus ROW_OVERFLOW");
+        Check(!layout.EmptyAfter(maxLayout with{Units=[original with{Id=99},lob,overflow]},true)&&
+            !layout.EmptyAfter(maxLayout with{Units=[original,lob with{Container=14},overflow]},true)&&
+            !layout.EmptyAfter(maxLayout with{Units=[original,lob,overflow with{Container=13}]},true)&&
+            !layout.EmptyAfter(maxLayout with{Units=[original,lob]},true)&&
+            !layout.EmptyAfter(maxLayout with{Units=[original,lob,overflow with{Id=101}]},true)&&
+            !layout.EmptyAfter(maxLayout with{Units=[original,lob,overflow with{Filegroup=2}]},true)&&
+            !layout.EmptyAfter(maxLayout with{LobFilegroup=0},true)&&
             !layout.EmptyAfter(maxLayout with{Heap=heap with{HobtId=15}},true),
-            "unexpected replacement, container, ROW_OVERFLOW and partition drift fail closed");
+            "unexpected replacement, one-LOB-only, wrong LOB/overflow container, duplicate ID, filegroup or partition drift fail closed");
+        var maxSuffix=new[]{Col("mv",3,"varchar",false,-1,0,0,coll),Col("mn",4,"nvarchar",false,-1,0,0,coll),Col("mb",5,"varbinary",false,-1,0)};
+        var maxBefore=Snap([purePlain,old]);var maxSource=Snap([purePlain,old,..maxSuffix]);
+        var maxScope=SqlServerAdditionalRequiredEmptyAppend.Describe(maxSource,maxBefore,Table,maxSuffix.Select(x=>x.Id).ToImmutableArray(),srcPhysical,dstPhysical)!;
+        var maxMeta=maxScope.Proposal.Added.Select(c=>new SqlServerAdditionalScalar.NativeMetadata(16,c.Ordinal,c.SystemTypeId,c.SystemTypeId,c.CatalogBytes,c.Precision,c.Scale,c.Nullable,c.Collation,c.Collation is null?null:1252)).ToImmutableArray();
+        Check(SqlServerAdditionalRequiredEmptyAppend.ObservedMaxEffectScope(maxScope.Proposal)&&
+            SqlServerAdditionalRequiredEmptyAppend.ExactMaxNativeLayout(maxScope.Proposal,maxLayout,maxMeta)&&
+            !SqlServerAdditionalRequiredEmptyAppend.ExactMaxNativeLayout(maxScope.Proposal,maxLayout,maxMeta.SetItem(0,maxMeta[0] with{CodePage=65001}))&&
+            !SqlServerAdditionalRequiredEmptyAppend.ExactMaxNativeLayout(maxScope.Proposal,maxLayout with{Units=[original,lob]},maxMeta),
+            "exact observed three MAX types/order/CP1252/two-int prefix and actual source native LOB/overflow layout only");
+        Check(!SqlServerAdditionalRequiredEmptyAppend.ObservedMaxEffectScope(required.Proposal)&&
+            !SqlServerAdditionalRequiredEmptyAppend.ObservedMaxEffectScope(maxScope.Proposal with{Added=[maxScope.Proposal.Added[0]]})&&
+            !SqlServerAdditionalRequiredEmptyAppend.ObservedMaxEffectScope(maxScope.Proposal with{Added=maxScope.Proposal.Added.Reverse().ToImmutableArray()})&&
+            !SqlServerAdditionalRequiredEmptyAppend.ObservedMaxEffectScope(maxScope.Proposal with{Added=maxScope.Proposal.Added.SetItem(0,maxScope.Proposal.Added[0] with{Collation="Latin1_General_100_CI_AS_SC_UTF8"})})&&
+            !SqlServerAdditionalRequiredEmptyAppend.ObservedMaxEffectScope(maxScope.Proposal with{Old=[maxScope.Proposal.Old[0]]}),
+            "unproven singleton, mixed finite/MAX, ordering, collation and old-prefix effect cannot be inferred");
         var requiredState=SqlServerAdapter.CatalogOnly(requiredSource,requiredBefore,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",srcPhysical,dstPhysical);
         var requiredReport=requiredState.Report;
         var requiredRequest=new SelectionRequest(requiredReport.SourceFingerprint,requiredReport.TargetFingerprint,requiredIds,
