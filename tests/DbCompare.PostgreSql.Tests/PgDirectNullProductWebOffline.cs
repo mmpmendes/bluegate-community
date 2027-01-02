@@ -13,9 +13,9 @@ internal static class PgDirectNullProductWebOffline
                 Collation=(string?)null,OwnedSequence=false,Storage=storage,TypeStorage=storage,Compression="",StatisticsTarget=-1,Options=(string?)null,IsLocal=true,InheritanceCount=0}),
             true,null,[table.Id]);
         var se=new EndpointIdentity("source","dbcmp");var te=new EndpointIdentity("target","dbcmp");
-        foreach(var (type,storage,broad) in new[]{("smallint","p",false),("integer","p",false),("bigint","p",false),("boolean","p",false),("uuid","p",true),
-            ("text","x",false),("character varying(12)","x",true),("character(12)","x",true),("numeric(12,4)","m",true),("bytea","x",true),
-            ("date","p",true),("time(3) without time zone","p",true),("timestamp(3) with time zone","p",true)})
+        foreach(var (type,storage,broad) in new[]{("smallint","p",true),("integer","p",false),("bigint","p",false),("boolean","p",false),("uuid","p",true),
+            ("text","x",false),("character varying(12)","x",true),("character(12)","x",true),("character varying","x",true),("numeric(12,4)","m",true),("bytea","x",true),
+            ("date","p",true),("time without time zone","p",true),("timestamp without time zone","p",true),("timestamp with time zone","p",true),("time(3) without time zone","p",true),("timestamp(3) with time zone","p",true)})
         foreach(var tightening in new[]{true,false})
         {
             var id=Col("id",1,"integer","p",true);var a=Col("payload",2,type,storage,tightening);var b=Col("payload",2,type,storage,!tightening);
@@ -34,6 +34,7 @@ internal static class PgDirectNullProductWebOffline
                 "changed DEFAULT cannot be direct NULL "+type);
         }
         Check(A.DirectNullProductWebQualified&&A.BroadDirectNullProductWebQualified,"native basic and proved broad direct cohorts independently admitted");
+        Check(!A.DirectNullExtensionWebQualified&&new[]{"smallint","character(12)","character varying","time without time zone","timestamp without time zone","timestamp with time zone"}.All(t=>A.DirectNullExtensionFamily(t)&&!A.BroadDirectNullAdmittedFamily(t)),"remaining direct scalar gate is closed");
         Check(A.BroadDirectNullAdmittedFamily("uuid")&&A.BroadDirectNullAdmittedFamily("numeric(8,-2)")&&A.BroadDirectNullAdmittedFamily("numeric")&&
             !A.BroadDirectNullAdmittedFamily("character(12)")&&!A.BroadDirectNullAdmittedFamily("smallint")&&!A.BroadDirectNullAdmittedFamily("character varying"),"broad gate restricted to independently proved selected type families");
     }

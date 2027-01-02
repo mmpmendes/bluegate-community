@@ -25,7 +25,19 @@ VARIANTS={
  'tz':('timestamptz(3)','timestamptz_send', "(TIMESTAMPTZ 'infinity',1,true),(TIMESTAMPTZ '2027-01-01 00:00:00.123+05:00',NULL,false),(TIMESTAMPTZ '2027-01-01 00:00:00.123-04:00',7,NULL)"),
  'varchar':('varchar(12)','varcharsend', "('é ',1,true),('abcdefghijkl',NULL,false),('',7,NULL)"),
 }
-CASES={f'bg_broad_null_{k}_{direction}':(typ,direction=='set',rows,send) for k,(typ,send,rows) in VARIANTS.items() for direction in ('set','drop')}
+EXTENSION_VARIANTS={
+ 'smallint':('smallint','int2send', "(-32768,1,true),(32767,NULL,false),(-32768,1,true)"),
+ 'char':('char(12)','bpcharsend', "('é ',1,true),('abcdefghijkl',NULL,false),('',7,NULL)"),
+ 'varchar_unbounded':('varchar','varcharsend', "('é ',1,true),(repeat('Ω',3000),NULL,false),('',7,NULL)"),
+ 'time_implicit':('time','time_send', VARIANTS['time'][2]),
+ 'stamp_implicit':('timestamp','timestamp_send', VARIANTS['stamp'][2]),
+ 'tz_implicit':('timestamptz','timestamptz_send', "(TIMESTAMPTZ 'infinity',1,true),(TIMESTAMPTZ '2027-01-01 00:00:00.123456+05:00',NULL,false),(TIMESTAMPTZ '2027-01-01 00:00:00.123456-04:00',7,NULL)"),
+}
+def cases(variants):
+    return {f'bg_broad_null_{k}_{direction}':(typ,direction=='set',rows,send) for k,(typ,send,rows) in variants.items() for direction in ('set','drop')}
+STANDARD_CASES=cases(VARIANTS)
+EXTENSION_CASES=cases(EXTENSION_VARIANTS)
+CASES={**STANDARD_CASES,**EXTENSION_CASES}
 NEG=('bg_broad_direct_incompatible','bg_broad_direct_pk','bg_broad_direct_identity')
 NAMES=tuple(CASES)+NEG
 
@@ -45,6 +57,9 @@ SELECT d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.deptype FROM pg_sh
         return self.admin(node,f"""SELECT to_jsonb(c)::text FROM pg_class c WHERE c.oid='{n}'::regclass OR c.oid=(SELECT reltoastrelid FROM pg_class WHERE oid='{n}'::regclass) ORDER BY c.oid;
 SELECT ({projection})::text FROM pg_attribute a WHERE a.attrelid='{n}'::regclass ORDER BY a.attnum;
 SELECT to_jsonb(d)::text FROM pg_depend d WHERE (d.classid='pg_class'::regclass AND d.objid='{n}'::regclass) OR (d.refclassid='pg_class'::regclass AND d.refobjid='{n}'::regclass) ORDER BY d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.refobjsubid,d.deptype;""")
+    def sibling_revisions(self,node,name):
+        n=self.qname(name)
+        return self.admin(node,f"SELECT attname,xmin::text,ctid::text FROM pg_attribute WHERE attrelid='{n}'::regclass AND attnum>0 AND attname<>'n' ORDER BY attnum;")
     def selected_native(self,node,name):
         n=self.qname(name)
         return self.admin(node,f"SELECT attnotnull,attoptions::text,xmin::text,ctid::text FROM pg_attribute WHERE attrelid='{n}'::regclass AND attname='n';")
@@ -81,7 +96,7 @@ def one(h,name,root,driver,out):
         h.check(lab.marker(src)!=lab.marker(dst) and lab.marker(dst)==lab.marker(backup) and
             all(lab.catalog(dst,n)==lab.catalog(backup,n) and lab.all_rows(dst,n)==lab.all_rows(backup,n) for n in names),
             'actual independent restored target logical schema and values, distinct physical cluster')
-        old=lab.binary_rows(dst,name);raw=lab.raw_affected(dst,name,True);acl=lab.permissions(dst,name);physical=lab.physical(dst,name);native=lab.selected_native(dst,name)
+        old=lab.binary_rows(dst,name);raw=lab.raw_affected(dst,name,True);acl=lab.permissions(dst,name);physical=lab.physical(dst,name);native=lab.selected_native(dst,name);siblings=lab.sibling_revisions(dst,name)
         negatives=tuple((n,lab.raw_affected(dst,n,False),lab.all_rows(dst,n),lab.permissions(dst,n)) for n in NEG)
         unselected=lab.unrelated(dst,name,names);security=lab.security(dst);marker=lab.marker(dst)
         with ExitStack() as stack:
@@ -98,6 +113,7 @@ def one(h,name,root,driver,out):
         old_native,new_native=native.split('|'),new.split('|')
         h.check(len(old_native)==len(new_native)==4 and old_native[0]==('f' if tighten else 't') and new_native[0]==('t' if tighten else 'f') and old_native[1]==new_native[1] and old_native[2]!=new_native[2] and old_native[3]!=new_native[3],
             'actual attnotnull changed only in requested direction; stable attoptions and revised native xmin/ctid')
+        h.check(lab.sibling_revisions(dst,name)==siblings,'all sibling actual tuple revisions unchanged')
         h.check(lab.catalog(src,name)==lab.catalog(dst,name) and lab.binary_rows(dst,name)==old and lab.raw_affected(dst,name,True)==raw and
             lab.permissions(dst,name)==acl and lab.physical(dst,name)==physical,'exact complete old values, physical heap, other raw metadata and legitimate ACLs preserved')
         h.check(tuple((n,lab.raw_affected(dst,n,False),lab.all_rows(dst,n),lab.permissions(dst,n)) for n in NEG)==negatives and

@@ -23,7 +23,13 @@ internal static class PgBroadDirectNullOffline
             (Native(1083,"time",6,"time(6) without time zone",8,true,"p"),"time_send",NativeScalarKind.Time,false),
             (Native(1114,"timestamp",6,"timestamp(6) without time zone",8,true,"p"),"timestamp_send",NativeScalarKind.Timestamp,false),
             (Native(1184,"timestamptz",3,"timestamp(3) with time zone",8,true,"p"),"timestamptz_send",NativeScalarKind.TimestampTz,false),
-            (Native(1043,"varchar",16,"character varying(12)",-1,false,"x",true),"varcharsend",NativeScalarKind.VarChar,false)
+            (Native(1043,"varchar",16,"character varying(12)",-1,false,"x",true),"varcharsend",NativeScalarKind.VarChar,false),
+            (Native(21,"int2",-1,"smallint",2,true,"p"),"int2send",NativeScalarKind.SmallInt,false),
+            (Native(1042,"bpchar",16,"character(12)",-1,false,"x",true),"bpcharsend",NativeScalarKind.Char,true),
+            (Native(1043,"varchar",-1,"character varying",-1,false,"x",true),"varcharsend",NativeScalarKind.VarChar,true),
+            (Native(1083,"time",-1,"time without time zone",8,true,"p"),"time_send",NativeScalarKind.Time,false),
+            (Native(1114,"timestamp",-1,"timestamp without time zone",8,true,"p"),"timestamp_send",NativeScalarKind.Timestamp,false),
+            (Native(1184,"timestamptz",-1,"timestamp with time zone",8,true,"p"),"timestamptz_send",NativeScalarKind.TimestampTz,false)
         };
         T.Observation O(W.NativeType n,string send)=>new(n,100,"pg_catalog",send,n.Oid,17,true,true,true,0,0);
         var table=new ObjectKey(ObjectKind.Table,"lab","t");var k=new ObjectKey(ObjectKind.Column,"lab","n","t");var sibling=new ObjectKey(ObjectKind.Column,"lab","a","t");

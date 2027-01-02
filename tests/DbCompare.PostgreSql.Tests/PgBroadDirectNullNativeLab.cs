@@ -28,7 +28,12 @@ internal static class PgBroadDirectNullNativeLab
     private static readonly Dictionary<string,NativeScalarKind> Cases=new(StringComparer.Ordinal)
     {["uuid"]=NativeScalarKind.Uuid,["bytea"]=NativeScalarKind.Bytea,["numeric"]=NativeScalarKind.Numeric,
      ["numeric_unbounded"]=NativeScalarKind.Numeric,["date"]=NativeScalarKind.Date,["time"]=NativeScalarKind.Time,
-     ["stamp"]=NativeScalarKind.Timestamp,["tz"]=NativeScalarKind.TimestampTz,["varchar"]=NativeScalarKind.VarChar};
+     ["stamp"]=NativeScalarKind.Timestamp,["tz"]=NativeScalarKind.TimestampTz,["varchar"]=NativeScalarKind.VarChar,
+     ["smallint"]=NativeScalarKind.SmallInt,["char"]=NativeScalarKind.Char,["varchar_unbounded"]=NativeScalarKind.VarChar,
+     ["time_implicit"]=NativeScalarKind.Time,["stamp_implicit"]=NativeScalarKind.Timestamp,["tz_implicit"]=NativeScalarKind.TimestampTz};
+    private static readonly Dictionary<string,string> ExtensionCanonical=new(StringComparer.Ordinal)
+    {["smallint"]="smallint",["char"]="character(12)",["varchar_unbounded"]="character varying",
+     ["time_implicit"]="time without time zone",["stamp_implicit"]="timestamp without time zone",["tz_implicit"]="timestamp with time zone"};
     internal static async Task<int> Run()
     {
         try
@@ -55,8 +60,9 @@ internal static class PgBroadDirectNullNativeLab
             BroadDirectNullApproval Approval(BroadDirectNullReview rev)=>new(rev.Hash,true,true,true);
             Task<BroadDirectNullResult> Execute(BroadDirectNullReview rev,BroadDirectNullApproval approved,Endpoint writer,bool rollback)
                 =>ExecuteBroadDirectNativeAsync(rev,approved,source,target,writer,restore,restoreOwner,rollback,ct);
-            var first=await Review();var shape=Cases[r.Table[14..r.Table.LastIndexOf('_')]];var tighten=r.Table.EndsWith("_set",StringComparison.Ordinal);var rule=first.Rule;
-            Require(rule.Target.Native.Columns.Single(c=>c.Key==key).Declaration.Type.Kind==shape&&rule.Tightens==tighten&&
+            var first=await Review();var variant=r.Table[14..r.Table.LastIndexOf('_')];var shape=Cases[variant];var tighten=r.Table.EndsWith("_set",StringComparison.Ordinal);var rule=first.Rule;
+            Require(rule.Target.Native.Columns.Single(c=>c.Key==key).Declaration.Type.Kind==shape&&
+                (!ExtensionCanonical.TryGetValue(variant,out var canonical)||rule.Target.Native.Columns.Single(c=>c.Key==key).Declaration.Canonical==canonical)&&rule.Tightens==tighten&&
                 first.Target.Scope.Native.Columns.Length==3&&first.Owner.Rows!.Witness.RowCount>=3&&rule.Before.SelectedNullCount==0&&!first.CanApply,
                 "exact broad native direct no-fill typed shape and binary-send full row witness");
             Console.WriteLine("PASS exact native typed direct nullability and complete multicolumn row witness");

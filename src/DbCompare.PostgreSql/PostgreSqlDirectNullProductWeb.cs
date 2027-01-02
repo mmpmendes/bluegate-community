@@ -14,8 +14,16 @@ public sealed partial class PostgreSqlAdapter
     private static readonly ConditionalWeakTable<ExportPlan,DirectNullProductWebExecution> DirectNullProductPlans=new();
     public static bool DirectNullProductWebQualified=>true;
     public static bool BroadDirectNullProductWebQualified=>true;
+    // Independently qualify exact binary-send and actual tuple revisions for
+    // these remaining selected declaration shapes before enabling this gate.
+    public static bool DirectNullExtensionWebQualified=>false;
+    internal static bool DirectNullExtensionFamily(string type)=>type is "smallint" or "character varying" or
+        "time without time zone" or "timestamp without time zone" or "timestamp with time zone"||
+        type.StartsWith("character(",StringComparison.Ordinal)&&type.EndsWith(')')&&
+        int.TryParse(type.AsSpan(10,type.Length-11),out int length)&&length is >=1 and <=10485760;
     internal static bool BroadDirectNullAdmittedFamily(string type)=>type is "uuid" or "bytea" or "date" or "numeric"||
-        ScalarWidenNumericDeclaration(type) is not null||ScalarWidenTemporalDeclaration(type) is not null||ScalarWidenVarcharLength(type,out _);
+        ScalarWidenNumericDeclaration(type) is not null||ScalarWidenTemporalDeclaration(type) is not null||ScalarWidenVarcharLength(type,out _)||
+        DirectNullExtensionWebQualified&&DirectNullExtensionFamily(type);
     // The first typed basic observer proves only these native declaration
     // shapes. Other recognized families must use the broad native observer,
     // never be promoted by the basic route's gate.
@@ -59,7 +67,7 @@ public sealed partial class PostgreSqlAdapter
             // missing-evidence explanation. Explicit native ACL scope is new.
             if(cols.All(c=>c.Type=="integer")&&!report.Source.Objects.Any(o=>o.Key.Schema==table.Schema&&o.Key.Parent==table.Name&&o.Key.Kind==ObjectKind.Permission)&&
                 !report.Target.Objects.Any(o=>o.Key.Schema==table.Schema&&o.Key.Parent==table.Name&&o.Key.Kind==ObjectKind.Permission))return null;
-            var broad=cols.Any(c=>!DirectNullObservedBasicType(c.Type));
+            var broad=DirectNullExtensionFamily(Parse<ColumnDef>(d.SourceDefinition!).Type)||cols.Any(c=>!DirectNullObservedBasicType(c.Type));
             return !broad&&cols.Length>32?null:broad;
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException){return null;}

@@ -291,7 +291,7 @@ def pg_exercise(api,lab,cases,module,names,mode,bridge,source,restored,backup,re
     for i,n in enumerate(cases):
         start=h.N;initial=state();old=pg_values(lab,dst,n,module in (PF,PA) and not legacy)
         acl=lab.permissions(dst,n);raw=lab.raw_affected(dst,n,True);physical=lab.physical(dst,n);native=lab.selected_native(dst,n)
-        siblings=lab.sibling_revisions(dst,n) if module is PA and not legacy else None
+        siblings=lab.sibling_revisions(dst,n) if module in (PF,PA) and not legacy else None
         unrelated=lab.unrelated(dst,n,names);typ,tight=('integer',i==0) if legacy else module.CASES[n][:2]
         api.compare('ddl');rr=find(api,lab,n);assert rr['state']=='Different'
         identifier=rr['differenceId'] or rr['id'];admitted=mode=='admitted' or legacy
@@ -311,7 +311,7 @@ def pg_exercise(api,lab,cases,module,names,mode,bridge,source,restored,backup,re
                     old_rev,new_rev=native.split('|'),after.split('|')
                     h.check(len(old_rev)==len(new_rev)==4 and old_rev[1]==new_rev[1] and old_rev[2]!=new_rev[2] and old_rev[3]!=new_rev[3],
                         'native stable attoptions and independently revised xmin/ctid')
-                if module is PA and not legacy:h.check(lab.sibling_revisions(dst,n)==siblings,'all sibling native attribute revisions unchanged')
+                if module in (PF,PA) and not legacy:h.check(lab.sibling_revisions(dst,n)==siblings,'all sibling native attribute revisions unchanged')
                 h.check(lab.catalog(src,n)==lab.catalog(dst,n) and pg_values(lab,dst,n,module in (PF,PA) and not legacy)==old and lab.raw_affected(dst,n,True)==raw and lab.permissions(dst,n)==acl and lab.physical(dst,n)==physical,'native complete values, physical heap, other metadata and ACL exactly preserved')
                 q=f'INSERT INTO {lab.qname(n)}(n) VALUES (NULL);' if legacy else f'INSERT INTO {lab.qname(n)}(n,sentinel,flag) VALUES(NULL,9191,true);'
                 if tight:lab.reject(dst,q,OWNER,'null value')
@@ -325,15 +325,16 @@ def pg_exercise(api,lab,cases,module,names,mode,bridge,source,restored,backup,re
     return results
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('initial','families','compatible','families-acl','legacy','legacy-acl','legacy-empty','pg-additional'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append')
+    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('initial','families','compatible','families-acl','legacy','legacy-acl','legacy-empty','pg-additional','pg-direct-extension'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append')
     p.add_argument('--label');p.add_argument('--evidence-key');p.add_argument('--terminal-code');p.add_argument('--acl-target-owner',action='store_true');p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated disposable direct NULL normal Web selector required')
     pg=a.engine=='PostgreSql';legacy=a.scope.startswith('legacy');acl=a.scope=='legacy-acl'
     compatible=a.scope in ('compatible','families-acl')
     if pg and (compatible or a.acl_target_owner or a.scope=='legacy-empty'):p.error('SQL explicit ACL owner reference scope only')
-    if not pg and a.scope=='pg-additional':p.error('PostgreSQL additional scalar scope only')
-    families=a.scope in ('families','families-acl')
+    if not pg and a.scope in ('pg-additional','pg-direct-extension'):p.error('PostgreSQL additional scalar scope only')
+    extension=pg and a.scope=='pg-direct-extension'
+    families=a.scope in ('families','families-acl') or extension
     additional=pg and a.scope=='pg-additional'
     bridge=Bridge(a.label or (PG_LABEL if pg else SQL_LABEL),a.evidence_key or (PG_EVIDENCE if pg else SQL_EVIDENCE),
                   a.terminal_code or (PG_ADDITIONAL if additional else PG_BROAD if pg and families else PG_BASIC if pg else 'ok'),a.acl_target_owner or compatible)
@@ -346,7 +347,7 @@ def main():
     module=(PA if additional else PF if families else P) if pg else (SF if families else S)
     if pg:
         lab=LegacyPgLab(h,acl) if legacy else module.NullLab(h)
-        all_cases=lab.legacy_names if legacy else tuple(module.CASES)
+        all_cases=lab.legacy_names if legacy else tuple(PF.EXTENSION_CASES if extension else PF.STANDARD_CASES if module is PF else module.CASES)
         cases=tuple(x for x in all_cases if not a.case or x in a.case);names=cases if legacy else (*cases,*module.NEG)
     else:
         lab=SF.FamilyLab(h) if a.scope=='legacy-empty' else LegacySqlLab(h,acl) if legacy else SF.FamilyLab(h) if families else S.NullLab(h)
