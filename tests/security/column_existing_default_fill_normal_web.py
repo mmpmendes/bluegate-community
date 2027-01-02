@@ -155,11 +155,36 @@ def review(api,lab,name,case,identifier,mode,scope,admitted,literal):
     display_name=f'{lab.schema}.{name}.'+('n' if lab.pg else 'payload')
     h.check(isinstance(effect,str) and display_name in effect and literal in effect and '2 ' in effect and 'NOT NULL' in effect,'visible exact current literal, count and NOT NULL data effect')
     return r
+def state_digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()).hexdigest()
+def safe_status(value):
+    v=value if isinstance(value,dict) else {};out=v.get('applyOutcome') or {};msg=v.get('message','')
+    # Never retain arbitrary messages, SQL, endpoint data or credentials.
+    blocked=msg.split(': ',1)[0] if isinstance(msg,str) and ': ' in msg else None
+    error=re.fullmatch(r'Operation failed \(([A-Za-z][A-Za-z0-9]{0,90})\); no SQL executed\.',msg) if isinstance(msg,str) else None
+    code=out.get('code') if isinstance(out,dict) else None
+    return {'state':v.get('state') if v.get('state') in ('complete','blocked','failed','cancelled','running','idle') else None,
+            'hasPreview':v.get('hasPreview') if type(v.get('hasPreview')) is bool else None,
+            'blockedCode':blocked if isinstance(blocked,str) and re.fullmatch(r'[a-z][a-z0-9_]{0,110}',blocked) else None,
+            'errorType':error.group(1) if error else None,
+            'terminalState':out.get('state') if isinstance(out,dict) and out.get('state') in ('committed','rejected','rolled_back','unknown') else None,
+            'terminalCode':code if isinstance(code,str) and re.fullmatch(r'[a-z][a-z0-9_]{0,110}(?::[a-z][a-z0-9_]{0,110})?',code) else None,
+            'terminalChanges':out.get('changes') if isinstance(out,dict) and type(out.get('changes')) is int and 0<=out['changes']<=1000000 else None}
+def failure_readback(api,lab,state,initial,source,restored,backup):
+    findings={}
+    try:findings['status']=safe_status(api.req('status')[1])
+    except Exception:findings['status']={}
+    for role,node,prior in (('target',lab.names[1],initial),('source',lab.names[0],source),('restore',backup,restored)):
+        try:
+            current=state(node);findings[role]={'observed':True,'exactEqual':current==prior,'beforeSha256':state_digest(prior),'observedSha256':state_digest(current)}
+        except Exception as e:findings[role]={'observed':False,'errorType':type(e).__name__}
+    return findings
 def guard_negative(api,lab,name,writer,state,mode,case=None):
     h=lab.h;api.compare('ddl');rr=find(api,lab,name);assert rr['state']=='Different';initial=state();i=rr['differenceId'] or rr['id']
     status,result,p,r=preview(api,[i])
     if status!=202:h.check(status in (400,409,422),'negative selection denied')
-    elif p is None:h.check(result['state']=='blocked' and not result['hasPreview'],'negative selection blocked')
+    elif p is None:
+        diagnostic=safe_status(result);print('DIAGNOSTIC negative preview '+json.dumps({'case':name,**diagnostic}),flush=True)
+        h.check(result['state']=='blocked' and not result['hasPreview'],'negative selection blocked')
     elif r['eligible']:
         d=r.get('ddl') or {}
         h.check(not d.get(PG_EVIDENCE if lab.pg else SQL_EVIDENCE) and not r.get('existingRowsEffect') and 'UPDATE ' not in d.get('sql','').upper(),'no unsafe implicit fill; any separately recognized direct path remains distinct')
@@ -169,84 +194,91 @@ def guard_negative(api,lab,name,writer,state,mode,case=None):
     h.check(state()==initial and api.req('status')[1].get('applyOutcome') is None,'negative scope no historical write dispatch or mutation')
 def pg_state(lab,node,names):
     return lab.state_columns(node,names),tuple(lab.raw_metadata(node,n) for n in names),tuple(lab.permissions(node,n) for n in names)
-def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,backup):
+def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,backup,results):
     h=lab.h;src,dst=lab.names;legacy=scope=='legacy';broad=scope=='broad'
     state=lambda node:pg_state(lab,node,names) if lab.pg else lab.state_columns(node,names)
-    results=[];auth_done=False
+    auth_done=False
     if lab.pg and not legacy:
         for name in (PB.NEG if broad else P.NEG):
-            start=h.N;guard_negative(api,lab,name,writer,lambda:state(dst),mode)
-            results.append({'case':name,'state':'blocked','checks':h.N-start})
+            start=h.N;initial=state(dst)
+            try:
+                guard_negative(api,lab,name,writer,lambda:state(dst),mode)
+                results.append({'case':name,'state':'blocked','checks':h.N-start})
+            except Exception as failed:
+                diag=failure_readback(api,lab,state,initial,source,restored,backup);results.append({'case':name,'state':'failed','checks':h.N-start,'failureType':type(failed).__name__,'diagnostics':diag});print('DIAGNOSTIC historical fill '+json.dumps(diag),flush=True);raise
     for c in cases:
         name=c if lab.pg else c.name;start=h.N;initial=state(dst)
-        if not lab.pg and (c.acl or getattr(c,'reject',None)):
-            guard_negative(api,lab,name,writer,lambda:state(dst),mode,c);kind='blocked'
-        else:
-            api.compare('ddl');rr=find(api,lab,name);assert rr['state']=='Different';identifier=rr['differenceId'] or rr['id'];admitted=mode=='admitted' or legacy
-            if lab.pg and legacy:
-                second=find(api,lab,LEGACY_PG_SECOND);unsupported=find(api,lab,LEGACY_PG_UNSUPPORTED)
-                h.check(rr['selectable'] and second['state']=='Different' and second['selectable'] and unsupported['state']=='Different' and not unsupported['selectable'],'two independent eligible legacy fills coexist with unrelated unsupported difference')
-            if not admitted and not rr['selectable']:
-                refused(api,h,[identifier],writer,name);kind='closed'
+        try:
+            if not lab.pg and (c.acl or getattr(c,'reject',None)):
+                guard_negative(api,lab,name,writer,lambda:state(dst),mode,c);kind='blocked'
             else:
-                literal=('7' if legacy else PG_LITERALS[name] if broad else str(P.CASES[name])) if lab.pg else ('('+str(c.literal)+')' if broad else str(c.literal))
-                r=review(api,lab,name,None if lab.pg else c,identifier,mode,scope,admitted,literal)
-                if not admitted:api.apply(r,writer,'export-only');kind='closed'
+                api.compare('ddl');rr=find(api,lab,name);assert rr['state']=='Different';identifier=rr['differenceId'] or rr['id'];admitted=mode=='admitted' or legacy
+                if lab.pg and legacy:
+                    second=find(api,lab,LEGACY_PG_SECOND);unsupported=find(api,lab,LEGACY_PG_UNSUPPORTED)
+                    h.check(rr['selectable'] and second['state']=='Different' and second['selectable'] and unsupported['state']=='Different' and not unsupported['selectable'],'two independent eligible legacy fills coexist with unrelated unsupported difference')
+                if not admitted and not rr['selectable']:
+                    refused(api,h,[identifier],writer,name);kind='closed'
                 else:
-                    if lab.pg:
-                        old=lab.rows(dst,name);hist=lab.history(dst,name);raw=lab.raw_metadata(dst,name,True);acl=lab.permissions(dst,name)
-                        if broad:
-                            current=lab.wire(dst,name,PB.CASES[name][3]);historical=lab.wire(dst,name,PB.CASES[name][2]);missing=bytes.fromhex(hist['missingWire'])
-                            h.check(current!=historical and hist['hasMissing'] and missing[24:].hex()==historical,'native broad old missing history and current typed default distinct')
-                            expected=[x[:2]+[current] if x[2] is None else x for x in old]
-                            h.check(sum(x[2] is None for x in old)==2 and len(old)==5,'exact independent historical binary NULL count')
+                    literal=('7' if legacy else PG_LITERALS[name] if broad else str(P.CASES[name])) if lab.pg else ('('+str(c.literal)+')' if broad else str(c.literal))
+                    r=review(api,lab,name,None if lab.pg else c,identifier,mode,scope,admitted,literal)
+                    if not admitted:api.apply(r,writer,'export-only');kind='closed'
+                    else:
+                        if lab.pg:
+                            old=lab.rows(dst,name);hist=lab.history(dst,name);raw=lab.raw_metadata(dst,name,True);acl=lab.permissions(dst,name)
+                            if broad:
+                                current=lab.wire(dst,name,PB.CASES[name][3]);historical=lab.wire(dst,name,PB.CASES[name][2]);missing=bytes.fromhex(hist['missingWire'])
+                                h.check(current!=historical and hist['hasMissing'] and missing[24:].hex()==historical,'native broad old missing history and current typed default distinct')
+                                expected=[x[:2]+[current] if x[2] is None else x for x in old]
+                                h.check(sum(x[2] is None for x in old)==2 and len(old)==5,'exact independent historical binary NULL count')
+                            else:
+                                current=7 if legacy else P.CASES[name]
+                                expected=[dict(x,n=current) if x['n'] is None else x for x in old]
+                                h.check(sum(x['n'] is None for x in old)==2 and len(old)==5 and (legacy or hist['hasMissing'] and hist['missing']=='{8}' and hist['default']==P.literal(current)),'exact independent current default and historical missing distinction')
                         else:
-                            current=7 if legacy else P.CASES[name]
-                            expected=[dict(x,n=current) if x['n'] is None else x for x in old]
-                            h.check(sum(x['n'] is None for x in old)==2 and len(old)==5 and (legacy or hist['hasMissing'] and hist['missing']=='{8}' and hist['default']==P.literal(current)),'exact independent current default and historical missing distinction')
-                    else:
-                        old=lab.all_rows(dst,name);expected=lab.rows(dst,name,True);components=lab.components(dst,name)
-                        h.check(lab.num_null(dst,c)==2 and len(old)==len(expected)==5,'exact complete original SQL tuple witness and two affected NULLs')
-                    physical=lab.physical(dst,name);unrelated=lab.unrelated(dst,name,names)
-                    if not auth_done:
-                        for wrong in ({'backupConfirmed':False},{'existingRowsConfirmed':False},{'reviewHash':'0'*64}):
-                            code,err=api.req('apply',fill_body(r,writer,lab.pg,legacy,**wrong));h.check(code==409 and isinstance(err.get('code'),str),'invalid backup, effect confirmation or exact review binding refused')
-                        if not lab.pg and not legacy:
-                            for wrong in ({SQL_EFFECT:None},{SQL_EFFECT:'0'*64},{SQL_COUNT:None},{SQL_COUNT:1},{SQL_COUNT:3}):
-                                code,e=api.req('apply',fill_body(r,writer,False,False,**wrong));h.check(code==409,'missing/changed digest or count refuses before dispatch')
-                        code,e=api.req('apply',fill_body(r,reader,lab.pg,legacy));h.check(code==409 and e.get('code')=='separate_writer','same comparison reader refused')
-                        h.check(api.req('review')[1]['revisionId']==r['revisionId'] and state(dst)==initial,'predispatch refusals preserve exact review and target')
-                        code,_=api.req('apply',fill_body(r,low,lab.pg,legacy));h.check(code==202,'distinct insufficient writer reaches native guarded dispatcher')
-                        low_result=api.wait()['applyOutcome'];h.check(low_result['state'] in ('rejected','rolled_back') and low_result['changes']==0 and state(dst)==initial,'insufficient writer no mutation, no unknown or commit')
-                        code,e=api.req('apply',fill_body(r,low,lab.pg,legacy));h.check(code==409 and e.get('code')=='approval_invalid','insufficient write attempt consumed revision')
-                        api.compare('ddl');r=review(api,lab,name,None if lab.pg else c,identifier,mode,scope,True,literal);auth_done=True
-                    code,_=api.req('apply',fill_body(r,writer,lab.pg,legacy));h.check(code==202,'normal reviewed historical fill Apply accepted')
-                    terminal='ok' if not lab.pg or legacy else 'pg_broad_fill_commit_verified' if broad else 'pg_native_fill_commit_verified'
-                    outcome=api.wait()['applyOutcome'];h.check(outcome['state']=='committed' and outcome['code']==terminal and outcome['changes']==1,'exact historical fill committed terminal, one selected column')
-                    code,e=api.req('apply',fill_body(r,writer,lab.pg,legacy));h.check(code==409 and e.get('code')=='approval_invalid','consumed historical effect cannot replay')
-                    api.compare('ddl');h.check(find(api,lab,name)['state']=='Equal','fresh normal selected NOT NULL equal')
-                    if lab.pg and legacy:
-                        second=find(api,lab,LEGACY_PG_SECOND);unsupported=find(api,lab,LEGACY_PG_UNSUPPORTED)
-                        h.check(second['state']=='Different' and second['selectable'] and unsupported['state']=='Different' and not unsupported['selectable'],'only chosen legacy fill applied; other eligible and unsupported changes remain independent')
-                    if lab.pg:
-                        now=lab.history(dst,name)
-                        h.check(P.canonical(lab.rows(dst,name))==P.canonical(expected) and now['notnull'],'exact all historical tuples, only selected NULLs changed and native NOT NULL')
-                        h.check(fill_history_preserved(hist,now,legacy) and lab.raw_metadata(dst,name,True)==raw and lab.permissions(dst,name)==acl,'native current default OID/tree/revision, selected attribute revision, missing history, all permissions and other raw attributes intact')
-                        n=lab.qname(name);fields='(n) VALUES(NULL)' if legacy else '(a,b,n) VALUES(99,98,NULL)'
-                        lab.reject(dst,f'INSERT INTO {n}{fields};',OWNER,'null value')
-                        probe=f'INSERT INTO {n} DEFAULT VALUES' if legacy else f'INSERT INTO {n}(a,b) VALUES(99,98)'
-                        ret='n' if not broad else f"encode(pg_catalog.{PB.CASES[name][1]}(n),'hex')"
-                        h.check(lab.tx(dst,probe+' RETURNING '+ret+';','ROLLBACK')==str(current) and P.canonical(lab.rows(dst,name))==P.canonical(expected),'native future omission uses exact current DEFAULT, explicit NULL rejected and rollback exact')
-                    else:
-                        h.check(lab.all_rows(dst,name)==expected and lab.num_null(dst,c)==0 and lab.components(dst,name)==components,'native exact complete tuple bytes and DEFAULT/other physical components preserved')
-                        lab.future(dst,c)
-                    h.check(lab.catalog(dst,name)==lab.catalog(src,name) and lab.physical(dst,name)==physical and lab.unrelated(dst,name,names)==unrelated,'native selected shape and physical heap, unselected objects intact')
-                    initial_base=initial[0] if lab.pg else initial
-                    h.check(lab.snapshot_exact(dst)[0][1:3]==initial_base[0][0][1:3] and lab.marker(dst)==initial_base[0][1],'all global permissions and marker exact')
-                    kind='committed'
-            if kind=='closed':h.check(state(dst)==initial,'closed native state exact')
-        h.check(state(src)==source and state(backup)==restored,'exact original source and independently restored old target')
-        results.append({'case':name,'state':kind,'checks':h.N-start})
+                            old=lab.all_rows(dst,name);expected=lab.rows(dst,name,True);components=lab.components(dst,name)
+                            h.check(lab.num_null(dst,c)==2 and len(old)==len(expected)==5,'exact complete original SQL tuple witness and two affected NULLs')
+                        physical=lab.physical(dst,name);unrelated=lab.unrelated(dst,name,names)
+                        if not auth_done:
+                            for wrong in ({'backupConfirmed':False},{'existingRowsConfirmed':False},{'reviewHash':'0'*64}):
+                                code,err=api.req('apply',fill_body(r,writer,lab.pg,legacy,**wrong));h.check(code==409 and isinstance(err.get('code'),str),'invalid backup, effect confirmation or exact review binding refused')
+                            if not lab.pg and not legacy:
+                                for wrong in ({SQL_EFFECT:None},{SQL_EFFECT:'0'*64},{SQL_COUNT:None},{SQL_COUNT:1},{SQL_COUNT:3}):
+                                    code,e=api.req('apply',fill_body(r,writer,False,False,**wrong));h.check(code==409,'missing/changed digest or count refuses before dispatch')
+                            code,e=api.req('apply',fill_body(r,reader,lab.pg,legacy));h.check(code==409 and e.get('code')=='separate_writer','same comparison reader refused')
+                            h.check(api.req('review')[1]['revisionId']==r['revisionId'] and state(dst)==initial,'predispatch refusals preserve exact review and target')
+                            code,_=api.req('apply',fill_body(r,low,lab.pg,legacy));h.check(code==202,'distinct insufficient writer reaches native guarded dispatcher')
+                            low_result=api.wait()['applyOutcome'];h.check(low_result['state'] in ('rejected','rolled_back') and low_result['changes']==0 and state(dst)==initial,'insufficient writer no mutation, no unknown or commit')
+                            code,e=api.req('apply',fill_body(r,low,lab.pg,legacy));h.check(code==409 and e.get('code')=='approval_invalid','insufficient write attempt consumed revision')
+                            api.compare('ddl');r=review(api,lab,name,None if lab.pg else c,identifier,mode,scope,True,literal);auth_done=True
+                        code,_=api.req('apply',fill_body(r,writer,lab.pg,legacy));h.check(code==202,'normal reviewed historical fill Apply accepted')
+                        terminal='ok' if not lab.pg or legacy else 'pg_broad_fill_commit_verified' if broad else 'pg_native_fill_commit_verified'
+                        outcome=api.wait()['applyOutcome'];h.check(outcome['state']=='committed' and outcome['code']==terminal and outcome['changes']==1,'exact historical fill committed terminal, one selected column')
+                        code,e=api.req('apply',fill_body(r,writer,lab.pg,legacy));h.check(code==409 and e.get('code')=='approval_invalid','consumed historical effect cannot replay')
+                        api.compare('ddl');h.check(find(api,lab,name)['state']=='Equal','fresh normal selected NOT NULL equal')
+                        if lab.pg and legacy:
+                            second=find(api,lab,LEGACY_PG_SECOND);unsupported=find(api,lab,LEGACY_PG_UNSUPPORTED)
+                            h.check(second['state']=='Different' and second['selectable'] and unsupported['state']=='Different' and not unsupported['selectable'],'only chosen legacy fill applied; other eligible and unsupported changes remain independent')
+                        if lab.pg:
+                            now=lab.history(dst,name)
+                            h.check(P.canonical(lab.rows(dst,name))==P.canonical(expected) and now['notnull'],'exact all historical tuples, only selected NULLs changed and native NOT NULL')
+                            h.check(fill_history_preserved(hist,now,legacy) and lab.raw_metadata(dst,name,True)==raw and lab.permissions(dst,name)==acl,'native current default OID/tree/revision, selected attribute revision, missing history, all permissions and other raw attributes intact')
+                            n=lab.qname(name);fields='(n) VALUES(NULL)' if legacy else '(a,b,n) VALUES(99,98,NULL)'
+                            lab.reject(dst,f'INSERT INTO {n}{fields};',OWNER,'null value')
+                            probe=f'INSERT INTO {n} DEFAULT VALUES' if legacy else f'INSERT INTO {n}(a,b) VALUES(99,98)'
+                            ret='n' if not broad else f"encode(pg_catalog.{PB.CASES[name][1]}(n),'hex')"
+                            h.check(lab.tx(dst,probe+' RETURNING '+ret+';','ROLLBACK')==str(current) and P.canonical(lab.rows(dst,name))==P.canonical(expected),'native future omission uses exact current DEFAULT, explicit NULL rejected and rollback exact')
+                        else:
+                            h.check(lab.all_rows(dst,name)==expected and lab.num_null(dst,c)==0 and lab.components(dst,name)==components,'native exact complete tuple bytes and DEFAULT/other physical components preserved')
+                            lab.future(dst,c)
+                        h.check(lab.catalog(dst,name)==lab.catalog(src,name) and lab.physical(dst,name)==physical and lab.unrelated(dst,name,names)==unrelated,'native selected shape and physical heap, unselected objects intact')
+                        initial_base=initial[0] if lab.pg else initial
+                        h.check(lab.snapshot_exact(dst)[0][1:3]==initial_base[0][0][1:3] and lab.marker(dst)==initial_base[0][1],'all global permissions and marker exact')
+                        kind='committed'
+                if kind=='closed':h.check(state(dst)==initial,'closed native state exact')
+            h.check(state(src)==source and state(backup)==restored,'exact original source and independently restored old target')
+            results.append({'case':name,'state':kind,'checks':h.N-start})
+        except Exception as failed:
+            diag=failure_readback(api,lab,state,initial,source,restored,backup);results.append({'case':name,'state':'failed','checks':h.N-start,'failureType':type(failed).__name__,'diagnostics':diag});print('DIAGNOSTIC historical fill '+json.dumps(diag),flush=True);raise
     return results
 
 def main():
@@ -292,7 +324,7 @@ def main():
                     url=f'http://127.0.0.1:{port}';h.waitfor(lambda:urllib.request.urlopen(url,timeout=2).status==200,30);api=h.Api(url)
                     try:
                         reader=h.connection(engine,tp,'dbcmp_reader',h.READ);api.connect(engine,h.connection(engine,sp,'dbcmp_reader',h.READ),reader)
-                        results=exercise(api,lab,cases,names,a.scope,a.mode,h.connection(engine,tp,OWNER,h.WRITE),reader,h.connection(engine,tp,LOW,h.WRITE),source,restored,backup)
+                        exercise(api,lab,cases,names,a.scope,a.mode,h.connection(engine,tp,OWNER,h.WRITE),reader,h.connection(engine,tp,LOW,h.WRITE),source,restored,backup,results)
                     finally:api.close()
                 finally:
                     if server.poll() is None:server.terminate()

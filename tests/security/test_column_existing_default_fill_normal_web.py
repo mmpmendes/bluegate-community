@@ -38,4 +38,10 @@ class FillWebTests(unittest.TestCase):
             b=fill_body(r,'writer',pg,legacy)
             self.assertNotIn(SQL_EFFECT,b);self.assertNotIn(SQL_COUNT,b);self.assertNotIn(PG_COUNT,b)
         self.assertEqual(fill_body(r,'writer',False,False,**{SQL_COUNT:3})[SQL_COUNT],3)
+    def test_redacted_terminal_diagnostic(self):
+        from column_existing_default_fill_normal_web import safe_status
+        a=safe_status({'state':'failed','hasPreview':False,'message':'Operation failed (InvalidOperationException); no SQL executed.'})
+        self.assertEqual(a['errorType'],'InvalidOperationException');self.assertFalse(a['hasPreview'])
+        b=safe_status({'state':'blocked','message':'pg_native_fill_product_no_nulls: secret message','applyOutcome':{'state':'rejected','code':'guard_denied','changes':0}})
+        self.assertEqual(b['blockedCode'],'pg_native_fill_product_no_nulls');self.assertEqual(b['terminalCode'],'guard_denied');self.assertNotIn('secret',str(b))
 if __name__=='__main__':unittest.main()
