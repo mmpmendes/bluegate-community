@@ -11,7 +11,7 @@ namespace DbCompare.SqlServer;
 internal static class SqlServerMixedMaxSuffixClosed
 {
     internal static bool NativeGatePassed=>true;
-    internal static bool WebGatePassed=>false;
+    internal static bool WebGatePassed=>true;
     internal enum Pattern { OneLob,OneLobAndRowOverflow }
     internal sealed record ReferenceRule(Pattern Pattern,string ReceiptSha256);
     // Independent native B/A/R plus separate committed C and future probe
