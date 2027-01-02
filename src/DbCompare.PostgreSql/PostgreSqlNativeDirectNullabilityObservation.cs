@@ -112,11 +112,15 @@ WHERE NOT EXISTS((SELECT * FROM observed EXCEPT ALL SELECT * FROM expected) UNIO
     // session; only a separately authenticated owner read is eligible for
     // N.PermissionDigest. Independent metadata readers still capture the
     // identical raw ACL/role ledger.
-    internal static async Task<N.Privileges?> ReadNullPrivileges(NpgsqlConnection db,NpgsqlTransaction tx,NullNativeScope scope,CancellationToken ct)
+    internal static Task<N.Privileges?> ReadNullPrivileges(NpgsqlConnection db,NpgsqlTransaction tx,NullNativeScope scope,CancellationToken ct)
+        =>ReadNullPrivileges(db,tx,scope.RelationOid,scope.Columns.Single(c=>c.Scalar.Key==scope.Selected).Scalar.Ordinal,ct);
+    // The catalog ACL query refers only to the independently observed native
+    // relation and ordinal, never to a CLR or common scalar representation.
+    private static async Task<N.Privileges?> ReadNullPrivileges(NpgsqlConnection db,NpgsqlTransaction tx,uint relationOid,int ordinal,CancellationToken ct)
     {
+        if(relationOid==0||ordinal is <1 or >128)return null;
         uint dbOid,ns,owner,schemaOwner,dbOwner,principal,session;
         bool ownerUsage,schemaUsage,select,update;
-        var ordinal=scope.Columns.Single(c=>c.Scalar.Key==scope.Selected).Scalar.Ordinal;
         await using(var q=new NpgsqlCommand("""
 SELECT d.oid::bigint,n.oid::bigint,c.relowner::bigint,n.nspowner::bigint,d.datdba::bigint,
  current_user::regrole::oid::bigint,session_user::regrole::oid::bigint,
@@ -126,7 +130,7 @@ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_database d O
 WHERE c.oid=@oid::oid
 """,db,tx){CommandTimeout=20})
         {
-            q.Parameters.AddWithValue("oid",(long)scope.RelationOid);q.Parameters.AddWithValue("ordinal",ordinal);
+            q.Parameters.AddWithValue("oid",(long)relationOid);q.Parameters.AddWithValue("ordinal",ordinal);
             await using var r=await q.ExecuteReaderAsync(ct);if(!await r.ReadAsync(ct))return null;
             uint U(int i)=>checked((uint)r.GetInt64(i));
             dbOid=U(0);ns=U(1);owner=U(2);schemaOwner=U(3);dbOwner=U(4);principal=U(5);session=U(6);
@@ -165,7 +169,7 @@ SELECT a.scope,a.oid::bigint,a.ordinal,a.acl IS NULL,a.acl::text,g.grantor::bigi
 FROM acls a LEFT JOIN LATERAL aclexplode(a.acl) g ON true ORDER BY a.scope,a.oid,a.ordinal,g.grantor,g.grantee,g.privilege_type
 """,db,tx){CommandTimeout=20})
         {
-            q.Parameters.AddWithValue("ns",(long)ns);q.Parameters.AddWithValue("oid",(long)scope.RelationOid);
+            q.Parameters.AddWithValue("ns",(long)ns);q.Parameters.AddWithValue("oid",(long)relationOid);
             await using var r=await q.ExecuteReaderAsync(ct);
             while(await r.ReadAsync(ct))
             {
@@ -182,8 +186,8 @@ FROM acls a LEFT JOIN LATERAL aclexplode(a.acl) g ON true ORDER BY a.scope,a.oid
         while(await r.ReadAsync(ct)){if(defaults.Count>=8192)return null;defaults.Add(r.GetString(0));}
         var roleDigest=NullHash(roleRaw);var defaultDigest=NullHash(defaults);
         var all=acls.OrderBy(x=>x.Key.Item1).ThenBy(x=>x.Key.Item2).ThenBy(x=>x.Key.Item3).Select(x=>new N.Acl(x.Key.Item1,x.Key.Item2,x.Key.Item3,x.Value.Item1,x.Value.Item3.ToImmutableArray(),x.Value.Item2)).ToImmutableArray();
-        return new(dbOid,ns,scope.RelationOid,owner,schemaOwner,dbOwner,principal,session,roles.ToImmutable(),membership.ToImmutable(),all,
-            true,true,ownerUsage,schemaUsage,select,update,roleDigest,defaultDigest,NullHash(new{dbOid,ns,scope.RelationOid,owner,schemaOwner,dbOwner,principal,session,all,roleDigest,defaultDigest,ownerUsage,schemaUsage,select,update}));
+        return new(dbOid,ns,relationOid,owner,schemaOwner,dbOwner,principal,session,roles.ToImmutable(),membership.ToImmutable(),all,
+            true,true,ownerUsage,schemaUsage,select,update,roleDigest,defaultDigest,NullHash(new{dbOid,ns,RelationOid=relationOid,owner,schemaOwner,dbOwner,principal,session,all,roleDigest,defaultDigest,ownerUsage,schemaUsage,select,update}));
     }
 
     internal static async Task<NullNativeScope?> ReadNullNativeScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey selected,CatalogSnapshot catalog,CancellationToken ct)

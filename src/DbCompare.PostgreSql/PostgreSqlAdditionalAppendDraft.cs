@@ -26,7 +26,7 @@ public sealed partial class PostgreSqlAdapter
         a.Environment==b.Environment&&a.Endpoint==b.Endpoint&&a.Table==b.Table&&a.RelationOid==b.RelationOid&&a.FileNode==b.FileNode&&a.RowTypeOid==b.RowTypeOid&&
         a.ArrayTypeOid==b.ArrayTypeOid&&a.Toast==b.Toast&&a.Columns.SequenceEqual(b.Columns);
     private static (ObjectKey,int,bool,T.Observation,T.Declaration?,S.Descriptor?) AdditionalLogical(AdditionalAppendColumn c)=>(c.Key,c.Ordinal,c.Nullable,c.Native,c.Common,c.Extra);
-    private static bool ValidAdditionalAppendScope(AdditionalAppendScope scope)=>
+    internal static bool ValidAdditionalAppendScope(AdditionalAppendScope scope)=>
         scope.Table.Kind==ObjectKind.Table&&scope.Table.Parent is null&&ValidIdentityName(scope.Table.Name)&&ValidIdentityName(scope.Table.Schema)&&
         ValidIdentityDatabase(scope.Environment.Database)&&scope.Endpoint.Database==scope.Environment.Database.Name&&scope.Environment.NamespaceOid>0&&
         scope.RelationOid>0&&scope.FileNode>0&&scope.RowTypeOid>0&&scope.ArrayTypeOid>0&&scope.RowTypeOid!=scope.ArrayTypeOid&&
