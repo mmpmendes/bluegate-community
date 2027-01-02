@@ -89,7 +89,9 @@ internal static class SqlServerAdditionalNullableAppend
             var expectedRoot=(JsonObject)br.DeepClone();
             var selectedObjects=sourceCols.Skip(count).Take(selection.Length).ToImmutableArray();
             foreach(var c in selectedObjects)expectedRoot["columns"]!.AsArray().Add(JsonNode.Parse(c.Definition));
-            var expectedParent=b with{Definition=expectedRoot.ToJsonString()};
+            var rawProjected=SqlServerAppendNullableColumns.ProjectRawColumns(a.Definition,b.Definition,count,selection.Length);
+            if(rawProjected is null||!JsonNode.DeepEquals(expectedRoot,JsonNode.Parse(rawProjected)))return null;
+            var expectedParent=b with{Definition=rawProjected};
             var expected=CatalogSnapshot.Create(Engine.SqlServer,target.Objects.Select(o=>o.Id==table.Id?expectedParent:o).Concat(selectedObjects),target.CoverageLimits);
             if(selectedObjects.Any(c=>target.Objects.Any(o=>o.Id==c.Id))||
                 source.Objects.Any(o=>!Child(o,table)&&o.Dependencies.Any(d=>selection.Contains(d)))||

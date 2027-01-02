@@ -77,6 +77,24 @@ internal static class SqlServerAppendNullableColumnsOffline
             multiple.Proposal.Sql.Contains("[tail_bit] bit NULL")&&!multiple.Proposal.Sql.Contains("IDENTITY"),"exact finite native scalar DDL, no copying identity declaration or values");
         Check(Describe(source,before,unicode) is null&&Describe(source,before,tail,binary) is null&&Describe(source,before,tail,tail) is null,
             "skipped first suffix, gapped selection and duplicated selection rejected");
+        CatalogSnapshot RawUnicode(CatalogSnapshot snap)=>CatalogSnapshot.Create(snap.Engine,snap.Objects.Select(o=>o.Key==Table?
+            o with{Definition=o.Definition.Replace("\\u0027","'",StringComparison.Ordinal).Replace("\\u00C5","Å",StringComparison.Ordinal).Replace("\\u6F22","漢",StringComparison.Ordinal)}:o),snap.CoverageLimits);
+        var oldText=Col("old_Å",1,"nvarchar",true,16,0,0,"Latin1_General_100_CI_AS_SC",def:"(N'Å漢 ')");
+        var oldDefault=Change(C("df_Å","DEFAULT_CONSTRAINT"),j=>{j["constraintColumn"]=oldText.Key.Name;j["definition"]="(N'Å漢 ')";});
+        var rawBefore=RawUnicode(Snap([oldText],[oldDefault]));var rawNew=Col("tail_漢",2);var rawLater=Col("tail_later",3);
+        var rawSource=RawUnicode(Snap([oldText,rawNew,rawLater],[oldDefault]));var rawExpected=RawUnicode(Snap([oldText,rawNew],[oldDefault]));
+        var rawFinite=Describe(rawSource,rawBefore,rawNew);
+        Check(rawFinite is not null&&rawFinite.Proposal.ExpectedTarget.Fingerprint==rawExpected.Fingerprint&&
+            rawFinite.Proposal.ExpectedSelected[0].Definition.Contains("N'Å漢 '")&&rawFinite.Proposal.ExpectedSelected[0].Definition.Contains("tail_漢")&&
+            !rawFinite.Proposal.ExpectedSelected[0].Definition.Contains("tail_later"),
+            "plain finite nullable native projection preserves old named DEFAULT and selected Unicode identifier raw JSON bytes");
+        var rawReq=Change(rawNew,j=>j["is_nullable"]=false);var rawReqSource=RawUnicode(Snap([oldText,rawReq],[oldDefault]));
+        Check(SqlServerAppendNullableColumns.ProjectRequiredEmpty(rawReqSource,rawBefore,Table,[rawReq.Id]) is {} rawRequired&&
+            rawRequired.ExpectedTarget.Fingerprint==rawReqSource.Fingerprint,"finite required-empty projection preserves native raw JSON without changing deliberate empty gate");
+        Check(SqlServerAppendNullableColumns.ProjectRawColumns(rawSource.Objects.Single(x=>x.Key==Table).Definition,rawBefore.Objects.Single(x=>x.Key==Table).Definition,2,1) is null&&
+            SqlServerAppendNullableColumns.ProjectRawColumns(rawSource.Objects.Single(x=>x.Key==Table).Definition,rawBefore.Objects.Single(x=>x.Key==Table).Definition,1,3) is null,
+            "raw column projection rejects changed old width or unavailable selected suffix");
+
         var middle=Col("middle",2);var moved=Change(n,j=>j["ordinal"]=3);
         Check(Describe(Snap([id,middle,moved],components),before,middle) is null,"middle insertion not represented as equivalent append");
         Check(Describe(Snap([id,n,Change(tail,j=>j["ordinal"]=4)],components),before,tail) is null,"native source ordinal gap rejected");

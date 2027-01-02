@@ -78,6 +78,19 @@ internal static class SqlServerAdditionalNullableAppendTests
             !all.Sql.Contains("IDENTITY")&&!all.Sql.Contains("DEFAULT"),"exact additional native declarations no default, conversion or allocator SQL");
         var first=Project(source,before,r);
         Check(first is {Added.Length:1}&&first.ExpectedTarget.Fingerprint==Snap([id,old,r],components).Fingerprint,"first contiguous added suffix only");
+        CatalogSnapshot RawUnicode(CatalogSnapshot snap)=>CatalogSnapshot.Create(snap.Engine,snap.Objects.Select(o=>o.Key==Table?
+            o with{Definition=o.Definition.Replace("\\u0027","'",StringComparison.Ordinal).Replace("\\u00C5","Å",StringComparison.Ordinal).Replace("\\u6F22","漢",StringComparison.Ordinal)}:o),snap.CoverageLimits);
+        var rawOld=Col("old_Å",1,"nvarchar",true,16,0,0,coll,def:"(N'Å漢 ')");
+        var rawDefault=Change(C("df_Å","DEFAULT_CONSTRAINT"),j=>{j["constraintColumn"]=rawOld.Key.Name;j["definition"]="(N'Å漢 ')";});
+        var rawTarget=RawUnicode(Snap([rawOld],[rawDefault]));var rawNew=Col("tail_漢",2,"real",true,4,24);var rawLater=Col("later",3,"float",true,8,53);
+        var rawSource=RawUnicode(Snap([rawOld,rawNew,rawLater],[rawDefault]));var rawExpected=RawUnicode(Snap([rawOld,rawNew],[rawDefault]));
+        Check(Project(rawSource,rawTarget,rawNew) is {} rawAdditional&&rawAdditional.ExpectedTarget.Fingerprint==rawExpected.Fingerprint&&
+            rawAdditional.ExpectedSelected[0].Definition.Contains("N'Å漢 '")&&rawAdditional.ExpectedSelected[0].Definition.Contains("tail_漢"),
+            "additional nullable raw root preserves exact prior DEFAULT literal and new Unicode identifier bytes");
+        var rawReq=Change(rawNew,j=>j["is_nullable"]=false);var rawReqSource=RawUnicode(Snap([rawOld,rawReq],[rawDefault]));
+        Check(SqlServerAdditionalNullableAppend.ProjectRequiredEmpty(rawReqSource,rawTarget,Table,[rawReq.Id]) is {} rawRequired&&
+            rawRequired.ExpectedTarget.Fingerprint==rawReqSource.Fingerprint,"additional required projection preserves raw native JSON (native empty scope remains independent)");
+
         Check(Project(source,before,f) is null&&Project(source,before,r,m) is null&&Project(source,before,r,r) is null,"gap, skipped and duplicate selections reject");
         Check(Project(Snap([id,old,Change(r,j=>j["is_nullable"]=false)],components),before,r) is null&&
             Project(Snap([id,old,Change(r,j=>j["defaultDefinition"]="((0))")],components),before,r) is null&&

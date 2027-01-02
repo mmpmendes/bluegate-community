@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using System.Data;
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using DbCompare.Core;
 using Microsoft.Data.SqlClient;
@@ -167,6 +169,42 @@ internal static class SqlServerAppendNullableColumns
     // Logical routing ownership deliberately does not depend on an available
     // physical witness. A recognized exact suffix cannot fall through to the
     // legacy generic writer merely because physical review is unavailable.
+    // Ordinary table roots are native SQL FOR JSON text, whereas stand-alone
+    // child definitions are normalized JSON. Preserve the actual target raw
+    // root and all old column tokens, adding only exact observed raw source
+    // column tokens in the selected native prefix. Re-encoding a Unicode
+    // identifier or an old named DEFAULT would falsely stale the fingerprint.
+    internal static string? ProjectRawColumns(string source,string target,int oldCount,int addedCount)
+    {
+        try
+        {
+            var utf8=new UTF8Encoding(false,true);var bytes=utf8.GetBytes(target);
+            using var sourceDoc=JsonDocument.Parse(source);using var targetDoc=JsonDocument.Parse(bytes);
+            var sr=sourceDoc.RootElement;var tr=targetDoc.RootElement;
+            if(sr.ValueKind!=JsonValueKind.Object||tr.ValueKind!=JsonValueKind.Object||oldCount<1||addedCount<1||
+                sr.EnumerateObject().Select(x=>x.Name).Distinct(StringComparer.Ordinal).Count()!=sr.EnumerateObject().Count()||
+                tr.EnumerateObject().Select(x=>x.Name).Distinct(StringComparer.Ordinal).Count()!=tr.EnumerateObject().Count()||
+                !sr.TryGetProperty("columns",out var sc)||sc.ValueKind!=JsonValueKind.Array||
+                !tr.TryGetProperty("columns",out var tc)||tc.ValueKind!=JsonValueKind.Array||tc.GetArrayLength()!=oldCount||
+                addedCount>sc.GetArrayLength()-oldCount)return null;
+            var selected=sc.EnumerateArray().Skip(oldCount).Take(addedCount).ToArray();
+            var text="["+string.Join(",",tc.EnumerateArray().Concat(selected).Select(x=>x.GetRawText()))+"]";
+            var reader=new Utf8JsonReader(bytes);int start=-1,end=-1;
+            while(reader.Read())
+            {
+                if(reader.TokenType!=JsonTokenType.PropertyName||reader.CurrentDepth!=1)continue;
+                string? name=reader.GetString();if(!reader.Read())return null;
+                int valueStart=checked((int)reader.TokenStartIndex);reader.Skip();
+                if(name!="columns")continue;
+                if(start!=-1)return null;start=valueStart;end=checked((int)reader.BytesConsumed);
+            }
+            if(start<0||end<=start||end>bytes.Length)return null;
+            using var output=new MemoryStream(bytes.Length);output.Write(bytes.AsSpan(0,start));output.Write(utf8.GetBytes(text));output.Write(bytes.AsSpan(end));
+            return utf8.GetString(output.ToArray());
+        }
+        catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or OverflowException){return null;}
+    }
+
     internal static Proposal? Project(CatalogSnapshot source,CatalogSnapshot target,ObjectKey table,ImmutableArray<string> selection)=>
         ProjectCore(source,target,table,selection,true);
     internal static Proposal? ProjectRequiredEmpty(CatalogSnapshot source,CatalogSnapshot target,ObjectKey table,ImmutableArray<string> selection)=>
@@ -223,7 +261,9 @@ internal static class SqlServerAppendNullableColumns
             var expectedRoot=(JsonObject)br.DeepClone();
             var selectedObjects=sourceCols.Skip(count).Take(selection.Length).ToImmutableArray();
             foreach(var c in selectedObjects)expectedRoot["columns"]!.AsArray().Add(JsonNode.Parse(c.Definition));
-            var expectedParent=b with{Definition=expectedRoot.ToJsonString()};
+            var rawProjected=ProjectRawColumns(a.Definition,b.Definition,count,selection.Length);
+            if(rawProjected is null||!JsonNode.DeepEquals(expectedRoot,JsonNode.Parse(rawProjected)))return null;
+            var expectedParent=b with{Definition=rawProjected};
             var expected=CatalogSnapshot.Create(Engine.SqlServer,target.Objects.Select(o=>o.Id==table.Id?expectedParent:o).Concat(selectedObjects),target.CoverageLimits);
             if(selectedObjects.Any(c=>target.Objects.Any(o=>o.Id==c.Id))||
                 source.Objects.Any(o=>!Child(o,table)&&o.Dependencies.Any(d=>selection.Contains(d)))||
