@@ -27,6 +27,13 @@ internal static class PgFillProductWebOffline
             try{A.Plan(r,req);throw new Exception("generic fill accepted");}catch(PlanBlockedException e){Check(e.Code=="pg_fill_product_review","generic fill refused "+type);}
             Check(A.FillProductCandidate(r,d with{TargetDefinition=Col("payload",2,type,storage,false,null).Definition}) is null,"missing/different DEFAULT refused "+type);
         }
+        var create=new A.FillSchemaAclGrant(10,10,10,"CREATE",false,"owner",true,false,false);
+        var usage=create with{Privilege="USAGE"};var reader=new A.FillSchemaAclGrant(10,10,20,"USAGE",false,"reader",true,true,true);
+        bool Profile(string principal,params A.FillSchemaAclGrant[] g)=>A.FillSchemaAclProfile(10,"owner",principal,g);
+        Check(Profile("reader",create,usage,reader)&&Profile("owner",create,usage,reader),"fill-only explicit narrow owner plus ordinary reader schema USAGE profile");
+        Check(!Profile("other",create,usage,reader)&&!Profile("reader",create,usage)&&!Profile("reader",create,usage,reader,reader with{Grantee=30,RoleName="other"}),"other principal, missing or additional grants rejected");
+        Check(!Profile("reader",create,usage,reader with{Privilege="CREATE"})&&!Profile("reader",create,usage,reader with{Grantable=true})&&!Profile("reader",create,usage,reader with{Grantor=30})&&!Profile("reader",create,usage,reader with{Grantee=0,RoleName=null}),"CREATE, grant option, other grantor and PUBLIC rejected");
+        Check(!Profile("reader",create,usage,reader with{OrdinaryLogin=false})&&!Profile("reader",create,usage,reader with{NotOwnerMember=false})&&!Profile("reader",create,usage,reader with{EffectiveUsageOnly=false}),"nonordinary/inherited owner/different effective schema privileges rejected");
         Check(!A.NativeFillProductWebQualified&&!A.BroadFillProductWebQualified,"both new typed NULL fill Web gates closed");
     }
 }

@@ -79,7 +79,7 @@ WHERE NOT EXISTS((SELECT * FROM observed EXCEPT ALL SELECT * FROM expected) UNIO
     internal static async Task<BroadAppendScope?> ObserveBroadFillTable(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey table,CancellationToken ct)
     {
         if(table.Kind!=ObjectKind.Table||table.Parent is not null||!ValidIdentityName(table.Name)||!ValidIdentityName("_"+table.Name))return null;
-        var env=await ReadIdentityEnvironment(db,tx,table.Schema,ct);if(env is null)return null;
+        var env=await ReadFillIdentityEnvironment(db,tx,table.Schema,ct);if(env is null)return null;
         await using(var gate=new NpgsqlCommand("SELECT has_table_privilege('pg_catalog.pg_proc','SELECT') AND has_table_privilege('pg_catalog.pg_collation','SELECT')",db,tx){CommandTimeout=10})
             if(await gate.ExecuteScalarAsync(ct) is not true)return null;
         long oid,file,row,array,toastOid;int count;
@@ -138,7 +138,7 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
         if(!ReferenceEquals(db,tx.Connection)||tx.IsolationLevel is not(System.Data.IsolationLevel.RepeatableRead or System.Data.IsolationLevel.Serializable)||
             column.Kind!=ObjectKind.Column||column.Parent is null||!ValidIdentityName(column.Name)||T.Describe(type) is not {} declaration)return null;
         var table=new ObjectKey(ObjectKind.Table,column.Schema,column.Parent);
-        var env=await ReadIdentityEnvironment(db,tx,table.Schema,ct);if(env is null)return null;
+        var env=await ReadFillIdentityEnvironment(db,tx,table.Schema,ct);if(env is null)return null;
         await using(var gate=new NpgsqlCommand("""
 SELECT has_table_privilege('pg_catalog.pg_proc','SELECT') AND has_table_privilege('pg_catalog.pg_collation','SELECT')
  AND has_function_privilege('pg_catalog.array_send(anyarray)','EXECUTE')

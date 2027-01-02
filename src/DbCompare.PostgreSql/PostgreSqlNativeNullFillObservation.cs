@@ -76,7 +76,7 @@ WHERE NOT EXISTS((SELECT * FROM observed EXCEPT ALL SELECT * FROM expected) UNIO
     {
         if(selected.Kind!=ObjectKind.Column||selected.Parent is null||!ValidIdentityName(selected.Name)||!ValidIdentityName(selected.Parent)||!ValidIdentityName("_"+selected.Parent))return null;
         var table=new ObjectKey(ObjectKind.Table,selected.Schema,selected.Parent);
-        var env=await ReadIdentityEnvironment(db,tx,table.Schema,ct);if(env is null)return null;
+        var env=await ReadFillIdentityEnvironment(db,tx,table.Schema,ct);if(env is null)return null;
         uint oid,file,row,array;int count;
         await using(var q=new NpgsqlCommand(FillNativeScopeSql,db,tx){CommandTimeout=45})
         {

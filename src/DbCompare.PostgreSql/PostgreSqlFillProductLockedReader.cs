@@ -17,7 +17,7 @@ public sealed partial class PostgreSqlAdapter
         FillHash(new{Policy="pg_fill_product_locked_reader_v1",journal.Digest,Scope=scope,SelectedRaw=selected});
     private static async Task<string?> ReadFillLockedSelected(NpgsqlConnection db,NpgsqlTransaction tx,NullNativeScope scope,CancellationToken ct)
     {
-        var env=await ReadIdentityEnvironment(db,tx,scope.Table.Schema,ct);
+        var env=await ReadFillIdentityEnvironment(db,tx,scope.Table.Schema,ct);
         if(env!=scope.Environment||new EndpointIdentity(db.Host+":"+db.Port,db.Database)!=scope.Endpoint)return null;
         var ordinal=scope.Columns.Single(c=>c.Scalar.Key==scope.Selected).Scalar.Ordinal;
         const string sql="""
