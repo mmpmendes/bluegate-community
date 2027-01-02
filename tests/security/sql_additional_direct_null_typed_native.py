@@ -51,6 +51,27 @@ def all_direct_identities(c,before,after):
     b=dict(before);a=dict(after)
     return b.keys()==a.keys() and c.name in b and all(direct_identity_effect(c,v,a[k]) if k==c.name else v==a[k] for k,v in b.items())
 
+def direct_physical_effect(c,before,after,before_identity,after_identity):
+    # TypedLab.physical is not just the table and heap identity: its last
+    # query appends the very same complete allocation rows as native_identity.
+    # Do not require contradictory physical equality for a reviewed addition.
+    # Bind the actual original/new allocation suffix independently and insist
+    # every byte of the remaining table/heap prefix is unchanged.
+    if not requires_overflow(c):return before==after and direct_identity_effect(c,before_identity,after_identity)
+    if not direct_identity_effect(c,before_identity,after_identity):return False
+    old_suffix='\n'+'\n'.join(before_identity.splitlines()[1:]);new_suffix='\n'+'\n'.join(after_identity.splitlines()[1:])
+    return before.endswith(old_suffix) and after.endswith(new_suffix) and bool(before[:-len(old_suffix)]) and before[:-len(old_suffix)]==after[:-len(new_suffix)]
+
+def check_committed_direct(lab,c,src,dst,old,physical,identity,initial,committed):
+    observed_identity=lab.native_identity(dst,c.name)
+    checks={'exactCatalog':lab.catalog(dst,c.name)==lab.catalog(src,c.name),
+        'exactHistoricalRows':lab.all_rows(dst,c.name)==old,
+        'exactPhysicalPrefixAndReviewedAllocation':direct_physical_effect(c,physical,lab.physical(dst,c.name),identity,observed_identity),
+        'exactNativeSelectedIdentityEffect':direct_identity_effect(c,identity,observed_identity),
+        'exactAllNativeIdentities':all_direct_identities(c,initial[2],committed[2])}
+    if not all(checks.values()):print('ADDITIONAL DIRECT INDEPENDENT DIAGNOSTIC '+json.dumps({'case':c.name,**checks},sort_keys=True),flush=True)
+    lab.h.check(all(checks.values()),'actual selected declaration, original full rows and heap; only MAX tightening exact reviewed allocation addition, all unrelated native IDs exact')
+
 class DirectLab(FillLab):
     def __init__(self,h):super().__init__(h);self.cases=CASES
     def qname(self,name):assert name in {c.name for c in CASES}|{GUARD};return 'dbo.'+name
@@ -118,8 +139,8 @@ def main():
                 h.check(result.returncode==0 and passes==(PASS_NEG if c.reject else PASS_POS),'complete actual native direct driver proof sequence')
                 if c.reject:h.check(lab.state_columns(dst,names)==initial,'NULL incompatible negative leaves all native state unchanged')
                 else:
-                    h.check(lab.catalog(dst,c.name)==lab.catalog(src,c.name) and lab.all_rows(dst,c.name)==old and lab.physical(dst,c.name)==physical and direct_identity_effect(c,identity,lab.native_identity(dst,c.name)) and all_direct_identities(c,initial[2],lab.state_columns(dst,names)[2]),'actual exact selected shape and all old row bytes, original heap partition and allocations preserved; only MAX tightening exact ROW_OVERFLOW addition')
-                    committed=lab.state_columns(dst,names);lab.max_direct_history(dst,c);lab.future_direct(dst,c)
+                    committed=lab.state_columns(dst,names);check_committed_direct(lab,c,src,dst,old,physical,identity,initial,committed)
+                    lab.max_direct_history(dst,c);lab.future_direct(dst,c)
                     h.check(lab.state_columns(dst,names)==committed,"future native probes preserve exact committed physical and historical state")
                 h.check(lab.unrelated(dst,c.name,names)==unselected and lab.snapshot_exact(dst)[0][1:3]==initial[0][0][1:3] and lab.counter(dst)=='12' and lab.marker(dst)==initial[0][1],'unselected data, metadata, ACL, roles and allocator exact')
                 h.check(lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored and lab.counter(src)==lab.counter(backup)=='12','exact original source and independently restored backup unchanged')

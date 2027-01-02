@@ -12,7 +12,7 @@ from table_compound_variable_normal_web import exact_build
 from table_compound_variable_writer_native import sha
 from schema_composition_variable_native import OWNER,inventory
 from native_snapshot_batch import SnapshotBatcher
-from sql_additional_direct_null_typed_native import CASES,DirectLab,GUARD,requires_overflow,direct_identity_effect,all_direct_identities
+from sql_additional_direct_null_typed_native import CASES,DirectLab,GUARD,requires_overflow,check_committed_direct
 
 SELECTOR='BLUEGATE_F1_SQL_ADDITIONAL_DIRECT_WEB_ONLY'
 DRAFT='Catalog-verified additional native direct nullability (application-only review)'
@@ -85,8 +85,8 @@ def exercise(api,lab,cases,names,mode,writer,reader,low,source,restored,backup,r
                     outcome=api.wait()['applyOutcome'];h.check(outcome['state']=='committed' and outcome['code']=='ok' and outcome['changes']==1,'exact direct native terminal committed one selected column')
                     code,e=api.req('apply',direct_body(r,writer));h.check(code==409 and e.get('code')=='approval_invalid','exact consumed revision cannot replay')
                     api.compare('ddl');h.check(find(api,lab,c)['state']=='Equal','fresh normal selected direct nullability equal')
-                    h.check(lab.catalog(dst,c.name)==lab.catalog(src,c.name) and lab.all_rows(dst,c.name)==old and lab.physical(dst,c.name)==physical and direct_identity_effect(c,identity,lab.native_identity(dst,c.name)) and all_direct_identities(c,initial[2],state(dst)[2]),'actual native desired declaration, original full tuple bytes and heap/allocations; only MAX tightening exact one reviewed ROW_OVERFLOW addition')
-                    committed=state(dst);lab.max_direct_history(dst,c);lab.future_direct(dst,c)
+                    committed=state(dst);check_committed_direct(lab,c,src,dst,old,physical,identity,initial,committed)
+                    lab.max_direct_history(dst,c);lab.future_direct(dst,c)
                     h.check(state(dst)==committed,'future native probes preserve exact committed physical and historical state')
                     h.check(lab.unrelated(dst,c.name,names)==unselected and lab.snapshot_exact(dst)[0][1:3]==initial[0][0][1:3] and lab.counter(dst)=='12' and lab.marker(dst)==initial[0][1],'unselected data, raw ACL/roles and actual allocator retained');kind='committed'
             if kind=='blocked':h.check(state(dst)==initial and api.req('status')[1].get('applyOutcome') is None,'closed or incompatible scope has no write dispatch and exact unchanged native target')

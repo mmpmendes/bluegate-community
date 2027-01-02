@@ -1,5 +1,5 @@
 import unittest
-from sql_additional_direct_null_typed_native import CASES,PASS_POS,PASS_NEG,safe_driver_log,DirectLab,requires_overflow,direct_identity_effect,all_direct_identities
+from sql_additional_direct_null_typed_native import CASES,PASS_POS,PASS_NEG,safe_driver_log,DirectLab,requires_overflow,direct_identity_effect,all_direct_identities,direct_physical_effect
 class H:LAB='offline'
 class AdditionalDirectOracleTests(unittest.TestCase):
     def test_pinned_matrix(self):
@@ -25,6 +25,16 @@ class AdditionalDirectOracleTests(unittest.TestCase):
             self.assertFalse(direct_identity_effect(c,before,bad))
         self.assertTrue(all_direct_identities(c,[(c.name,before),('other','old')],[(c.name,after),('other','old')]))
         self.assertFalse(all_direct_identities(c,[(c.name,before),('other','old')],[(c.name,after),('other','changed')]))
+    def test_physical_prefix_and_allocation_suffix_are_both_exact(self):
+        c=next(x for x in CASES if x.name=='bg_adn_vmax_tight');relax=next(x for x in CASES if x.name=='bg_adn_vmax_relax')
+        old='0 1 101 102 0\n201 1 102 1\n202 2 101 1';new=old+'\n203 3 102 1'
+        prefix='202 2027-01-01T00:00:00 1 NULL\n0 101 102'
+        a=prefix+'\n'+old.split('\n',1)[1];b=prefix+'\n'+new.split('\n',1)[1]
+        self.assertTrue(direct_physical_effect(c,a,b,old,new))
+        self.assertFalse(direct_physical_effect(c,a,a,old,new));self.assertFalse(direct_physical_effect(c,a,b.replace('202 2027','999 2027'),old,new))
+        self.assertFalse(direct_physical_effect(c,a,b.replace('203 3','204 3'),old,new))
+        self.assertFalse(direct_physical_effect(c,a,b,old,new.replace('203 3','204 3')))
+        self.assertTrue(direct_physical_effect(relax,a,a,old,old));self.assertFalse(direct_physical_effect(relax,a,b,old,new))
     def test_redacted_driver(self):
         result=safe_driver_log('\n'.join(PASS_POS),'credential secret')
         self.assertTrue(all(x in result for x in PASS_POS));self.assertNotIn('secret',result)
