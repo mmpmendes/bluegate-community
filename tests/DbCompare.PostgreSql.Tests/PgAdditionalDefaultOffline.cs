@@ -92,6 +92,54 @@ internal static class PgAdditionalDefaultOffline
             var lost=Rows(after,finalValues.RemoveAt(0));var changed=Rows(after,finalValues.SetItem(0,finalValues[0].SetItem(1,Bytes("00000000"))));
             Check(draft.AfterFailure(left,after,lost)=="rows"&&draft.AfterFailure(left,after,changed)=="rows","complete duplicate and signed zero witnesses retained");
         }
+        // Mixed family/effect planning fixture, deliberately no execution.
+        A.DefaultColumn NoDefault(A.AdditionalAppendColumn c)=>new(c,null,null,null,missing,
+            (c.Extra is not null?X.DecodeMissing(c.Native,missing):L.DecodeMissing(c.Native,missing))!,H("mixed absent "+c.Key.Name));
+        A.DefaultColumn CommonDefault(A.AdditionalAppendColumn c,byte[] datum,string history)
+        {
+            var raw=Raw(c.Native,datum);var literal=L.Normalize(c.Native,raw)!;var historical=Missing(c.Native,history);
+            var observed=new L.NativeDefault(30+c.Ordinal,raw,"typed "+literal.Sql,literal.BinaryHex,H("mixed current "+c.Key.Name));
+            return new(c,observed,literal.Sql,literal.BinaryHex,historical,L.DecodeMissing(c.Native,historical)!,H("mixed default "+c.Key.Name+history));
+        }
+        var boolean=Type(16,"bool",-1,"boolean",1,true,"boolsend");
+        var bigint=Type(20,"int8",-1,"bigint",8,true,"int8send");
+        ImmutableArray<A.DefaultColumn> mixedOld=[NoDefault(Col("id",1,integer,false,"dst")),NoDefault(Col("old_real",2,real,true,"dst"))];
+        ImmutableArray<A.DefaultColumn> prefix=[NoDefault(Col("id",1,integer,false,"src")),NoDefault(Col("old_real",2,real,true,"src"))];
+        ImmutableArray<A.DefaultColumn> MixedTail(string side,bool requiredNoDefault=false)=>[
+            CommonDefault(Col("new_int",3,integer,true,side),Convert.FromHexString("07000000"),side=="src"?"00000003":"00000007"),
+            Default(Col("new_real",4,real,false,side),real,cohort[0].Datum,cohort[0].Wire,cohort[0].Sql,side=="src"?"3fa00000":cohort[0].Wire),
+            CommonDefault(Col("new_bigint",5,bigint,false,side),Convert.FromHexString("0800000000000000"),"0000000000000008"),
+            NoDefault(Col("new_flag",6,boolean,!requiredNoDefault,side))];
+        var mixedTarget=Table(Scope(false,mixedOld),mixedOld,"dst");
+        var mixedRight=CatalogSnapshot.Create(Engine.PostgreSql,common.Concat(mixedOld.Select(CatalogCol)),[]);
+        A.AdditionalDefaultRows MixedRows(A.AdditionalDefaultTable t,ImmutableArray<ImmutableArray<NativeScalarValue>> vs)
+        {var witness=S.Capture(A.AdditionalAppendProjection(t.Scope),vs);return new(witness,vs,ModelJson.Hash(ModelJson.Serialize(new{t.Digest,witness})));}
+        ImmutableArray<ImmutableArray<NativeScalarValue>> mixedValues=[[Bytes("00000001"),Bytes("80000000")],[Bytes("00000001"),Bytes("80000000")],[Bytes("00000002"),NativeScalarValue.Null]];
+        foreach(var needsEmpty in new[]{false,true})
+        {
+            var tail=MixedTail("src",needsEmpty);ImmutableArray<A.DefaultColumn> defs=[..prefix,..tail];var mixedSource=Table(Scope(true,defs),defs,"src");
+            var mixedLeft=CatalogSnapshot.Create(Engine.PostgreSql,common.Concat(defs.Select(CatalogCol)),[]);
+            var differences=tail.Select(c=>{var o=CatalogCol(c);return new Difference(o.Id,o.Key,ChangeAction.Add,o.Definition,null,true,null,[table.Id],[Risk.Locking]);}).ToImmutableArray();
+            var mixedReport=new ComparisonReport(Engine.PostgreSql,mixedLeft,mixedRight,differences,[],SourceEndpoint:se,TargetEndpoint:te);
+            var mixedRequest=new SelectionRequest(mixedLeft.Fingerprint,mixedRight.Fingerprint,differences.Select(d=>d.Id).Reverse().ToImmutableArray(),false,false,se,te);
+            var populated=MixedRows(mixedTarget,mixedValues);var empty=MixedRows(mixedTarget,[]);var boundRows=needsEmpty?empty:populated;
+            var mixed=A.BindMixedAdditionalDefaultDraft(mixedReport,mixedRequest,mixedSource,mixedTarget,boundRows);
+            Check(mixed is {CanApply:false}&&!A.MixedAdditionalDefaultNativeQualified&&mixed.NeedsEmpty==needsEmpty&&mixed.HasHistoricalEffect==!needsEmpty&&
+                mixed.Cells.Select(c=>c.Ordinal).SequenceEqual(Enumerable.Range(3,4))&&mixed.Cells[0].HasDefault&&mixed.Cells[0].Nullable&&mixed.Cells[1].HasDefault&&!mixed.Cells[1].Nullable&&
+                mixed.Cells[2].BinaryHex=="0000000000000008"&&!mixed.Cells[3].HasDefault,"closed mixed int4/common/additional nullable and required literal/no-default suffix plan");
+            Check(A.BindMixedAdditionalDefaultDraft(mixedReport,mixedRequest with{ObjectIds=mixedRequest.ObjectIds.RemoveAt(0)},mixedSource,mixedTarget,boundRows) is null&&
+                A.BindMixedAdditionalDefaultDraft(mixedReport,mixedRequest,mixedSource,mixedTarget,boundRows with{Digest=H("forged rows")}) is null,"mixed composition partial suffix or detached row digest refused");
+            if(needsEmpty)Check(A.BindMixedAdditionalDefaultDraft(mixedReport,mixedRequest,mixedSource,mixedTarget,populated) is null,"required no-default member requires entire target truly empty");
+            ImmutableArray<A.DefaultColumn> afterDefs=[..mixedOld,..MixedTail("dst",needsEmpty)];var after=Table(Scope(false,afterDefs),afterDefs,"dst");
+            var expectedValues=needsEmpty?ImmutableArray<ImmutableArray<NativeScalarValue>>.Empty:mixedValues.Select(r=>r.AddRange(new[]{Bytes("00000007"),Bytes(cohort[0].Wire),Bytes("0000000000000008"),NativeScalarValue.Null})).ToImmutableArray();
+            var afterRows=MixedRows(after,expectedValues);
+            Check(mixed!.MatchesNativeAfter(after,afterRows)&&mixed.ExpectedRows==afterRows.Witness,"mixed complete binary projection retains duplicate/negative-zero old values and predicts per-column historical effect");
+            Check(!mixed.MatchesNativeAfter(after with{Columns=after.Columns.SetItem(2,after.Columns[2] with{Missing=mixedSource.Columns[2].Missing})},afterRows)&&
+                !mixed.MatchesNativeAfter(after with{Raw=H("changed raw")},afterRows)&&!mixed.MatchesNativeAfter(after with{Permissions=H("changed ACL")},afterRows)&&
+                !mixed.MatchesNativeAfter(after with{Scope=after.Scope with{FileNode=111}},afterRows),"mixed source historical missing copying, raw/ACL/physical drift rejected");
+            if(!needsEmpty)Check(!mixed.MatchesNativeAfter(after,MixedRows(after,expectedValues.RemoveAt(0)))&&
+                !mixed.MatchesNativeAfter(after,MixedRows(after,expectedValues.SetItem(0,expectedValues[0].SetItem(1,Bytes("00000000"))))),"mixed duplicate removal or bitwise old value changes refused");
+        }
     }
     internal static void Run()
     {
