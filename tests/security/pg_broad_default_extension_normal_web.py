@@ -12,7 +12,7 @@ from table_compound_variable_writer_native import sha
 from schema_composition_variable_native import OWNER,inventory
 
 SELECTOR='BLUEGATE_F1_PG_BROAD_DEFAULT_ADD_WEB_ONLY'
-CASES=N.CASES
+CASES=N.ALL_CASES
 LABEL='Independent PostgreSQL broad literal DEFAULT (typed review)'
 EVIDENCE='pgBroadDefaultEvidenceSha256'
 OP='pgBroadDefaultOperation'
@@ -24,23 +24,24 @@ CANONICAL=(
  ('pg_catalog.varchar(12)',"E'Å''漢  '::pg_catalog.varchar(12)","E'Å''漢  '::pg_catalog.varchar(12)"),
  ('pg_catalog.varchar',"E'Ω尾 '::pg_catalog.varchar", "E'Ω尾 '::pg_catalog.varchar"))
 
-def required(name):assert name in CASES;return name==CASES[0]
+def required(name):return N.required(name)
 def expected_commands(lab,name):
-    return tuple(f'ALTER TABLE "{lab.schema}"."{name}" ADD COLUMN "{f.name}" {typ} DEFAULT {actual} '+('NOT NULL;' if required(name) else 'NULL;') for f,(typ,_,actual) in zip(N.FIELDS,CANONICAL))
+    return tuple(f'ALTER TABLE "{lab.schema}"."{name}" ADD COLUMN "{f.name}" {typ} DEFAULT {actual} '+('NOT NULL;' if required(name) else 'NULL;') for f,(typ,_,actual) in zip(N.pick(N.FIELDS,name),N.pick(CANONICAL,name)))
 def expected_effect(name):
-    return 'PostgreSQL: serão adicionadas as colunas '+('NOT NULL' if required(name) else 'NULL')+' com os DEFAULT revistos em todas as linhas existentes e futuras inserções omissas: '+ '; '.join(f.name+' = '+literal for f,(_,literal,_) in zip(N.FIELDS,CANONICAL))+'. Os valores e o histórico anteriores do destino permanecem intactos. Não são copiados dados da origem. Confirma explicitamente este efeito e um backup restaurável.'
+    return 'PostgreSQL: serão adicionadas as colunas '+('NOT NULL' if required(name) else 'NULL')+' com os DEFAULT revistos em todas as linhas existentes e futuras inserções omissas: '+ '; '.join(f.name+' = '+literal for f,(_,literal,_) in zip(N.pick(N.FIELDS,name),N.pick(CANONICAL,name)))+'. Os valores e o histórico anteriores do destino permanecem intactos. Não são copiados dados da origem. Confirma explicitamente este efeito e um backup restaurável.'
 
 
 def exercise(api,lab,name,old,mode,writer,reader):
-    h=lab.h;dst=lab.names[1];names=[f.name for f in N.FIELDS];api.compare('ddl');rows=selected_rows(api,lab,name,names)
-    h.check(all(x['state']=='SourceOnly' for x in rows.values()),'actual five source-only extension columns observed')
+    h=lab.h;dst=lab.names[1];names=[f.name for f in lab.fields(name)];api.compare('ddl');rows=selected_rows(api,lab,name,names)
+    h.check(all(x['state']=='SourceOnly' for x in rows.values()),'actual complete source-only extension columns observed')
     ids=[rows[n]['differenceId'] or rows[n]['id'] for n in reversed(names)]
-    refused(api,h,ids[:-1],writer,'partial extension native ordinal suffix rejected');h.check(lab.complete(dst,name)==old,'no partial native mutation');api.compare('ddl')
+    if len(ids)>1:
+        refused(api,h,ids[:-1],writer,'partial extension native ordinal suffix rejected');h.check(lab.complete(dst,name)==old,'no partial native mutation');api.compare('ddl')
     if mode=='closed':
         refused(api,h,ids,writer,'closed broad DEFAULT route');h.check(lab.complete(dst,name)==old,'closed complete native target unchanged');return 'closed'
     status,res,p,r=preview(api,ids);commands=expected_commands(lab,name)
     h.check(status==202 and res['state']=='complete' and p is not None and r is not None,'normal complete extension metadata review')
-    h.check(set(ids)==set(p['requested'])==set(p['included']) and len(p['changes'])==len(ids)==5 and not p['addedDependencies'] and not p['dependenciesAllowed'] and not p['destructiveAllowed'] and p['planSha256']==r['planHash'] and hashlib.sha256(p['script'].encode()).hexdigest()==p['scriptSha256'],'exact complete five-column reviewed SQL and plan hashes')
+    h.check(set(ids)==set(p['requested'])==set(p['included']) and len(p['changes'])==len(ids)==len(names) and not p['addedDependencies'] and not p['dependenciesAllowed'] and not p['destructiveAllowed'] and p['planSha256']==r['planHash'] and hashlib.sha256(p['script'].encode()).hexdigest()==p['scriptSha256'],'exact complete cohort reviewed SQL and plan hashes')
     h.check(p['script']=='-- PostgreSQL typed broad literal DEFAULT review; use only eligible Apply.\n'+'\n'.join('-- '+q for q in commands)+'\n' and all(c['selectionGranularity']==LABEL for c in p['changes']),'exact ordered typed SQL including padding and no generic execution')
     d=r.get('ddl') or {};h.check(r['eligible'] and not r['destructive'] and d.get('sql')=='\n'.join(commands) and d.get(OP)==('addRequiredDefault' if required(name) else 'addNullableDefault') and re.fullmatch('[0-9a-f]{64}',d.get(EVIDENCE,'')) is not None,'exact broad extension native evidence and unchanged operation label')
     h.check(d.get('requiredDatabasePrincipal')==OWNER and r.get('existingRowsEffect')==expected_effect(name) and 'pgBroadDefaultHistoricalRows' not in d and 'pgBroadDefaultAffected' not in d,'actual owner required, exact per-column current history effect and no fictitious preview row count')
@@ -50,7 +51,7 @@ def exercise(api,lab,name,old,mode,writer,reader):
     code,e=api.req('apply',reviewed_body(r,reader));h.check(code==409 and e.get('code')=='separate_writer','same comparison reader refused')
     h.check(api.req('review')[1]['revisionId']==r['revisionId'] and lab.complete(dst,name)==old,'predispatch rejects preserve sealed review and raw target')
     code,_=api.req('apply',reviewed_body(r,writer));h.check(code==202,'normal broad extension Apply accepted')
-    outcome=api.wait().get('applyOutcome');h.check(isinstance(outcome,dict) and outcome.get('state')=='committed' and outcome.get('code')==TERMINAL and outcome.get('changes')==5,'actual independently verified native five-column extension commit')
+    outcome=api.wait().get('applyOutcome');h.check(isinstance(outcome,dict) and outcome.get('state')=='committed' and outcome.get('code')==TERMINAL and outcome.get('changes')==len(names),'actual independently verified native cohort extension commit')
     code,e=api.req('apply',reviewed_body(r,writer));h.check(code==409 and e.get('code')=='approval_invalid','consumed exact historical review cannot replay')
     pg_public_metadata_safe(api,lab,('status','history'));api.compare('ddl');h.check(all(x['state']=='Equal' for x in selected_rows(api,lab,name,names).values()),'fresh comparison verifies all exact native declarations');return 'committed'
 
@@ -101,7 +102,7 @@ def main():
     p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--case',action='append',choices=CASES);a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated broad DEFAULT extension normal Web selector required')
-    root=a.candidate.resolve();frozen=exact_build(root,a.src);cases=tuple(a.case or CASES);assert len(set(cases))==len(cases)
+    root=a.candidate.resolve();frozen=exact_build(root,a.src);cases=tuple(a.case or N.INTEGER_CASES+N.VARCHAR_CASES);assert len(set(cases))==len(cases)
     assert shutil.disk_usage(root).free>=120*2**30 and shutil.disk_usage('/').free>=35*2**30
     assert next(int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:'))>=12*1024**2
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip(),'exclusive Docker slot required'

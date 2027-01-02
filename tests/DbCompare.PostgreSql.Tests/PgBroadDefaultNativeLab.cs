@@ -86,7 +86,7 @@ WHERE n.nspname=@schema AND c.relname=@table AND a.attname=@column
             Require(Environment.GetEnvironmentVariable("BLUEGATE_LAB_TERMS_ACCEPTED")=="1"&&Environment.GetEnvironmentVariable("BLUEGATE_PG_BROAD_DEFAULT_NATIVE_ONLY")=="1"&&
                 !E.NativeGatePassed,"closed separate disposable qualification path required");
             var r=JsonSerializer.Deserialize<Request>(await Console.In.ReadLineAsync()??"",new JsonSerializerOptions{PropertyNameCaseInsensitive=true});
-            Require(r is not null&&Regex.IsMatch(r.Nonce,"^[a-f0-9]{48}$")&&r.Table is "bg_col_default_broad" or "bg_col_default_future" or "bg_col_default_nullable" or "bg_col_default_ext_required" or "bg_col_default_ext_nullable",
+            Require(r is not null&&Regex.IsMatch(r.Nonce,"^[a-f0-9]{48}$")&&r.Table is "bg_col_default_broad" or "bg_col_default_future" or "bg_col_default_nullable" or "bg_col_default_ext_required" or "bg_col_default_ext_nullable" or "bg_col_default_ext_integer_required" or "bg_col_default_ext_integer_nullable" or "bg_col_default_ext_varchar_required" or "bg_col_default_ext_varchar_nullable",
                 "fixed explicit disposable variant required");
             Require(new[]{Port(r!.Source),Port(r.Target),Port(r.Restore)}.Distinct().Count()==3&&Port(r.Owner)==Port(r.Target),"three distinct disposable endpoints and direct owner");
             using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(6));var ct=timeout.Token;
@@ -94,7 +94,7 @@ WHERE n.nspname=@schema AND c.relname=@table AND a.attname=@column
             await Verify(r.Restore,"dbcmp_reader",r.Nonce+":target",ct);await Verify(r.Owner,"dbcmp_writer",r.Nonce+":target",ct);
             var source=new Endpoint(Engine.PostgreSql,r.Source,true);var target=new Endpoint(Engine.PostgreSql,r.Target,true);var owner=new Endpoint(Engine.PostgreSql,r.Owner,true);
             var table=new ObjectKey(ObjectKind.Table,"bg_id_scope",r.Table);var adapter=new PostgreSqlAdapter();var report=await adapter.CompareAsync(source,target,ct);
-            var op=r.Table=="bg_col_default_future"?E.Operation.SetFutureDefault:r.Table is "bg_col_default_nullable" or "bg_col_default_ext_nullable"?E.Operation.AddNullableDefault:E.Operation.AddRequiredDefault;
+            var op=r.Table=="bg_col_default_future"?E.Operation.SetFutureDefault:r.Table is "bg_col_default_nullable" or "bg_col_default_ext_nullable" or "bg_col_default_ext_integer_nullable" or "bg_col_default_ext_varchar_nullable"?E.Operation.AddNullableDefault:E.Operation.AddRequiredDefault;
             var columns=report.Differences.Where(d=>d.Key.Kind==ObjectKind.Column&&d.Key.Schema==table.Schema&&d.Key.Parent==table.Name&&
                 d.Action==(op==E.Operation.SetFutureDefault?ChangeAction.Change:ChangeAction.Add)).Select(d=>d.Id).ToImmutableArray();
             Require(!columns.IsEmpty,"actual selected default differences");
@@ -106,13 +106,19 @@ WHERE n.nspname=@schema AND c.relname=@table AND a.attname=@column
             if(op==E.Operation.SetFutureDefault)
                 Require(draft.Future is {} f&&f.Column.Name=="value"&&f.FutureDefault.Type.Kind==NativeScalarKind.Text&&f.TargetHistory.Present&&
                     f.TargetHistory.BinaryHex!=f.FutureDefault.BinaryHex&&!f.ChangesExistingRows&&!draft.RequiresExistingRowsConfirmation,"exact future-only DEFAULT and independent old history");
-            else if(r.Table is "bg_col_default_ext_required" or "bg_col_default_ext_nullable")
-                Require(draft.Append is {} extension&&extension.AddedColumns.Length==5&&extension.AddedColumns.Select(c=>c.Value.Type.Kind).SequenceEqual([
-                    NativeScalarKind.SmallInt,NativeScalarKind.BigInt,NativeScalarKind.Char,NativeScalarKind.VarChar,NativeScalarKind.VarChar])&&
-                    extension.AddedColumns.Select(c=>c.Value.Type.Length).SequenceEqual(new int?[]{null,null,4,12,null})&&
+            else if(r.Table.StartsWith("bg_col_default_ext_",StringComparison.Ordinal))
+            {
+                var integer=r.Table is "bg_col_default_ext_integer_required" or "bg_col_default_ext_integer_nullable";
+                var varchar=r.Table is "bg_col_default_ext_varchar_required" or "bg_col_default_ext_varchar_nullable";
+                NativeScalarKind[] types=integer?[NativeScalarKind.SmallInt,NativeScalarKind.BigInt]:varchar?[NativeScalarKind.VarChar]:
+                    [NativeScalarKind.SmallInt,NativeScalarKind.BigInt,NativeScalarKind.Char,NativeScalarKind.VarChar,NativeScalarKind.VarChar];
+                int?[] lengths=integer?[null,null]:varchar?[null]:[null,null,4,12,null];
+                Require(draft.Append is {} extension&&extension.AddedColumns.Length==types.Length&&extension.AddedColumns.Select(c=>c.Value.Type.Kind).SequenceEqual(types)&&
+                    extension.AddedColumns.Select(c=>c.Value.Type.Length).SequenceEqual(lengths)&&
                     extension.AddedColumns.All(c=>c.SourceHistory.Present&&c.SourceHistory.BinaryHex!=c.Value.BinaryHex)&&extension.BeforeRows.RowCount==3&&
-                    draft.RequiresExistingRowsConfirmation&&draft.CreatesToast&&extension.AddedColumns.All(c=>c.Nullable==(op==E.Operation.AddNullableDefault)),
-                    "exact separate integer/padded character/varchar current DEFAULT cohort, source history distinct and expected TOAST");
+                    draft.RequiresExistingRowsConfirmation&&draft.CreatesToast==!integer&&extension.AddedColumns.All(c=>c.Nullable==(op==E.Operation.AddNullableDefault)),
+                    "exact separate typed singleton DEFAULT cohort, source history distinct and expected TOAST");
+            }
             else
                 Require(draft.Append is {} a&&a.AddedColumns.Length==9&&a.AddedColumns.Select(c=>c.Value.Type.Kind).ToHashSet().SetEquals([
                     NativeScalarKind.Boolean,NativeScalarKind.Uuid,NativeScalarKind.Text,NativeScalarKind.Bytea,NativeScalarKind.Numeric,NativeScalarKind.Date,

@@ -33,4 +33,18 @@ class PgBroadDefaultExtension(unittest.TestCase):
             self.assertNotIn('-32768',effect)
         self.assertEqual(tuple(PG_LITERALS[k] for k in F.EXTENSION_CASES),tuple(v[1] for v in W.CANONICAL))
 
+    def test_isolated_integer_and_unbounded_varchar_cohorts(self):
+        lab=N.Lab(H(),'PostgreSql')
+        for name in N.INTEGER_CASES:
+            self.assertEqual(N.pick(N.FIELDS,name),N.FIELDS[:2]);self.assertFalse(N.expects_toast(name))
+            self.assertEqual(len(W.expected_commands(lab,name)),2);self.assertNotIn('character',W.expected_effect(name))
+        for name in N.VARCHAR_CASES:
+            self.assertEqual(N.pick(N.FIELDS,name),N.FIELDS[-1:]);self.assertTrue(N.expects_toast(name))
+            self.assertEqual(len(W.expected_commands(lab,name)),1);self.assertNotIn('small_value',W.expected_effect(name))
+    def test_raw_tree_diagnostic_does_not_accept_coercion(self):
+        common={'name':'x','type':'character(4)','ordinal':3,'nullable':True,'raw':{'atttypid':1042,'atttypmod':8,'attcollation':100},'default':'fixture','defaultOid':123,'missingBytes':'00'}
+        asts=N.ast_diagnostic([{**common,'ast':'{CONST :consttype 1042}'},{**common,'ast':'{FUNCEXPR :args ({CONST :consttype 1042})}'}])
+        self.assertEqual([x['nativeTreeTop'] for x in asts],['CONST','FUNCEXPR']);self.assertEqual([x['singleton'] for x in asts],[True,False])
+        self.assertEqual(asts[1]['ast'],'{FUNCEXPR :args ({CONST :consttype 1042})}');self.assertEqual(asts[1]['typmod'],8)
+
 if __name__=='__main__':unittest.main()

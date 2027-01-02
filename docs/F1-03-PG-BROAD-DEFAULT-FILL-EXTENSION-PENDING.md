@@ -46,3 +46,24 @@ python3 -B tests/security/column_existing_default_fill_normal_web.py \
 ```
 
 Require five `pg_broad_fill_commit_verified` positives and the shared three no-default/zero-NULL/mismatch negatives, exact reviewed count/effect and writer consent, stable original non-NULL rows/ACL/default/missing data and actual source/restore, inventory cleanup. Existing `--scope broad` still selects only the original nine cases. No Docker or actual native/Web extension receipt has been obtained; existing admission flags were not changed. F1-04 is unaffected.
+
+### Diagnóstico AST e qualificação independente por coorte
+
+A primeira execução ADD sobre as cinco colunas observou os bytes tipados corretos, mas não passou a condição de árvore nativa `CONST` única. Não é uma aprovação do parser nem das coerções de typmod. O ficheiro AST não era guardado antes dessa condição; a fixture passou a guardar as árvores completas e os valores `atttypid`, `atttypmod`, `attcollation`, `pg_attrdef`, expressão descompilada e bytes históricos para **cada** coluna, mesmo se a prova subsequente recusar. A classificação por etiqueta é apenas diagnóstico, não parser de produção.
+
+```sh
+SRC=$(git rev-parse HEAD:src)
+# Diagnóstico sem executar o driver ou alterações de schema após o seed:
+BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_BROAD_DEFAULT_NATIVE_ONLY=1 \
+  python3 -B -u tests/security/pg_broad_default_extension_native.py --candidate "$PWD" --src "$SRC" --diagnose-only
+# Coorte int2/int8 isolada, NOT NULL e NULL:
+BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_BROAD_DEFAULT_NATIVE_ONLY=1 \
+  python3 -B -u tests/security/pg_broad_default_extension_native.py --candidate "$PWD" --src "$SRC" \
+  --case bg_col_default_ext_integer_required --case bg_col_default_ext_integer_nullable
+# Coorte varchar sem typmod, independente das restantes:
+BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_BROAD_DEFAULT_NATIVE_ONLY=1 \
+  python3 -B -u tests/security/pg_broad_default_extension_native.py --candidate "$PWD" --src "$SRC" \
+  --case bg_col_default_ext_varchar_required --case bg_col_default_ext_varchar_nullable
+```
+
+As duas coortes de prova continuam a exigir a árvore `CONST` única, além de todos os recibos nativos existentes, bytes históricos distintos da origem, rows completos, ordinal/ACL/TOAST (sem TOAST para os inteiros, criação prevista para varchar), rollback/commit. A mesma separação existe na fixture Web através de `--case`, mas só se executa após a prova nativa por coorte. As fixtures originais combinadas continuam disponíveis para diagnóstico. Não há alteração ao parser de produção, aos gates ou às semânticas admitidas: `character(n)` e `varchar(n)` com coerções não podem ficar qualificados por inferência de SQL descompilado, e o `varchar` sem typmod também deve recusar se não tiver árvore nativa aceite. Uma futura extensão precisa de identidade nativa exata e versão fixada da coerção, argumentos/typmod/collation/binary send e prova independente de histórico e rollback; não executar expressões arbitrárias nem normalizar árvores genericamente.
