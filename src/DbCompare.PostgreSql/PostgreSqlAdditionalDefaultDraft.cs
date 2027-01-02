@@ -11,17 +11,24 @@ public sealed partial class PostgreSqlAdapter
         internal ObjectKey Table=>Target.Scope.Table;
         internal string Owner=>Target.Scope.Environment.Owner;
         internal bool CanApply=>false;
-        internal bool After(CatalogSnapshot catalog,AdditionalDefaultTable after,AdditionalDefaultRows rows)
+        internal bool After(CatalogSnapshot catalog,AdditionalDefaultTable after,AdditionalDefaultRows rows)=>AfterFailure(catalog,after,rows) is null;
+        // Fixed categories only: no literals, rows, endpoints or raw catalog
+        // values are emitted when a native postcondition rejects the ADD.
+        internal string? AfterFailure(CatalogSnapshot catalog,AdditionalDefaultTable after,AdditionalDefaultRows rows)
         {
-            if(catalog.Fingerprint!=ExpectedTarget.Fingerprint||!ValidAdditionalAppendScope(after.Scope)||
-                !SameAdditionalAppendScope(Target.Scope,after.Scope with{Columns=after.Scope.Columns.Take(Target.Columns.Length).ToImmutableArray()})||
-                after.Raw!=Target.Raw||after.Logical!=Target.Logical||after.Permissions!=Target.Permissions||
-                after.Columns.Length!=Source.Columns.Length||!after.Columns.Take(Target.Columns.Length).Select(DefaultColumnDigest).SequenceEqual(Target.Columns.Select(DefaultColumnDigest))||
-                !after.Columns.Select(DefaultLogical).SequenceEqual(Source.Columns.Select(DefaultLogical)))return false;
+            if(catalog.Fingerprint!=ExpectedTarget.Fingerprint)return "catalog";
+            if(!ValidAdditionalAppendScope(after.Scope)||
+                !SameAdditionalAppendScope(Target.Scope,after.Scope with{Columns=after.Scope.Columns.Take(Target.Columns.Length).ToImmutableArray()}))return "physical";
+            if(after.Raw!=Target.Raw)return "raw";
+            if(after.Logical!=Target.Logical||after.Permissions!=Target.Permissions)return "logical_permissions";
+            if(after.Columns.Length!=Source.Columns.Length||
+                !after.Columns.Take(Target.Columns.Length).Select(DefaultColumnDigest).SequenceEqual(Target.Columns.Select(DefaultColumnDigest)))return "prefix";
+            if(!after.Columns.Select(DefaultLogical).SequenceEqual(Source.Columns.Select(DefaultLogical)))return "default_declaration";
             foreach(var c in after.Columns.Skip(Target.Columns.Length))
-                if(c.Current is null||c.BinaryHex is null||!c.Missing.Present||c.Missing.BinaryHex!=c.BinaryHex)return false;
-            return rows.Witness==ExpectedRows&&S.Capture(AdditionalAppendProjection(Target.Scope),
-                rows.Values.Select(row=>row.Take(Target.Columns.Length).ToImmutableArray()))==OldRows;
+                if(c.Current is null||c.BinaryHex is null||!c.Missing.Present||c.Missing.BinaryHex!=c.BinaryHex)return "historical_missing";
+            if(rows.Witness!=ExpectedRows||S.Capture(AdditionalAppendProjection(Target.Scope),
+                rows.Values.Select(row=>row.Take(Target.Columns.Length).ToImmutableArray()))!=OldRows)return "rows";
+            return null;
         }
     }
     private static string DefaultColumnDigest(DefaultColumn c)=>ModelJson.Hash(ModelJson.Serialize(c));

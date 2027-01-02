@@ -122,9 +122,17 @@ public sealed partial class PostgreSqlAdapter
                 stage="postcondition";var afterCatalog=await CatalogInTransaction(db,tx,ct);
                 var after=await ReadAdditionalDefaultTable(db,tx,table,afterCatalog,original,true,ct);
                 var finalRows=after is null?null:await ReadAdditionalDefaultRows(db,tx,after,ct);
-                RequireAdditionalDefault(after is not null&&finalRows is not null&&d.After(afterCatalog,after,finalRows)&&
-                    await ParameterizedCompoundWriterPrincipal(db,tx,d.Target.Scope.Environment,table.Schema,ct)==d.Owner&&
-                    await MissingKeyTransaction(db,tx,ct)==transaction&&await SourceUnchanged(ct),"pg_additional_default_postcondition");
+                stage="postcondition_observation";
+                RequireAdditionalDefault(after is not null&&finalRows is not null,"pg_additional_default_postcondition");
+                var failure=d.AfterFailure(afterCatalog,after!,finalRows!);
+                stage="postcondition_"+(failure??"verified");
+                RequireAdditionalDefault(failure is null,"pg_additional_default_postcondition");
+                stage="postcondition_owner";
+                RequireAdditionalDefault(await ParameterizedCompoundWriterPrincipal(db,tx,d.Target.Scope.Environment,table.Schema,ct)==d.Owner,"pg_additional_default_postcondition");
+                stage="postcondition_transaction";
+                RequireAdditionalDefault(await MissingKeyTransaction(db,tx,ct)==transaction,"pg_additional_default_postcondition");
+                stage="postcondition_source";
+                RequireAdditionalDefault(await SourceUnchanged(ct),"pg_additional_default_postcondition");
                 ct.ThrowIfCancellationRequested();
                 if(rollbackForQualification){stage="qualification_rollback";RequireAdditionalDefault(await completion.OnFailure(tx.RollbackAsync)==FailedTransactionDisposition.RollbackConfirmed,"pg_additional_default_rollback_unconfirmed");}
                 else{stage="commit";await completion.Commit(tx.CommitAsync);}
