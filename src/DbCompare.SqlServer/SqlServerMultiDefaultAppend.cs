@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using System.Data;
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using DbCompare.Core;
 using Microsoft.Data.SqlClient;
@@ -64,6 +66,49 @@ internal static class SqlServerMultiDefaultAppend
         a.UnsupportedReason==b.UnsupportedReason&&a.Dependencies.SequenceEqual(b.Dependencies);
     static bool Name(string? s)=>!string.IsNullOrWhiteSpace(s)&&s.Length<=128&&!s.Any(c=>char.IsControl(c)||c is '\u2028' or '\u2029')&&!s.StartsWith("<system-generated:",StringComparison.Ordinal);
     static bool Child(CatalogObject o,ObjectKey table)=>Fold.Equals(o.Key.Schema,table.Schema)&&Fold.Equals(o.Key.Parent,table.Name);
+    // Ordinary non-trigger table roots are the raw native SQL FOR JSON text;
+    // only the separately exported column/constraint children are canonical
+    // JsonNode text. A JsonNode rewrite of the root can change apostrophe,
+    // Unicode, slash and escape spelling without changing JSON meaning, and
+    // the actual catalog fingerprint intentionally includes the native root.
+    // Project only the two selected arrays using exact source token text;
+    // retain the original UTF-8 bytes of every other property and separator.
+    internal static string? ProjectRawTable(string source,int columnCount,IReadOnlySet<string> retained)
+    {
+        try
+        {
+            var utf8=new UTF8Encoding(false,true);var bytes=utf8.GetBytes(source);
+            using var doc=JsonDocument.Parse(bytes);
+            var root=doc.RootElement;
+            if(root.ValueKind!=JsonValueKind.Object||root.EnumerateObject().Select(x=>x.Name).Distinct(Ordinal).Count()!=root.EnumerateObject().Count()||
+                !root.TryGetProperty("columns",out var columns)||columns.ValueKind!=JsonValueKind.Array||columnCount<1||columnCount>columns.GetArrayLength()||
+                !root.TryGetProperty("children",out var children)||children.ValueKind is not (JsonValueKind.Array or JsonValueKind.Null))return null;
+            var chosen=children.ValueKind==JsonValueKind.Array?children.EnumerateArray().Where(x=>x.ValueKind==JsonValueKind.Object&&
+                x.TryGetProperty("name",out var name)&&name.ValueKind==JsonValueKind.String&&retained.Contains(name.GetString()!)).ToArray():[];
+            if(chosen.Length!=retained.Count)return null;
+            var columnsText="["+string.Join(",",columns.EnumerateArray().Take(columnCount).Select(x=>x.GetRawText()))+"]";
+            var childrenText=chosen.Length==0?"null":"["+string.Join(",",chosen.Select(x=>x.GetRawText()))+"]";
+            var edits=new List<(int Start,int End,byte[] Bytes)>();var reader=new Utf8JsonReader(bytes);
+            while(reader.Read())
+            {
+                if(reader.TokenType!=JsonTokenType.PropertyName||reader.CurrentDepth!=1)continue;
+                string? name=reader.GetString();if(!reader.Read())return null;
+                int start=checked((int)reader.TokenStartIndex);reader.Skip();
+                int end=checked((int)reader.BytesConsumed);
+                if(name is "columns" or "children")edits.Add((start,end,utf8.GetBytes(name=="columns"?columnsText:childrenText)));
+            }
+            if(edits.Count!=2)return null;
+            using var output=new MemoryStream(bytes.Length);int last=0;
+            foreach(var edit in edits.OrderBy(x=>x.Start))
+            {
+                if(edit.Start<last||edit.End<edit.Start||edit.End>bytes.Length)return null;
+                output.Write(bytes.AsSpan(last,edit.Start-last));output.Write(edit.Bytes);last=edit.End;
+            }
+            output.Write(bytes.AsSpan(last));return utf8.GetString(output.ToArray());
+        }
+        catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or OverflowException){return null;}
+    }
+
     internal static Proposal? Project(CatalogSnapshot source,CatalogSnapshot target,ObjectKey table,ImmutableArray<string> selection)
     {
         try
@@ -148,7 +193,9 @@ internal static class SqlServerMultiDefaultAppend
             var projected=(JsonObject)ar.DeepClone();
             projected["columns"]=new JsonArray(ar["columns"]!.AsArray().Take(targetCols.Length+selection.Length).Select(x=>x?.DeepClone()).ToArray());
             projected["children"]=retained.Count==0?null:new JsonArray(srcChildren.Where(x=>retained.Contains(S(x,"name")??"")).Select(x=>x?.DeepClone()).ToArray());
-            var parent=b with{Definition=projected.ToJsonString()};
+            var rawProjected=ProjectRawTable(a.Definition,targetCols.Length+selection.Length,retained);
+            if(rawProjected is null||!JsonNode.DeepEquals(projected,JsonNode.Parse(rawProjected)))return null;
+            var parent=b with{Definition=rawProjected};
             var selected=ImmutableArray.Create(parent).AddRange(added.Select(x=>x.Raw)).AddRange(newComponents);
             var expected=CatalogSnapshot.Create(Engine.SqlServer,target.Objects.Select(x=>x.Key==table?parent:x).Concat(selected.Skip(1)),target.CoverageLimits);
             if(source.Objects.Any(x=>!Child(x,table)&&x.Key!=table&&x.Dependencies.Any(d=>selection.Contains(d)||allNew.Contains(d)))||

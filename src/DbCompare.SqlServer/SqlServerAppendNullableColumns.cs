@@ -343,6 +343,39 @@ internal static class SqlServerAppendNullableColumns
         var specs=source?scope.Proposal.SourceColumns:after?scope.Proposal.Old.AddRange(scope.Proposal.Added):scope.Proposal.Old;
         return await ReadShape(db,tx,scope.Proposal.Table,expected,specs,scope.Proposal.OldComponents,token);
     }
+    // Diagnostic only; a semantic match does not replace the exact native
+    // table definition fingerprint. Codes never contain names/values or SQL.
+    internal static string TableCatalogFailure(CatalogObject expected,CatalogObject actual)
+    {
+        try
+        {
+            if(expected.Supported!=actual.Supported||expected.UnsupportedReason!=actual.UnsupportedReason||
+                !expected.Dependencies.SequenceEqual(actual.Dependencies))return "graph_catalog_table_outer_metadata";
+            if(JsonNode.Parse(expected.Definition) is not JsonObject e||JsonNode.Parse(actual.Definition) is not JsonObject a)return "graph_catalog_table_shape";
+            if(JsonNode.DeepEquals(e,a))return "graph_catalog_table_raw_representation";
+            static string ArrayFailure(JsonObject expected,JsonObject actual,string key,string prefix)
+            {
+                if(expected[key] is not JsonArray x||actual[key] is not JsonArray y)return prefix+"_shape";
+                if(x.Count!=y.Count)return prefix+"_count";
+                if(x.Any(v=>v is not JsonObject)||y.Any(v=>v is not JsonObject))return prefix+"_shape";
+                if(!x.Select(v=>S(v,"name")).SequenceEqual(y.Select(v=>S(v,"name"))))return prefix+"_order_or_names";
+                for(int i=0;i<x.Count;i++)
+                {
+                    var first=(JsonObject)x[i]!;var second=(JsonObject)y[i]!;
+                    if(JsonNode.DeepEquals(first,second))continue;
+                    if(!first.Select(v=>v.Key).ToHashSet(StringComparer.Ordinal).SetEquals(second.Select(v=>v.Key)))return prefix+"_fields";
+                    foreach(string field in new[]{"ordinal","typeName","typeSchema","max_length","precision","scale","is_nullable","is_identity","identitySeed","identityIncrement","identityNotForReplication","collation_name","is_ansi_padded","defaultDefinition","definition","constraintColumn","type_desc","columns","is_unique","is_primary_key","is_unique_constraint"})
+                        if(!JsonNode.DeepEquals(first[field],second[field]))return prefix+"_"+field.ToLowerInvariant();
+                    return prefix+"_other_metadata";
+                }
+                return prefix+"_other";
+            }
+            foreach(string key in new[]{"columns","children","indexes"})if(!JsonNode.DeepEquals(e[key],a[key]))return ArrayFailure(e,a,key,"graph_catalog_table_"+key);
+            return "graph_catalog_table_root_metadata";
+        }
+        catch(Exception ex) when(ex is System.Text.Json.JsonException or InvalidOperationException or ArgumentException){return "graph_catalog_table_shape";}
+    }
+
     internal static async Task<Side?> ReadShape(SqlConnection db,SqlTransaction tx,ObjectKey table,CatalogSnapshot expected,
         ImmutableArray<NativeScalarColumn> specs,ImmutableArray<CatalogObject> components,CancellationToken token,Action<string>? diagnostic=null)
     {
@@ -359,7 +392,7 @@ internal static class SqlServerAppendNullableColumns
                 var catalogKeys=actual.Objects.Select(x=>x.Key).ToHashSet();
                 if(!catalogKeys.SetEquals(expected.Objects.Select(x=>x.Key)))return Reject("graph_catalog_inventory");
                 var changed=actual.Objects.Where(x=>!expected.Objects.Any(y=>Same(x,y))).ToArray();
-                if(changed.Any(x=>x.Key==table))return Reject("graph_catalog_table");
+                if(changed.SingleOrDefault(x=>x.Key==table) is {} actualTable)return Reject(TableCatalogFailure(expected.Objects.Single(x=>x.Key==table),actualTable));
                 if(changed.Any(x=>x.Key.Kind==ObjectKind.Column&&x.Key.Parent==table.Name&&x.Key.Schema==table.Schema))return Reject("graph_catalog_columns");
                 if(changed.Any(x=>x.Key.Kind==ObjectKind.Constraint&&x.Key.Parent==table.Name&&x.Key.Schema==table.Schema))return Reject("graph_catalog_constraints");
                 return Reject("graph_catalog_unrelated");

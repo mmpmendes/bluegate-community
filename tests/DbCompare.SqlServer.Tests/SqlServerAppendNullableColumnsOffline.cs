@@ -227,6 +227,31 @@ internal static class SqlServerAppendNullableColumnsOffline
         Check(group is {CanApply:false}&&!SqlServerMultiDefaultAppend.NativeGatePassed&&SqlServerMultiDefaultAppend.OperationAllowed(group)&&!SqlServerMultiDefaultAppend.WebQualified(group)&&group.Added.Select(x=>x.Column.Key).SequenceEqual([da.Key,db.Key,dd.Key,dp.Key])&&
             group.ExpectedSelected.Length==8&&group.NewComponents.Length==3&&group.ExpectedTarget.Fingerprint==Snap([id,n,da,db,dd,dp],[..components,..defs.Take(3)]).Fingerprint,
             "closed mixed selected exact ordinal prefix with named constraints, unselected later DEFAULT excluded");
+        // SQL FOR JSON emits character literals as actual raw Unicode and
+        // apostrophes, whereas standalone child catalog objects use our
+        // JsonNode serializer. The selected root must retain native spelling.
+        CatalogSnapshot NativeRoot(CatalogSnapshot snap)=>CatalogSnapshot.Create(snap.Engine,snap.Objects.Select(o=>o.Key==Table?
+            o with{Definition=o.Definition.Replace("\\u0027","'",StringComparison.Ordinal).Replace("\\u00C5","Å",StringComparison.Ordinal).Replace("\\u6F22","漢",StringComparison.Ordinal)}:o),snap.CoverageLimits);
+        var nativeMixed=NativeRoot(mixed);var nativeExpected=NativeRoot(Snap([id,n,da,db,dd,dp],[..components,..defs.Take(3)]));
+        var nativeGroup=SqlServerMultiDefaultAppend.Project(nativeMixed,before,Table,requestIds);
+        var nativeRoot=nativeExpected.Objects.Single(x=>x.Key==Table);var oldRoot=group!.ExpectedTarget.Objects.Single(x=>x.Key==Table);
+        var formerProjection=(JsonObject)JsonNode.Parse(nativeMixed.Objects.Single(x=>x.Key==Table).Definition)!;
+        formerProjection["columns"]=new JsonArray(formerProjection["columns"]!.AsArray().Take(6).Select(x=>x?.DeepClone()).ToArray());
+        var retained=group.NewComponents.Select(x=>x.Key.Name).Concat(components.Where(x=>x.Key.Kind==ObjectKind.Constraint).Select(x=>x.Key.Name)).ToHashSet(StringComparer.Ordinal);
+        formerProjection["children"]=new JsonArray(formerProjection["children"]!.AsArray().Where(x=>retained.Contains(x!["name"]!.GetValue<string>())).Select(x=>x?.DeepClone()).ToArray());
+        Check(formerProjection.ToJsonString()!=nativeRoot.Definition&&JsonNode.DeepEquals(formerProjection,JsonNode.Parse(nativeRoot.Definition)),
+            "reproduced former JSON-node projection changes native root representation despite equal logical JSON");
+        Check(nativeRoot.Definition.Contains("N'Å漢 '")&&nativeRoot.Definition!=oldRoot.Definition&&
+            JsonNode.DeepEquals(JsonNode.Parse(nativeRoot.Definition),JsonNode.Parse(oldRoot.Definition))&&
+            nativeGroup is not null&&nativeGroup.ExpectedTarget.Fingerprint==nativeExpected.Fingerprint&&
+            nativeGroup.ExpectedSelected[0].Definition==nativeRoot.Definition&&
+            SqlServerAppendNullableColumns.TableCatalogFailure(oldRoot,nativeRoot)=="graph_catalog_table_raw_representation",
+            "native raw SQL JSON Unicode/apostrophes remain byte-exact in mixed selected table projection; former canonical root would fail fingerprint");
+        Check(SqlServerAppendNullableColumns.TableCatalogFailure(nativeRoot,Change(nativeRoot,j=>j["columns"]![3]!["defaultDefinition"]="(N'changed')"))=="graph_catalog_table_columns_defaultdefinition"&&
+            SqlServerAppendNullableColumns.TableCatalogFailure(nativeRoot,Change(nativeRoot,j=>j["children"]!.AsArray().RemoveAt(0)))=="graph_catalog_table_children_count"&&
+            SqlServerAppendNullableColumns.TableCatalogFailure(nativeRoot,Change(nativeRoot,j=>j["databaseCollation"]="changed"))=="graph_catalog_table_root_metadata",
+            "fixed table diagnostics distinguish raw representation, changed literal, child inventory and root metadata");
+
         Check(group!.Sql.Contains("[tail_default] int NULL CONSTRAINT [df_default] DEFAULT (-7)")&&
             group.Sql.Contains("[tail_required_unicode] nvarchar(12) COLLATE Latin1_General_100_CI_AS_SC NOT NULL CONSTRAINT [df_unicode] DEFAULT (N'Å漢 ')")&&
             group.Sql.Contains("[tail_plain] varbinary(8) NULL")&&!group.Sql.Contains("WITH VALUES")&&group.Sql.Count(c=>c==';')==1,
