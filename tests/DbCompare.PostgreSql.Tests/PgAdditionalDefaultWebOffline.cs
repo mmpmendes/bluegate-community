@@ -35,6 +35,6 @@ internal static class PgAdditionalDefaultWebOffline
                 Differences=ds.SetItem(0,ds[0] with{SourceDefinition=changed.Definition})};
             Check(A.AdditionalDefaultWebCandidate(altered,altered.Differences[0]) is null&&A.RecognizedPgAdditionalDefaultWebSelection(p,altered),"unknown expression still blocked from general route");
         }
-        Check(!A.AdditionalRequiredDefaultWebQualified&&!A.AdditionalNullableDefaultWebQualified,"additional required and nullable DEFAULT gates independently closed");
+        Check(A.AdditionalRequiredDefaultWebQualified&&A.AdditionalNullableDefaultWebQualified,"native-proven additional required and nullable DEFAULT gates in isolated Web trial");
     }
 }

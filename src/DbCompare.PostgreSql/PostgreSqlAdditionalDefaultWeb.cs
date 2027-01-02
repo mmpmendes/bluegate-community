@@ -10,8 +10,8 @@ public sealed partial class PostgreSqlAdapter
 {
     private const string AdditionalDefaultWebGranularity="Independent PostgreSQL additional literal DEFAULT (typed review)";
     private static readonly ConditionalWeakTable<ExportPlan,AdditionalDefaultWebExecution> AdditionalDefaultWebPlans=new();
-    public static bool AdditionalRequiredDefaultWebQualified=>false;
-    public static bool AdditionalNullableDefaultWebQualified=>false;
+    public static bool AdditionalRequiredDefaultWebQualified=>true;
+    public static bool AdditionalNullableDefaultWebQualified=>true;
     private static bool AdditionalDefaultWebQualified(bool required)=>required?AdditionalRequiredDefaultWebQualified:AdditionalNullableDefaultWebQualified;
     private static bool AdditionalDefaultLiteralType(string type)=>type is "real" or "double precision" or "time with time zone" or "interval";
     private static bool IsExtraDefaultAddition(Difference d)
