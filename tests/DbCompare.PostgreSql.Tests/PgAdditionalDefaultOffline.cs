@@ -60,6 +60,11 @@ internal static class PgAdditionalDefaultOffline
             var a=Table(Scope(true,sourceDefs),sourceDefs,"src");var b=Table(Scope(false,targetDefs),targetDefs,"dst");
             var left=CatalogSnapshot.Create(Engine.PostgreSql,common.Concat(sourceDefs.Select(CatalogCol)),[]);
             var right=CatalogSnapshot.Create(Engine.PostgreSql,common.Concat(targetDefs.Select(CatalogCol)),[]);
+            var journal=H("read-only journal");var raw=H("exact raw");var locked=A.AdditionalDefaultJournalDigest(journal,b.Scope,raw);
+            Check(NativeScalarContract.IsDigest(locked)&&locked==A.AdditionalDefaultJournalDigest(journal,b.Scope,raw)&&
+                locked!=A.AdditionalDefaultJournalDigest(H("changed journal"),b.Scope,raw)&&
+                locked!=A.AdditionalDefaultJournalDigest(journal,b.Scope with{FileNode=999},raw)&&
+                locked!=A.AdditionalDefaultJournalDigest(journal,b.Scope,H("changed raw")),"locked journal digest binds actual scope and all digests with unambiguous JSON member names");
             var diffs=types.Select(c=>{var o=CatalogCol(c);return new Difference(o.Id,o.Key,ChangeAction.Add,o.Definition,null,true,null,[table.Id],[Risk.Locking]);}).ToImmutableArray();
             var report=new ComparisonReport(Engine.PostgreSql,left,right,diffs,[],SourceEndpoint:se,TargetEndpoint:te);
             var request=new SelectionRequest(left.Fingerprint,right.Fingerprint,diffs.Select(d=>d.Id).Reverse().ToImmutableArray(),false,false,se,te);

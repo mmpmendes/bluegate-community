@@ -56,6 +56,7 @@ internal static class PgAdditionalDefaultNativeLab
     }
     internal static async Task<int> Run()
     {
+        string stage="initial";
         try
         {
             Require(Environment.GetEnvironmentVariable("BLUEGATE_LAB_TERMS_ACCEPTED")=="1"&&Environment.GetEnvironmentVariable("BLUEGATE_PG_ADDITIONAL_DEFAULT_NATIVE_ONLY")=="1"&&
@@ -65,10 +66,10 @@ internal static class PgAdditionalDefaultNativeLab
                 "fixed explicit disposable variant required");
             Require(new[]{Port(r!.Source),Port(r.Target),Port(r.Restore)}.Distinct().Count()==3&&Port(r.Owner)==Port(r.Target),"three distinct disposable endpoints and direct owner");
             using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(6));var ct=timeout.Token;
-            await Verify(r.Source,"dbcmp_reader",r.Nonce+":source",ct);await Verify(r.Target,"dbcmp_reader",r.Nonce+":target",ct);
+            stage="marked_endpoints";await Verify(r.Source,"dbcmp_reader",r.Nonce+":source",ct);await Verify(r.Target,"dbcmp_reader",r.Nonce+":target",ct);
             await Verify(r.Restore,"dbcmp_reader",r.Nonce+":target",ct);await Verify(r.Owner,"dbcmp_writer",r.Nonce+":target",ct);
             var source=new Endpoint(Engine.PostgreSql,r.Source,true);var target=new Endpoint(Engine.PostgreSql,r.Target,true);var owner=new Endpoint(Engine.PostgreSql,r.Owner,true);
-            var table=new ObjectKey(ObjectKind.Table,"bg_id_scope",r.Table);var adapter=new PostgreSqlAdapter();var report=await adapter.CompareAsync(source,target,ct);
+            stage="comparison";var table=new ObjectKey(ObjectKind.Table,"bg_id_scope",r.Table);var adapter=new PostgreSqlAdapter();var report=await adapter.CompareAsync(source,target,ct);
             var required=r.Table=="bg_col_default_extra_required";
             var columns=report.Differences.Where(d=>d.Key.Kind==ObjectKind.Column&&d.Key.Schema==table.Schema&&d.Key.Parent==table.Name&&d.Action==ChangeAction.Add).Select(d=>d.Id).ToImmutableArray();
             Require(columns.Length==4,"actual selected additional default differences");
@@ -76,34 +77,34 @@ internal static class PgAdditionalDefaultNativeLab
             Task<AdditionalDefaultReview> Review()=>PrepareAdditionalDefaultReviewAsync(source,target,owner,report,selection,required,ct);
             AdditionalDefaultApproval Approval(AdditionalDefaultReview review)=>new(review.Hash,true,true,true,true);
             Task<AdditionalDefaultResult> Execute(AdditionalDefaultReview rev,AdditionalDefaultApproval approved,Endpoint writer,bool rollback)=>ExecuteAdditionalDefaultNativeAsync(rev,approved,source,target,writer,rollback,ct);
-            var rejected=await Review();var draft=rejected.Draft;
+            stage="prepare_native_review";var rejected=await Review();var draft=rejected.Draft;
             var suffix=draft.Source.Columns.Skip(draft.Target.Columns.Length).ToArray();
             Require(suffix.Length==4&&suffix.Select(c=>c.Column.Extra!.Kind).ToHashSet().SetEquals([S.Kind.Real,S.Kind.DoublePrecision,S.Kind.TimeWithZone,S.Kind.Interval])&&
                 suffix.All(c=>c.Column.Nullable!=required&&c.Current is not null&&c.Missing.Present)&&suffix.Any(c=>c.Missing.BinaryHex!=c.BinaryHex)&&draft.OldRows.RowCount>=2,"exact typed additional current literals, independent source history and full rows");
             Console.WriteLine("PASS native typed additional DEFAULT scope and independent current versus historical values");
-            var restore=await RestoreWitness(r.Owner,r.Restore,table,ct);
+            stage="restore_witness";var restore=await RestoreWitness(r.Owner,r.Restore,table,ct);
             Require(restore.Rows.Witness==draft.OldRows&&restore.Native.Scope.Environment.Database.Cluster!=draft.Target.Scope.Environment.Database.Cluster&&
                 restore.Native.Scope.Environment.Database.Cluster!=draft.Source.Scope.Environment.Database.Cluster&&restore.Native.Scope.Environment.Owner==draft.Owner&&
                 restore.Native.Columns.Select(c=>(c.Column.Key,c.Column.Ordinal,c.Column.Nullable,c.Column.Native,c.BinaryHex)).SequenceEqual(
                     draft.Target.Columns.Select(c=>(c.Column.Key,c.Column.Ordinal,c.Column.Nullable,c.Column.Native,c.BinaryHex))),
                 "actual independent restore logical default declaration and old rows");
             Console.WriteLine("PASS exact actual independently restored target declarations and values");
-            await VerifyLockedReader(r,rejected,ct);
+            stage="locked_reader";await VerifyLockedReader(r,rejected,ct);
             Console.WriteLine("PASS independent raw journal and physical scope under owner lock; detached/wrong reader refused");
-            Require((await Execute(rejected,Approval(rejected) with{ExistingRowsConfirmed=false},owner,true)).State=="rejected"&&
+            stage="consent";Require((await Execute(rejected,Approval(rejected) with{ExistingRowsConfirmed=false},owner,true)).State=="rejected"&&
                 (await Execute(rejected,Approval(rejected),owner,true)).State=="rejected","missing historical effect confirmation consumes review");
             Console.WriteLine("PASS required consent rejects and consumes review");
-            var wrong=await Review();Require((await Execute(wrong,Approval(wrong),target,true)).State=="rejected","metadata reader cannot write");
+            stage="wrong_reader";var wrong=await Review();Require((await Execute(wrong,Approval(wrong),target,true)).State=="rejected","metadata reader cannot write");
             Console.WriteLine("PASS metadata reader denied");
-            var rollback=await Review();var rolled=await Execute(rollback,Approval(rollback),owner,true);
+            stage="rollback";var rollback=await Review();var rolled=await Execute(rollback,Approval(rollback),owner,true);
             Require(rolled.State=="rolled_back"&&rolled.Code=="pg_additional_default_rollback_verified","rollback: "+rolled.Code);
             Console.WriteLine("PASS typed rollback verifies old default/history, physical metadata and complete rows");
-            var commit=await Review();var committed=await Execute(commit,Approval(commit),owner,false);
+            stage="commit";var commit=await Review();var committed=await Execute(commit,Approval(commit),owner,false);
             Require(committed.State=="committed"&&committed.Code=="pg_additional_default_commit_verified","commit: "+committed.Code);
             Console.WriteLine("PASS typed commit independently verifies exact expected current default, historical rows and metadata");
             Require((await Execute(commit,Approval(commit),owner,false)).State=="rejected","committed review consumed");
             Console.WriteLine("PASS committed review cannot replay");
-            var after=await adapter.CompareAsync(source,target,ct);var restoredAfter=await RestoreWitness(r.Owner,r.Restore,table,ct);
+            stage="recompare";var after=await adapter.CompareAsync(source,target,ct);var restoredAfter=await RestoreWitness(r.Owner,r.Restore,table,ct);
             Require(after.SourceFingerprint==report.SourceFingerprint&&after.TargetFingerprint==commit.Draft.ExpectedTarget.Fingerprint&&
                 columns.All(id=>after.Rows.Single(x=>x.Id==id).State==AlignmentState.Equal)&&
                 restore.Rows.Witness==restoredAfter.Rows.Witness&&
@@ -113,6 +114,6 @@ internal static class PgAdditionalDefaultNativeLab
         catch(PlanBlockedException e){Console.WriteLine("FAIL "+e.Code);return 1;}
         catch(PostgresException e){Console.WriteLine("FAIL native PostgreSQL SQLSTATE "+e.SqlState+" position "+e.Position);return 1;}
         catch(Failure e){Console.WriteLine("FAIL "+e.Message);return 1;}
-        catch(Exception e){Console.WriteLine("FAIL broad DEFAULT lab: "+e.GetType().Name);return 1;}
+        catch(Exception e){Console.WriteLine("FAIL additional DEFAULT lab "+stage+": "+e.GetType().Name);return 1;}
     }
 }

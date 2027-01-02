@@ -26,8 +26,8 @@ public sealed partial class PostgreSqlAdapter
         internal bool Consume()=>Interlocked.Exchange(ref consumed,1)==0;
         public override string ToString()=>"PostgreSQL additional DEFAULT native review (redacted)";
     }
-    private static string AdditionalDefaultJournalDigest(ReadOnlyCatalogJournal journal,AdditionalAppendScope scope,string raw)=>
-        ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_additional_default_locked_v1",journal.Digest,scope,raw}));
+    internal static string AdditionalDefaultJournalDigest(string journalDigest,AdditionalAppendScope scope,string raw)=>
+        ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_additional_default_locked_v1",Digest=journalDigest,NativeScope=scope,raw}));
     private static async Task<AdditionalDefaultRead> ReadAdditionalDefaultEndpoint(NpgsqlConnectionStringBuilder b,ObjectKey table,int? original,bool withRows,bool normalize,CancellationToken ct,bool captureJournal=false)
     {
         await using var db=new NpgsqlConnection(b.ConnectionString);await db.OpenAsync(ct);
@@ -44,7 +44,7 @@ public sealed partial class PostgreSqlAdapter
             RequireAdditionalDefault(journal is not null&&journal.Fingerprint==catalog.Fingerprint&&journal.Endpoint==native!.Scope.Endpoint&&
                 journal.Physical==native.Scope.Environment.Database&&NativeScalarContract.IsDigest(journal.Digest),"pg_additional_default_journal");
             var raw=await AdditionalDefaultRawDigest(db,tx,native!.Scope,native.Scope.Columns.Length,false,native.Columns,ct);
-            locked=new(journal!,raw,AdditionalDefaultJournalDigest(journal!,native.Scope,raw));
+            locked=new(journal!,raw,AdditionalDefaultJournalDigest(journal!.Digest,native.Scope,raw));
         }
         await tx.CommitAsync(ct);return new(catalog,native!,principal!,rows,locked);
     }
@@ -53,7 +53,7 @@ public sealed partial class PostgreSqlAdapter
         var locked=expected.Locked;var scope=expected.Native.Scope;
         if(locked is null||expected.Principal!=b.Username||expected.Principal==scope.Environment.Owner||scope.Endpoint!=ClusterEndpoint(b)||
             locked.Journal.Endpoint!=scope.Endpoint||locked.Journal.Physical!=scope.Environment.Database||locked.Journal.Fingerprint!=expected.Catalog.Fingerprint||
-            !NativeScalarContract.IsDigest(locked.Raw)||locked.Digest!=AdditionalDefaultJournalDigest(locked.Journal,scope,locked.Raw))return false;
+            !NativeScalarContract.IsDigest(locked.Raw)||locked.Digest!=AdditionalDefaultJournalDigest(locked.Journal.Digest,scope,locked.Raw))return false;
         await using var db=new NpgsqlConnection(b.ConnectionString);await db.OpenAsync(ct);
         await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);await ClusterExecSetup(db,tx,true,ct);
         if(await RelatedSchemaPrincipal(db,tx,false,ct)!=expected.Principal||!await locked.Journal.Matches(db,tx,ct))return false;
