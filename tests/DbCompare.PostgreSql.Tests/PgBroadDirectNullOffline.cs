@@ -48,11 +48,15 @@ internal static class PgBroadDirectNullOffline
             var native=O(c.Type,c.Send);var old=Column(k,2,tighten,native,10,"old raw");var desired=Column(k,2,!tighten,native,20,"source raw");
             var left=new A.BroadAppendScope(leftEnv,new("127.0.0.1:5432","dbcmp"),table,100,101,102,103,c.Toast?new(104,105,106,107,H("source toast")):null,[oldSibling,desired]);
             var right=new A.BroadAppendScope(rightEnv,new("127.0.0.1:5433","dbcmp"),table,200,201,202,203,c.Toast?new(204,205,206,207,H("target toast")):null,[oldSibling,old]);
-            var s=new B.Scope(left,k,H("logical"),H("source raw"),H("source permission"));var t=new B.Scope(right,k,H("logical"),H("target raw"),H("target permission"));
+            var s=new B.Scope(left,k,H("logical"),H("source raw"),H("source permission"),[new(10,0,1),new(20,0,2)]);var t=new B.Scope(right,k,H("logical"),H("target raw"),H("target permission"),[new(10,0,1),new(10,0,2)]);
             var r=B.Describe(s,t,p,Rows(t,data));
             Check(r is {CanApply:false}&&r.Tightens==tighten,"native binary direct "+c.Type.FormatType+" tighten="+tighten);
-            var after=t with{Native=right with{Columns=[oldSibling,old with{Nullable=!tighten,AttributeVersion=11,NativeSha256=H("new raw")}]}};
+            var after=t with{Native=right with{Columns=[oldSibling,old with{Nullable=!tighten,NativeSha256=H("new raw")}]},AttributeRevisions=t.AttributeRevisions.SetItem(1,new(11,0,3))};
             Check(B.MatchesAfter(r!,s,after,p,Rows(after,data)),"full raw binary row preservation "+c.Type.FormatType);
+            var stale=after with{AttributeRevisions=t.AttributeRevisions};var siblingChanged=after with{AttributeRevisions=after.AttributeRevisions.SetItem(0,new(12,0,4))};
+            var tokenChanged=after with{Native=after.Native with{Columns=[oldSibling,after.Native.Columns[1] with{AttributeVersion=11}]}};
+            Check(!B.MatchesAfter(r!,s,stale,p,Rows(stale,data))&&!B.MatchesAfter(r!,s,siblingChanged,p,Rows(siblingChanged,data))&&
+                !B.MatchesAfter(r!,s,tokenChanged,p,Rows(tokenChanged,data)),"stable attver, changed selected xmin/ctid, unchanged sibling revisions required");
             Check(!B.MatchesAfter(r!,s,after,p,Rows(after,data.SetItem(0,data[0].SetItem(1,Bytes(0,255,3)))))&&
                 !B.MatchesAfter(r!,s,after,p,Rows(after,data.RemoveAt(1))),"changed bytes or removed row rejected "+c.Type.FormatType);
             Check(B.Describe(s,t,p with{OwnerUsage=false},Rows(t,data)) is null&&

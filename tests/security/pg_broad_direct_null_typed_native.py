@@ -41,13 +41,13 @@ class NullLab(ColumnLab):
 SELECT a.attnum,a.attname,a.attacl FROM pg_attribute a WHERE a.attrelid='{n}'::regclass AND a.attnum>0 ORDER BY a.attnum;
 SELECT d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.deptype FROM pg_shdepend d WHERE d.classid='pg_class'::regclass AND d.objid='{n}'::regclass ORDER BY d.objsubid,d.refobjid,d.deptype;""")
     def raw_affected(self,node,name,normalize):
-        n=self.qname(name);projection="CASE WHEN a.attname='n' THEN to_jsonb(a)-ARRAY['attnotnull','attoptions'] ELSE to_jsonb(a) END" if normalize else "to_jsonb(a)"
+        n=self.qname(name);projection="CASE WHEN a.attname='n' THEN to_jsonb(a)-'attnotnull' ELSE to_jsonb(a) END" if normalize else "to_jsonb(a)"
         return self.admin(node,f"""SELECT to_jsonb(c)::text FROM pg_class c WHERE c.oid='{n}'::regclass OR c.oid=(SELECT reltoastrelid FROM pg_class WHERE oid='{n}'::regclass) ORDER BY c.oid;
 SELECT ({projection})::text FROM pg_attribute a WHERE a.attrelid='{n}'::regclass ORDER BY a.attnum;
 SELECT to_jsonb(d)::text FROM pg_depend d WHERE (d.classid='pg_class'::regclass AND d.objid='{n}'::regclass) OR (d.refclassid='pg_class'::regclass AND d.refobjid='{n}'::regclass) ORDER BY d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.refobjsubid,d.deptype;""")
     def selected_native(self,node,name):
         n=self.qname(name)
-        return self.admin(node,f"SELECT attnotnull,attoptions::text FROM pg_attribute WHERE attrelid='{n}'::regclass AND attname='n';")
+        return self.admin(node,f"SELECT attnotnull,attoptions::text,xmin::text,ctid::text FROM pg_attribute WHERE attrelid='{n}'::regclass AND attname='n';")
 
 def seed(lab,only):
     src,dst=lab.names
@@ -95,8 +95,9 @@ def one(h,name,root,driver,out):
             passed=sum(x.startswith('PASS ') for x in safe.splitlines())
             h.check(result.returncode==0 and passed==10,name+' exact closed direct-null native driver ten PASS lines')
         new=lab.selected_native(dst,name);tighten=CASES[name][1]
-        h.check(native.split('|')[0]==('f' if tighten else 't') and new.split('|')[0]==('t' if tighten else 'f') and native!=new,
-            'actual native attnotnull and attribute generation changed only in requested direction')
+        old_native,new_native=native.split('|'),new.split('|')
+        h.check(len(old_native)==len(new_native)==4 and old_native[0]==('f' if tighten else 't') and new_native[0]==('t' if tighten else 'f') and old_native[1]==new_native[1] and old_native[2]!=new_native[2] and old_native[3]!=new_native[3],
+            'actual attnotnull changed only in requested direction; stable attoptions and revised native xmin/ctid')
         h.check(lab.catalog(src,name)==lab.catalog(dst,name) and lab.binary_rows(dst,name)==old and lab.raw_affected(dst,name,True)==raw and
             lab.permissions(dst,name)==acl and lab.physical(dst,name)==physical,'exact complete old values, physical heap, other raw metadata and legitimate ACLs preserved')
         h.check(tuple((n,lab.raw_affected(dst,n,False),lab.all_rows(dst,n),lab.permissions(dst,n)) for n in NEG)==negatives and

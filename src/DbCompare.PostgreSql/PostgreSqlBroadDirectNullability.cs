@@ -11,7 +11,7 @@ namespace DbCompare.PostgreSql;
 // (numeric NaN, temporal infinities/BC, bytes, UUID and text padding).
 internal static class PostgreSqlBroadDirectNullability
 {
-    internal sealed record Scope(A.BroadAppendScope Native,ObjectKey Selected,string LogicalShape,string OtherRaw,string PermissionRaw);
+    internal sealed record Scope(A.BroadAppendScope Native,ObjectKey Selected,string LogicalShape,string OtherRaw,string PermissionRaw,ImmutableArray<PostgreSqlCatalogTupleRevision> AttributeRevisions);
     internal sealed record Rows(string NativeScopeSha256,NativeScalarRowWitness Witness,int SelectedNullCount,string NativeEvidenceSha256);
     internal sealed record Rule(Scope Source,Scope Target,N.Privileges Permission,Rows Before,bool Tightens,string Digest)
     {internal bool CanApply=>false;}
@@ -23,7 +23,7 @@ internal static class PostgreSqlBroadDirectNullability
         if(s is null||s.Native is null||s.Selected is not {Kind:ObjectKind.Column,Parent:not null}||s.Selected.Schema!=s.Native.Table.Schema||s.Selected.Parent!=s.Native.Table.Name||
             s.Native.Environment.NamespaceOid<=0||s.Native.Environment.Database.Oid<=0||!ulong.TryParse(s.Native.Environment.Database.Cluster,out var cluster)||cluster==0||
             string.IsNullOrWhiteSpace(s.Native.Environment.Owner)||s.Native.Endpoint.Database!=s.Native.Environment.Database.Name||s.Native.RelationOid<=0||s.Native.FileNode<=0||s.Native.RowTypeOid<=0||s.Native.ArrayTypeOid<=0||s.Native.RowTypeOid==s.Native.ArrayTypeOid||
-            s.Native.Columns.IsDefaultOrEmpty||s.Native.Columns.Length>128||!Hash(s.LogicalShape)||!Hash(s.OtherRaw)||!Hash(s.PermissionRaw)||
+            s.Native.Columns.IsDefaultOrEmpty||s.Native.Columns.Length>128||s.AttributeRevisions.IsDefaultOrEmpty||s.AttributeRevisions.Length!=s.Native.Columns.Length||s.AttributeRevisions.Any(x=>x is not {Valid:true})||!Hash(s.LogicalShape)||!Hash(s.OtherRaw)||!Hash(s.PermissionRaw)||
             s.Native.Columns.Select(c=>c.Key.Id).Distinct(StringComparer.Ordinal).Count()!=s.Native.Columns.Length||
             s.Native.Columns.Count(c=>c.Key==s.Selected)!=1)return false;
         var toast=s.Native.Toast;
@@ -67,11 +67,16 @@ internal static class PostgreSqlBroadDirectNullability
             !NativeScalarWitness.SameValues(r.Before.Witness,rows.Witness)||rows.SelectedNullCount!=0||
             N.PermissionDigest(p,after.Native.Columns.Length)!=N.PermissionDigest(r.Permission,r.Target.Native.Columns.Length))return false;
         var old=r.Target.Native.Columns.Single(c=>c.Key==r.Target.Selected);var now=after.Native.Columns.SingleOrDefault(c=>c.Key==r.Target.Selected);
-        if(now is null||now.Nullable==r.Tightens||now.AttributeVersion==old.AttributeVersion||now.NativeSha256==old.NativeSha256||
-            now!=(old with{Nullable=!r.Tightens,AttributeVersion=now.AttributeVersion,NativeSha256=now.NativeSha256})||
+        if(now is null||now.Nullable==r.Tightens||now.AttributeVersion!=old.AttributeVersion||now.NativeSha256==old.NativeSha256||
+            now!=(old with{Nullable=!r.Tightens,NativeSha256=now.NativeSha256})||
             !r.Target.Native.Columns.Where(c=>c.Key!=r.Target.Selected).SequenceEqual(after.Native.Columns.Where(c=>c.Key!=r.Target.Selected)))return false;
         // Full selected native heap/type/array/TOAST physical identity and
         // every other raw object/ACL remains exactly unchanged.
-        return ScopeDigest(after with{Native=after.Native with{Columns=r.Target.Native.Columns}})==ScopeDigest(r.Target);
+        // pg_attver remains stable; only the selected tuple's actual MVCC
+        // revision changes. Independently retain the exact sibling revisions.
+        var ix=old.Ordinal-1;
+        if(!after.AttributeRevisions[ix].ChangedFrom(r.Target.AttributeRevisions[ix]))return false;
+        return ScopeDigest(after with{Native=after.Native with{Columns=r.Target.Native.Columns},
+            AttributeRevisions=after.AttributeRevisions.SetItem(ix,r.Target.AttributeRevisions[ix])})==ScopeDigest(r.Target);
     }
 }

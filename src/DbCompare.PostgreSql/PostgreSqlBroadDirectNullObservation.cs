@@ -71,7 +71,7 @@ WHERE NOT EXISTS((SELECT * FROM observed EXCEPT ALL SELECT * FROM expected) UNIO
   WHERE d.dbid=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())
   AND NOT(d.refclassid='pg_authid'::regclass AND ((d.objsubid=0 AND d.refobjid=t.relowner AND d.deptype='o') OR (d.classid='pg_class'::regclass AND d.objid=t.oid AND d.objsubid BETWEEN 0 AND t.relnatts AND d.deptype='a' AND EXISTS(SELECT 1 FROM pg_roles rr WHERE rr.oid=d.refobjid)))))
 """;
-    internal static async Task<BroadAppendScope?> ObserveBroadDirectScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey table,CancellationToken ct)
+    internal static async Task<(BroadAppendScope Native,ImmutableArray<PostgreSqlCatalogTupleRevision> Revisions)?> ObserveBroadDirectScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey table,CancellationToken ct)
     {
         if(table.Kind!=ObjectKind.Table||table.Parent is not null||!ValidIdentityName(table.Name)||!ValidIdentityName("_"+table.Name))return null;
         var env=await ReadIdentityEnvironment(db,tx,table.Schema,ct);if(env is null)return null;
@@ -87,6 +87,7 @@ WHERE NOT EXISTS((SELECT * FROM observed EXCEPT ALL SELECT * FROM expected) UNIO
         }
         var toast=toastOid==0?null:await ObserveBroadAppendToast(db,tx,oid,toastOid,ct);if(toastOid!=0&&toast is null)return null;
         var columns=ImmutableArray.CreateBuilder<BroadAppendColumn>();
+        var revisions=ImmutableArray.CreateBuilder<PostgreSqlCatalogTupleRevision>();
         await using(var q=new NpgsqlCommand("""
 SELECT a.attname,a.attnum::int,a.attnotnull,p.oid::bigint,n.nspname,p.typname,a.atttypmod,pg_catalog.format_type(a.atttypid,a.atttypmod),
  p.typlen,p.typbyval,p.typstorage::text,p.typcollation::bigint,a.attcollation::bigint,a.attoptions,
@@ -95,7 +96,7 @@ SELECT a.attname,a.attnum::int,a.attnotnull,p.oid::bigint,n.nspname,p.typname,a.
  pg_catalog.pg_encoding_to_char(d.encoding),d.datlocprovider::text,d.datcollate,d.datctype,to_jsonb(d)->>'datlocale',to_jsonb(d)->>'daticurules',
  d.datcollversion,pg_catalog.pg_database_collation_actual_version(d.oid),
  f.oid::bigint,fn.nspname,f.proname,f.proargtypes[0]::bigint,f.prorettype::bigint,(f.oid<16384 AND f.pronargs=1 AND NOT f.proretset AND f.proisstrict AND f.provolatile IN('i','s')),
- to_jsonb(a)::text,to_jsonb(p)::text,to_jsonb(f)::text
+ to_jsonb(a)::text,to_jsonb(p)::text,to_jsonb(f)::text,a.xmin::text,a.ctid::text
 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type p ON p.oid=a.atttypid JOIN pg_catalog.pg_namespace n ON n.oid=p.typnamespace
 JOIN pg_catalog.pg_proc f ON f.oid=p.typsend JOIN pg_catalog.pg_namespace fn ON fn.oid=f.pronamespace
 LEFT JOIN pg_catalog.pg_collation co ON co.oid=a.attcollation LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid=co.collnamespace
@@ -121,17 +122,19 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
                 var declared=T.Describe(observation);var key=new ObjectKey(ObjectKind.Column,table.Schema,r.GetString(0),table.Name);
                 if(declared is null||r.GetInt32(1)!=columns.Count+1||!ValidIdentityName(key.Name))return null;
                 var sha=ModelJson.Hash(ModelJson.Serialize(new{Attribute=r.GetString(39),Type=r.GetString(40),Send=r.GetString(41),observation}));
+                if(PostgreSqlCatalogTupleRevision.Parse(r.GetString(42),r.GetString(43)) is not {} revision)return null;
+                revisions.Add(revision);
                 columns.Add(new(key,r.GetInt32(1),!r.GetBoolean(2),observation,declared,version.Value,sha));
             }
         }
-        return count==columns.Count?new(env,new(db.Host+":"+db.Port,db.Database),table,oid,file,row,array,toast,columns.ToImmutable()):null;
+        return count==columns.Count?(new BroadAppendScope(env,new(db.Host+":"+db.Port,db.Database),table,oid,file,row,array,toast,columns.ToImmutable()),revisions.ToImmutable()):null;
     }
 
     internal static async Task<B.Scope?> ReadBroadDirectScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey selected,CatalogSnapshot catalog,CancellationToken ct)
     {
         if(selected.Kind!=ObjectKind.Column||selected.Parent is null||!ValidIdentityName(selected.Name))return null;
-        var table=new ObjectKey(ObjectKind.Table,selected.Schema,selected.Parent);var native=await ObserveBroadDirectScope(db,tx,table,ct);
-        if(native is null||native.Columns.Count(c=>c.Key==selected)!=1)return null;
+        var table=new ObjectKey(ObjectKind.Table,selected.Schema,selected.Parent);var observed=await ObserveBroadDirectScope(db,tx,table,ct);
+        if(observed is not {} actual||actual.Native.Columns.Count(c=>c.Key==selected)!=1)return null;var native=actual.Native;
         var obj=catalog.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
         var schema=new ObjectKey(ObjectKind.Schema,table.Schema,table.Schema);var tp=new ObjectKey(ObjectKind.Permission,table.Schema,"Table:"+table.Name);var sp=new ObjectKey(ObjectKind.Permission,table.Schema,"Schema:"+table.Schema);
         if(!obj.TryGetValue(table.Id,out var tr)||!tr.Supported||Parse<TableDef>(tr.Definition)!=new TableDef("r","p",false,false,false,null,null,null,"heap",null,"d",false)||
@@ -152,7 +155,7 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
             Columns=children.OrderBy(o=>o.Id,StringComparer.Ordinal).Select(o=>o.Key==selected?o with{Definition=ModelJson.Serialize(Parse<ColumnDef>(o.Definition) with{NotNull=false})}:o)});
         var raw=await NullRawDigest(db,tx,checked((uint)native.RelationOid),native.Columns.Single(c=>c.Key==selected).Ordinal,checked((uint)(native.Toast?.Oid??0)),ct);
         var permission=BroadNullHash(new{TablePermission=tpr,SchemaPermission=spr,ColumnPermissions=children.Where(o=>o.Key.Kind==ObjectKind.Permission).OrderBy(o=>o.Id,StringComparer.Ordinal),Raw=raw});
-        return new(native,selected,logical,raw,permission);
+        return new(native,selected,logical,raw,permission,actual.Revisions);
     }
 
     // ACL capture needs the exact relation and ordered column identities.
