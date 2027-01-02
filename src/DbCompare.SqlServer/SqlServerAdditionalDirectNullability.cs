@@ -102,10 +102,11 @@ internal static class SqlServerAdditionalDirectNullability
         await using var r=await q.ExecuteReaderAsync(ct);if(!await r.ReadAsync(ct)||r.GetInt32(0)!=1||Enumerable.Range(1,4).Any(r.IsDBNull))return null;
         var digest=ModelJson.Hash(ModelJson.Serialize(Enumerable.Range(1,4).Select(r.GetValue).ToArray()));return await r.ReadAsync(ct)?null:digest;
     }
-    internal static async Task<Side?> Read(SqlConnection db,SqlTransaction tx,Proposal p,CatalogSnapshot expected,A.Shape shape,bool writer,CancellationToken ct)
+    internal static async Task<Side?> Read(SqlConnection db,SqlTransaction tx,Proposal p,CatalogSnapshot expected,A.Shape shape,bool writer,CancellationToken ct,Action<string>? diagnostic=null)
     {
-        if(tx.Connection!=db||writer&&tx.IsolationLevel!=IsolationLevel.Serializable)return null;
-        var principal=await Principal(db,tx,p,writer,ct);if(principal is null)return null;
+        Side? Reject(string reason){diagnostic?.Invoke(reason);return null;}
+        if(tx.Connection!=db||writer&&tx.IsolationLevel!=IsolationLevel.Serializable)return Reject("transaction");
+        var principal=await Principal(db,tx,p,writer,ct);if(principal is null)return Reject("principal");
         var values=new List<IReadOnlyList<byte[]?>>();var cells=new List<ImmutableArray<A.Cell>>();long bytes=0;int nulls=0;
         var expressions=new[]{p.Seed.Name,p.Column.Name}.Select(n=>"DATALENGTH("+Q(n)+"),CONVERT(varbinary(max),"+Q(n)+")");
         // Take the independent selected table lock before authoritative
@@ -124,16 +125,17 @@ internal static class SqlServerAdditionalDirectNullability
             }
             values.Add(row);cells.Add([row[1] is {} val?A.Cell.Raw(val.LongLength,val.ToImmutableArray()):A.Cell.Null]);
         }
-        var graph=await SqlServerAdditionalNullableAppendNative.ReadGraph(db,tx,p.Table,expected,ct);if(graph is null||!Heap(graph.Native,p,shape))return null;
+        var graph=await SqlServerAdditionalNullableAppendNative.ReadGraph(db,tx,p.Table,expected,ct);if(graph is null)return Reject("graph");if(!graph.Native.Statistics.IsEmpty)return Reject("statistics");if(!Heap(graph.Native,p,shape))return Reject("heap_or_native_shape");
         var oid=graph.Native.Id;var c=graph.Native.Columns[1];int? codePage=null;
         await using(var q=Query(db,tx,"SELECT CONVERT(int,COLLATIONPROPERTY(collation_name,'CodePage')) FROM sys.columns WHERE object_id=@oid AND column_id=2;"))
         {
-            q.Parameters.Add("@oid",SqlDbType.Int).Value=oid;await using var r=await q.ExecuteReaderAsync(ct);if(!await r.ReadAsync(ct))return null;
-            if(!r.IsDBNull(0))codePage=r.GetInt32(0);if(await r.ReadAsync(ct))return null;
+            q.Parameters.Add("@oid",SqlDbType.Int).Value=oid;await using var r=await q.ExecuteReaderAsync(ct);if(!await r.ReadAsync(ct))return Reject("codepage_missing");
+            if(!r.IsDBNull(0))codePage=r.GetInt32(0);if(await r.ReadAsync(ct))return Reject("codepage_shape");
         }
-        if(shape.Kind==A.Kind.VarCharMax&&codePage is not(1252 or 65001))return null;
+        if(shape.Kind==A.Kind.VarCharMax&&codePage is not(1252 or 65001))return Reject("codepage");
         var bound=A.Bind(shape,new(16,c.Id,c.SystemType,c.UserType,c.Bytes,c.Precision,c.Scale,c.Nullable,c.Collation,codePage),shape.IsMax?A.Representation.MaxCompleteBytes:A.Representation.NativeStorageBytes,Projection);
-        if(bound is null||A.Capture([bound],cells,new(MaxRows,MaxBytes)) is null||N.CanonicalRows(values,2)is not {Valid:true} rows||rows.Bytes!=bytes)return null;
+        if(bound is null)return Reject("selected_shape");
+        if(A.Capture([bound],cells,new(MaxRows,MaxBytes)) is null||N.CanonicalRows(values,2)is not {Valid:true} rows||rows.Bytes!=bytes)return Reject("complete_rows");
         string[]? parts;await using(var q=Query(db,tx,"""
 SELECT u.allocation_unit_id,u.type,u.container_id,u.data_space_id FROM sys.allocation_units u WHERE EXISTS(SELECT 1 FROM sys.partitions p WHERE p.object_id=@oid AND ((u.type IN(1,3) AND u.container_id=p.hobt_id) OR(u.type=2 AND u.container_id=p.partition_id))) ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
 SELECT class,major_id,minor_id,grantee_principal_id,grantor_principal_id,type,permission_name,state FROM sys.database_permissions ORDER BY class,major_id,minor_id,grantee_principal_id,grantor_principal_id,type,state FOR JSON PATH,INCLUDE_NULL_VALUES;
@@ -142,7 +144,7 @@ SELECT role_principal_id,member_principal_id FROM sys.database_role_members ORDE
 SELECT object_id,column_id,CONVERT(varchar(100),last_value) AS last_value FROM sys.identity_columns ORDER BY object_id,column_id FOR JSON PATH,INCLUDE_NULL_VALUES;
 SELECT object_id,CONVERT(varchar(100),current_value) AS current_value,CONVERT(varchar(100),last_used_value) AS last_used_value,is_exhausted FROM sys.sequences ORDER BY object_id FOR JSON PATH,INCLUDE_NULL_VALUES;
 """)){q.Parameters.Add("@oid",SqlDbType.Int).Value=oid;parts=await Parts(q,6,ct);}
-        if(parts is null)return null;return new(graph,bound,ModelJson.Hash(parts[0]),ModelJson.Hash(ModelJson.Serialize(parts.Skip(1).Take(3))),ModelJson.Hash(ModelJson.Serialize(parts.Skip(4))),rows,nulls,principal);
+        if(parts is null)return Reject("layout_acl_counter_read");return new(graph,bound,ModelJson.Hash(parts[0]),ModelJson.Hash(ModelJson.Serialize(parts.Skip(1).Take(3))),ModelJson.Hash(ModelJson.Serialize(parts.Skip(4))),rows,nulls,principal);
     }
     internal static bool Same(Side a,Side? b,bool samePrincipal=true)=>b is not null&&a.Graph.Catalog.Fingerprint==b.Graph.Catalog.Fingerprint&&
         SqlServerDropExport.SameObservation(a.Graph.Physical,b.Graph.Physical)&&ModelJson.Serialize(a.Graph.Native)==ModelJson.Serialize(b.Graph.Native)&&a.Selected==b.Selected&&
@@ -181,6 +183,23 @@ SELECT object_id,CONVERT(varchar(100),current_value) AS current_value,CONVERT(va
             after.Graph.Physical.Identity!=prior.Graph.Physical.Identity||after.Graph.Physical.Objects.Count!=prior.Graph.Physical.Objects.Count)return false;
         return prior.Graph.Physical.Objects.All(x=>after.Graph.Physical.Objects.TryGetValue(x.Key,out var actual)&&(x.Key==p.Table.Id?!string.IsNullOrWhiteSpace(actual.Modified)&&actual==x.Value with{Modified=actual.Modified}:actual==x.Value));
     }
+    // Fixed categories are diagnostics only. The original complete Post
+    // and Same predicates still decide authorization and success.
+    internal static string PostFailure(Review r,Side? after)
+    {
+        if(after is null)return "unobserved";
+        var p=r.Proposal;var prior=r.Target;var old=prior.Graph.Native;
+        if(after.Graph.Catalog.Fingerprint!=p.ExpectedTarget.Fingerprint)return "catalog";
+        if(after.Selected!=r.Source.Selected)return "selected_shape";
+        if(!Valid(after,p,p.After))return "side_invalid";
+        if(after.Layout!=prior.Layout)return "allocation_layout";
+        if(!after.Graph.Native.Partitions.SequenceEqual(old.Partitions))return "heap_partition";
+        if(ModelJson.Serialize(after.Graph.Native)!=ModelJson.Serialize(old with{Columns=old.Columns.SetItem(1,old.Columns[1] with{Nullable=p.After.Nullable})}))return "native_graph";
+        if(after.Security!=prior.Security)return "permissions";
+        if(after.Counters!=prior.Counters)return "counters";
+        if(after.SelectedNulls!=prior.SelectedNulls||!N.SameRows(prior.Rows,after.Rows))return "complete_rows";
+        return "physical_inventory";
+    }
     internal static async Task<Witness> VerifyBefore(Review r,Approval approval,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken ct)
     {
         Need(Accepts(r,approval)&&r.Consume()&&src!=writer&&st.Connection==src&&wt.Connection==writer&&wt.IsolationLevel==IsolationLevel.Serializable,"additional_direct_consent");
@@ -196,8 +215,15 @@ SELECT object_id,CONVERT(varchar(100),current_value) AS current_value,CONVERT(va
     internal static async Task VerifyAfter(Review r,Witness w,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken ct)
     {
         Need(w.Review==r&&w.Writer==writer&&w.Transaction==wt&&w.Verified is null,"additional_direct_witness");var p=r.Proposal;
-        var a=await Read(src,st,p,r.SourceCatalog,p.After,false,ct);var b=await Read(writer,wt,p,p.ExpectedTarget,p.After,true,ct);
-        Need(Same(r.Source,a)&&b is not null&&b.Principal==w.Principal&&Post(r,b),"additional_direct_postcondition");w.Verified=b;
+        string? reason=null;
+        var a=await Read(src,st,p,r.SourceCatalog,p.After,false,ct,x=>reason=x);
+        Need(Same(r.Source,a),"additional_direct_after_source_"+(reason??"changed"));
+        reason=null;
+        var b=await Read(writer,wt,p,p.ExpectedTarget,p.After,true,ct,x=>reason=x);
+        Need(b is not null,"additional_direct_after_target_unobserved_"+(reason??"unknown"));
+        Need(b!.Principal==w.Principal,"additional_direct_after_writer_principal");
+        if(!Post(r,b))throw new PlanBlockedException("additional_direct_after_target_"+PostFailure(r,b),"Exact additional direct nullability proof unavailable; no historical fill.");
+        w.Verified=b;
     }
     internal static async Task VerifyReadback(Review r,Witness w,SqlConnection db,SqlTransaction tx,bool rollback,CancellationToken ct)
     {

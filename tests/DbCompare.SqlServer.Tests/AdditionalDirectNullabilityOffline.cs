@@ -99,6 +99,7 @@ internal static class AdditionalDirectNullabilityOffline
                 !D.Post(r!,after with{Layout=ModelJson.Hash("changed")})&&!D.Post(r!,after with{Security=ModelJson.Hash("changed")})&&!D.Post(r!,after with{Counters=ModelJson.Hash("changed")})&&
                 !D.Post(r!,after with{Graph=after.Graph with{Native=after.Graph.Native with{Partitions=[new(0,1,999,999,0)]}}})&&!D.Post(r!,after with{Rows=N.CanonicalRows(new IReadOnlyList<byte[]?>[]{new byte[]?[]{new byte[8],[0]}},2)!}),
                 "NULL incompatible, stale review, data, physical or ACL/counter changes rejected "+c.Type);
+            Check(D.PostFailure(r!,after with{Layout=ModelJson.Hash("changed")})=="allocation_layout"&&D.PostFailure(r!,after with{Security=ModelJson.Hash("changed")})=="permissions"&&D.PostFailure(r!,after with{Counters=ModelJson.Hash("changed")})=="counters","fixed direct postcondition diagnostic categories, no evidence content "+c.Type);
         }
         Check(!D.NativeGatePassed,"additional direct native gate stays closed");Console.WriteLine("Total: "+n);return 0;
     }
