@@ -14,7 +14,7 @@ internal static class AdditionalDirectNullabilityOffline
         void Check(bool ok,string name){if(!ok)throw new Exception(name);Console.WriteLine("PASS "+name);n++;}
         var table=new ObjectKey(ObjectKind.Table,"dbo","items");var schema=new ObjectKey(ObjectKind.Schema,"dbo","dbo");
         var seed=new ObjectKey(ObjectKind.Column,"dbo","seed",table.Name);var column=new ObjectKey(ObjectKind.Column,"dbo","n",table.Name);
-        
+
         var other=new ObjectKey(ObjectKind.Table,"dbo","other");
         const string coll="Latin1_General_100_CI_AS_SC";
         CatalogObject Obj(ObjectKey key,string def,params string[] deps)=>new(key,def,true,null,deps.ToImmutableArray());
