@@ -98,7 +98,7 @@ internal static class PgAdditionalDefaultOffline
         A.DefaultColumn CommonDefault(A.AdditionalAppendColumn c,byte[] datum,string history)
         {
             var raw=Raw(c.Native,datum);var literal=L.Normalize(c.Native,raw)!;var historical=Missing(c.Native,history);
-            var observed=new L.NativeDefault(30+c.Ordinal,raw,"typed "+literal.Sql,literal.BinaryHex,H("mixed current "+c.Key.Name));
+            var observed=new L.NativeDefault(30+c.Ordinal,raw,c.Common?.Type.Kind==NativeScalarKind.Int?"7":"typed "+literal.Sql,literal.BinaryHex,H("mixed current "+c.Key.Name));
             return new(c,observed,literal.Sql,literal.BinaryHex,historical,L.DecodeMissing(c.Native,historical)!,H("mixed default "+c.Key.Name+history));
         }
         var boolean=Type(16,"bool",-1,"boolean",1,true,"boolsend");
@@ -126,7 +126,19 @@ internal static class PgAdditionalDefaultOffline
             var mixed=A.BindMixedAdditionalDefaultDraft(mixedReport,mixedRequest,mixedSource,mixedTarget,boundRows);
             Check(mixed is {CanApply:false}&&!A.MixedAdditionalDefaultNativeQualified&&mixed.NeedsEmpty==needsEmpty&&mixed.HasHistoricalEffect==!needsEmpty&&
                 mixed.Cells.Select(c=>c.Ordinal).SequenceEqual(Enumerable.Range(3,4))&&mixed.Cells[0].HasDefault&&mixed.Cells[0].Nullable&&mixed.Cells[1].HasDefault&&!mixed.Cells[1].Nullable&&
-                mixed.Cells[2].BinaryHex=="0000000000000008"&&!mixed.Cells[3].HasDefault,"closed mixed int4/common/additional nullable and required literal/no-default suffix plan");
+                mixed.Cells[2].BinaryHex=="0000000000000008"&&mixed.Cells[2].Command.Contains("DEFAULT '8'::pg_catalog.int8",StringComparison.Ordinal)&&!mixed.Cells[3].HasDefault,"closed mixed int4/common/additional nullable and required literal/no-default suffix plan");
+            var globals=new[]{A.CheckEnvironmentEvidence,A.DefaultEnvironmentEvidence,A.ViewEnvironmentEvidence,A.UniqueEnvironmentEvidence};
+            string Marker(ObjectKey k)=>"PostgreSQL independent DEFAULT column: "+k.Id;
+            string Proof(ObjectKey k)=>"PostgreSQL independent integer DEFAULT proof: "+ModelJson.Serialize(new{Id=k.Id,Literal=7});
+            var sourceMarkers=globals.Concat(new[]{Marker(prefix[0].Column.Key),Marker(tail[0].Column.Key),Marker(tail[2].Column.Key),Proof(tail[0].Column.Key),"source-only unrelated marker"});
+            var targetMarkers=globals.Concat(new[]{Marker(mixedOld[0].Column.Key),"target unrelated marker"});
+            var coverageReport=mixedReport with{Source=CatalogSnapshot.Create(Engine.PostgreSql,mixedLeft.Objects,sourceMarkers),Target=CatalogSnapshot.Create(Engine.PostgreSql,mixedRight.Objects,targetMarkers)};
+            var coverageRequest=mixedRequest with{SourceFingerprint=coverageReport.SourceFingerprint,TargetFingerprint=coverageReport.TargetFingerprint};
+            var coverageDraft=A.BindMixedAdditionalDefaultDraft(coverageReport,coverageRequest,mixedSource,mixedTarget,boundRows)!;
+            var predicted=A.ProjectMixedAdditionalDefaultCoverage(coverageReport,coverageDraft);
+            Check(predicted is not null&&predicted.CoverageLimits.ToHashSet(StringComparer.Ordinal).SetEquals(targetMarkers.Concat(new[]{Marker(tail[0].Column.Key),Marker(tail[2].Column.Key),Proof(tail[0].Column.Key)})),"mixed native coverage adds observed exact int4 and common integer markers, preserves target unrelated markers only");
+            Check(A.ProjectMixedAdditionalDefaultCoverage(coverageReport with{Source=CatalogSnapshot.Create(Engine.PostgreSql,mixedLeft.Objects,sourceMarkers.Where(m=>m!=Proof(tail[0].Column.Key)))},coverageDraft) is null&&
+                A.ProjectMixedAdditionalDefaultCoverage(coverageReport with{Target=CatalogSnapshot.Create(Engine.PostgreSql,mixedRight.Objects,targetMarkers.Append(Marker(tail[0].Column.Key)))},coverageDraft) is null,"missing source native proof or target preexisting selected marker prevents coverage projection");
             Check(A.BindMixedAdditionalDefaultDraft(mixedReport,mixedRequest with{ObjectIds=mixedRequest.ObjectIds.RemoveAt(0)},mixedSource,mixedTarget,boundRows) is null&&
                 A.BindMixedAdditionalDefaultDraft(mixedReport,mixedRequest,mixedSource,mixedTarget,boundRows with{Digest=H("forged rows")}) is null,"mixed composition partial suffix or detached row digest refused");
             if(needsEmpty)Check(A.BindMixedAdditionalDefaultDraft(mixedReport,mixedRequest,mixedSource,mixedTarget,populated) is null,"required no-default member requires entire target truly empty");

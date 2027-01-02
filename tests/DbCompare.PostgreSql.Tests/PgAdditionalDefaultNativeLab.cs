@@ -54,6 +54,111 @@ internal static class PgAdditionalDefaultNativeLab
             !await MatchesLockedAdditionalDefaultTarget(t,expected with{Principal="wrong_reader"},ct),"detached raw and wrong reader refused");
         await tx.RollbackAsync(ct);
     }
+    private static async Task VerifyMixedLockedReader(Request r,MixedAdditionalDefaultReview review,CancellationToken ct)
+    {
+        var w=new NpgsqlConnectionStringBuilder(r.Owner){Pooling=false};var t=new NpgsqlConnectionStringBuilder(r.Target){Pooling=false};
+        var expected=review.Target;var table=expected.Native.Scope.Table;
+        Require(expected.Read.Locked is not null&&w.Host=="127.0.0.1"&&t.Host=="127.0.0.1"&&w.Port==t.Port&&w.Database=="dbcmp"&&t.Database=="dbcmp"&&
+            w.Username=="dbcmp_writer"&&t.Username=="dbcmp_reader"&&table.Schema=="bg_id_scope","exact marked disposable mixed lock witness");
+        await using var db=new NpgsqlConnection(w.ConnectionString);await db.OpenAsync(ct);
+        await using var tx=await db.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+        await using(var q=new NpgsqlCommand("SET LOCAL lock_timeout='2s'; LOCK TABLE ONLY bg_id_scope."+table.Name+" IN ACCESS EXCLUSIVE MODE",db,tx){CommandTimeout=5})await q.ExecuteNonQueryAsync(ct);
+        Require(await MatchesLockedMixedDefaultTarget(t,expected,ct),"complete independent mixed raw journal, revisions and scope replay under owner lock");
+        Require(!await MatchesLockedMixedDefaultTarget(t,expected with{Revisions=expected.Revisions.RemoveAt(0)},ct)&&
+            !await MatchesLockedMixedDefaultTarget(t,expected with{Read=expected.Read with{Locked=expected.Read.Locked! with{Raw=ModelJson.Hash("wrong raw")}}},ct),"detached mixed revisions/raw proof refused");
+        await tx.RollbackAsync(ct);
+    }
+    private static async Task MixedLateInsert(Request r,ObjectKey table,MixedAdditionalDefaultReview review,Func<CancellationToken,Task<AdditionalDefaultResult>> apply,CancellationToken ct)
+    {
+        var b=new NpgsqlConnectionStringBuilder(r.Owner){Pooling=false,Timeout=5};
+        await using var db=new NpgsqlConnection(b.ConnectionString);await db.OpenAsync(ct);
+        await using var hold=await db.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
+        await using(var insert=new NpgsqlCommand("INSERT INTO bg_id_scope."+table.Name+"(id,old_real) VALUES(777,NULL)",db,hold))
+            Require(await insert.ExecuteNonQueryAsync(ct)==1,"actual late mixed row held uncommitted");
+        using var cancel=CancellationTokenSource.CreateLinkedTokenSource(ct);Task<AdditionalDefaultResult>? pending=null;bool committed=false;
+        try
+        {
+            await using var observer=new NpgsqlConnection(b.ConnectionString);await observer.OpenAsync(ct);
+            pending=apply(cancel.Token);bool waiting=false;var end=DateTimeOffset.UtcNow.AddSeconds(45);
+            while(!pending.IsCompleted&&DateTimeOffset.UtcNow<end)
+            {
+                await using var q=new NpgsqlCommand("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_locks WHERE relation::bigint=@oid AND database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()) AND mode='AccessExclusiveLock' AND NOT granted)",observer);
+                q.Parameters.AddWithValue("oid",review.Draft.Target.Scope.RelationOid);
+                if(await q.ExecuteScalarAsync(ct)is true){waiting=true;break;}await Task.Delay(25,ct);
+            }
+            Require(waiting,"actual AccessExclusiveLock wait not observed for mixed suffix");await hold.CommitAsync(ct);committed=true;
+            var result=await pending;Require(result.State=="rejected"&&result.Code=="pg_mixed_default_preflight:locked_catalog","late mixed row not refused before ALTER: "+result.Code);
+        }
+        finally
+        {
+            if(!committed){cancel.Cancel();if(hold.Connection is not null)await hold.RollbackAsync(CancellationToken.None);}
+            if(pending is not null&&!pending.IsCompleted)try{await pending;}catch{}
+        }
+    }
+    internal static async Task<int> RunMixed()
+    {
+        string stage="initial";
+        try
+        {
+            Require(Environment.GetEnvironmentVariable("BLUEGATE_LAB_TERMS_ACCEPTED")=="1"&&Environment.GetEnvironmentVariable("BLUEGATE_PG_MIXED_ADDITIONAL_DEFAULT_NATIVE_ONLY")=="1"&&!MixedAdditionalDefaultNativeQualified,"closed mixed qualification path required");
+            var r=JsonSerializer.Deserialize<Request>(await Console.In.ReadLineAsync()??"",new JsonSerializerOptions{PropertyNameCaseInsensitive=true});
+            Require(r is not null&&Regex.IsMatch(r.Nonce,"^[a-f0-9]{48}$")&&r.Table is "bg_mixed_default_populated" or "bg_mixed_default_empty" or "bg_mixed_default_nonempty" or "bg_mixed_default_late" or "bg_mixed_default_toast","exact disposable mixed fixture only");
+            Require(new[]{Port(r!.Source),Port(r.Target),Port(r.Restore)}.Distinct().Count()==3&&Port(r.Owner)==Port(r.Target),"three distinct disposable endpoints and direct owner");
+            using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(7));var ct=timeout.Token;
+            await Verify(r.Source,"dbcmp_reader",r.Nonce+":source",ct);await Verify(r.Target,"dbcmp_reader",r.Nonce+":target",ct);await Verify(r.Restore,"dbcmp_reader",r.Nonce+":target",ct);await Verify(r.Owner,"dbcmp_writer",r.Nonce+":target",ct);
+            var source=new Endpoint(Engine.PostgreSql,r.Source,true);var target=new Endpoint(Engine.PostgreSql,r.Target,true);var owner=new Endpoint(Engine.PostgreSql,r.Owner,true);
+            stage="comparison";var table=new ObjectKey(ObjectKind.Table,"bg_id_scope",r.Table);var adapter=new PostgreSqlAdapter();var report=await adapter.CompareAsync(source,target,ct);
+            bool empty=r.Table is "bg_mixed_default_empty" or "bg_mixed_default_late" or "bg_mixed_default_nonempty";
+            bool toast=r.Table=="bg_mixed_default_toast";
+            var ids=report.Differences.Where(d=>d.Key.Kind==ObjectKind.Column&&d.Key.Schema==table.Schema&&d.Key.Parent==table.Name&&d.Action==ChangeAction.Add).Select(d=>d.Id).Reverse().ToImmutableArray();
+            Require(ids.Length==4,"exact four mixed additions");var selection=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,ids,false,false,report.SourceEndpoint,report.TargetEndpoint);
+            Task<MixedAdditionalDefaultReview> Review()=>PrepareMixedAdditionalDefaultReviewAsync(source,target,owner,report,selection,ct);
+            AdditionalDefaultApproval Approval(MixedAdditionalDefaultReview rev)=>new(rev.Hash,true,true,true,true);
+            Task<AdditionalDefaultResult> Execute(MixedAdditionalDefaultReview rev,AdditionalDefaultApproval approval,Endpoint writer,bool rollback)=>ExecuteMixedAdditionalDefaultNativeAsync(rev,approval,source,target,writer,rollback,ct);
+            if(r.Table=="bg_mixed_default_nonempty")
+            {
+                stage="nonempty_negative";bool blocked=false;try{_=await Review();}catch(PlanBlockedException e) when(e.Code=="pg_mixed_default_scope"){blocked=true;}
+                Require(blocked,"required no-default member rejects populated mixed target");Console.WriteLine("PASS nonempty mixed required no-default refused before dispatch");
+                var compared=await adapter.CompareAsync(source,target,ct);Require(compared.SourceFingerprint==report.SourceFingerprint&&compared.TargetFingerprint==report.TargetFingerprint,"original nonempty catalog intact");
+                Console.WriteLine("PASS nonempty original mixed catalog intact");return 0;
+            }
+            stage="prepare";var first=await Review();var d=first.Draft;
+            Require(d.Cells.Select(c=>c.Key.Name).SequenceEqual(new[]{"new_int","new_real","new_bigint","new_flag"})&&
+                d.Cells.Select(c=>c.BinaryHex).SequenceEqual(new string?[]{"00000007","40200000","0000000000000008",null})&&
+                d.Cells.Select(c=>c.Nullable).SequenceEqual(new[]{true,false,false,!empty})&&d.NeedsEmpty==empty&&d.HasHistoricalEffect==!empty&&d.OldRows.RowCount==(empty?0:3)&&
+                d.Source.Columns.Skip(d.Target.Columns.Length).Take(2).All(c=>c.Missing.Present&&c.Missing.BinaryHex!=c.BinaryHex)&&
+                (d.Target.Scope.Toast is not null)==toast&&(d.Source.Scope.Toast is not null)==toast&&!d.CanApply,"exact ordered mixed current literals, historical source distinction, complete owner rows and existing TOAST");
+            Console.WriteLine("PASS exact mixed native ordinal, effect, historical source and owner complete row projection");
+            stage="restore";var restore=await RestoreWitness(r.Owner,r.Restore,table,ct);
+            Require(restore.Rows.Witness==d.OldRows&&restore.Native.Scope.Environment.Database.Cluster!=d.Target.Scope.Environment.Database.Cluster&&restore.Native.Scope.Environment.Database.Cluster!=d.Source.Scope.Environment.Database.Cluster&&
+                restore.Native.Columns.Select(c=>(c.Column.Key,c.Column.Ordinal,c.Column.Nullable,c.Column.Native,c.BinaryHex)).SequenceEqual(d.Target.Columns.Select(c=>(c.Column.Key,c.Column.Ordinal,c.Column.Nullable,c.Column.Native,c.BinaryHex))),"actual independent mixed restored target shape and exact rows");
+            Console.WriteLine("PASS actual independent mixed restore exact declarations and rows");
+            if(r.Table=="bg_mixed_default_late")
+            {
+                stage="late_negative";await MixedLateInsert(r,table,first,token=>ExecuteMixedAdditionalDefaultNativeAsync(first,Approval(first),source,target,owner,false,token),ct);
+                Console.WriteLine("PASS real lock wait and late committed row rejected before any mixed ALTER");
+                var compared=await adapter.CompareAsync(source,target,ct);var laterRestore=await RestoreWitness(r.Owner,r.Restore,table,ct);
+                Require(compared.SourceFingerprint==report.SourceFingerprint&&compared.TargetFingerprint==report.TargetFingerprint&&restore.Rows.Witness==laterRestore.Rows.Witness&&ModelJson.Serialize(restore.Native)==ModelJson.Serialize(laterRestore.Native),"late original schema and restored backup intact");
+                Console.WriteLine("PASS late mixed original catalog and actual restore unchanged");return 0;
+            }
+            stage="partial";bool partial=false;try{_=await PrepareMixedAdditionalDefaultReviewAsync(source,target,owner,report,selection with{ObjectIds=ids.RemoveAt(0)},ct);}catch(PlanBlockedException){partial=true;}
+            Require(partial,"partial mixed suffix refused");Console.WriteLine("PASS partial mixed suffix refused");
+            stage="locked_reader";await VerifyMixedLockedReader(r,first,ct);Console.WriteLine("PASS raw journal and actual native tuple revisions revalidated under lock; detached proof refused");
+            stage="consent";Require((await Execute(first,Approval(first) with{ExistingRowsConfirmed=false},owner,true)).State=="rejected"&&(await Execute(first,Approval(first),owner,true)).State=="rejected","missing effect consent consumes mixed review");
+            Console.WriteLine("PASS missing effect consent and replay refused");
+            stage="reader_denial";var wrong=await Review();Require((await Execute(wrong,Approval(wrong),target,true)).State=="rejected","separate owner required");Console.WriteLine("PASS wrong reader denied");
+            stage="rollback";var rollback=await Review();var rolled=await Execute(rollback,Approval(rollback),owner,true);Require(rolled.State=="rolled_back"&&rolled.Code=="pg_mixed_default_rollback_verified","mixed rollback: "+rolled.Code);Console.WriteLine("PASS exact mixed suffix rollback catalog, raw revisions and rows");
+            stage="commit";var commit=await Review();var committed=await Execute(commit,Approval(commit),owner,false);Require(committed.State=="committed"&&committed.Code=="pg_mixed_default_commit_verified","mixed commit: "+committed.Code);Console.WriteLine("PASS atomic mixed suffix commit with exact coverage, native history, full rows and revisions");
+            Require((await Execute(commit,Approval(commit),owner,false)).State=="rejected","mixed committed review consumed");Console.WriteLine("PASS mixed commit replay refused");
+            stage="recompare";var after=await adapter.CompareAsync(source,target,ct);var restoredAfter=await RestoreWitness(r.Owner,r.Restore,table,ct);
+            Require(after.SourceFingerprint==report.SourceFingerprint&&after.TargetFingerprint==commit.Expected.Fingerprint&&ids.All(id=>after.Rows.Single(x=>x.Id==id).State==AlignmentState.Equal)&&restore.Rows.Witness==restoredAfter.Rows.Witness&&ModelJson.Serialize(restore.Native)==ModelJson.Serialize(restoredAfter.Native),"fresh mixed comparison and real restored target intact");
+            Console.WriteLine("PASS fresh mixed comparison and independent restored backup unchanged");return 0;
+        }
+        catch(PlanBlockedException e){Console.WriteLine("FAIL "+e.Code);return 1;}
+        catch(PostgresException e){Console.WriteLine("FAIL native PostgreSQL SQLSTATE "+e.SqlState+" position "+e.Position);return 1;}
+        catch(Failure e){Console.WriteLine("FAIL "+e.Message);return 1;}
+        catch(Exception e){Console.WriteLine("FAIL mixed additional DEFAULT lab "+stage+": "+e.GetType().Name);return 1;}
+    }
     internal static async Task<int> Run()
     {
         string stage="initial";

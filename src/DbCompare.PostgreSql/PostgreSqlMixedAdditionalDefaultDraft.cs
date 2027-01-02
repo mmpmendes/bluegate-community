@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Buffers.Binary;
+using System.Globalization;
 using DbCompare.Core;
 using S=DbCompare.PostgreSql.PostgreSqlAdditionalScalar;
 using X=DbCompare.PostgreSql.PostgreSqlAdditionalDefaultLiteral;
@@ -51,6 +53,18 @@ public sealed partial class PostgreSqlAdapter
         if(col.Extra is not null)return X.Bind(col.Native,c.Current) is {} x&&x.Value.Sql==c.Sql&&x.Value.BinaryHex==c.BinaryHex;
         return L.Bind(col.Native,c.Current) is {} l&&l.Value.Sql==c.Sql&&l.Value.BinaryHex==c.BinaryHex;
     }
+    // Numeric casts to int2/int8 can introduce a coercion node in a stored
+    // DEFAULT expression. Render an unknown string from the independently
+    // proven integer bytes, then cast directly to its actual native type;
+    // this forms a singleton CONST instead of relying on optimizer folding.
+    private static string? MixedDefaultSql(DefaultColumn c)
+    {
+        if(c.Sql is null)return null;
+        if(c.Column.Common is not {} common||!NativeScalarContract.IsInteger(common.Type.Kind))return c.Sql;
+        var wire=Convert.FromHexString(c.BinaryHex!);
+        var value=wire.Length switch{2=>BinaryPrimitives.ReadInt16BigEndian(wire),4=>BinaryPrimitives.ReadInt32BigEndian(wire),8=>BinaryPrimitives.ReadInt64BigEndian(wire),_=>throw new ArgumentException("Invalid integer wire width.")};
+        return "'"+value.ToString(CultureInfo.InvariantCulture)+"'::"+c.Column.Sql;
+    }
     internal static MixedAdditionalDefaultDraft? BindMixedAdditionalDefaultDraft(ComparisonReport report,SelectionRequest selection,
         AdditionalDefaultTable source,AdditionalDefaultTable target,AdditionalDefaultRows rows)
     {
@@ -84,7 +98,7 @@ public sealed partial class PostgreSqlAdapter
             if(witness!=rows.Witness||rows.Digest!=ModelJson.Hash(ModelJson.Serialize(new{target.Digest,witness})))return null;
             if(witness.RowCount!=0&&tail.Any(c=>!c.Column.Nullable&&c.Current is null))return null;
             var cells=tail.Select(c=>new MixedAppendCell(c.Column.Key,c.Column.Ordinal,c.Column.Nullable,c.Sql,c.BinaryHex,
-                "ALTER TABLE "+Name(b.Table)+" ADD COLUMN "+Q(c.Column.Key.Name)+" "+c.Column.Sql+(c.Sql is null?"":" DEFAULT "+c.Sql)+(c.Column.Nullable?" NULL;":" NOT NULL;"))).ToImmutableArray();
+                "ALTER TABLE "+Name(b.Table)+" ADD COLUMN "+Q(c.Column.Key.Name)+" "+c.Column.Sql+(c.Sql is null?"":" DEFAULT "+MixedDefaultSql(c))+(c.Column.Nullable?" NULL;":" NOT NULL;"))).ToImmutableArray();
             var values=cells.Select(c=>c.ExpectedValue).ToImmutableArray();
             var expected=S.Capture(AdditionalAppendProjection(a),rows.Values.Select(r=>r.AddRange(values)));
             var objects=report.Target.Objects.Concat(tail.Select(c=>left[c.Column.Key.Id])).OrderBy(o=>o.Id,StringComparer.Ordinal).ToImmutableArray();
