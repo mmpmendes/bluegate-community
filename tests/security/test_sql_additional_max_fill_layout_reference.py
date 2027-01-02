@@ -1,5 +1,5 @@
 import unittest
-from sql_additional_max_fill_layout_reference import (CASES,LABELS,GUARD,expected_values,literal_bytes,positions,parse_stages,classify,stage_query)
+from sql_additional_max_fill_layout_reference import (CASES,LABELS,GUARD,expected_values,literal_bytes,positions,parse_stages,classify,can_repeat_commit,stage_query)
 from sql_additional_literal_default_typed_native import certificate
 from sql_additional_existing_default_fill_typed_native import FillLab
 class H:LAB='offline'
@@ -27,6 +27,8 @@ class MaxLayoutReferenceTests(unittest.TestCase):
         self.assertTrue(classify(*(result[x] for x in ('B','U','A','R')))['exactOneLobUnitReplacement'])
         self.assertFalse(classify(result['B'],result['U'],result['A']|{'partition':(0,1,160,161,0)},result['R'])['exactOneLobUnitReplacement'])
         self.assertFalse(classify(result['B'],result['U'],result['A']|{'allocations':((198,1,151,1),(300,2,150,1))},result['R'])['exactOneLobUnitReplacement'])
+        self.assertTrue(can_repeat_commit(classify(*(result[x] for x in ('B','U','A','R')))))
+        self.assertFalse(can_repeat_commit(classify(result['B'],result['U'],result['A']|{'allocations':result['B']['allocations'],'partition':(0,1,160,161,0)},result['R'])))
         broken=lines.copy();broken.remove(next(x for x in broken if x.startswith('U|D|9|1|')))
         with self.assertRaises(AssertionError):parse_stages('\n'.join(broken),c,('B','U','A','R'),names)
 if __name__=='__main__':unittest.main()

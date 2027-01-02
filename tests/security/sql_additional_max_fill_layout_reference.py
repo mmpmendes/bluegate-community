@@ -119,6 +119,10 @@ def classify(before,updated,after,rollback):
         'updateAllocationUnchanged':a==b,'rollbackAllocationUnchanged':a==d,'nonLobAllocationsUnchanged':untouched_inrow,
         'alterRemoved':removed,'alterAdded':added,'exactOneLobUnitReplacement':lob_only,'allocationUnchangedAtAlter':b==c}
 
+def can_repeat_commit(transition):
+    return transition['exactOneLobUnitReplacement'] or all(transition[k] for k in (
+        'tableIdentityUnchanged','heapPartitionUnchanged','updateAllocationUnchanged','rollbackAllocationUnchanged','nonLobAllocationsUnchanged','allocationUnchangedAtAlter'))
+
 def verify_common(lab,observed):
     b,u,a,r=(observed[k] for k in ('B','U','A','R'));h=lab.h
     h.check(b['table']==u['table']==a['table']==r['table'] and (b['nullable'],u['nullable'],a['nullable'],r['nullable'])==(1,1,0,1),'native original table identity and exact selected nullability sequence')
@@ -173,13 +177,13 @@ def main():
             h.check(lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored,'source and independently restored backup unchanged')
             print('MAX LAYOUT REFERENCE '+json.dumps({'case':c.name,**transition},sort_keys=True),flush=True)
             commit=None
-            if a.verify_commit_reference and (transition['exactOneLobUnitReplacement'] or transition['allocationUnchangedAtAlter']):
+            if a.verify_commit_reference and can_repeat_commit(transition):
                 trial=parse_stages(lab.tx(dst,transaction,'COMMIT'),c,('B','U','A'),names,counts=True)
                 trial.update(parse_stages(lab.login(dst,stage_query(lab,c,'C',names)),c,('C',),names))
                 h.check(trial['B']==observed['B'] and trial['U']==observed['U'],'commit reference starts from exact independent rolled-back state and exact UPDATE effect')
                 h.check(trial['A']==trial['C'],'independent native readback matches actual committed allocation identities and complete bytes')
                 h.check(all(x['nativeHashes']==trial['B']['nativeHashes'] and x['otherRowsSha256']==trial['B']['otherRowsSha256'] and x['table']==trial['B']['table'] for x in trial.values()),'actual commit retains exact unrelated native properties, ACL and DEFAULT')
-                result=classify(trial['B'],trial['U'],trial['A'],observed['R']);h.check(result['exactOneLobUnitReplacement']==transition['exactOneLobUnitReplacement'] and result['allocationUnchangedAtAlter']==transition['allocationUnchangedAtAlter'],'committed physical transition has identical narrow observed class')
+                result=classify(trial['B'],trial['U'],trial['A'],observed['R']);h.check(can_repeat_commit(result) and result['exactOneLobUnitReplacement']==transition['exactOneLobUnitReplacement'] and result['allocationUnchangedAtAlter']==transition['allocationUnchangedAtAlter'],'committed physical transition has identical narrow observed class')
                 h.check(lab.catalog(dst,c.name)==lab.catalog(src,c.name) and tuple(sorted(lab.all_rows(dst,c.name).splitlines()))==lab.expected_after(dst,c,old),'actual committed selected native declaration and exact historical tuples')
                 lab.max_history(dst,c);h.check(lab.unrelated(dst,c.name,names)==unselected and lab.counter(dst)=='12' and lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored,'committed reference retains unrelated, source and restore state')
                 commit={'observations':trial,'transition':result}
