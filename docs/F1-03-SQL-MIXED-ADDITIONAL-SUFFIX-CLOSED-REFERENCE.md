@@ -1,6 +1,6 @@
 # Mixed finite/additional SQL Server ordered append: closed
 
-> **Nota de estado do candidato local:** SQL sufixo misto finito/adicional não-MAX (198/198 Web); MAX misto com referência independente corrigida 32/32 (rollback/commit e igualdade integral), ainda fechado no executor do produto e Web. O conteúdo abaixo regista a preparação histórica dos contratos/fixtures antes da qualificação; não é a situação dos gates atualmente admitidos. Consultar [provas e limites](F1-03-COLUMN-OPERATIONS-EVIDENCE.md) e [restrições](CAPABILITY-RESTRICTIONS.md). A regressão integral e a CI continuam pendentes; não há publicação.
+> **Nota de estado do candidato local:** SQL sufixo misto finito/adicional não-MAX (198/198 Web); MAX misto com referência independente corrigida 32/32 (rollback/commit e igualdade integral), executor tipado real qualificado no recorte preciso (34/34), Apply Web ainda fechado. O conteúdo abaixo regista a preparação histórica dos contratos/fixtures antes da qualificação; não é a situação dos gates atualmente admitidos. Consultar [provas e limites](F1-03-COLUMN-OPERATIONS-EVIDENCE.md) e [restrições](CAPABILITY-RESTRICTIONS.md). A regressão integral e a CI continuam pendentes; não há publicação.
 
 
 An ordinary table with both finite and additional native scalar additions is not covered by the independently tested finite multi-DEFAULT append, single additional DEFAULT append, or additional-only plain nullable append contracts. In particular:
