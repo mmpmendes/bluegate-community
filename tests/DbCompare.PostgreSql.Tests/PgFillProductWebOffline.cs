@@ -37,8 +37,10 @@ internal static class PgFillProductWebOffline
         var nn=new L.NativeDefault(1,"native","display","abcd",ModelJson.Hash("default"),ModelJson.Hash("pinned"));
         var vv=new L.Literal(new(Engine.PostgreSql,NativeScalarKind.Char,Length:4),"literal","abcd",ModelJson.Hash("literal"));
         var bb=new L.BoundDefault(nn,vv,ModelJson.Hash("bound"));
-        Check(!A.BoundedCharacterExistingFillWebQualified&&!A.BoundedCharacterWebEvidenceAllowed(cr,[ca.Id],true,[(ca.Key,bb)])&&
-            A.BoundedCharacterWebEvidenceAllowed(cr,[ca.Id],true,[(ca.Key,bb with{Native=nn with{BoundedCharacterCoercionEvidenceSha256=null}})]),"closed bounded fill gate rejects actual coercion witness while singleton route remains unaffected");
+        Check(A.BoundedCharacterExistingFillWebQualified&&A.BoundedCharacterWebEvidenceAllowed(cr,[ca.Id],true,[(ca.Key,bb)])&&
+            !A.BoundedCharacterWebEvidenceAllowed(cr,[ca.Id,ca.Id],true,[(ca.Key,bb)])&&
+            !A.BoundedCharacterWebEvidenceAllowed(cr,[ca.Id],false,[(ca.Key,bb)])&&
+            A.BoundedCharacterWebEvidenceAllowed(cr,[ca.Id],true,[(ca.Key,bb with{Native=nn with{BoundedCharacterCoercionEvidenceSha256=null}})]),"qualified bounded fill exact scope; duplicate/incorrect operation refused and singleton unaffected");
         var create=new A.FillSchemaAclGrant(10,10,10,"CREATE",false,"owner",true,false,false);
         var usage=create with{Privilege="USAGE"};var reader=new A.FillSchemaAclGrant(10,10,20,"USAGE",false,"reader",true,true,true);
         bool Profile(string principal,params A.FillSchemaAclGrant[] g)=>A.FillSchemaAclProfile(10,"owner",principal,g);

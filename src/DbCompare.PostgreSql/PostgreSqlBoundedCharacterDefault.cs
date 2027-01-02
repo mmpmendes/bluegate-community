@@ -25,8 +25,8 @@ public sealed partial class PostgreSqlAdapter
             throw new PlanBlockedException("pg_bounded_character_native_scope","Only the exact closed bounded character qualification fixture is allowed.");
         var prior=BoundedCharacterNativeLab.Value;BoundedCharacterNativeLab.Value=table;return new BoundedNativeScope(prior);
     }
-    public static bool BoundedCharacterAddDefaultWebQualified=>false;
-    public static bool BoundedCharacterExistingFillWebQualified=>false;
+    public static bool BoundedCharacterAddDefaultWebQualified=>true;
+    public static bool BoundedCharacterExistingFillWebQualified=>true;
     private static readonly AsyncLocal<ImmutableHashSet<ObjectKey>?> BoundedCharacterWebReview=new();
     private sealed class BoundedWebScope(ImmutableHashSet<ObjectKey>? previous):IDisposable
     {public void Dispose()=>BoundedCharacterWebReview.Value=previous;}

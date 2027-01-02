@@ -67,9 +67,11 @@ internal static class PgBroadDefaultWebOffline
         var n=new L.NativeDefault(11,"raw","display","abcd",ModelJson.Hash("native"),ModelJson.Hash("coercion"));
         var v=new L.Literal(new(Engine.PostgreSql,NativeScalarKind.Char,Length:4),"literal","abcd",ModelJson.Hash("literal"));
         var d=new L.BoundDefault(n,v,ModelJson.Hash("bound"));
-        Check(!A.BoundedCharacterAddDefaultWebQualified&&!A.BoundedCharacterExistingFillWebQualified&&
-            !A.BoundedCharacterWebEvidenceAllowed(boundedReport,ids,false,[(char4.Key,d)])&&
-            A.BoundedCharacterWebEvidenceAllowed(boundedReport,ids,false,[(char4.Key,d with{Native=n with{BoundedCharacterCoercionEvidenceSha256=null}})]),"bounded native evidence separately closed; prior singleton shape remains unaffected");
+        Check(A.BoundedCharacterAddDefaultWebQualified&&A.BoundedCharacterExistingFillWebQualified&&
+            A.BoundedCharacterWebEvidenceAllowed(boundedReport,ids,false,[(char4.Key,d)])&&
+            !A.BoundedCharacterWebEvidenceAllowed(boundedReport,ids.RemoveAt(0),false,[(char4.Key,d)])&&
+            !A.BoundedCharacterWebEvidenceAllowed(boundedReport,ids,false,[(varchar.Key,d)])&&
+            A.BoundedCharacterWebEvidenceAllowed(boundedReport,ids,false,[(char4.Key,d with{Native=n with{BoundedCharacterCoercionEvidenceSha256=null}})]),"bounded native evidence independently qualified; partial/unselected and singleton guards retained");
         Check(A.BroadRequiredDefaultWebQualified&&A.BroadNullableDefaultWebQualified&&A.BroadFutureDefaultWebQualified,"required/nullable ADD native qualified; existing text future SET independently qualified");
     }
 }
