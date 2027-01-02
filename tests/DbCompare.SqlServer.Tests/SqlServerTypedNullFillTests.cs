@@ -89,7 +89,7 @@ internal static class SqlServerTypedNullFillTests
             Check(DescribeEffect(p!,expected)is null,"no NULL rows is direct tightening, never fill "+c.Type);
             if(c.Type is "varchar" or "char" or "nchar" or "binary" or "numeric")
             {
-                Check(!WebQualified(p!),"remaining finite family still closed to Web "+c.Type);
+                Check(WebQualified(p!),"remaining finite family independently native-proven for Web trial "+c.Type);
                 if(c.Type is "char" or "nchar" or "binary")
                 {
                     var shortCell=NativeScalarValue.NativeBytes([0x01]);
@@ -146,8 +146,8 @@ internal static class SqlServerTypedNullFillTests
         var report=FillReport(src,dst);var typedRoute=SqlServerNativeFillReview.Describe(report,column);
         Check(typedRoute is {Typed:not null,Signed:null,Admitted:true}&&typedRoute.Update==unicode.Update&&typedRoute.Tighten==unicode.Tighten,
             "typed existing DEFAULT fill owns separately gated historical effect route");
-        Check(!WebQualified(unicode with{Literal=unicode.Literal with{Type=unicode.Literal.Type with{Kind=NativeScalarKind.Char}}})&&
-            !WebQualified(unicode with{Literal=unicode.Literal with{Type=unicode.Literal.Type with{Kind=NativeScalarKind.Binary}}}),
+        Check(!WebQualified(unicode with{Literal=unicode.Literal with{Type=unicode.Literal.Type with{Kind=NativeScalarKind.Text}}})&&
+            !WebQualified(unicode with{Literal=unicode.Literal with{Type=unicode.Literal.Type with{Kind=NativeScalarKind.Uuid}}}),
             "typed Web admission limited to independently native-proven families");
         var signedReport=FillReport(Side(false,"bigint",8,19,0,"((-7))"),Side(true,"bigint",8,19,0,"((-7))",source:false));
         Check(SqlServerNativeFillReview.Describe(signedReport,column)is {Signed:not null,Typed:null,Admitted:true},
