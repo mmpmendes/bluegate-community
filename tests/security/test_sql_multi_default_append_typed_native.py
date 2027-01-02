@@ -1,5 +1,5 @@
 import unittest
-from sql_multi_default_append_typed_native import CASES,MultiLab,tokens
+from sql_multi_default_append_typed_native import CASES,MultiLab,tokens,safe_driver_log,PASS_POS,PASS_NEG
 
 class H:LAB='offline'
 
@@ -40,6 +40,12 @@ class MultiDefaultTests(unittest.TestCase):
         self.assertIn("0,32767,'ABCD',0xFF000011",l.probe_statement(c,'explicit'))
         self.assertIn('0,NULL,NULL,0xFF000011',l.probe_statement(c,'nullable_null'))
         self.assertIn("NULL,32767,'ABCD',NULL",l.probe_statement(c,'required_null'))
+    def test_driver_output_only_fixed_proof_and_diagnostic_codes(self):
+        output=safe_driver_log('\n'.join(PASS_POS),'credential-secret')
+        self.assertEqual(tuple(x for x in output.splitlines() if x.startswith('PASS ')),PASS_POS)
+        self.assertNotIn('credential-secret',output);self.assertEqual(len(PASS_NEG),3)
+        code='multi_default_native_blocked:multi_default_postcondition_after_target_graph_catalog_table'
+        self.assertIn(code,safe_driver_log(code,''))
     def test_complete_tuple_tokens_preserve_duplicates_and_null(self):
         self.assertEqual(tokens('V00|N\nV00|N\nVff|V\n',2),('V00|N','V00|N','VFF|V'))
         with self.assertRaises(AssertionError):tokens('V00|bad',2)

@@ -344,12 +344,28 @@ internal static class SqlServerAppendNullableColumns
         return await ReadShape(db,tx,scope.Proposal.Table,expected,specs,scope.Proposal.OldComponents,token);
     }
     internal static async Task<Side?> ReadShape(SqlConnection db,SqlTransaction tx,ObjectKey table,CatalogSnapshot expected,
-        ImmutableArray<NativeScalarColumn> specs,ImmutableArray<CatalogObject> components,CancellationToken token)
+        ImmutableArray<NativeScalarColumn> specs,ImmutableArray<CatalogObject> components,CancellationToken token,Action<string>? diagnostic=null)
     {
-        if(tx.Connection!=db)return null;
+        Side? Reject(string reason){diagnostic?.Invoke(reason);return null;}
+        if(tx.Connection!=db)return Reject("graph_transaction");
         var catalog=await SqlServerAdapter.ObserveCatalogInTransaction(db,tx,token);
-        if(!catalog.Drop.DdlSafe||catalog.Drop.Identity is null)return null;
-        if(catalog.Snapshot.Fingerprint!=expected.Fingerprint)return null;
+        if(!catalog.Drop.DdlSafe||catalog.Drop.Identity is null)return Reject("graph_visibility");
+        if(catalog.Snapshot.Fingerprint!=expected.Fingerprint)
+        {
+            if(diagnostic is not null)
+            {
+                var actual=catalog.Snapshot;
+                if(!actual.CoverageLimits.SequenceEqual(expected.CoverageLimits))return Reject("graph_catalog_coverage");
+                var catalogKeys=actual.Objects.Select(x=>x.Key).ToHashSet();
+                if(!catalogKeys.SetEquals(expected.Objects.Select(x=>x.Key)))return Reject("graph_catalog_inventory");
+                var changed=actual.Objects.Where(x=>!expected.Objects.Any(y=>Same(x,y))).ToArray();
+                if(changed.Any(x=>x.Key==table))return Reject("graph_catalog_table");
+                if(changed.Any(x=>x.Key.Kind==ObjectKind.Column&&x.Key.Parent==table.Name&&x.Key.Schema==table.Schema))return Reject("graph_catalog_columns");
+                if(changed.Any(x=>x.Key.Kind==ObjectKind.Constraint&&x.Key.Parent==table.Name&&x.Key.Schema==table.Schema))return Reject("graph_catalog_constraints");
+                return Reject("graph_catalog_unrelated");
+            }
+            return null;
+        }
         await using var q=Query(db,tx,"""
 DECLARE @oid int=(SELECT object_id FROM sys.tables WHERE schema_id=SCHEMA_ID(N'dbo') AND CONVERT(varbinary(256),name)=CONVERT(varbinary(256),@table));
 SELECT t.object_id,t.schema_id,CONVERT(varchar(30),t.create_date,126),t.max_column_id_used,f.data_space_id
@@ -400,56 +416,56 @@ SELECT stats_id,name,user_created,auto_created,no_recompute,is_incremental FROM 
 """);
         q.Parameters.Add("@table",SqlDbType.NVarChar,128).Value=table.Name;
         await using var r=await q.ExecuteReaderAsync(token);
-        if(!await r.ReadAsync(token)||Enumerable.Range(0,5).Any(r.IsDBNull))return null;
+        if(!await r.ReadAsync(token)||Enumerable.Range(0,5).Any(r.IsDBNull))return Reject("graph_table_native");
         var id=r.GetInt32(0);var schema=r.GetInt32(1);var created=r.GetString(2);var high=r.GetInt32(3);var fg=r.GetInt32(4);
-        if(await r.ReadAsync(token)||!await r.NextResultAsync(token))return null;
+        if(await r.ReadAsync(token)||!await r.NextResultAsync(token))return Reject("graph_table_inventory");
         var cols=ImmutableArray.CreateBuilder<NativeColumn>();
         while(await r.ReadAsync(token))
         {
-            if(cols.Count>=1024||Enumerable.Range(0,11).Where(i=>i!=7).Any(r.IsDBNull))return null;
+            if(cols.Count>=1024||Enumerable.Range(0,11).Where(i=>i!=7).Any(r.IsDBNull))return Reject("graph_column_native");
             cols.Add(new(r.GetInt32(0),r.GetString(1),r.GetInt32(2),r.GetInt32(3),r.GetInt32(4),r.GetInt32(5),r.GetInt32(6),
                 r.IsDBNull(7)?null:r.GetString(7),r.GetBoolean(8),r.GetBoolean(9),r.GetInt32(10),r.IsDBNull(11)?null:r.GetInt64(11),
                 r.IsDBNull(12)?null:r.GetInt64(12),r.IsDBNull(13)?null:r.GetString(13),r.IsDBNull(14)?null:r.GetBoolean(14)));
         }
-        if(!await r.NextResultAsync(token))return null;
+        if(!await r.NextResultAsync(token))return Reject("graph_result_missing");
         var children=ImmutableArray.CreateBuilder<NativeChild>();
         while(await r.ReadAsync(token))
         {
-            if(children.Count>=512||Enumerable.Range(0,6).Any(r.IsDBNull))return null;
+            if(children.Count>=512||Enumerable.Range(0,6).Any(r.IsDBNull))return Reject("graph_child_native");
             children.Add(new(r.GetInt32(0),r.GetString(1),r.GetString(2),r.GetInt32(3),r.GetString(4),r.GetString(5),r.IsDBNull(6)?null:r.GetInt32(6),r.IsDBNull(7)?null:r.GetInt32(7)));
         }
-        if(!await r.NextResultAsync(token))return null;
+        if(!await r.NextResultAsync(token))return Reject("graph_result_missing");
         var indexes=ImmutableArray.CreateBuilder<NativeIndex>();
         while(await r.ReadAsync(token))
         {
-            if(indexes.Count>=257||Enumerable.Range(0,7).Where(i=>i!=1).Any(r.IsDBNull))return null;
+            if(indexes.Count>=257||Enumerable.Range(0,7).Where(i=>i!=1).Any(r.IsDBNull))return Reject("graph_index_native");
             indexes.Add(new(r.GetInt32(0),r.IsDBNull(1)?null:r.GetString(1),r.GetInt32(2),r.GetBoolean(3),r.GetBoolean(4),r.GetBoolean(5),r.GetInt32(6)));
         }
-        if(!await r.NextResultAsync(token))return null;
+        if(!await r.NextResultAsync(token))return Reject("graph_result_missing");
         var partitions=ImmutableArray.CreateBuilder<NativePartition>();
         while(await r.ReadAsync(token))
         {
-            if(partitions.Count>=257||Enumerable.Range(0,5).Any(r.IsDBNull))return null;
+            if(partitions.Count>=257||Enumerable.Range(0,5).Any(r.IsDBNull))return Reject("graph_partition_native");
             partitions.Add(new(r.GetInt32(0),r.GetInt32(1),r.GetInt64(2),r.GetInt64(3),r.GetInt32(4)));
         }
-        if(!await r.NextResultAsync(token))return null;
+        if(!await r.NextResultAsync(token))return Reject("graph_result_missing");
         var keys=ImmutableArray.CreateBuilder<NativeKey>();
         while(await r.ReadAsync(token))
         {
-            if(keys.Count>=8192||Enumerable.Range(0,6).Any(r.IsDBNull))return null;
+            if(keys.Count>=8192||Enumerable.Range(0,6).Any(r.IsDBNull))return Reject("graph_key_native");
             keys.Add(new(r.GetInt32(0),r.GetInt32(1),r.GetInt32(2),r.GetBoolean(3),r.GetBoolean(4),r.GetInt32(5)));
         }
-        if(!await r.NextResultAsync(token))return null;
+        if(!await r.NextResultAsync(token))return Reject("graph_result_missing");
         var stats=ImmutableArray.CreateBuilder<NativeStats>();
         while(await r.ReadAsync(token))
         {
-            if(stats.Count>=257||Enumerable.Range(0,6).Any(r.IsDBNull))return null;
+            if(stats.Count>=257||Enumerable.Range(0,6).Any(r.IsDBNull))return Reject("graph_statistics_native");
             stats.Add(new(r.GetInt32(0),r.GetString(1),r.GetBoolean(2),r.GetBoolean(3),r.GetBoolean(4),r.GetBoolean(5)));
         }
-        if(await r.NextResultAsync(token))return null;
+        if(await r.NextResultAsync(token))return Reject("graph_unexpected_result");
         var native=new NativeTable(id,schema,created,high,fg,cols.ToImmutable(),children.ToImmutable(),indexes.ToImmutable(),partitions.ToImmutable(),keys.ToImmutable(),stats.ToImmutable());
         var side=new Side(catalog.Snapshot,catalog.Drop,native);
-        return GraphMatches(table,side,expected,specs,components)?side:null;
+        return GraphMatches(table,side,expected,specs,components)?side:Reject("graph_native_mismatch");
     }
 
     private static string NativeDigest(NativeTable t)=>ModelJson.Hash(ModelJson.Serialize(t));

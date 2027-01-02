@@ -229,15 +229,16 @@ internal static class SqlServerMultiDefaultAppend
         }
         return rows.ToImmutable();
     }
-    internal static async Task<Side?> Read(SqlConnection db,SqlTransaction tx,Proposal p,CatalogSnapshot expected,bool source,bool after,bool locked,CancellationToken token)
+    internal static async Task<Side?> Read(SqlConnection db,SqlTransaction tx,Proposal p,CatalogSnapshot expected,bool source,bool after,bool locked,CancellationToken token,Action<string>? diagnostic=null)
     {
-        if(source&&after)return null;
+        Side? Reject(string reason){diagnostic?.Invoke(reason);return null;}
+        if(source&&after)return Reject("invalid_observation_scope");
         var columns=source?p.SourceColumns:after?p.After:p.Old;
         var components=source?p.SourceComponents:after?p.OldComponents.AddRange(p.NewComponents):p.OldComponents;
         // Writer obtains the full table lock before native catalogue and
         // dependency observation, not after reviewing stale metadata.
         var values=await Rows(db,tx,p.Table,columns,locked,token);
-        var native=await SqlServerAppendNullableColumns.ReadShape(db,tx,p.Table,expected,columns,components,token);
+        var native=await SqlServerAppendNullableColumns.ReadShape(db,tx,p.Table,expected,columns,components,token,diagnostic);
         if(native is null)return null;
         var actual=ImmutableArray.CreateBuilder<NativeDefault>();
         await using(var q=Query(db,tx,"""
@@ -250,21 +251,21 @@ WHERE d.parent_object_id=@oid AND d.is_system_named=0 ORDER BY d.object_id;
             await using var r=await q.ExecuteReaderAsync(token);
             while(await r.ReadAsync(token))
             {
-                if(actual.Count>=1024||Enumerable.Range(0,5).Any(r.IsDBNull))return null;
+                if(actual.Count>=1024||Enumerable.Range(0,5).Any(r.IsDBNull))return Reject("native_default_inventory");
                 actual.Add(new(r.GetInt32(0),r.GetInt32(1),r.GetInt32(2),r.GetString(3),r.GetString(4),r.IsDBNull(5)?null:r.GetInt32(5)));
             }
         }
         var defaults=components.Where(x=>x.Key.Kind==ObjectKind.Constraint&&S(JsonNode.Parse(x.Definition),"type_desc")=="DEFAULT_CONSTRAINT").ToArray();
-        if(actual.Count!=defaults.Length)return null;
+        if(actual.Count!=defaults.Length)return Reject("native_default_count");
         foreach(var d in actual)
         {
             var obj=defaults.SingleOrDefault(x=>x.Key.Name==d.Name);var col=columns.SingleOrDefault(x=>x.Ordinal==d.ColumnId);
             if(obj is null||col is null||d.TableId!=native.Native.Id||S(JsonNode.Parse(obj.Definition),"definition")!=d.Definition||
-                S(JsonNode.Parse(obj.Definition),"constraintColumn")!=col.Key.Name||!native.Native.Columns.Any(c=>c.Id==d.ColumnId&&c.DefaultId==d.Id))return null;
+                S(JsonNode.Parse(obj.Definition),"constraintColumn")!=col.Key.Name||!native.Native.Columns.Any(c=>c.Id==d.ColumnId&&c.DefaultId==d.Id))return Reject("native_default_association");
             // New ANSI literal semantics limited to the independently modeled
             // ASCII-compatible codepage of the existing typed literal parser.
             if(col.Type.Kind is NativeScalarKind.Char or NativeScalarKind.VarChar&&p.SourceColumns.Skip(p.Old.Length).Any(c=>c.Key==col.Key)&&
-                d.CodePage is not (1252 or 65001))return null;
+                d.CodePage is not (1252 or 65001))return Reject("native_default_codepage");
         }
         string security,allocation;
         await using(var q=Query(db,tx,"""
@@ -280,13 +281,13 @@ WHERE p.object_id=@oid ORDER BY p.index_id,p.partition_number,a.allocation_unit_
         {
             q.Parameters.Add("@oid",SqlDbType.Int).Value=native.Native.Id;
             await using(var visible=Query(db,tx,"SELECT CASE WHEN HAS_PERMS_BY_NAME('sys.allocation_units','OBJECT','SELECT')=1 THEN 1 ELSE 0 END;"))
-                if(await visible.ExecuteScalarAsync(token)is not 1)return null;
+                if(await visible.ExecuteScalarAsync(token)is not 1)return Reject("allocation_visibility");
             _=await SqlServerAdapter.ObserveNullabilityPermissions(db,tx,native.Catalog,token);
             var parts=new List<string>();await using var r=await q.ExecuteReaderAsync(token);
-            do{var text=new System.Text.StringBuilder();while(await r.ReadAsync(token)){if(r.IsDBNull(0))return null;text.Append(r.GetString(0));if(text.Length>8*1024*1024)return null;}
-                var value=text.Length==0?"[]":text.ToString();if(JsonNode.Parse(value)is not JsonArray)return null;parts.Add(value);
+            do{var text=new System.Text.StringBuilder();while(await r.ReadAsync(token)){if(r.IsDBNull(0))return Reject("acl_allocation_missing");text.Append(r.GetString(0));if(text.Length>8*1024*1024)return Reject("acl_allocation_bound");}
+                var value=text.Length==0?"[]":text.ToString();if(JsonNode.Parse(value)is not JsonArray)return Reject("acl_allocation_shape");parts.Add(value);
             }while(await r.NextResultAsync(token));
-            if(parts.Count!=4)return null;security=ModelJson.Hash(ModelJson.Serialize(parts.Take(3)));allocation=ModelJson.Hash(parts[3]);
+            if(parts.Count!=4)return Reject("acl_allocation_inventory");security=ModelJson.Hash(ModelJson.Serialize(parts.Take(3)));allocation=ModelJson.Hash(parts[3]);
         }
         return new(native,actual.ToImmutable(),security,allocation,NativeScalarWitness.Capture(columns,ExactRows(columns,values),Limit,projection:Projection),values);
     }
@@ -309,27 +310,60 @@ WHERE p.object_id=@oid ORDER BY p.index_id,p.partition_number,a.allocation_unit_
         var digest=ModelJson.Hash(ModelJson.Serialize(new{p.Digest,report.SourceEndpoint,report.TargetEndpoint,request.ObjectIds,Source=Digest(a),Target=Digest(b),historical.ConfirmationSha256}));
         return new(p,a,b,historical,digest);
     }
-    internal static bool After(Review r,Side? side)
+    internal static bool After(Review r,Side? side)=>AfterFailure(r,side) is null;
+    // Fixed diagnostic vocabulary. Same strict conjunction as the original
+    // postcondition; no hashes, values, names or SQL are emitted on rejection.
+    internal static string? AfterFailure(Review r,Side? side)
     {
-        if(side is null||side.Native.Catalog.Fingerprint!=r.Proposal.ExpectedTarget.Fingerprint||side.Native.Physical.Identity!=r.Target.Native.Physical.Identity||
-            !side.Native.Physical.DdlSafe||side.SecuritySha256!=r.Target.SecuritySha256||side.AllocationSha256!=r.Target.AllocationSha256||side.Native.Physical.Objects.Count!=r.Target.Native.Physical.Objects.Count||
-            !VerifyRows(r.Historical,side.Values))return false;
+        if(side is null)return "observation_missing";
+        if(side.Native.Catalog.Fingerprint!=r.Proposal.ExpectedTarget.Fingerprint)return "catalog";
+        if(side.Native.Physical.Identity!=r.Target.Native.Physical.Identity||!side.Native.Physical.DdlSafe)return "physical_database";
+        if(side.SecuritySha256!=r.Target.SecuritySha256)return "security";
+        if(side.AllocationSha256!=r.Target.AllocationSha256)return "allocation";
+        if(side.Native.Physical.Objects.Count!=r.Target.Native.Physical.Objects.Count)return "physical_object_count";
+        if(!VerifyRows(r.Historical,side.Values))return HistoricalFailure(r.Historical,side.Values);
         var b=r.Target.Native.Native;var n=side.Native.Native;
-        if(n.Id!=b.Id||n.SchemaId!=b.SchemaId||n.Created!=b.Created||n.Filegroup!=b.Filegroup||n.MaxColumnId!=b.MaxColumnId+r.Proposal.Added.Length||
-            !n.Columns.Take(b.Columns.Length).SequenceEqual(b.Columns)||
-            !b.Children.All(c=>n.Children.Contains(c))||n.Children.Length!=b.Children.Length+r.Proposal.NewComponents.Length||
-            !n.Indexes.SequenceEqual(b.Indexes)||!n.Partitions.SequenceEqual(b.Partitions)||!n.Keys.SequenceEqual(b.Keys)||!n.Statistics.SequenceEqual(b.Statistics)||
-            !r.Target.Defaults.All(x=>side.Defaults.Contains(x)))return false;
+        if(n.Id!=b.Id||n.SchemaId!=b.SchemaId||n.Created!=b.Created||n.Filegroup!=b.Filegroup)return "table_identity";
+        if(n.MaxColumnId!=b.MaxColumnId+r.Proposal.Added.Length)return "ordinal_high_water";
+        if(!n.Columns.Take(b.Columns.Length).SequenceEqual(b.Columns))return "old_native_columns";
+        if(!b.Children.All(c=>n.Children.Contains(c))||n.Children.Length!=b.Children.Length+r.Proposal.NewComponents.Length)return "native_children";
+        if(!n.Indexes.SequenceEqual(b.Indexes))return "native_indexes";
+        if(!n.Partitions.SequenceEqual(b.Partitions))return "native_partitions";
+        if(!n.Keys.SequenceEqual(b.Keys))return "native_index_columns";
+        if(!n.Statistics.SequenceEqual(b.Statistics))return "native_statistics";
+        if(!r.Target.Defaults.All(x=>side.Defaults.Contains(x)))return "existing_named_defaults";
         foreach(var entry in r.Proposal.Added.Where(x=>x.Constraint is not null))
         {
             var d=side.Defaults.SingleOrDefault(x=>x.Name==entry.Constraint!.Key.Name);
             var src=r.Source.Defaults.SingleOrDefault(x=>x.Name==entry.Constraint!.Key.Name);
-            if(d is null||src is null||d.Definition!=src.Definition||d.CodePage!=src.CodePage||d.ColumnId!=entry.Column.Ordinal)return false;
+            if(d is null||src is null||d.ColumnId!=entry.Column.Ordinal)return "added_default_association";
+            if(d.Definition!=src.Definition)return "added_default_definition";
+            if(d.CodePage!=src.CodePage)return "added_default_codepage";
         }
-        return r.Target.Native.Physical.Objects.All(x=>side.Native.Physical.Objects.TryGetValue(x.Key,out var current)&&
+        if(!r.Target.Native.Physical.Objects.All(x=>side.Native.Physical.Objects.TryGetValue(x.Key,out var current)&&
             (x.Key==r.Proposal.Table.Id?!string.IsNullOrWhiteSpace(current.Modified)&&string.CompareOrdinal(current.Modified,x.Value.Modified)>=0&&
-                     (current with{Modified=x.Value.Modified})==x.Value:current==x.Value));
+                     (current with{Modified=x.Value.Modified})==x.Value:current==x.Value)))return "physical_objects";
+        return null;
     }
+    internal static string HistoricalFailure(RowReview review,ImmutableArray<ImmutableArray<NativeScalarValue>> rows)
+    {
+        try
+        {
+            if(rows.IsDefault||rows.Length!=review.Before.RowCount)return "historical_row_count";
+            if(rows.Any(row=>row.IsDefault||row.Length!=review.Proposal.After.Length||row.Any(cell=>cell is null)))return "historical_width";
+            int old=review.Proposal.Old.Length;
+            var prefix=rows.Select(row=>row.Take(old).ToImmutableArray());
+            var witness=NativeScalarWitness.Capture(review.Proposal.Old,ExactRows(review.Proposal.Old,prefix),Limit,projection:Projection);
+            if(witness.ShapeSha256!=review.Before.ShapeSha256||!NativeScalarWitness.SameValues(review.Before,witness))return "old_tuple_bytes";
+            var expected=review.Proposal.Added.Select(x=>x.Historical).ToImmutableArray();
+            static bool SameCell(NativeScalarValue a,NativeScalarValue b)=>a.Kind==b.Kind&&a.Text==b.Text&&a.Scale==b.Scale&&
+                a.Bytes.IsDefault==b.Bytes.IsDefault&&(a.Bytes.IsDefault||a.Bytes.AsSpan().SequenceEqual(b.Bytes.AsSpan()));
+            if(rows.Any(row=>row.Skip(old).Zip(expected).Any(x=>!SameCell(x.First,x.Second))))return "appended_native_value";
+            return "historical_witness";
+        }
+        catch(Exception e) when(e is PlanBlockedException or InvalidOperationException or ArgumentException){return "historical_unavailable";}
+    }
+
     static async Task CheckWriter(Review r,SqlConnection db,SqlTransaction tx,CancellationToken token)
     {
         Need(tx.Connection==db&&tx.IsolationLevel==IsolationLevel.Serializable,"multi_default_transaction");
@@ -353,9 +387,12 @@ WHERE p.object_id=@oid ORDER BY p.index_id,p.partition_number,a.allocation_unit_
     {
         Need(w.Review==r&&w.Writer==writer&&w.Transaction==wt&&w.After is null,"multi_default_witness");
         await CheckWriter(r,writer,wt,token);
-        var b=await Read(writer,wt,r.Proposal,r.Proposal.ExpectedTarget,false,true,true,token);
-        var a=await Read(source,st,r.Proposal,r.Source.Native.Catalog,true,false,false,token);
-        Need(Same(r.Source,a)&&After(r,b),"multi_default_postcondition");w.After=b;
+        string? targetFailure=null,sourceFailure=null;
+        var b=await Read(writer,wt,r.Proposal,r.Proposal.ExpectedTarget,false,true,true,token,reason=>targetFailure=reason);
+        var a=await Read(source,st,r.Proposal,r.Source.Native.Catalog,true,false,false,token,reason=>sourceFailure=reason);
+        Need(Same(r.Source,a),"multi_default_postcondition_after_source_"+(sourceFailure??"changed"));
+        var failure=AfterFailure(r,b);
+        Need(failure is null,"multi_default_postcondition_after_target_"+(targetFailure??failure??"changed"));w.After=b;
     }
     internal static async Task VerifyRolledBack(Review r,Witness w,SqlConnection read,SqlTransaction tx,CancellationToken token)=>
         Need(w.Review==r&&w.After is not null&&Same(r.Target,await Read(read,tx,r.Proposal,r.Target.Native.Catalog,false,false,false,token)),"multi_default_rollback");

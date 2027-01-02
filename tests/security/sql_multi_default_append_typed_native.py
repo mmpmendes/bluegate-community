@@ -9,6 +9,23 @@ from table_compound_variable_writer_native import exact_candidate,sha
 from schema_composition_variable_native import OWNER,inventory
 
 SELECTOR='BLUEGATE_SQL_MULTI_DEFAULT_APPEND_NATIVE_ONLY'
+PASS_POS=(
+    'PASS distinct actual native fixture identities and marker',
+    'PASS one exact affected historical tuple/cell review and per-column default effect confirmation',
+    'PASS exact source/target native identity, shape, high-water, named DEFAULT association and deterministic typed suffix review, gate closed',
+    'PASS actual typed ordered mixed DEFAULT ADD then complete independently verified rollback including old row multiset',
+    'PASS fresh independent native review after rollback',
+    'PASS actual typed ADD committed; independent exact native projection and exact old rows and each new historical literal/NULL checked',
+    'PASS fresh actual comparison reproduces exact target projection')
+PASS_NEG=(PASS_POS[0],'PASS skipped ordinal or unmodeled default expression refused without dispatch',
+    'PASS independent source and destination native catalogs unchanged')
+def safe_driver_log(stdout,stderr):
+    known=set(PASS_POS+PASS_NEG);lines=[]
+    for line in (stdout+'\n'+stderr).splitlines():
+        if line in known or re.fullmatch(r'multi_default_native_(?:sql|blocked|failed):[A-Za-z0-9_:-]{1,128}',line):lines.append(line)
+        elif line:lines.append('UNRECOGNIZED_OUTPUT_OMITTED')
+    return '\n'.join(lines)+'\n'
+
 
 @dataclass(frozen=True)
 class Col:
@@ -230,11 +247,17 @@ def run(h,cases,root,driver,out,results,batch_snapshots=False):
                     expected=lab.expected_history(dst,c);assert len(expected)==3
                 payload={'source':h.connection('SqlServer',sp,'dbcmp_reader',h.READ),'target':h.connection('SqlServer',tp,'dbcmp_reader',h.READ),'writer':h.connection('SqlServer',tp,OWNER,h.WRITE),'table':c.name,'columns':c.selected,'sourceMarker':lab.markers[0],'targetMarker':lab.markers[1],'expectedRows':3,'expectedRequiredCells':c.required_cells,'expectRejected':c.negative}
                 result=subprocess.run([str(h.DOTNET),str(driver),'--multi-default-append-native-lab'],input=json.dumps(payload)+'\n',cwd=root,text=True,capture_output=True,timeout=300)
-                safe=result.stdout+'\n'+result.stderr
-                for secret in (h.READ,h.WRITE,h.PASSWORD,*lab.markers):safe=safe.replace(secret,'[redacted]')
+                safe=safe_driver_log(result.stdout,result.stderr)
                 log=out/(c.name+'-driver.log');log.write_text(safe);print(safe,flush=True)
-                count=sum(x.startswith('PASS ') for x in safe.splitlines())
-                h.check(result.returncode==0 and count==(3 if c.negative else 7),c.name+' exact closed native driver proof count')
+                passes=tuple(x for x in safe.splitlines() if x.startswith('PASS '));count=len(passes)
+                expected_passes=PASS_NEG if c.negative else PASS_POS
+                if result.returncode or passes!=expected_passes:
+                    unchanged={'target':lab.state_columns(dst,names)==initial,'source':lab.state_columns(src,names)==source,
+                        'restored':lab.state_columns(backup,names)==restored}
+                    results.append({'case':c.name,'state':'failed','driverPassLines':count,'driverLogSha256':sha(log),'independentRollbackState':unchanged})
+                    h.check(all(unchanged.values()),c.name+' failed trial original complete target/source/restore native state unchanged')
+                    raise AssertionError(c.name+' exact closed native proof failed')
+                h.check(result.returncode==0 and passes==expected_passes,c.name+' exact closed native driver proof sequence')
                 if c.negative:
                     h.check(lab.state_columns(dst,names)==initial,c.name+' skipped ordinal/expression no target mutation')
                 else:
@@ -271,5 +294,5 @@ def main():
         receipt={'candidateCommit':frozen[0],'src':a.src,'driverSha256':frozen[2],'providerSha256':frozen[3],'fixtureSha256':sha(Path(__file__)),'results':results,'harnessChecks':h.N,'inventoryUnchanged':inventory(h)==before,'sourceAndBuildUnchanged':exact_candidate(root,a.src,'SqlServer')==frozen,'scope':'Closed typed native mixed DEFAULT append, not Web admission'}
         if (out/'snapshot-batching.json').exists():receipt['snapshotBatching']=json.loads((out/'snapshot-batching.json').read_text())
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
-    assert len(results)==len(cases) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
+    assert len(results)==len(cases) and all(x.get('state')!='failed' for x in results) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()

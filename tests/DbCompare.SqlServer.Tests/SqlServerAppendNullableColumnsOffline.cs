@@ -268,6 +268,13 @@ internal static class SqlServerAppendNullableColumnsOffline
         Check(!SqlServerMultiDefaultAppend.VerifyRows(effect!,afterValues.SetItem(1,afterValues[1].SetItem(4,NativeScalarValue.Integer(1))))&&
             !SqlServerMultiDefaultAppend.VerifyRows(effect!,afterValues.SetItem(1,afterValues[1].SetItem(1,NativeScalarValue.Null))),
             "wrong required literal and unrelated old value refused");
+        Check(SqlServerMultiDefaultAppend.HistoricalFailure(effect!,[afterValues[0],afterValues[1]])=="historical_row_count"&&
+            SqlServerMultiDefaultAppend.HistoricalFailure(effect!,afterValues.SetItem(0,afterValues[0].RemoveAt(0)))=="historical_width"&&
+            SqlServerMultiDefaultAppend.HistoricalFailure(effect!,afterValues.SetItem(1,afterValues[1].SetItem(1,NativeScalarValue.Null)))=="old_tuple_bytes"&&
+            SqlServerMultiDefaultAppend.HistoricalFailure(effect!,afterValues.SetItem(0,afterValues[0].SetItem(2,NativeScalarValue.Integer(-7))))=="appended_native_value"&&
+            SqlServerMultiDefaultAppend.HistoricalFailure(effect!,afterValues.SetItem(1,afterValues[1].SetItem(4,NativeScalarValue.Integer(1))))=="appended_native_value",
+            "fixed group diagnostics distinguish missing rows/width, old tuple drift and new historical typed values");
+
         var consent=new SqlServerMultiDefaultAppend.Consent(effect!.ConfirmationSha256,3,6,true,true,true,true);
         Check(SqlServerMultiDefaultAppend.Accepts(effect,consent)&&!SqlServerMultiDefaultAppend.Accepts(effect,consent with{RequiredHistoricalCells=5})&&
             !SqlServerMultiDefaultAppend.Accepts(effect,consent with{HistoricalEffectConfirmed=false})&&
