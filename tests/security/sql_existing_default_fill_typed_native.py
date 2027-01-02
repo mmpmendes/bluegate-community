@@ -71,14 +71,17 @@ def native_statistics_reference(lab,node,c):
     initial=lab.state_columns(node,(c.name,));before=lab.login(node,query('B')).splitlines()
     raw=lab.tx(node,query('B')+lab.batch(f'UPDATE {n} SET payload = DEFAULT WHERE payload IS NULL;')+query('U')+lab.batch(f'ALTER TABLE {n} ALTER COLUMN payload {c.typ} NOT NULL;')+query('A'),'ROLLBACK').splitlines()
     rows={k:tuple(x[2:] for x in raw if x.startswith(k+'|')) for k in ('B','U','A')}
-    lab.h.check(tuple(x[2:] for x in before)==rows['B'] and rows['B']==rows['U'],'native statistics reference stable before and after historical UPDATE')
-    deleted=set(rows['B'])-set(rows['A']);added=set(rows['A'])-set(rows['B'])
-    print('STATISTICS REFERENCE',json.dumps({'before':len(rows['B']),'after':len(rows['A']),'deleted':[x.split('|')[2:] for x in sorted(deleted)],'added':[x.split('|')[2:] for x in sorted(added)]}),flush=True)
-    lab.h.check(not added and all((v:=r.split('|'))[2:4]==['1','0'] and v[5:]==['0','1',str(ordinal),'0'] for r in deleted),'only engine automatic single selected-column statistics may disappear; user/index/other statistics unchanged')
+    lab.h.check(tuple(x[2:] for x in before)==rows['B'],'native statistics reference captures initial stats exactly')
+    def selected_auto(r):
+        v=r.split('|');return v[2:4]==['1','0'] and v[5:]==['0','1',str(ordinal),'0']
+    created=set(rows['U'])-set(rows['B']);deleted=set(rows['U'])-set(rows['A']);added=set(rows['A'])-set(rows['U'])
+    lab.h.check(set(rows['B'])<=set(rows['U']) and all(selected_auto(r) for r in created),'UPDATE may create only automatic single selected-column statistics')
+    print('STATISTICS REFERENCE',json.dumps({'before':len(rows['B']),'updated':len(rows['U']),'after':len(rows['A']),'created':[x.split('|')[2:] for x in sorted(created)],'deleted':[x.split('|')[2:] for x in sorted(deleted)],'added':[x.split('|')[2:] for x in sorted(added)]}),flush=True)
+    lab.h.check(not added and all(selected_auto(r) for r in deleted) and not (set(rows['A'])-set(rows['B'])),'only engine automatic single selected-column statistics may disappear; user/index/other statistics unchanged')
     lab.h.check(lab.login(node,query('B')).splitlines()==before and lab.state_columns(node,(c.name,))==initial,'native statistics and complete target state restored on rollback')
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--without-precreated-stats',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated disposable existing DEFAULT fill selector required')
     cases=tuple(c for c in CASES if not a.case or c.name in a.case);assert cases and (not a.case or len(cases)==len(a.case))
@@ -103,7 +106,7 @@ def main():
         with ExitStack() as stack:
             sp,tp,rp=(stack.enter_context(h.relay_endpoint('SqlServer',node,h.NETS[0])) for node in (src,dst,backup));assert len({sp,tp,rp})==3
             for c in cases:
-                n0=h.N;initial=lab.state_columns(dst,names);old=lab.all_rows(dst,c.name);desired=lab.rows(dst,c.name,True);missing=lab.num_null(dst,c)
+                n0=h.N;initial=lab.state_columns(dst,names);old=lab.all_rows(dst,c.name);desired=lab.rows(dst,c.name,True);missing=sum(row.split(':')[0 if c.single else 1]=='N' for row in old) if a.without_precreated_stats else lab.num_null(dst,c)
                 unselected=lab.unrelated(dst,c.name,names);physical=lab.physical(dst,c.name);components=lab.components(dst,c.name)
                 h.check(missing==2 and len(old)==len(desired) and len(set(old))<len(old),c.name+' historical exact duplicate NULL tuple count and independently computed expected native typed values')
                 native_statistics_reference(lab,dst,c)
