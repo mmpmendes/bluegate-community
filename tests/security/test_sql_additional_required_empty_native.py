@@ -46,19 +46,26 @@ class RequiredAdditionalTests(unittest.TestCase):
         c=CASES[2]
         lab=Mock(names=['src','dst'])
         lab.h.N=0
-        lab.state_columns.return_value=('graph',)
+        lab.h.check.side_effect=lambda ok,msg:self.assertTrue(ok,msg)
+        graph=((('catalog','acl','witness'),'marker'),())
+        lab.state_columns.return_value=graph
+        lab.snapshot_exact.return_value=graph[0]
+        lab.marker.return_value='marker'
         lab.allocation.return_value=('allocation',)
+        lab.admin.return_value=''
+        inventory={c.name:(('allocation',),'')}
         api=Mock();results=[];failures=[]
-        rows={name:{'state':'SourceOnly','differenceId':name} for name,_,_ in c.columns}
-        with patch('sql_additional_required_empty_normal_web.selected_rows',return_value=rows),patch('sql_additional_required_empty_normal_web.refused') as refused,patch('sql_additional_required_empty_normal_web.closed_review') as closed:
-            exercise(api,lab,[c],[c.name],'writer',('graph',),('graph',),'restore',results,failures)
+        rows={name:{'state':'SourceOnly','differenceId':name,'selectable':True} for name,_,_ in c.columns}
+        api.req.side_effect=[(409,{'code':'approval_invalid'}),(200,{'applyOutcome':None})]
+        with patch('sql_additional_required_empty_normal_web.selected_rows',return_value=rows),patch('sql_additional_required_empty_normal_web.refused') as refused,patch('sql_additional_required_empty_normal_web.review',return_value={k:k for k in ('revisionId','reviewHash','planHash','confirmation')}) as review:
+            exercise(api,lab,[c],[c.name],'closed','writer','reader',graph,graph,'restore',inventory,inventory,results,failures)
             self.assertEqual(refused.call_count,2)
-            self.assertEqual(closed.call_args.args[3],list(reversed(list(rows))))
+            self.assertEqual(review.call_args.args[3:],(list(reversed(list(rows))),False))
             self.assertIn('Application-only review',expected_artifact(c))
             self.assertIn('[tail_bmax] varbinary(max) NOT NULL;',expected_artifact(c))
             self.assertNotIn(' DEFAULT',expected_artifact(c))
         self.assertEqual(results[0]['state'],'closed')
         self.assertEqual(failures,[])
-        api.req.assert_not_called()
+        self.assertEqual(api.req.call_count,2)
 
 if __name__=='__main__':unittest.main()
