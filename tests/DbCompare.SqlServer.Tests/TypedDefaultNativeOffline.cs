@@ -113,6 +113,13 @@ internal static class TypedDefaultNativeOffline
             "native codepage exact source/destination projected metadata required");
         Check(!After(review!,committed with{SecuritySha256=ModelJson.Hash("changed ACL")})&&
             !After(review!,committed with{CountersSha256=ModelJson.Hash("changed counter")}),"unrelated ACL/counter drift refused");
+        Check(AfterFailure(review!,committed with{Columns=committed.Columns.SetItem(1,committed.Columns[1] with{CodePage=65001})})=="codepage"&&
+            AfterFailure(review!,committed with{SecuritySha256=ModelJson.Hash("changed ACL")})=="permissions"&&
+            AfterFailure(review!,committed with{CountersSha256=ModelJson.Hash("changed counter")})=="counters"&&
+            AfterFailure(review!,committed with{Rows=committed.Rows.RemoveAt(0)})=="row_count"&&
+            AfterFailure(review!,committed with{Rows=committed.Rows.SetItem(0,[NativeScalarValue.Integer(42),p0.Effect.Literal.Value])})=="old_tuple_bytes"&&
+            AfterFailure(review!,committed with{Rows=committed.Rows.SetItem(0,[NativeScalarValue.Integer(-7),NativeScalarValue.NativeBytes([0x41,0])])})=="appended_native_value",
+            "fixed post-ALTER diagnostics distinguish metadata/codepage, ACL/counters, old tuples and appended native value without evidence content");
         Check(!After(review!,committed with{Rows=committed.Rows.SetItem(0,[NativeScalarValue.Integer(-7),NativeScalarValue.Null])}),
             "required Unicode historical value cannot turn NULL");
         Check(Same(b,b,table)&&!Same(b,b with{HighWater=2},table),"rollback requires exact native high-water");

@@ -4,6 +4,8 @@ import argparse
 from contextlib import ExitStack
 from dataclasses import dataclass
 import json
+import hashlib
+import re
 import os
 from pathlib import Path
 import secrets
@@ -181,6 +183,30 @@ WHERE c.object_id=OBJECT_ID(N'{self.qname(c.name)}') AND c.column_id=2;""")
         self.h.check(self.all_rows(node,case.name)==before,case.name+' explicit NULL probe leaves old rows exact')
 
 
+def diagnostic_state(lab,node,names,prior):
+    # No raw metadata or historical rows log. Exact independent endpoint
+    # readback, retaining only equality and a canonical digest.
+    def digest(value):return hashlib.sha256(json.dumps(value,ensure_ascii=True,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    try:
+        actual=lab.state_columns(node,names)
+        return {'observed':True,'exactEqual':actual==prior,'originalSha256':digest(prior),'observedSha256':digest(actual)}
+    except Exception as e:return {'observed':False,'errorType':type(e).__name__}
+
+PASS_POS=(
+    'PASS actual native labelled identities and distinct markers',
+    'PASS closed exact native typed DEFAULT with codepage and historical effect',
+    'PASS wrong or missing effect consent refused; actual native rollback and independent exact state',
+    'PASS fresh independent exact native review after rollback',
+    'PASS actual typed native commit, exact old tuple/effect and independent readback, ACL and counters',
+    'PASS fresh actual comparison exact selected catalogue projection')
+PASS_NEG=(PASS_POS[0],'PASS invalid literal expression or namespace collision rejected before dispatch','PASS independent native source and target catalogues unchanged')
+def safe_driver_log(stdout,stderr):
+    lines=[]
+    for line in (stdout+'\n'+stderr).splitlines():
+        if line in set(PASS_POS+PASS_NEG) or re.fullmatch(r'typed_default_native_(?:sql|blocked|failed):[A-Za-z0-9_:-]{1,128}',line):lines.append(line)
+        elif line:lines.append('UNRECOGNIZED_OUTPUT_OMITTED')
+    return '\n'.join(lines)+'\n'
+
 def run_batch(h,cases,root,driver,out,results,batch_snapshots=False):
     h.LAB='bluegate-sec-'+secrets.token_hex(5)
     h.LABEL='bluegate.security='+h.LAB
@@ -224,11 +250,17 @@ def run_batch(h,cases,root,driver,out,results,batch_snapshots=False):
                         'targetMarker':lab.markers[1],'expectRejected':case.reject is not None}
                 run=subprocess.run([str(h.DOTNET),str(driver),'--typed-default-native-lab'],input=json.dumps(params)+'\n',
                                    cwd=root,text=True,capture_output=True,timeout=260)
-                safe=run.stdout+'\n'+run.stderr
-                for secret in (h.READ,h.WRITE,h.PASSWORD,*lab.markers):
-                    safe=safe.replace(secret,'[redacted]')
+                safe=safe_driver_log(run.stdout,run.stderr)
                 log=out/(case.name+'-native.log');log.write_text(safe);print(safe,flush=True)
-                count=sum(line.startswith('PASS ') for line in safe.splitlines())
+                passes=tuple(line for line in safe.splitlines() if line.startswith('PASS '));count=len(passes)
+                if run.returncode!=0 or passes!=(PASS_NEG if case.reject else PASS_POS):
+                    readback={role:diagnostic_state(lab,node,names,prior) for role,node,prior in
+                        (('target',dst,initial),('source',src,source),('restore',backup,restored))}
+                    diagnosis={'state':'failed','driverExit':run.returncode,'driverPassLines':count,'driverLogSha256':sha(log),'nativeReadback':readback}
+                    results.append({'case':case.name,**diagnosis})
+                    print('DIAGNOSTIC typed DEFAULT '+json.dumps(diagnosis),flush=True)
+                    h.check(all(x.get('exactEqual') is True for x in readback.values()),case.name+' rejected trial independently restores target and preserves source/restore')
+                    raise AssertionError(case.name+' actual closed typed native driver proof count')
                 h.check(run.returncode==0 and count==(3 if case.reject else 6),case.name+' actual closed typed native driver proof count')
                 if case.reject:
                     h.check(lab.state_columns(dst,names)==initial,case.name+' native rejected state exact')

@@ -169,15 +169,21 @@ internal static class SqlServerTypedDefaultNative
         n.Ordinal==c.Ordinal&&n.Name==c.Key.Name&&n.SystemType==s.SystemTypeId&&n.UserType==s.SystemTypeId&&n.Bytes==s.Bytes&&n.Precision==s.Precision&&
         n.Scale==s.Scale&&n.Nullable==c.Nullable&&n.Collation==s.Spec.Collation?.Name&&n.DefaultId==defaultId&&
         (s.Spec.Collation is null?n.CodePage is null:n.CodePage is >0);
-    internal static async Task<Observation?> Read(SqlConnection db,SqlTransaction tx,Proposal p,bool present,bool locked,CancellationToken token)
+    internal static async Task<Observation?> Read(SqlConnection db,SqlTransaction tx,Proposal p,bool present,bool locked,CancellationToken token,Action<string>? diagnostic=null)
     {
-        if(tx.Connection!=db||locked&&tx.IsolationLevel!=IsolationLevel.Serializable)return null;
+        Observation? Reject(string reason){diagnostic?.Invoke(reason);return null;}
+        if(tx.Connection!=db||locked&&tx.IsolationLevel!=IsolationLevel.Serializable)return Reject("transaction");
         var e=p.Effect;var t=e.Table;
         // Reuse the previously narrow independent heap/dependency/ACL/default
         // association reader; it does not authorize the new typed family.
-        var bound=await SqlServerAddNullableDefaultEvidence.Read(db,tx,t,e.Before[0].Key,e.Column.Key,e.Constraint,present,token);
-        if(bound is null||present&&(bound.Shape.Definition is not {} definition||ModelJson.Hash(definition)!=e.Literal.ObservedDefinitionSha256||
-            Parse(e.Column.Type,e.Column.Nullable,definition)?.ValueSha256!=e.Literal.ValueSha256))return null;
+        var bound=await SqlServerAddNullableDefaultEvidence.Read(db,tx,t,e.Before[0].Key,e.Column.Key,e.Constraint,present,token,diagnostic:diagnostic);
+        if(bound is null)return null;
+        if(present)
+        {
+            if(bound.Shape.Definition is not {} definition)return Reject("default_definition_missing");
+            if(ModelJson.Hash(definition)!=e.Literal.ObservedDefinitionSha256)return Reject("default_definition_digest");
+            if(Parse(e.Column.Type,e.Column.Nullable,definition)?.ValueSha256!=e.Literal.ValueSha256)return Reject("default_literal_semantics");
+        }
         int high;
         var columns=ImmutableArray.CreateBuilder<NativeColumn>();
         await using(var q=Query(db,tx,"""
@@ -189,18 +195,18 @@ FROM sys.columns c WHERE c.object_id=@obj ORDER BY c.column_id;
         {
             q.Parameters.Add("@obj",SqlDbType.Int).Value=bound.Shape.TableId;
             await using var r=await q.ExecuteReaderAsync(token);
-            if(!await r.ReadAsync(token))return null;high=r.GetInt32(0);
-            if(await r.ReadAsync(token)||!await r.NextResultAsync(token))return null;
+            if(!await r.ReadAsync(token))return Reject("high_water_missing");high=r.GetInt32(0);
+            if(await r.ReadAsync(token)||!await r.NextResultAsync(token))return Reject("column_inventory_missing");
             while(await r.ReadAsync(token))columns.Add(new(r.GetInt32(0),r.GetString(1),r.GetInt32(2),r.GetInt32(3),r.GetInt32(4),r.GetInt32(5),r.GetInt32(6),
                 r.GetBoolean(7),r.IsDBNull(8)?null:r.GetString(8),r.IsDBNull(9)?null:r.GetInt32(9),r.GetInt32(10)));
         }
         var cols=columns.ToImmutable();
         if(high!=(present?2:1)||cols.Length!=high||!NativeShape(cols[0],e.Before[0],p.SeedShape,0)||
-            present&&(!NativeShape(cols[1],e.Column,p.AddedShape,bound.Shape.DefaultId!.Value)))return null;
+            present&&(!NativeShape(cols[1],e.Column,p.AddedShape,bound.Shape.DefaultId!.Value)))return Reject("native_column_shape");
         // Codepage-specific initial native proof for non-national text only.
         // Unicode native bytes are UTF-16LE irrespective of the collation's
         // nonnational codepage; still observe and preserve that codepage.
-        if(present&&e.Column.Type.Kind is NativeScalarKind.VarChar or NativeScalarKind.Char&&cols[1].CodePage is not (1252 or 65001))return null;
+        if(present&&e.Column.Type.Kind is NativeScalarKind.VarChar or NativeScalarKind.Char&&cols[1].CodePage is not (1252 or 65001))return Reject("codepage");
         _=await SqlServerAdapter.ObserveNullabilityPermissions(db,tx,bound.Catalog,token);
         string[] parts;
         await using(var q=Query(db,tx,"""
@@ -219,10 +225,10 @@ FROM sys.sequences ORDER BY object_id FOR JSON PATH,INCLUDE_NULL_VALUES;
             do
             {
                 var text=new StringBuilder();
-                while(await r.ReadAsync(token)){if(r.IsDBNull(0))return null;text.Append(r.GetString(0));if(text.Length>8*1024*1024)return null;}
-                var value=text.Length==0?"[]":text.ToString();if(JsonNode.Parse(value)is not JsonArray)return null;result.Add(value);
+                while(await r.ReadAsync(token)){if(r.IsDBNull(0))return Reject("acl_counter_missing");text.Append(r.GetString(0));if(text.Length>8*1024*1024)return Reject("acl_counter_bound");}
+                var value=text.Length==0?"[]":text.ToString();if(JsonNode.Parse(value)is not JsonArray)return Reject("acl_counter_shape");result.Add(value);
             }while(await r.NextResultAsync(token));
-            if(result.Count!=5)return null;parts=result.ToArray();
+            if(result.Count!=5)return Reject("acl_counter_inventory");parts=result.ToArray();
         }
         var rows=await ReadRows(db,tx,p,present,locked,token);
         var witness=NativeScalarWitness.Capture(present?e.After:e.Before,rows,Limit,projection:Projection);
@@ -290,6 +296,34 @@ FROM sys.sequences ORDER BY object_id FOR JSON PATH,INCLUDE_NULL_VALUES;
         return old.Physical.Objects.All(x=>writer.Bound.Physical.Objects.TryGetValue(x.Key,out var actual)&&
             (x.Key==e.Table.Id?!string.IsNullOrWhiteSpace(actual.Modified)&&actual==x.Value with{Modified=actual.Modified}:actual==x.Value));
     }
+    // Fixed categories diagnose a rejected original exact predicate; no
+    // literal, row byte, connection identity or catalogue contents leave it.
+    internal static string AfterFailure(Review r,Observation? writer)
+    {
+        if(writer is null)return "unobserved";
+        var p=r.Proposal;var e=p.Effect;var before=r.Target;var old=before.Bound;
+        if(writer.Bound.Catalog.Fingerprint!=p.ExpectedTarget.Fingerprint)return "catalog";
+        if(writer.Bound.Physical.Identity!=old.Physical.Identity||!writer.Bound.Physical.DdlSafe||writer.Bound.Physical.Objects.Count!=old.Physical.Objects.Count)return "physical_inventory";
+        if(writer.SecuritySha256!=before.SecuritySha256)return "permissions";
+        if(writer.CountersSha256!=before.CountersSha256)return "counters";
+        if(!SqlServerWideningStatistics.SameEmptyTable(old.Statistics,writer.Bound.Statistics,e.Table))return "statistics";
+        if(writer.Bound.Shape.TableId!=old.Shape.TableId||writer.Bound.Shape.SchemaId!=old.Shape.SchemaId||
+            writer.Bound.Shape.TableCreated!=old.Shape.TableCreated||writer.Bound.Shape.SeedId!=old.Shape.SeedId)return "table_identity";
+        if(writer.Bound.Shape.ColumnId!=2||writer.Bound.Shape.DefaultId is not >0||string.IsNullOrWhiteSpace(writer.Bound.Shape.DefaultCreated)||
+            writer.Bound.Shape.Definition!=r.Source.Bound.Shape.Definition)return "default_association";
+        if(writer.HighWater!=2||writer.Columns.Length!=2||writer.Columns[0]!=before.Columns[0]||
+            !NativeShape(writer.Columns[1],e.Column,p.AddedShape,writer.Bound.Shape.DefaultId.Value))return "native_column_shape";
+        if(writer.Columns[1].CodePage!=r.Source.Columns[1].CodePage)return "codepage";
+        if(!VerifyRows(r.Historical,writer.Rows))
+        {
+            if(writer.Rows.IsDefault||writer.Rows.Length!=r.Historical.Before.RowCount)return "row_count";
+            if(writer.Rows.Any(x=>x.IsDefault||x.Length!=e.After.Length))return "row_shape";
+            var prefix=ReviewRows(e,writer.Rows.Select(x=>x.Take(e.Before.Length).ToImmutableArray()))?.Before;
+            if(prefix is null||!NativeScalarWitness.SameValues(r.Historical.Before,prefix))return "old_tuple_bytes";
+            return "appended_native_value";
+        }
+        return "physical_objects";
+    }
     private static async Task CheckWriter(Review r,SqlConnection db,SqlTransaction tx,CancellationToken token)
     {
         Need(tx.Connection==db&&tx.IsolationLevel==IsolationLevel.Serializable,"typed_default_native_writer_transaction");
@@ -319,9 +353,16 @@ FROM sys.sequences ORDER BY object_id FOR JSON PATH,INCLUDE_NULL_VALUES;
         Need(w.Review.ReviewSha256==r.ReviewSha256&&w.Writer==writer&&w.Transaction==wt&&source!=writer&&st.Connection==source&&
             Same(r.Target,w.Before,r.Proposal.Effect.Table),"typed_default_native_witness_binding");
         await CheckWriter(r,writer,wt,token);
-        var a=await Read(source,st,r.Proposal,true,false,token);var b=await Read(writer,wt,r.Proposal,true,true,token);
-        Need(Same(r.Source,a,r.Proposal.Effect.Table)&&After(r,b),"typed_default_native_postcondition");
-        var fresh=await Read(writer,wt,r.Proposal,true,true,token);
-        Need(After(r,fresh)&&Same(b!,fresh,r.Proposal.Effect.Table),"typed_default_native_postscan");
+        string? reason=null;
+        var a=await Read(source,st,r.Proposal,true,false,token,x=>reason=x);
+        Need(Same(r.Source,a,r.Proposal.Effect.Table),"typed_default_native_after_source_"+(reason??"changed"));
+        reason=null;
+        var b=await Read(writer,wt,r.Proposal,true,true,token,x=>reason=x);
+        Need(b is not null,"typed_default_native_after_target_unobserved_"+(reason??"unknown"));
+        if(!After(r,b))throw new PlanBlockedException("typed_default_native_after_target_"+AfterFailure(r,b),"Exact broad typed DEFAULT native evidence unavailable.");
+        reason=null;var fresh=await Read(writer,wt,r.Proposal,true,true,token,x=>reason=x);
+        Need(fresh is not null,"typed_default_native_after_rescan_unobserved_"+(reason??"unknown"));
+        if(!After(r,fresh))throw new PlanBlockedException("typed_default_native_after_rescan_"+AfterFailure(r,fresh),"Exact broad typed DEFAULT native evidence unavailable.");
+        Need(Same(b!,fresh,r.Proposal.Effect.Table),"typed_default_native_after_rescan_changed");
     }
 }
