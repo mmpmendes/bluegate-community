@@ -34,7 +34,7 @@ PYTHON = (
     'test_column_signed_default_normal_web', 'test_column_widen_native_reference',
     'test_column_widen_normal_web', 'test_pg_scalar_widen_extra_typed_native', 'test_native_snapshot_batch',
     'test_pg_additional_nullable_append_normal_web', 'test_pg_broad_append_normal_web',
-    'test_pg_broad_default_normal_web', 'test_sql_additional_literal_default_typed_native',
+    'test_pg_broad_default_normal_web', 'test_pg_broad_default_extension_normal_web', 'test_sql_additional_literal_default_typed_native',
     'test_pg_empty_required_append_typed_native', 'test_pg_fill_native_attribute_revision',
     'test_pg_empty_required_append_normal_web', 'test_sql_required_empty_append_normal_web',
     'test_pg_broad_future_default_normal_web', 'test_pg_additional_default_normal_web', 'test_pg_mixed_additional_default_normal_web',

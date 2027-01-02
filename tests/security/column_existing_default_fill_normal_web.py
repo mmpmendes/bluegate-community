@@ -43,6 +43,11 @@ PG_LITERALS={
  'bg_broad_fill_time':"E'00:00:01.234567'::pg_catalog.time",
  'bg_broad_fill_stamp':"E'1999-12-31T23:59:59.999999'::pg_catalog.timestamp",
  'bg_broad_fill_tz':"E'2000-01-01T00:00:00.001000+00'::pg_catalog.timestamptz",
+ 'bg_broad_fill_smallint':'32767::pg_catalog.int2',
+ 'bg_broad_fill_bigint':'9223372036854775807::pg_catalog.int8',
+ 'bg_broad_fill_char':"E'é   '::pg_catalog.bpchar(4)",
+ 'bg_broad_fill_varchar_bounded':"E'Å''漢  '::pg_catalog.varchar(12)",
+ 'bg_broad_fill_varchar_unbounded':"E'Ω尾 '::pg_catalog.varchar",
  'bg_extra_fill_real':"'-0'::pg_catalog.float4",
  'bg_extra_fill_double':"'-0'::pg_catalog.float8",
  'bg_extra_fill_timetz':"'24:00:00.000000+05:30:00'::pg_catalog.timetz",
@@ -230,7 +235,7 @@ def guard_negative(api,lab,name,writer,state,mode,case=None):
 def pg_state(lab,node,names):
     return lab.state_columns(node,names),tuple(lab.raw_metadata(node,n) for n in names),tuple(lab.permissions(node,n) for n in names)
 def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,backup,results):
-    h=lab.h;src,dst=lab.names;legacy=scope=='legacy';broad=scope in ('broad','broad-remaining','pg-additional');additional=scope=='additional';pg_additional=lab.pg and scope=='pg-additional'
+    h=lab.h;src,dst=lab.names;legacy=scope=='legacy';broad=scope in ('broad','broad-remaining','pg-additional','pg-broad-extension');additional=scope=='additional';pg_additional=lab.pg and scope=='pg-additional';pg_extension=lab.pg and scope=='pg-broad-extension'
     pg_module=PA if pg_additional else PB if broad else P
     state=lambda node:pg_state(lab,node,names) if lab.pg else lab.state_columns(node,names)
     auth_done=False
@@ -263,10 +268,16 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                     if not admitted:api.apply(r,writer,'export-only');kind='closed'
                     else:
                         if lab.pg:
-                            old=lab.rows(dst,name);hist=lab.history(dst,name);raw=lab.raw_metadata(dst,name,True);acl=lab.permissions(dst,name);siblings=lab.sibling_revisions(dst,name) if pg_additional else None
+                            old=lab.rows(dst,name);hist=lab.history(dst,name);raw=lab.raw_metadata(dst,name,True);acl=lab.permissions(dst,name);siblings=lab.sibling_revisions(dst,name) if pg_additional or pg_extension else None
                             if broad:
                                 current=lab.wire(dst,name,pg_module.CASES[name][3]);historical=lab.wire(dst,name,pg_module.CASES[name][2]);missing=bytes.fromhex(hist['missingWire'])
                                 h.check(current!=historical and hist['hasMissing'] and missing[24:].hex()==historical,'native broad old missing history and current typed default distinct')
+                                if pg_extension:
+                                    h.check(PB.extension_oracle(lab,dst,name,hist,historical,current),'exact extension native singleton, typmod/default collation, signed integer and padded bytes')
+                                    oid={'int2send':21,'int8send':20,'bpcharsend':1042,'varcharsend':1043}[pg_module.CASES[name][1]]
+                                    h.check([int.from_bytes(missing[i:i+4],'big',signed=True) for i in range(0,24,4)]==[1,0,oid,1,1,len(missing)-24] and all(x[2]==historical for x in old if x[2] is not None),'exact native missing array and every historical non-NULL binary cell')
+                                    source_binary=lab.rows(src,name);restore_binary=lab.rows(backup,name)
+                                    h.check(all(x[2]==current for x in source_binary) and P.canonical(restore_binary)==P.canonical(old),'independent source/actual restore complete binary vectors')
                                 expected=[x[:2]+[current] if x[2] is None else x for x in old]
                                 h.check(sum(x[2] is None for x in old)==2 and len(old)==5,'exact independent historical binary NULL count')
                             else:
@@ -314,7 +325,8 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                             now=lab.history(dst,name)
                             h.check(P.canonical(lab.rows(dst,name))==P.canonical(expected) and now['notnull'],'exact all historical tuples, only selected NULLs changed and native NOT NULL')
                             h.check(fill_history_preserved(hist,now,legacy) and lab.raw_metadata(dst,name,True)==raw and lab.permissions(dst,name)==acl,'native current default OID/tree/revision, selected attribute revision, missing history, all permissions and other raw attributes intact')
-                            if pg_additional:h.check(lab.sibling_revisions(dst,name)==siblings,'all sibling native attribute revisions unchanged')
+                            if pg_additional or pg_extension:h.check(lab.sibling_revisions(dst,name)==siblings,'all sibling native attribute revisions unchanged')
+                            if pg_extension:h.check(PB.extension_oracle(lab,dst,name,now,historical,current) and lab.rows(src,name)==source_binary and lab.rows(backup,name)==restore_binary,'exact typmod/collation and independent complete binary source/restore unchanged')
                             n=lab.qname(name);fields='(n) VALUES(NULL)' if legacy else '(a,b,n) VALUES(99,98,NULL)'
                             lab.reject(dst,f'INSERT INTO {n}{fields};',OWNER,'null value')
                             probe=f'INSERT INTO {n} DEFAULT VALUES' if legacy else f'INSERT INTO {n}(a,b) VALUES(99,98)'
@@ -346,9 +358,9 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
     return results
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('basic','broad','broad-remaining','legacy','additional','pg-additional'),required=True);p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('basic','broad','broad-remaining','legacy','additional','pg-additional','pg-broad-extension'),required=True);p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
     if a.engine=='PostgreSql' and a.scope in ('additional','broad-remaining'):p.error('additional SQL Server scope only')
-    if a.engine!='PostgreSql' and a.scope=='pg-additional':p.error('additional PostgreSQL scope only')
+    if a.engine!='PostgreSql' and a.scope in ('pg-additional','pg-broad-extension'):p.error('additional PostgreSQL scope only')
     if a.batch_snapshots and a.scope not in ('additional','broad-remaining'):p.error('batching currently restricted to additional or remaining finite SQL Server oracle')
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated historical NULL fill normal Web selector required')
@@ -358,10 +370,10 @@ def main():
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip()
     import run as h
     engine=a.engine;pg=engine=='PostgreSql';h.cmd(['docker','image','inspect',h.PG_IMAGE if pg else h.SQL_IMAGE]);before=inventory(h)
-    module=PA if a.scope=='pg-additional' else PB if a.scope=='broad' else P
+    module=PA if a.scope=='pg-additional' else PB if a.scope in ('broad','pg-broad-extension') else P
     if pg:
         lab=LegacyPgLab(h) if a.scope=='legacy' else module.FillLab(h)
-        candidates=(LEGACY_PG,) if a.scope=='legacy' else tuple(module.CASES)
+        candidates=(LEGACY_PG,) if a.scope=='legacy' else tuple(PB.EXTENSION_CASES if a.scope=='pg-broad-extension' else PB.STANDARD_CASES if a.scope=='broad' else module.CASES)
         cases=tuple(c for c in candidates if not a.case or c in a.case);names=LEGACY_PG_NAMES if a.scope=='legacy' else cases+module.NEG
     else:
         lab=AdditionalLab(h) if a.scope=='additional' else BroadRemainingLab(h) if a.scope=='broad-remaining' else BroadLab(h) if a.scope=='broad' else SignedLab(h,a.scope=='legacy')

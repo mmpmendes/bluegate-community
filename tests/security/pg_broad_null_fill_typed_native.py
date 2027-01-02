@@ -24,6 +24,16 @@ CASES={
  'bg_broad_fill_time':('time','time_send',"TIME '00:00:00'","TIME '00:00:01.234567'"),
  'bg_broad_fill_stamp':('timestamp','timestamp_send',"TIMESTAMP '2000-01-01 00:00:00'","TIMESTAMP '1999-12-31 23:59:59.999999'"),
  'bg_broad_fill_tz':('timestamptz','timestamptz_send',"TIMESTAMPTZ '2000-01-01 00:00:00+00'","TIMESTAMPTZ '2000-01-01 00:00:00.001000+00'")}
+STANDARD_CASES=CASES.copy()
+EXTENSION_CASES={
+ 'bg_broad_fill_smallint':('smallint','int2send',"'-32768'::smallint","'32767'::smallint"),
+ 'bg_broad_fill_bigint':('bigint','int8send',"'-9223372036854775808'::bigint","'9223372036854775807'::bigint"),
+ 'bg_broad_fill_char':('character(4)','bpcharsend',"'a   '::character(4)","'é   '::character(4)"),
+ 'bg_broad_fill_varchar_bounded':('character varying(12)','varcharsend',"'old '::character varying(12)","'Å''漢  '::character varying(12)"),
+ 'bg_broad_fill_varchar_unbounded':('character varying','varcharsend',"'old tail '::character varying","'Ω尾 '::character varying")}
+EXTENSION_WIRE={name:pair for name,pair in zip(EXTENSION_CASES,(
+ ('8000','7fff'),('8000000000000000','7fffffffffffffff'),('61202020','c3a9202020'),('6f6c6420','c38527e6bca22020'),('6f6c64207461696c20','cea9e5b0be20')))}
+CASES={**STANDARD_CASES,**EXTENSION_CASES}
 NEG=('bg_broad_fill_no_default','bg_broad_fill_zero_nulls','bg_broad_fill_mismatch')
 NAMES=tuple(CASES)+NEG
 
@@ -41,6 +51,12 @@ SELECT d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.deptype FROM pg_sh
         return self.admin(node,f"""SELECT ({att})::text FROM pg_attribute a WHERE a.attrelid='{n}'::regclass ORDER BY a.attnum;
 SELECT to_jsonb(d)::text FROM pg_attrdef d WHERE d.adrelid='{n}'::regclass ORDER BY d.adnum;
 SELECT to_jsonb(d)::text FROM pg_depend d WHERE (d.classid='pg_class'::regclass AND d.objid='{n}'::regclass) OR (d.refclassid='pg_class'::regclass AND d.refobjid='{n}'::regclass) ORDER BY d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.refobjsubid,d.deptype;""")
+    def sibling_revisions(self,node,name):
+        n=self.qname(name)
+        return self.admin(node,f"SELECT attname,xmin::text,ctid::text FROM pg_attribute WHERE attrelid='{n}'::regclass AND attnum>0 AND attname<>'n' ORDER BY attnum;")
+    def selected_collation(self,node,name):
+        n=self.qname(name)
+        return self.admin(node,f"SELECT a.atttypmod,a.attcollation::bigint,COALESCE(c.collname,''),COALESCE(c.collprovider::text,'') FROM pg_attribute a LEFT JOIN pg_collation c ON c.oid=a.attcollation WHERE a.attrelid='{n}'::regclass AND a.attname='n';")
     def history(self,node,name):
         n=self.qname(name)
         return json.loads(self.admin(node,f"""SELECT jsonb_build_object('notnull',a.attnotnull,'version',a.attoptions,'attrXmin',a.xmin::text,'attrCtid',a.ctid::text,'defXmin',d.xmin::text,'defCtid',d.ctid::text,'missing',a.attmissingval::text,'missingWire',CASE WHEN a.attmissingval IS NOT NULL THEN encode(pg_catalog.array_send(a.attmissingval),'hex') END,'hasMissing',a.atthasmissing,
@@ -54,6 +70,12 @@ SELECT to_jsonb(d)::text FROM pg_depend d WHERE (d.classid='pg_class'::regclass 
         return self.admin(node,f"SELECT encode(pg_catalog.{send}({expression}),'hex');")
 
 from pg_fill_native_attribute_revision import exact_fill_attribute_revision
+
+def extension_oracle(lab,node,name,history,old,current):
+    if name not in EXTENSION_CASES:return True
+    expected_mod={'bg_broad_fill_char':'8|100|default|d','bg_broad_fill_varchar_bounded':'16|100|default|d','bg_broad_fill_varchar_unbounded':'-1|100|default|d'}.get(name,'-1|0||')
+    return ((old,current)==EXTENSION_WIRE[name] and lab.selected_collation(node,name)==expected_mod and
+        history['rawDefault'].startswith('{CONST ') and history['rawDefault'].count('{')==1)
 
 def canonical(rows):return sorted(json.dumps(r,sort_keys=True,separators=(',',':')) for r in rows)
 
@@ -87,6 +109,13 @@ def one(h,case,root,driver,out):
         current=lab.wire(dst,case,CASES[case][3]);historical=lab.wire(dst,case,CASES[case][2])
         assert current!=historical and history['missingWire'] is not None
         missing=bytes.fromhex(history['missingWire']);assert len(missing)>=24 and missing[24:].hex()==historical
+        if case in EXTENSION_CASES:
+            h.check(extension_oracle(lab,dst,case,history,historical,current),'exact native default singleton, fixed-width padding, typmod/collation and signed integer/current history bytes')
+            oid={'int2send':21,'int8send':20,'bpcharsend':1042,'varcharsend':1043}[CASES[case][1]]
+            h.check([int.from_bytes(missing[i:i+4],'big',signed=True) for i in range(0,24,4)]==[1,0,oid,1,1,len(missing)-24] and
+                all(r[2]==historical for r in old if r[2] is not None),'exact native missing array shape and all old non-NULL binary cells')
+            siblings=lab.sibling_revisions(dst,case);source_binary=lab.rows(src,case);restore_binary=lab.rows(backup,case)
+            h.check(all(r[2]==current for r in source_binary) and canonical(restore_binary)==canonical(old),'independent source/actual restore complete binary vectors')
         expected=[r[:2]+[current] if r[2] is None else r for r in old]
         h.check(sum(r[2] is None for r in old)==2 and len(old)==5 and history['hasMissing'],
             'independent binary NULL count and distinct historical missing/current DEFAULT')
@@ -106,6 +135,9 @@ def one(h,case,root,driver,out):
         h.check(canonical(actual)==canonical(expected) and all(r[2] is not None for r in actual),'exact complete historical row effect, old non-NULLs/other cells/duplicates preserved')
         h.check(exact_fill_attribute_revision(history,now),
             'exact native default OID/tree/generation, stable attoptions and old missing history retained; attnotnull and actual xmin/ctid revised')
+        if case in EXTENSION_CASES:
+            h.check(lab.sibling_revisions(dst,case)==siblings and extension_oracle(lab,dst,case,now,historical,current) and
+                lab.rows(src,case)==source_binary and lab.rows(backup,case)==restore_binary,'exact sibling revisions, declared collation and independent source/restore binary evidence unchanged')
         h.check(lab.catalog(src,case)==lab.catalog(dst,case) and lab.raw_metadata(dst,case,True)==raw and
             lab.permissions(dst,case)==acl and lab.physical(dst,case)==physical,'logical compare and raw affected metadata/ACL/heap exactly preserved')
         h.check(tuple((n,lab.raw_metadata(dst,n),lab.all_rows(dst,n),lab.permissions(dst,n)) for n in NEG)==negatives and

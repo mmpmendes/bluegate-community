@@ -58,6 +58,11 @@ internal static class PgBroadNullFillEffectOffline
         var stamp=Type(1114,"timestamp",-1,"timestamp without time zone",8,true,"p","timestamp_send");
         var tz=Type(1184,"timestamptz",-1,"timestamp with time zone",8,true,"p","timestamptz_send");
         var integer=Type(23,"int4",-1,"integer",4,true,"p","int4send");
+        var small=Type(21,"int2",-1,"smallint",2,true,"p","int2send");
+        var bigint=Type(20,"int8",-1,"bigint",8,true,"p","int8send");
+        var fixedChar=Type(1042,"bpchar",8,"character(4)",-1,false,"x","bpcharsend",true);
+        var boundedVarchar=Type(1043,"varchar",16,"character varying(12)",-1,false,"x","varcharsend",true);
+        var unboundedVarchar=Type(1043,"varchar",-1,"character varying",-1,false,"x","varcharsend",true);
         var cases=new(T.Observation Type,byte[] Datum,string Wire,string History,bool Toast)[]{
             (boolean,[1],"01","00",false),
             (uuid,Convert.FromHexString("00112233445566778899aabbccddeeff"),"00112233445566778899aabbccddeeff","00000000000000000000000000000000",false),
@@ -67,7 +72,12 @@ internal static class PgBroadNullFillEffectOffline
             (date,BitConverter.GetBytes(59),"0000003b","00000000",false),
             (time,BitConverter.GetBytes(1234567L),"000000000012d687","0000000000000000",false),
             (stamp,BitConverter.GetBytes(-1L),"ffffffffffffffff","0000000000000000",false),
-            (tz,BitConverter.GetBytes(1000L),"00000000000003e8","0000000000000000",false)
+            (tz,BitConverter.GetBytes(1000L),"00000000000003e8","0000000000000000",false),
+            (small,BitConverter.GetBytes(short.MaxValue),"7fff","8000",false),
+            (bigint,BitConverter.GetBytes(long.MaxValue),"7fffffffffffffff","8000000000000000",false),
+            (fixedChar,Var(System.Text.Encoding.UTF8.GetBytes("é   ")),"c3a9202020","61202020",true),
+            (boundedVarchar,Var(System.Text.Encoding.UTF8.GetBytes("Å'漢  ")),"c38527e6bca22020","6f6c6420",true),
+            (unboundedVarchar,Var(System.Text.Encoding.UTF8.GetBytes("Ω尾 ")),"cea9e5b0be20","6f6c64207461696c20",true)
         };
         var table=new ObjectKey(ObjectKind.Table,"lab","t");ObjectKey K(string n)=>new(ObjectKind.Column,"lab",n,"t");var selected=K("n");
         E.Column Col(ObjectKey key,int pos,T.Observation t,bool nullable,L.BoundDefault? d,L.NativeMissing missing,string raw,ulong version=10)

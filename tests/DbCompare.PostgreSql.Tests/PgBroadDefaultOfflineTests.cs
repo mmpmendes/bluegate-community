@@ -81,6 +81,27 @@ internal static class PgBroadDefaultOfflineTests
         Check(L.Normalize(boolean,Raw(boolean,[2])) is null&&L.Normalize(text,Raw(text,Var([0]))) is null&&
             L.Normalize(text,"{FUNCEXPR :foo "+Raw(text,Var(encoded))+"}") is null&&L.Bind(boolean,new(1,Raw(boolean,[1]),"true","00",H("wrong"))) is null,
             "malformed boolean/text/executable AST and wrong independent send rejected");
+        var small=Type(21,"int2",-1,"smallint",2,true,"p","int2send");
+        var bigint=Type(20,"int8",-1,"bigint",8,true,"p","int8send");
+        var fixedChar=Type(1042,"bpchar",8,"character(4)",-1,false,"x","bpcharsend",true);
+        var boundedVarchar=Type(1043,"varchar",16,"character varying(12)",-1,false,"x","varcharsend",true);
+        var unboundedVarchar=Type(1043,"varchar",-1,"character varying",-1,false,"x","varcharsend",true);
+        var extension=new(T.Observation Type,byte[] Datum,string Wire,string History)[]{
+            (small,BitConverter.GetBytes(short.MaxValue),"7fff","8000"),(bigint,BitConverter.GetBytes(long.MaxValue),"7fffffffffffffff","8000000000000000"),
+            (fixedChar,Var(System.Text.Encoding.UTF8.GetBytes("é   ")),"c3a9202020","61202020"),
+            (boundedVarchar,Var(System.Text.Encoding.UTF8.GetBytes("Å'漢  ")),"c38527e6bca22020","6f6c6420"),
+            (unboundedVarchar,Var(System.Text.Encoding.UTF8.GetBytes("Ω尾 ")),"cea9e5b0be20","6f6c64207461696c20")};
+        foreach(var c in extension)
+        {
+            var value=Bound(c.Type,Raw(c.Type,c.Datum),c.Wire).Value;
+            Check(L.DecodeMissing(c.Type,Missing(c.Type,c.History,"distinct old"))?.BinaryHex==c.History&&c.History!=value.BinaryHex,"extension exact retained historical binary "+c.Type.Native.FormatType);
+            var command=PostgreSqlAdapter.BroadDefaultAppendLiteralSql(value);
+            var expected=c.Type.Native.Oid switch{21=>"'32767'::pg_catalog.int2",20=>"'9223372036854775807'::pg_catalog.int8",_=>value.Sql};
+            Check(command==expected,"extension exact typed ADD command literal, no integer coercion replay "+c.Type.Native.FormatType);
+        }
+        Check(L.Normalize(fixedChar,Raw(fixedChar,Var(System.Text.Encoding.UTF8.GetBytes("é")))) is null&&
+            L.Normalize(fixedChar,Raw(fixedChar,Var(System.Text.Encoding.UTF8.GetBytes("é   "))).Replace(":constcollid 100",":constcollid 0",StringComparison.Ordinal)) is null&&
+            L.Normalize(boundedVarchar,Raw(boundedVarchar,Var(System.Text.Encoding.UTF8.GetBytes("abcdefghijklmnop")))) is null,"short bpchar, changed collation and overlong varchar reject instead of truncating or padding");
         var oldMissing=Missing(boolean,"00","history");
         Check(L.DecodeMissing(boolean,oldMissing)?.BinaryHex=="00"&&L.DecodeMissing(boolean,Missing(boolean,"01","history"))?.BinaryHex=="01"&&
             L.DecodeMissing(boolean,oldMissing with{ArraySend=oldMissing.ArraySend.SetItem(11,23)}) is null&&L.DecodeMissing(boolean,Missing(boolean,"02","bad")) is null,

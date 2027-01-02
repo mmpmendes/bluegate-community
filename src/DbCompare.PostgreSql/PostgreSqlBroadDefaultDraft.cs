@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Buffers.Binary;
+using System.Globalization;
 using DbCompare.Core;
 using E=DbCompare.PostgreSql.PostgreSqlBroadDefaultEffect;
 using L=DbCompare.PostgreSql.PostgreSqlBroadDefaultLiteral;
@@ -30,6 +32,19 @@ public sealed partial class PostgreSqlAdapter
         ModelJson.Hash(ModelJson.Serialize(a.Effect))==ModelJson.Hash(ModelJson.Serialize(b.Effect))&&
         ModelJson.Hash(ModelJson.Serialize(a.Defaults))==ModelJson.Hash(ModelJson.Serialize(b.Defaults));
 
+    // A numeric literal parsed as int4 then cast to int2/int8 may store a
+    // coercion instead of the source's native singleton CONST. Render only
+    // these two proven fixed-width integer ADD defaults directly from the
+    // independently bound wire bytes as a typed unknown string. Retain the
+    // existing literal proof and all other admitted command forms.
+    internal static string BroadDefaultAppendLiteralSql(L.Literal value)
+    {
+        if(value.Type.Kind is not(NativeScalarKind.SmallInt or NativeScalarKind.BigInt))return value.Sql;
+        var wire=Convert.FromHexString(value.BinaryHex);var small=value.Type.Kind==NativeScalarKind.SmallInt;
+        long n=small&&wire.Length==2?BinaryPrimitives.ReadInt16BigEndian(wire):!small&&wire.Length==8?BinaryPrimitives.ReadInt64BigEndian(wire):throw new ArgumentException("Invalid integer wire width.");
+        return "'"+n.ToString(CultureInfo.InvariantCulture)+"'::pg_catalog."+(small?"int2":"int8");
+    }
+
     internal static BroadDefaultDraft? BindBroadDefaultDraft(ComparisonReport report,SelectionRequest selection,E.Operation operation,
         BroadDefaultNativeTable source,BroadDefaultNativeTable target,E.Rows targetRows)
     {
@@ -58,7 +73,7 @@ public sealed partial class PostgreSqlAdapter
                 // be qualified separately. First broad cohort has only non-int4 suffix.
                 if(append.AddedColumns.Any(c=>c.Value.Type.Kind==NativeScalarKind.Int))return null;
                 commands=append.AddedColumns.Select(c=>"ALTER TABLE "+Name(table)+" ADD COLUMN "+Q(c.Key.Name)+" "+
-                    source.Scope.Columns[c.Ordinal-1].Declaration.Sql+" DEFAULT "+c.Value.Sql+(c.Nullable?" NULL;":" NOT NULL;")).ToImmutableArray();
+                    source.Scope.Columns[c.Ordinal-1].Declaration.Sql+" DEFAULT "+BroadDefaultAppendLiteralSql(c.Value)+(c.Nullable?" NULL;":" NOT NULL;")).ToImmutableArray();
                 var toast=source.Scope.Toast is not null||target.Scope.Toast is not null;
                 foreach(var c in source.Effect.Columns)
                 {

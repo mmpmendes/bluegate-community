@@ -28,7 +28,9 @@ internal static class PgBroadNullFillLab
     private static readonly Dictionary<string,NativeScalarKind> Cases=new(StringComparer.Ordinal)
     {["bg_broad_fill_bool"]=NativeScalarKind.Boolean,["bg_broad_fill_uuid"]=NativeScalarKind.Uuid,["bg_broad_fill_text"]=NativeScalarKind.Text,
      ["bg_broad_fill_bytes"]=NativeScalarKind.Bytea,["bg_broad_fill_numeric"]=NativeScalarKind.Numeric,["bg_broad_fill_date"]=NativeScalarKind.Date,
-     ["bg_broad_fill_time"]=NativeScalarKind.Time,["bg_broad_fill_stamp"]=NativeScalarKind.Timestamp,["bg_broad_fill_tz"]=NativeScalarKind.TimestampTz};
+     ["bg_broad_fill_time"]=NativeScalarKind.Time,["bg_broad_fill_stamp"]=NativeScalarKind.Timestamp,["bg_broad_fill_tz"]=NativeScalarKind.TimestampTz,
+     ["bg_broad_fill_smallint"]=NativeScalarKind.SmallInt,["bg_broad_fill_bigint"]=NativeScalarKind.BigInt,["bg_broad_fill_char"]=NativeScalarKind.Char,
+     ["bg_broad_fill_varchar_bounded"]=NativeScalarKind.VarChar,["bg_broad_fill_varchar_unbounded"]=NativeScalarKind.VarChar};
     internal static async Task<int> Run()
     {
         try
@@ -53,7 +55,10 @@ internal static class PgBroadNullFillLab
             Task<BroadFillResult> Execute(BroadFillReview rev,BroadFillApproval approved,Endpoint writer,bool rollback)
                 =>ExecuteBroadFillAsync(rev,approved,source,target,writer,restore,restoreOwner,rollback,ct);
             var first=await Review();var effect=first.Effect;
-            Require(effect.ExistingDefault.Value.Type.Kind==Cases[r.Table]&&effect.NullCount==2&&effect.Ordinal==3&&effect.Target.Table.Columns.Length==3&&
+            Require(effect.ExistingDefault.Value.Type.Kind==Cases[r.Table]&&
+                (r.Table!="bg_broad_fill_char"||effect.ExistingDefault.Value.Type.Length==4)&&
+                (r.Table!="bg_broad_fill_varchar_bounded"||effect.ExistingDefault.Value.Type.Length==12)&&
+                (r.Table!="bg_broad_fill_varchar_unbounded"||effect.ExistingDefault.Value.Type.Unbounded)&&effect.NullCount==2&&effect.Ordinal==3&&effect.Target.Table.Columns.Length==3&&
                 effect.TargetHistory.Present&&effect.TargetHistory.BinaryHex!=effect.ExistingDefault.Value.BinaryHex&&
                 effect.Target.Table.Columns[2].CurrentDefault==effect.ExistingDefault&&effect.Before.RowCount==5&&effect.Expected.RowCount==5&&
                 first.Commands.Length==2&&!first.CanApply,"exact broad typed current default, historical missing and full binary tuple effect");

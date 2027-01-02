@@ -1,0 +1,48 @@
+# PostgreSQL broad ADD DEFAULT and existing historical fill extension evidence pending
+
+No public or native qualification gate has been changed. This is a separate fixture extension of the existing broad native/literal Web paths; the old broad ADD nine-column two-case Web cohort, native three cases (including separately qualified future text), and old broad fill nine-case Web cohort keep their original definitions/counts. The additional cohorts exercise `smallint`, `bigint`, `character(4)`, bounded `character varying(12)`, and unlimited `character varying`. Current exact positive integer maxima and historical negative minima, UTF-8 padded four-character value and bounded/unbounded trailing-space bytes are independently measured. For ADD only, int2/int8 command literals are rendered directly from the proven native bytes as an unknown string cast to the exact primitive type, to avoid a stored int4-to-int2/int8 coercion; the bound literal/effect and all earlier cohort commands are unchanged. Existing fill still executes `SET column = DEFAULT`, not replayed text.
+
+The extension independently requires actual singleton native CONST trees, exact default `atttypmod`/collation, pinned current send bytes, distinct historical missing array shape/payload, every old binary tuple including duplicates/NULLs, old attribute actual xmin/ctid and raw ACL, source and real restored target, complete ordered suffix and native main heap/TOAST identity. For ADD it separately qualifies nullable/required with five reviewed current defaults and exact new owned TOAST; future omission and explicit NULL probes must roll back. Fill requires exact two historical NULLs and current reviewed DEFAULT, stable existing attrdef OID/tree/native revision and missing bytes, changed selected attribute revision, unchanged sibling tuple revisions/ACL/raw/heap, old non-NULL binary cells, actual owner and consent, and native future NOT NULL behavior. Never widen the singleton parser if a typmod-specific character/varchar expression produces a non-Const coercion or wrong padding: record that independently observed failure and keep the affected recorte unqualified until an exact safe native proof exists.
+
+## Independent native ADD extension (two positive cases)
+
+```sh
+export BLUEGATE_LAB_TERMS_ACCEPTED=1
+export DB_SECURITY_DOTNET=/path/to/dotnet
+export DB_SECURITY_TMP=/path/to/disposable-lab-root
+BLUEGATE_PG_BROAD_DEFAULT_NATIVE_ONLY=1 \
+python3 -B tests/security/pg_broad_default_extension_native.py \
+ --candidate "$PWD" --src "$(git rev-parse HEAD:src)"
+```
+
+Require nine driver PASS lines each for `bg_col_default_ext_required`, `bg_col_default_ext_nullable` and all independent oracle/cleanup checks. Optional `--case` isolates each exact case. After actual native success, independently qualify the existing normal Web route:
+
+```sh
+BLUEGATE_F1_PG_BROAD_DEFAULT_ADD_WEB_ONLY=1 \
+python3 -B tests/security/pg_broad_default_extension_normal_web.py \
+ --mode admitted --candidate "$PWD" --src "$(git rev-parse HEAD:src)"
+```
+
+Require the two verified native `pg_broad_default_commit_verified` outcomes, exact five-column reviewed SQL/effect, partial selection/reader/backup/effect refusal, actual native default and missing arrays, full rows/padding/ACL/TOAST and future probes, source/restore and inventory.
+
+## Independent native fill extension (five cases)
+
+```sh
+BLUEGATE_PG_BROAD_NULL_FILL_ONLY=1 \
+python3 -B tests/security/pg_broad_null_fill_typed_native.py \
+ --candidate "$PWD" --src "$(git rev-parse HEAD:src)" \
+ --case bg_broad_fill_smallint --case bg_broad_fill_bigint \
+ --case bg_broad_fill_char --case bg_broad_fill_varchar_bounded \
+ --case bg_broad_fill_varchar_unbounded
+```
+
+Require twelve driver PASS lines each plus all independent exact historical/current, typmod/default collation, old selected/sibling actual attribute revisions, ACL/heap and binary readback checks. After native success:
+
+```sh
+BLUEGATE_F1_EXISTING_DEFAULT_FILL_WEB_ONLY=1 \
+python3 -B tests/security/column_existing_default_fill_normal_web.py \
+ --mode admitted --candidate "$PWD" --src "$(git rev-parse HEAD:src)" \
+ --engine PostgreSql --scope pg-broad-extension
+```
+
+Require five `pg_broad_fill_commit_verified` positives and the shared three no-default/zero-NULL/mismatch negatives, exact reviewed count/effect and writer consent, stable original non-NULL rows/ACL/default/missing data and actual source/restore, inventory cleanup. Existing `--scope broad` still selects only the original nine cases. No Docker or actual native/Web extension receipt has been obtained; existing admission flags were not changed. F1-04 is unaffected.
