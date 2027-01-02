@@ -61,6 +61,22 @@ class FillLab(NullLab):
     def num_null(self,node,c):
         return int(self.admin(node,f'SELECT COUNT(*) FROM {self.qname(c.name)} WHERE payload IS NULL;'))
 
+def native_statistics_reference(lab,node,c):
+    # Disposable fixture only. Observe the actual engine effect of UPDATE +
+    # ALTER under the approved ordinary writer, then roll back; not a product
+    # executor or evidence of any real database. No manual DROP or SET options.
+    n=lab.qname(c.name);ordinal=1 if c.single else 2
+    def query(stage):
+        return lab.batch(f"""SELECT CONCAT('{stage}|',s.stats_id,'|',s.name,'|',CONVERT(int,s.auto_created),'|',CONVERT(int,s.user_created),'|',CONVERT(int,s.no_recompute),'|',CONVERT(int,s.has_filter),'|',c.stats_column_id,'|',c.column_id,'|',CASE WHEN EXISTS(SELECT 1 FROM sys.indexes i WHERE i.object_id=s.object_id AND i.index_id=s.stats_id) THEN 1 ELSE 0 END) FROM sys.stats s JOIN sys.stats_columns c ON c.object_id=s.object_id AND c.stats_id=s.stats_id WHERE s.object_id=OBJECT_ID(N'{n}') ORDER BY s.stats_id,c.stats_column_id;""")
+    initial=lab.state_columns(node,(c.name,));before=lab.login(node,query('B')).splitlines()
+    raw=lab.tx(node,query('B')+lab.batch(f'UPDATE {n} SET payload = DEFAULT WHERE payload IS NULL;')+query('U')+lab.batch(f'ALTER TABLE {n} ALTER COLUMN payload {c.typ} NOT NULL;')+query('A'),'ROLLBACK').splitlines()
+    rows={k:tuple(x[2:] for x in raw if x.startswith(k+'|')) for k in ('B','U','A')}
+    lab.h.check(tuple(x[2:] for x in before)==rows['B'] and rows['B']==rows['U'],'native statistics reference stable before and after historical UPDATE')
+    deleted=set(rows['B'])-set(rows['A']);added=set(rows['A'])-set(rows['B'])
+    print('STATISTICS REFERENCE',json.dumps({'before':len(rows['B']),'after':len(rows['A']),'deleted':[x.split('|')[2:] for x in sorted(deleted)],'added':[x.split('|')[2:] for x in sorted(added)]}),flush=True)
+    lab.h.check(not added and all((v:=r.split('|'))[2:4]==['1','0'] and v[5:]==['0','1',str(ordinal),'0'] for r in deleted),'only engine automatic single selected-column statistics may disappear; user/index/other statistics unchanged')
+    lab.h.check(lab.login(node,query('B')).splitlines()==before and lab.state_columns(node,(c.name,))==initial,'native statistics and complete target state restored on rollback')
+
 def main():
     p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
@@ -90,6 +106,7 @@ def main():
                 n0=h.N;initial=lab.state_columns(dst,names);old=lab.all_rows(dst,c.name);desired=lab.rows(dst,c.name,True);missing=lab.num_null(dst,c)
                 unselected=lab.unrelated(dst,c.name,names);physical=lab.physical(dst,c.name);components=lab.components(dst,c.name)
                 h.check(missing==2 and len(old)==len(desired) and len(set(old))<len(old),c.name+' historical exact duplicate NULL tuple count and independently computed expected native typed values')
+                native_statistics_reference(lab,dst,c)
                 params={'source':h.connection('SqlServer',sp,'dbcmp_reader',h.READ),'target':h.connection('SqlServer',tp,'dbcmp_reader',h.READ),
                     'writer':h.connection('SqlServer',tp,OWNER,h.WRITE),'owner':h.connection('SqlServer',tp,'dbcmp_owner',lab.owner_password),
                     'table':c.name,'sourceMarker':lab.markers[0],'targetMarker':lab.markers[1],'expectedNulls':missing}
