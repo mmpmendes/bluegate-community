@@ -1,0 +1,190 @@
+using System.Data;
+using System.Text;
+using DbCompare.Core;
+using Npgsql;
+
+namespace DbCompare.PostgreSql;
+
+public sealed partial class PostgreSqlAdapter
+{
+    // Closed qualification entry point: typed native SQL only. No generic
+    // route, client-supplied SQL, admission switch or public Apply activation.
+    internal sealed record BroadAppendRead(CatalogSnapshot Catalog,BroadAppendScope Native,string Principal,string RawDigest,NativeScalarRowWitness? Rows);
+    internal sealed record BroadAppendApproval(string Hash,bool Reviewed,bool BackupConfirmed,bool MaintenanceConfirmed);
+    internal sealed record BroadAppendResult(string State,string Code);
+    internal sealed class BroadAppendExecutionReview
+    {
+        private int consumed;
+        internal BroadAppendExecutionReview(ComparisonReport report,SelectionRequest selection,BroadAppendDraft draft,BroadAppendRead source,BroadAppendRead target,BroadAppendRead owner)
+        {
+            Report=report;Selection=selection;Draft=draft;Source=source;Target=target;Owner=owner;
+            Hash=ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_broad_nullable_append_native_v1",draft.Digest,SourceReader=source.Principal,TargetReader=target.Principal,Owner=owner.Principal,
+                SourceRaw=source.RawDigest,TargetRaw=target.RawDigest,OwnerRaw=owner.RawDigest,owner.Rows}));
+        }
+        internal ComparisonReport Report{get;}
+        internal SelectionRequest Selection{get;}
+        internal BroadAppendDraft Draft{get;}
+        internal BroadAppendRead Source{get;}
+        internal BroadAppendRead Target{get;}
+        internal BroadAppendRead Owner{get;}
+        internal string Hash{get;}
+        internal bool Consume()=>Interlocked.Exchange(ref consumed,1)==0;
+        public override string ToString()=>"PostgreSQL broad nullable append execution review (redacted)";
+    }
+    private static void RequireBroadAppend(bool ok,string code)
+    {if(!ok)throw new PlanBlockedException(code,"Exact native broad nullable append proof required. Recompare.");}
+
+    // Whole raw ledger excluding only independently proven newly created
+    // main attributes and (when predicted) the native toast/index pair.
+    // User-owned toast relations of all other tables remain in this ledger.
+    private static async Task<string> BroadAppendRawDigest(NpgsqlConnection db,NpgsqlTransaction tx,BroadAppendScope native,int originalColumnCount,bool toastTransition,bool normalizeNew,CancellationToken ct)
+    {
+        var count=0;long bytes=0;var hashes=new List<string>();
+        var created=toastTransition&&normalizeNew&&native.Toast is {} t?new[]{t.Oid,t.IndexOid}:Array.Empty<long>();
+        const string allToast="""
+SELECT to_jsonb(c)::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname='pg_toast' AND NOT(c.oid::bigint=ANY(@tables)) AND (EXISTS(
+ SELECT 1 FROM pg_class p JOIN pg_namespace own ON own.oid=p.relnamespace WHERE p.reltoastrelid=c.oid AND own.nspname NOT IN('pg_catalog','information_schema') AND own.nspname !~ '^pg_')
+ OR EXISTS(SELECT 1 FROM pg_index i JOIN pg_class p ON p.reltoastrelid=i.indrelid JOIN pg_namespace own ON own.oid=p.relnamespace WHERE i.indexrelid=c.oid AND own.nspname NOT IN('pg_catalog','information_schema') AND own.nspname !~ '^pg_'))
+""";
+        var allToastAttributes=allToast.Replace("SELECT to_jsonb(c)::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace","SELECT to_jsonb(a)::text FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace",StringComparison.Ordinal);
+        foreach(var template in RelatedSchemaRawQueries.Append("SELECT to_jsonb(p)::text FROM pg_sequence p").Append(allToast).Append(allToastAttributes))
+        {
+            var sql=template switch
+            {
+                _ when template.StartsWith("SELECT to_jsonb(c)::text FROM pg_class c JOIN pg_namespace",StringComparison.Ordinal)&&template!=allToast
+                    =>template.Replace("to_jsonb(c)::text",toastTransition?
+                       "(CASE WHEN c.oid::bigint=@selected THEN to_jsonb(c)-ARRAY['relnatts','reltoastrelid'] ELSE to_jsonb(c) END)::text":
+                       "(CASE WHEN c.oid::bigint=@selected THEN to_jsonb(c)-'relnatts' ELSE to_jsonb(c) END)::text",StringComparison.Ordinal),
+                _ when template.StartsWith("SELECT to_jsonb(a)::text FROM pg_attribute a JOIN pg_class",StringComparison.Ordinal)&&template!=allToastAttributes
+                    =>template+" AND NOT(a.attrelid::bigint=@selected AND a.attnum>@original)",
+                _=>template
+            };
+            await using var q=new NpgsqlCommand(sql,db,tx){CommandTimeout=20};
+            if(sql.Contains("@selected",StringComparison.Ordinal))q.Parameters.AddWithValue("selected",native.RelationOid);
+            if(sql.Contains("@original",StringComparison.Ordinal))q.Parameters.AddWithValue("original",originalColumnCount);
+            if(sql.Contains("@namespace",StringComparison.Ordinal))q.Parameters.AddWithValue("namespace",0L);
+            if(sql.Contains("@tables",StringComparison.Ordinal))q.Parameters.AddWithValue("tables",created);
+            if(sql.Contains("@types",StringComparison.Ordinal))q.Parameters.AddWithValue("types",Array.Empty<long>());
+            if(sql.Contains("@constraints",StringComparison.Ordinal))q.Parameters.AddWithValue("constraints",Array.Empty<long>());
+            if(sql.Contains("@triggers",StringComparison.Ordinal))q.Parameters.AddWithValue("triggers",Array.Empty<long>());
+            var rows=new List<string>();await using var r=await q.ExecuteReaderAsync(ct);
+            while(await r.ReadAsync(ct))
+            {
+                RequireBroadAppend(!r.IsDBNull(0)&&++count<=65536,"pg_broad_nullable_append_raw_scope");
+                var value=r.GetString(0);bytes+=Encoding.UTF8.GetByteCount(value);
+                RequireBroadAppend(bytes<=16*1024*1024,"pg_broad_nullable_append_raw_scope");rows.Add(ModelJson.Hash(value));
+            }
+            hashes.Add(ModelJson.Hash(ModelJson.Serialize(rows.Order(StringComparer.Ordinal).ToArray())));
+        }
+        return ModelJson.Hash(ModelJson.Serialize(hashes));
+    }
+
+    private static async Task<BroadAppendRead> ReadBroadAppendEndpoint(NpgsqlConnectionStringBuilder b,ObjectKey table,int? original,bool ownerRows,bool toastTransition,bool normalizeNew,CancellationToken ct)
+    {
+        await using var db=new NpgsqlConnection(b.ConnectionString);await db.OpenAsync(ct);
+        await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);await ClusterExecSetup(db,tx,true,ct);
+        var principal=await RelatedSchemaPrincipal(db,tx,false,ct);RequireBroadAppend(principal==b.Username,"pg_broad_nullable_append_reader");
+        var catalog=await CatalogInTransaction(db,tx,ct);var native=await ObserveBroadAppendScope(db,tx,table,ct);
+        RequireBroadAppend(native is not null&&native.Endpoint==ClusterEndpoint(b),"pg_broad_nullable_append_native_observation");
+        var columns=original??native!.Columns.Length;
+        RequireBroadAppend(columns>=1&&columns<=native!.Columns.Length&&native.Columns.Length-columns<=64&&(!ownerRows||principal==native.Environment.Owner),"pg_broad_nullable_append_owner_reader");
+        var raw=await BroadAppendRawDigest(db,tx,native!,columns,toastTransition,normalizeNew,ct);
+        var values=ownerRows?await ReadBroadAppendRows(db,tx,native!,columns,ct):null;
+        RequireBroadAppend(!ownerRows||values is not null,"pg_broad_nullable_append_row_witness");
+        await tx.CommitAsync(ct);return new(catalog,native!,principal!,raw,values);
+    }
+    private static bool SameBroadAppendRead(BroadAppendRead a,BroadAppendRead b)=>
+        a.Principal==b.Principal&&a.RawDigest==b.RawDigest&&a.Catalog.Fingerprint==b.Catalog.Fingerprint&&SameBroadAppendScope(a.Native,b.Native)&&a.Rows==b.Rows;
+    private static bool SameBroadAppendMetadata(BroadAppendRead a,BroadAppendRead b)=>
+        a.RawDigest==b.RawDigest&&a.Catalog.Fingerprint==b.Catalog.Fingerprint&&SameBroadAppendScope(a.Native,b.Native);
+
+    internal static async Task<BroadAppendExecutionReview> PrepareBroadAppendExecutionReviewAsync(Endpoint source,Endpoint target,Endpoint owner,
+        ComparisonReport report,SelectionRequest selection,CancellationToken ct)
+    {
+        var s=ClusterConnection(source);var t=ClusterConnection(target);var w=ClusterConnection(owner);
+        RequireBroadAppend(ClusterEndpoint(s)==report.SourceEndpoint&&ClusterEndpoint(t)==report.TargetEndpoint&&ClusterEndpoint(w)==ClusterEndpoint(t)&&
+            ClusterEndpoint(s)!=ClusterEndpoint(t)&&w.Username!=s.Username&&w.Username!=t.Username&&selection.ObjectIds.Length is >=1 and <=64,"pg_broad_nullable_append_endpoint");
+        var keys=selection.ObjectIds.Select(id=>report.Source.Objects.SingleOrDefault(o=>o.Id==id)?.Key).ToArray();
+        RequireBroadAppend(keys.All(k=>k is {Kind:ObjectKind.Column,Parent:not null})&&keys.Select(k=>(k!.Schema,k.Parent)).Distinct().Count()==1,"pg_broad_nullable_append_selection");
+        var table=new ObjectKey(ObjectKind.Table,keys[0]!.Schema,keys[0]!.Parent!);
+        var a=await ReadBroadAppendEndpoint(s,table,null,false,false,false,ct);var initial=await ReadBroadAppendEndpoint(t,table,null,false,false,false,ct);
+        var transition=initial.Native.Toast is null&&a.Native.Toast is not null;
+        var b=transition?await ReadBroadAppendEndpoint(t,table,null,false,true,false,ct):initial;
+        RequireBroadAppend(SameBroadAppendScope(initial.Native,b.Native)&&initial.Catalog.Fingerprint==b.Catalog.Fingerprint,"pg_broad_nullable_append_stale_target");
+        var ownerRead=await ReadBroadAppendEndpoint(w,table,b.Native.Columns.Length,true,transition,false,ct);
+        RequireBroadAppend(SameBroadAppendMetadata(b,ownerRead)&&a.Catalog.Fingerprint==report.SourceFingerprint&&b.Catalog.Fingerprint==report.TargetFingerprint&&
+            a.Principal!=a.Native.Environment.Owner&&b.Principal!=b.Native.Environment.Owner&&ownerRead.Principal==b.Native.Environment.Owner,"pg_broad_nullable_append_review_metadata");
+        var draft=BindBroadAppendDraft(report,selection,a.Native,b.Native,ownerRead.Rows!);
+        RequireBroadAppend(draft is not null,"pg_broad_nullable_append_review_scope");
+        return new(report,selection,draft!,a,b,ownerRead);
+    }
+
+    internal static async Task<BroadAppendResult> ExecuteBroadAppendNativeAsync(BroadAppendExecutionReview review,BroadAppendApproval approval,
+        Endpoint source,Endpoint target,Endpoint writer,bool rollbackForQualification,CancellationToken ct)
+    {
+        var d=review.Draft;bool sent=false;
+        if(!review.Consume()||approval.Hash!=review.Hash||!approval.Reviewed||!approval.BackupConfirmed||!approval.MaintenanceConfirmed)
+            return new("rejected","pg_broad_nullable_append_consumed_or_confirmation");
+        try
+        {
+            var s=ClusterConnection(source);var t=ClusterConnection(target);var w=ClusterConnection(writer);
+            RequireBroadAppend(ClusterEndpoint(s)==d.Source.Endpoint&&ClusterEndpoint(t)==d.Target.Endpoint&&ClusterEndpoint(w)==d.Target.Endpoint&&
+                s.Username==review.Source.Principal&&t.Username==review.Target.Principal&&w.Username==d.Owner&&w.Username!=s.Username&&w.Username!=t.Username,"pg_broad_nullable_append_writer_endpoint");
+            var table=d.Table;var original=d.Target.Columns.Length;var transition=d.CreatesToast;
+            async Task<bool> SourceUnchanged(CancellationToken token)=>SameBroadAppendRead(review.Source,await ReadBroadAppendEndpoint(s,table,null,false,false,false,token));
+            async Task<bool> OriginalTarget(CancellationToken token,bool includeRows)=>SameBroadAppendRead(review.Target,await ReadBroadAppendEndpoint(t,table,original,false,transition,false,token))&&
+                (!includeRows||SameBroadAppendRead(review.Owner,await ReadBroadAppendEndpoint(w,table,original,true,transition,false,token)));
+            if(!await SourceUnchanged(ct)||!await OriginalTarget(ct,true))return new("rejected","pg_broad_nullable_append_stale_review");
+            await using var db=new NpgsqlConnection(w.ConnectionString);await db.OpenAsync(ct);
+            await using var tx=await db.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+            var completion=new TransactionCompletion();string stage="setup";
+            try
+            {
+                await ClusterExecSetup(db,tx,false,ct);
+                // Lock before taking the first writer snapshot. A new metadata
+                // reader AFTER the lock catches same-name replacement during wait.
+                stage="lock";await using(var q=new NpgsqlCommand("LOCK TABLE ONLY "+Name(table)+" IN ACCESS EXCLUSIVE MODE",db,tx){CommandTimeout=12})await q.ExecuteNonQueryAsync(ct);
+                stage="locked_preflight";
+                RequireBroadAppend(await ParameterizedCompoundWriterPrincipal(db,tx,d.Target.Environment,table.Schema,ct)==d.Owner,"pg_broad_nullable_append_owner");
+                var writerCatalog=await CatalogInTransaction(db,tx,ct);var before=await ObserveBroadAppendScope(db,tx,table,ct);
+                var rows=before is null?null:await ReadBroadAppendRows(db,tx,before,original,ct);
+                RequireBroadAppend(before is not null&&rows is not null&&d.Before(review.Source.Catalog,writerCatalog,d.Source,before,rows)&&
+                    await BroadAppendRawDigest(db,tx,before,original,transition,false,ct)==review.Target.RawDigest&&await SourceUnchanged(ct)&&await OriginalTarget(ct,false),"pg_broad_nullable_append_locked_before");
+                var canonical=BindBroadAppendDraft(review.Report,review.Selection,d.Source,before!,rows!);
+                RequireBroadAppend(canonical is not null&&canonical.Digest==d.Digest&&canonical.Commands.SequenceEqual(d.Commands),"pg_broad_nullable_append_canonical");
+                var transaction=await MissingKeyTransaction(db,tx,ct);
+                stage="native";
+                foreach(var sql in canonical!.Commands)
+                {
+                    sent=true;await using var q=new NpgsqlCommand(sql,db,tx){CommandTimeout=45};await q.ExecuteNonQueryAsync(ct);
+                }
+                stage="postcondition";
+                var targetCatalog=await CatalogInTransaction(db,tx,ct);var after=await ObserveBroadAppendScope(db,tx,table,ct);
+                var finalRows=after is null?null:await ReadBroadAppendRows(db,tx,after,original,ct);
+                RequireBroadAppend(after is not null&&finalRows is not null&&d.After(review.Source.Catalog,targetCatalog,d.Source,after,finalRows)&&
+                    await BroadAppendRawDigest(db,tx,after,original,transition,true,ct)==review.Target.RawDigest&&
+                    await ParameterizedCompoundWriterPrincipal(db,tx,d.Target.Environment,table.Schema,ct)==d.Owner&&await MissingKeyTransaction(db,tx,ct)==transaction&&await SourceUnchanged(ct),"pg_broad_nullable_append_postcondition");
+                ct.ThrowIfCancellationRequested();
+                if(rollbackForQualification){stage="qualification_rollback";RequireBroadAppend(await completion.OnFailure(tx.RollbackAsync)==FailedTransactionDisposition.RollbackConfirmed,"pg_broad_nullable_append_rollback_unconfirmed");}
+                else{stage="commit";await completion.Commit(tx.CommitAsync);}
+                stage="readback";using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(90));var token=deadline.Token;
+                if(!await SourceUnchanged(token))return new("unknown","pg_broad_nullable_append_source_readback");
+                if(rollbackForQualification)return await OriginalTarget(token,true)?new("rolled_back","pg_broad_nullable_append_rollback_verified"):new("unknown","pg_broad_nullable_append_rollback_readback");
+                var actual=await ReadBroadAppendEndpoint(t,table,original,false,transition,true,token);var ownerRead=await ReadBroadAppendEndpoint(w,table,original,true,transition,true,token);
+                return actual.Principal==review.Target.Principal&&ownerRead.Principal==d.Owner&&SameBroadAppendMetadata(actual,ownerRead)&&
+                    actual.Catalog.Fingerprint==d.ExpectedTarget.Fingerprint&&actual.RawDigest==review.Target.RawDigest&&SameBroadAppendScope(actual.Native,after!)&&ownerRead.Rows==finalRows
+                    ?new("committed","pg_broad_nullable_append_commit_verified"):new("unknown","pg_broad_nullable_append_commit_readback");
+            }
+            catch
+            {
+                if(await completion.OnFailure(tx.RollbackAsync)!=FailedTransactionDisposition.RollbackConfirmed)return new("unknown","pg_broad_nullable_append_completion_unconfirmed:"+stage);
+                if(!sent)return new("rejected","pg_broad_nullable_append_preflight:"+stage);
+                try{using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(90));return await SourceUnchanged(deadline.Token)&&await OriginalTarget(deadline.Token,true)?
+                    new("rolled_back","pg_broad_nullable_append_rollback_verified:"+stage):new("unknown","pg_broad_nullable_append_rollback_readback:"+stage);}
+                catch{return new("unknown","pg_broad_nullable_append_rollback_readback:"+stage);}
+            }
+        }
+        catch{return sent?new("unknown","pg_broad_nullable_append_completion_unconfirmed"):new("rejected","pg_broad_nullable_append_preflight");}
+    }
+}

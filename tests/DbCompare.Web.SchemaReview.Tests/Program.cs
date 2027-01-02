@@ -1,8 +1,54 @@
 using System.Reflection;
 using DbCompare.Core;
 
+if(args is ["--required-empty-append-web-policy"]){RequiredEmptyAppendClosedWebTests.Run(Assembly.Load("DbCompare.Web"));return;}
+if(args is ["--additional-append-web-policy"]){AdditionalAppendClosedWebTests.Run(Assembly.Load("DbCompare.Web"));return;}
+
+if(args is ["--native-existing-fill-web-policy"]){NativeFillClosedWebTests.Run(Assembly.Load("DbCompare.Web"));return;}
+
+if(args is ["--native-direct-nullability-web-policy"]){NativeNullabilityClosedWebTests.Run(Assembly.Load("DbCompare.Web"));return;}
+
+if(args is ["--nullable-append-web-policy"]){PgNullableAppendWebPolicyTests.Run();return;}
+
+if(args is ["--scalar-widen-web-policy"]){PgScalarWidenWebPolicyTests.Run();return;}
+
+if(args is ["--pg-additional-default-web-policy"]){PgAdditionalDefaultWebPolicyTests.Run();return;}
+if(args is ["--broad-default-web-policy"]){PgBroadDefaultWebPolicyTests.Run();return;}
+
+if(args is ["--fill-product-web-policy"]){PgFillProductWebPolicyTests.Run();return;}
+
+if(args is ["--pg-additional-append-web-policy"]){PgAdditionalAppendWebPolicyTests.Run();return;}
+
+if(args is ["--broad-append-web-policy"]){PgBroadAppendWebPolicyTests.Run();return;}
+
+if(args is ["--direct-null-web-policy"]){PgDirectNullProductWebPolicyTests.Run();return;}
+
+if(args is ["--signed-default-web-policy"]){IntegerDefaultClosedWebTests.Run(Assembly.Load("DbCompare.Web"));PgRequiredDefaultProductPolicyTests.Run();return;}
+
 // Exercises the actual workspace with an in-memory provider. It does not open a database.
 var assembly=Assembly.Load("DbCompare.Web");
+AppendNullableClosedWebTests.Run(assembly);
+AdditionalAppendClosedWebTests.Run(assembly);
+RequiredEmptyAppendClosedWebTests.Run(assembly);
+NativeWideningClosedWebTests.Run(assembly);
+IntegerDefaultClosedWebTests.Run(assembly);
+NativeNullabilityClosedWebTests.Run(assembly);
+NativeFillClosedWebTests.Run(assembly);
+TypedDefaultClosedWebTests.Run(assembly);
+AdditionalDefaultClosedWebTests.Run(assembly);
+MultiDefaultClosedWebTests.Run(assembly);
+MixedAdditionalSuffixClosedWebTests.Run(assembly);
+MixedMaxClosedWebTests.Run(assembly);
+PgNullableAppendWebPolicyTests.Run();
+PgScalarWidenWebPolicyTests.Run();
+PgRequiredDefaultProductPolicyTests.Run();
+PgDirectNullProductWebPolicyTests.Run();
+PgBroadAppendWebPolicyTests.Run();
+PgEmptyRequiredAppendWebPolicyTests.Run();
+PgAdditionalAppendWebPolicyTests.Run();
+PgFillProductWebPolicyTests.Run();
+PgAdditionalDefaultWebPolicyTests.Run();
+PgBroadDefaultWebPolicyTests.Run();
 var workspaceType=assembly.GetType("Workspace",true)!;
 const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
 var runDir=Path.Combine(Path.GetTempPath(),"bluegate-schema-review-"+Guid.NewGuid().ToString("N"));

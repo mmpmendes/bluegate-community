@@ -110,20 +110,41 @@ public sealed record ComparisonReport(Engine Engine, CatalogSnapshot Source, Cat
     // No false "global equality": currently neither provider claims exhaustive catalog coverage.
     public bool GlobalEqualityCertified => false;
 }
+public static class HistoricalDefaultIntents
+{
+    // Null means the existing engine/per-operation behavior. The second
+    // mode is reserved for its separate PostgreSQL native/Web contract.
+    public const string FillNewNullableRowsWithDefault="fill_new_nullable_rows_with_default";
+    public const string PreserveNewNullableRowsAsNull="preserve_new_nullable_rows_as_null";
+}
 public sealed record SelectionRequest(string SourceFingerprint, string TargetFingerprint, ImmutableArray<string> ObjectIds,
-    bool IncludeDependencies = false, bool AllowDestructive = false, EndpointIdentity? SourceEndpoint=null,EndpointIdentity? TargetEndpoint=null);
+    bool IncludeDependencies = false, bool AllowDestructive = false, EndpointIdentity? SourceEndpoint=null,EndpointIdentity? TargetEndpoint=null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? HistoricalDefaultIntent{get;init;}
+}
 public sealed record PlanChange(string Id,ObjectKey Key,ChangeAction Action,ImmutableArray<Risk> Risks,ImmutableArray<string> Dependencies,string? SelectionGranularity,ImmutableArray<NativeComponent>? Components);
 public sealed record ExportPlan(Engine Engine, string SourceFingerprint, string TargetFingerprint,
     ImmutableArray<string> Requested, ImmutableArray<string> Included, ImmutableArray<string> AddedDependencies,
     ImmutableArray<string> NotSelected, ImmutableArray<string> Warnings, ImmutableArray<PlanChange> Changes, string Script,
     EndpointIdentity? SourceEndpoint, EndpointIdentity? TargetEndpoint, bool DependenciesAllowed, bool DestructiveAllowed)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? HistoricalDefaultIntent{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? HistoricalDefaultRows{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? HistoricalDefaultEffectSha256{get;init;}
     public string ScriptSha256 => ModelJson.Hash(Script);
     // The preview identity commits to exact UTF-8 SQL, destination, snapshots,
     // reviewed selection, closure, policy and warnings. M1 never executes it.
-    public string PlanSha256 => ModelJson.Hash(ModelJson.Serialize(new {
+    public string PlanSha256 => HistoricalDefaultIntent is null&&HistoricalDefaultRows is null&&HistoricalDefaultEffectSha256 is null?
+        ModelJson.Hash(ModelJson.Serialize(new {
         Engine,SourceEndpoint,TargetEndpoint,SourceFingerprint,TargetFingerprint,Requested,Included,AddedDependencies,NotSelected,Warnings,
         Changes,DependenciesAllowed,DestructiveAllowed,ScriptSha256
+    })):ModelJson.Hash(ModelJson.Serialize(new {
+        Engine,SourceEndpoint,TargetEndpoint,SourceFingerprint,TargetFingerprint,Requested,Included,AddedDependencies,NotSelected,Warnings,
+        Changes,DependenciesAllowed,DestructiveAllowed,ScriptSha256,HistoricalDefaultIntent,HistoricalDefaultRows,HistoricalDefaultEffectSha256
     }));
 }
 public sealed class PlanBlockedException(string code, string message) : Exception(message)
@@ -145,6 +166,10 @@ public static class Planning
     }
     public static void ValidateFingerprints(ComparisonReport report, SelectionRequest request)
     {
+        if(request.HistoricalDefaultIntent is not null&&
+            !(report.Engine==Engine.SqlServer&&request.HistoricalDefaultIntent==HistoricalDefaultIntents.FillNewNullableRowsWithDefault||
+              report.Engine==Engine.PostgreSql&&request.HistoricalDefaultIntent==HistoricalDefaultIntents.PreserveNewNullableRowsAsNull))
+            throw new PlanBlockedException("historical_default_intent","The explicit historical DEFAULT intent is unsupported for this provider.");
         if(report.SourceEndpoint!=request.SourceEndpoint||report.TargetEndpoint!=request.TargetEndpoint)
             throw new PlanBlockedException("endpoint_changed","Connection endpoints changed since comparison");
         if (!string.Equals(report.SourceFingerprint, request.SourceFingerprint, StringComparison.Ordinal) ||
@@ -188,7 +213,7 @@ public static class Planning
             report.Differences.Select(x => x.Id).Except(included).Order(StringComparer.Ordinal).ToImmutableArray(),
             warnings.Concat(report.CoverageLimits).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray(),
             report.Differences.Where(x=>included.Contains(x.Id,StringComparer.Ordinal)).OrderBy(x=>x.Id,StringComparer.Ordinal).Select(x=>new PlanChange(x.Id,x.Key,x.Action,x.Risks,x.Dependencies,x.SelectionGranularity,x.Components)).ToImmutableArray(),
-            script,report.SourceEndpoint,report.TargetEndpoint,request.IncludeDependencies,request.AllowDestructive);
+            script,report.SourceEndpoint,report.TargetEndpoint,request.IncludeDependencies,request.AllowDestructive){HistoricalDefaultIntent=request.HistoricalDefaultIntent};
     }
     public static void VerifyUnchanged(ComparisonReport before, CatalogSnapshot sourceAfter, CatalogSnapshot targetAfter)
     {

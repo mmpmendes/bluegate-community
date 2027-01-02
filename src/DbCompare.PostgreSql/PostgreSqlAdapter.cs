@@ -1209,7 +1209,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             differences[removed.Id]=removed with {Dependencies=deps.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray(),ExportSupported=removed.ExportSupported&&!blocked,
                 UnsupportedReason=blocked?"An unchanged/unsupported dependent object prevents removal":removed.UnsupportedReason};
         }
-        return new(Engine.PostgreSql,a,b,differences.Values.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),Limits.ToImmutableArray());
+        return PromoteAdditionalEmptyRequiredAppendCandidates(PromoteAdditionalDefaultWebCandidates(PromoteEmptyRequiredAppendWebCandidates(PromoteBroadDefaultWebCandidates(PromoteFillProductCandidates(PromoteDirectNullProductCandidates(PromoteRequiredDefaultProductCandidates(PromoteScalarWidenCandidates(new(Engine.PostgreSql,a,b,differences.Values.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),Limits.ToImmutableArray())))))))));
     }
     public async Task<ComparisonReport> CompareAsync(Endpoint source,Endpoint target,CancellationToken cancellationToken)
     {
@@ -1252,10 +1252,22 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
     public async Task<ExportPlan> ExportAsync(Endpoint source,Endpoint target,SelectionRequest selection,CancellationToken cancellationToken)
     {
         var report=await CompareAsync(source,target,cancellationToken);
+        if(selection.HistoricalDefaultIntent is not null)return await PlanPreserveHistoryDefaultWeb(report,selection,source,target,cancellationToken);
         if(report.Differences.Any(d=>selection.ObjectIds.Contains(d.Id)&&d.SelectionGranularity==OrdinalReviewLabel))
             return await ReviewOrdinalPlan(report,source,target,selection,cancellationToken);
+        if(await TryAdditionalDefaultWebPlan(report,selection,source,target,cancellationToken) is {} additionalDefaultPlan)return additionalDefaultPlan;
+        if(await TryBroadDefaultWebPlan(report,selection,source,target,cancellationToken) is {} broadDefaultPlan)return broadDefaultPlan;
+        if(await TryFillProductPlan(report,selection,source,target,cancellationToken) is {} fillProductPlan)return fillProductPlan;
+        if(await TryDirectNullProductPlan(report,selection,source,target,cancellationToken) is {} directNullPlan)return directNullPlan;
+        if(await TryRequiredDefaultProductPlan(report,selection,source,target,cancellationToken) is {} requiredDefaultPlan)return requiredDefaultPlan;
+        if(await TryAdditionalAppendWebPlan(report,selection,source,target,cancellationToken) is {} additionalAppendPlan)return additionalAppendPlan;
+        if(await TryEmptyRequiredAppendWebPlan(report,selection,source,target,cancellationToken) is {} emptyRequiredPlan)return emptyRequiredPlan;
+        if(await TryBroadAppendWebPlan(report,selection,source,target,cancellationToken) is {} broadAppendPlan)return broadAppendPlan;
+        if(await TryNullableAppendWebPlan(report,selection,source,target,cancellationToken) is {} appendPlan)return appendPlan;
+        if(await TryScalarWidenWebPlan(report,selection,source,target,cancellationToken) is {} widenPlan)return widenPlan;
         var plan=VarcharWideningValidated&&RequestsVarchar(report,selection)
             ?await ExportVarchar(report,selection,source,target,cancellationToken):Plan(report,selection);
+        await VerifyLegacyAppendHighWater(report,selection with{ObjectIds=plan.Included},source,target,cancellationToken);
         Planning.VerifyUnchanged(report,await Catalog(SecretConnection(source),cancellationToken),await Catalog(SecretConnection(target),cancellationToken));
         await RevalidateCompoundManualReview(report,plan,source,target,cancellationToken);
         await RevalidateExistingDefaultDraft(report,plan,source,target,cancellationToken);
@@ -1265,9 +1277,15 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
     }
     internal static ExportPlan Plan(ComparisonReport report,SelectionRequest selection)
     {
+        if(selection.HistoricalDefaultIntent is not null)throw new PlanBlockedException("pg_preserve_history_default_review","Explicit historical DEFAULT intent requires independent native reader review.");
         var included=Planning.CloseSelection(report,selection);
         if(report.Differences.Any(d=>included.Contains(d.Id)&&d.SelectionGranularity==OrdinalReviewLabel))
             throw new PlanBlockedException("pg_ordinal_review","A dedicated fresh ordinal reconstruction review is required.");
+        if(RequestsAdditionalDefaultWeb(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_additional_default_web_review","Exact additional literal DEFAULT review required; no generic fallback.");
+        if(RequestsBroadDefaultWeb(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_broad_default_web_review","Exact broad literal DEFAULT review required; no generic fallback.");
+        if(RequestsFillProduct(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_fill_product_review","Exact native existing DEFAULT NULL fill review required; no generic fallback.");
+        if(RequestsDirectNullProduct(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_direct_null_product_review","Exact direct nullability review required; no generic fallback.");
+        if(RequestsScalarWiden(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_scalar_widen_review","Exact native scalar widening review required; no generic fallback.");
         if(VarcharWideningValidated&&RequestsVarchar(report,selection with {ObjectIds=included}))
             throw new PlanBlockedException("pg_varchar_review","Native VARCHAR review required.");
         if(report.Differences.Any(d=>included.Contains(d.Id)&&NullFillReview.Marked(d.SelectionGranularity)))
@@ -1276,6 +1294,11 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
         if(PlanCompoundManualReview(report,selection,included) is { } compoundManual)return compoundManual;
         if(PlanIdentityCreate(report,selection,included) is { } identityPlan)return identityPlan;
         if(PlanSingleTableSchemaReview(report,selection,included) is { } schemaTablePlan)return schemaTablePlan;
+        if(RequestsAdditionalAppendWeb(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_additional_nullable_append_review","Exact additional native ordered append review required; no generic fallback.");
+        if(RequestsEmptyRequiredAppendWeb(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_empty_required_append_web_review","Exact empty-table required append review required; no generic fallback.");
+        if(RequestsBroadAppendWeb(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_broad_nullable_append_review","Exact broad native ordered append review required; no generic fallback.");
+        if(RequiresNullableAppendTypedReview(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_nullable_append_review","Native ordered append review required; no generic fallback.");
+        if(RequestsRequiredDefaultProduct(report,selection with{ObjectIds=included}))throw new PlanBlockedException("pg_required_default_product_review","Exact signed required ADD DEFAULT product review required; no generic fallback.");
         var set=included.ToHashSet(StringComparer.Ordinal);
         var changes=report.Differences.Where(x=>set.Contains(x.Id)).ToArray();
         if(changes.Any(IsNewIntegerDefaultPreview))return PlanNewIntegerDefaultPreview(report,selection);

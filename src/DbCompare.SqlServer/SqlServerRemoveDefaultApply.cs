@@ -24,9 +24,8 @@ public static class SqlServerRemoveDefaultApply
         _=>false
     };
     internal const string Granularity="Independent reviewed named DEFAULT removal (application only)";
-    private static readonly ConditionalWeakTable<ComparisonReport,SqlServerRemoveDefaultCandidate> Reviews=new();
-    internal static void Remember(ComparisonReport report,SqlServerRemoveDefaultCandidate candidate)=>Reviews.Add(report,candidate);
-    internal static SqlServerRemoveDefaultCandidate? For(ComparisonReport report)=>Reviews.TryGetValue(report,out var c)?c:null;
+    internal static void Remember(ComparisonReport report,SqlServerRemoveDefaultCandidate candidate)=>SqlServerScopedLegacyReview.Remember(report,candidate.Proposal.Constraint.Id,candidate);
+    internal static SqlServerRemoveDefaultCandidate? For(ComparisonReport report,string id)=>SqlServerScopedLegacyReview.For<SqlServerRemoveDefaultCandidate>(report,id);
     internal static string Artifact(SqlServerRemoveDefaultCandidate c)=>
         "-- Bluegate application-only SQL Server DEFAULT removal; NOT a standalone executable export.\n-- Review SHA-256: "+c.ReviewSha256+
         "\n-- Actual command SHA-256: "+c.SqlSha256+"\nTHROW 50000, 'Application-only review: use the approved Bluegate transaction', 1;\n"+c.Proposal.Sql+"\n";
@@ -34,7 +33,7 @@ public static class SqlServerRemoveDefaultApply
     {
         Planning.ValidateFingerprints(report,request);var id=candidate.Proposal.Constraint.Id;
         if(!Qualified(candidate.Proposal.ValueType)||report.Engine!=Engine.SqlServer||selected.Length!=1||request.ObjectIds.Length!=1||selected[0]!=id||request.ObjectIds[0]!=id||
-            !request.AllowDestructive||request.IncludeDependencies||!Reviews.TryGetValue(report,out var saved)||!ReferenceEquals(saved,candidate))
+            !request.AllowDestructive||request.IncludeDependencies||!ReferenceEquals(For(report,candidate.Proposal.Constraint.Id),candidate))
             throw new PlanBlockedException("remove_default_selection","Review a single DEFAULT removal with explicit destructive approval; no mixed operation.");
         var d=report.Differences.SingleOrDefault(x=>x.Id==id);
         if(d is not {Action:ChangeAction.Remove,ExportSupported:true}||d.SelectionGranularity!=Granularity||!d.Dependencies.IsEmpty||
@@ -49,7 +48,7 @@ public static class SqlServerRemoveDefaultApply
     }
     public static SqlServerRemoveDefaultExecution? Prepare(ExportPlan plan,ComparisonReport report)
     {
-        if(!NativeGatePassed||!Reviews.TryGetValue(report,out var c)||!Qualified(c.Proposal.ValueType)||plan.Engine!=Engine.SqlServer||plan.Changes.Length!=1||
+        if(!NativeGatePassed||SqlServerScopedLegacyReview.ForSelection<SqlServerRemoveDefaultCandidate>(report,plan) is not { } c||!Qualified(c.Proposal.ValueType)||plan.Engine!=Engine.SqlServer||plan.Changes.Length!=1||
             plan.Changes[0].Key!=c.Proposal.Constraint||plan.Changes[0].Action!=ChangeAction.Remove||!plan.AddedDependencies.IsEmpty)return null;
         try
         {

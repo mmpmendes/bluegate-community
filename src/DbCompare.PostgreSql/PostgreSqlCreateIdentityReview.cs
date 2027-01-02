@@ -23,7 +23,7 @@ public sealed partial class PostgreSqlAdapter
 
     // Require a complete metadata visibility witness before interpreting an
     // empty result. No catalogue rights are granted by this feature.
-    private static async Task<IdentityEnvironment?> ReadIdentityEnvironment(NpgsqlConnection db,NpgsqlTransaction tx,string schema,CancellationToken token)
+    private static async Task<IdentityEnvironment?> ReadIdentityEnvironment(NpgsqlConnection db,NpgsqlTransaction tx,string schema,CancellationToken token,bool fillReadSchemaAcl=false)
     {
         if(!ReferenceEquals(tx.Connection,db)||tx.IsolationLevel is not(IsolationLevel.RepeatableRead or IsolationLevel.Serializable)||
            schema.StartsWith("pg_",StringComparison.Ordinal)||schema is "public" or "information_schema"||!ValidIdentityName(schema))return null;
@@ -40,20 +40,27 @@ SELECT current_setting('server_version_num')::int=170012
             if(await gate.ExecuteScalarAsync(token) is not true)return null;
         await using var q=new NpgsqlCommand("""
 SELECT current_database(),db.oid::bigint,control.system_identifier::text,
- COALESCE(inet_server_addr()::text,''),COALESCE(inet_server_port(),0),n.oid::bigint,pg_get_userbyid(n.nspowner)
+ COALESCE(inet_server_addr()::text,''),COALESCE(inet_server_port(),0),n.oid::bigint,pg_get_userbyid(n.nspowner),n.nspacl IS NULL
 FROM pg_catalog.pg_database db CROSS JOIN pg_catalog.pg_control_system() control
 JOIN pg_catalog.pg_namespace n ON n.nspname=@schema
-WHERE db.datname=current_database() AND n.nspacl IS NULL
+WHERE db.datname=current_database() AND (n.nspacl IS NULL OR @fill_read_schema_acl)
  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_event_trigger WHERE evtenabled<>'D')
  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_publication)
  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_default_acl d WHERE d.defaclrole=n.nspowner AND d.defaclnamespace IN (0,n.oid) AND d.defaclobjtype IN ('r','S','T'))
  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid='pg_catalog.pg_namespace'::regclass AND d.objid=n.oid AND d.refclassid='pg_catalog.pg_extension'::regclass)
  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_description x WHERE x.classoid='pg_catalog.pg_namespace'::regclass AND x.objoid=n.oid)
  AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_seclabel x WHERE x.classoid='pg_catalog.pg_namespace'::regclass AND x.objoid=n.oid)
-""",db,tx){CommandTimeout=45};q.Parameters.AddWithValue("schema",schema);
-        await using var r=await q.ExecuteReaderAsync(token);if(!await r.ReadAsync(token))return null;
-        var env=new IdentityEnvironment(new IdentityDatabase(r.GetString(0),r.GetInt64(1),r.GetString(2),r.GetString(3),r.GetInt32(4)),r.GetInt64(5),r.GetString(6));
-        return await r.ReadAsync(token)||!ValidIdentityDatabase(env.Database)||env.NamespaceOid<=0||string.IsNullOrWhiteSpace(env.Owner)?null:env;
+""",db,tx){CommandTimeout=45};q.Parameters.AddWithValue("schema",schema);q.Parameters.AddWithValue("fill_read_schema_acl",fillReadSchemaAcl);
+        IdentityEnvironment env;bool aclNull;
+        await using(var r=await q.ExecuteReaderAsync(token))
+        {
+            if(!await r.ReadAsync(token))return null;
+            env=new IdentityEnvironment(new IdentityDatabase(r.GetString(0),r.GetInt64(1),r.GetString(2),r.GetString(3),r.GetInt32(4)),r.GetInt64(5),r.GetString(6));
+            aclNull=r.GetBoolean(7);
+            if(await r.ReadAsync(token)||!ValidIdentityDatabase(env.Database)||env.NamespaceOid<=0||string.IsNullOrWhiteSpace(env.Owner))return null;
+        }
+        if(!aclNull&&(!fillReadSchemaAcl||!await ReadFillSchemaAclProfile(db,tx,env,token)))return null;
+        return env;
     }
     private static bool ValidIdentityName(string name)
     {

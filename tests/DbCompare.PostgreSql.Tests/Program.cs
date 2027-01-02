@@ -2,6 +2,28 @@ using System.Collections.Immutable;
 using DbCompare.Core;
 using DbCompare.PostgreSql;
 
+if(args is ["--scalar-widen-native-lab"]){Environment.ExitCode=await PgScalarWidenNativeLab.Run();return;}
+if(args is ["--scalar-widen-offline"]){PgScalarWidenOfflineTests.Run();return;}
+if(args is ["--broad-append-native-lab"]){Environment.ExitCode=await PgBroadAppendNativeLab.Run();return;}
+if(args is ["--preserve-history-default-web-offline"]){PgPreserveHistoryDefaultWebOffline.Run();return;}
+if(args is ["--additional-default-web-offline"]){PgAdditionalDefaultWebOffline.Run();return;}
+if(args is ["--additional-default-offline"]){PgAdditionalDefaultOffline.Run();return;}
+if(args is ["--preserve-history-default-native-lab"]){Environment.ExitCode=await PgAdditionalDefaultNativeLab.RunPreserve();return;}
+if(args is ["--mixed-additional-default-native-lab"]){Environment.ExitCode=await PgAdditionalDefaultNativeLab.RunMixed();return;}
+if(args is ["--additional-default-native-lab"]){Environment.ExitCode=await PgAdditionalDefaultNativeLab.Run();return;}
+if(args is ["--broad-default-native-lab"]){Environment.ExitCode=await PgBroadDefaultNativeLab.Run();return;}
+if(args is ["--broad-default-web-offline"]){PgBroadDefaultWebOffline.Run();return;}
+if(args is ["--broad-default-offline"]){PgBroadDefaultOfflineTests.Run();return;}
+if(args is ["--empty-required-append-native-lab"]){Environment.ExitCode=await PgEmptyRequiredAppendNativeLab.Run();return;}
+if(args is ["--empty-required-append-offline"]){PgEmptyRequiredAppendOfflineTests.Run();return;}
+if(args is ["--broad-append-offline"]){PgBroadAppendOfflineTests.Run();return;}
+if(args is ["--additional-append-web-offline"]){PgAdditionalAppendWebOffline.Run();return;}
+if(args is ["--additional-append-offline"]){PgAdditionalAppendOfflineTests.Run();return;}
+if(args is ["--additional-append-native-lab"]){Environment.ExitCode=await PgAdditionalAppendNativeLab.Run();return;}
+if(args is ["--additional-scalar-offline"]){Environment.ExitCode=PgAdditionalScalarOffline.Run();return;}
+if(args is ["--additional-scalar-native-lab"]){Environment.ExitCode=await PgAdditionalScalarNativeLab.Run();return;}
+if(args is ["--nullable-append-native-lab"]){Environment.ExitCode=await PgNullableAppendNativeLab.Run();return;}
+if(args is ["--nullable-append-offline"]){PgNullableAppendOfflineTests.Run();return;}
 if(args is ["--parameterized-compound-identity-native-lab"]){Environment.ExitCode=await PgParameterizedCompoundIdentityNativeLab.Run();return;}
 if(args is ["--variable-compound-table-native-lab"]){Environment.ExitCode=await PgVariableCompoundTableNativeLab.Run();return;}
 if(args is ["--variable-compound-table-native-offline"]){Environment.ExitCode=PgVariableCompoundTableNativeLab.Offline();return;}
@@ -205,6 +227,27 @@ if (args is ["--add-default-writer-rollback-lab"]){Environment.ExitCode=await Pg
 if (args is ["--schema-scope-capability-offline"]){Environment.ExitCode=PgSchemaScopeCapabilityOffline.Run();return;}
 if (args is ["--ordinary-table-components-offline"]){Environment.ExitCode=PgOrdinaryTableComponentsOffline.Run();return;}
 if (args is ["--ordinary-table-commands-offline"]){Environment.ExitCode=PgOrdinaryTableCommandsOffline.Run();return;}
+if (args is ["--native-widening-offline"]){Environment.ExitCode=PgNativeWideningOffline.Run();return;}
+if (args is ["--native-nullability-offline"]){Environment.ExitCode=PgNativeNullabilityOffline.Run();return;}
+if (args is ["--fill-product-web-offline"]){PgFillProductWebOffline.Run();return;}
+if(args is ["--empty-required-append-web-offline"]){PgEmptyRequiredAppendWebOffline.Run();return;}
+if (args is ["--broad-append-web-offline"]){PgBroadAppendWebOffline.Run();return;}
+if (args is ["--direct-null-product-web-offline"]){PgDirectNullProductWebOffline.Run();return;}
+if (args is ["--additional-null-product-web-offline"]){PgAdditionalNullProductWebOffline.Run();return;}
+if (args is ["--broad-direct-null-offline"]){Environment.ExitCode=PgBroadDirectNullOffline.Run();return;}
+if (args is ["--broad-direct-null-native-lab"]){Environment.ExitCode=await PgBroadDirectNullNativeLab.Run();return;}
+if (args is ["--additional-direct-null-native-lab"]){Environment.ExitCode=await PgAdditionalDirectNullNativeLab.Run();return;}
+if (args is ["--additional-direct-null-offline"]){Environment.ExitCode=PgAdditionalDirectNullOffline.Run();return;}
+if (args is ["--native-null-fill-effect-offline"]){Environment.ExitCode=PgNativeNullFillEffectOffline.Run();return;}
+if (args is ["--broad-null-fill-effect-offline"]){Environment.ExitCode=PgBroadNullFillEffectOffline.Run();return;}
+if (args is ["--broad-null-fill-native-lab"]){Environment.ExitCode=await PgBroadNullFillLab.Run();return;}
+if (args is ["--additional-null-fill-native-lab"]){Environment.ExitCode=await PgAdditionalNullFillLab.Run();return;}
+if (args is ["--additional-null-fill-effect-offline"]){Environment.ExitCode=PgAdditionalNullFillOffline.Run();return;}
+if (args is ["--native-null-fill-lab"]){Environment.ExitCode=await PgNativeNullFillLab.Run();return;}
+if (args is ["--direct-null-native-lab"]){Environment.ExitCode=await PgDirectNullNativeLab.Run();return;}
+if (args is ["--required-default-effect-offline"]){Environment.ExitCode=PgRequiredDefaultEffectOffline.Run();return;}
+if (args is ["--required-default-native-lab"]){Environment.ExitCode=await PgRequiredDefaultNativeLab.Run();return;}
+if (args is ["--native-scalar-link-offline"]){Environment.ExitCode=PgNativeScalarLinkOffline.Run();return;}
 if (args is ["--existing-default-protection-offline"]){Environment.ExitCode=await PgExistingDefaultProtectionOffline.Run();return;}
 if (args is ["--drop-protection-offline"]){Environment.ExitCode=PgDropProtectionOffline.Run();return;}
 if (args is ["--date-protection-identity-offline"]){Environment.ExitCode=PgDateProtectionIdentityOffline.Run();return;}
@@ -252,6 +295,42 @@ if (args is ["--null-fill-pipeline"] or ["--null-fill-observe"] or ["--null-fill
             var classified = PostgreSqlAdapter.NullFillReview.Classify(pair, selection, "physical", proof!);
             Check(classified.Rows.Single(r=>r.Id==field.Id).Selectable, "Qualified difference selected");
             Check(!pair.Rows.Single(r=>r.Id==field.Id).Selectable, "Raw comparison unchanged");
+            Check(PostgreSqlAdapter.NullFillReview.CandidateRequests(pair).SelectMany(r=>r.ObjectIds).SequenceEqual([field.Id]),"Legacy fill singleton selected by its own proof");
+            var unrelatedTable=new ObjectKey(ObjectKind.Table,"lab","unrelated");
+            var unrelatedSource=PgIndexColumn(unrelatedTable,"value",1,"integer");
+            var unrelatedTarget=PgIndexColumn(unrelatedTable,"value",1,"bigint");
+            CatalogSnapshot Unrelated(CatalogSnapshot snap,CatalogObject column)=>CatalogSnapshot.Create(Engine.PostgreSql,
+                snap.Objects.Concat([PgIndexTable(unrelatedTable),PgIndexPermission(unrelatedTable),column]),snap.CoverageLimits);
+            var legacyMixed=Pair(Unrelated(Side(true),unrelatedSource),Unrelated(Side(false),unrelatedTarget));
+            Check(legacyMixed.Differences.Count(d=>!d.ExportSupported&&d.Key.Kind==ObjectKind.Column&&d.Action==ChangeAction.Change)>=2,
+                "Legacy fixture has unrelated unsupported changed column");
+            Check(PostgreSqlAdapter.NullFillReview.CandidateRequests(legacyMixed).SelectMany(r=>r.ObjectIds).SequenceEqual([field.Id]),
+                "Unrelated unsupported change cannot hide exact legacy fill candidate");
+            var mixedSelection=Request(legacyMixed);var mixedProof=PostgreSqlAdapter.MatchFillDefaults(legacyMixed,mixedSelection,left,right);
+            var mixedClassified=PostgreSqlAdapter.NullFillReview.Classify(legacyMixed,mixedSelection,"physical",mixedProof!);
+            Check(mixedClassified.Rows.Single(r=>r.Id==field.Id).Selectable&&!mixedClassified.Rows.Single(r=>r.Id==unrelatedSource.Id).Selectable,
+                "Legacy native evidence promotes only the selected column in mixed comparison");
+            Check(Planning.CloseSelection(mixedClassified,mixedSelection).SequenceEqual([field.Id])&&
+                PostgreSqlAdapter.NullFillReview.CandidateRequests(mixedClassified).IsEmpty,
+                "Legacy mixed review remains one exact operation and does not reclassify promoted deltas");
+            var secondTable=new ObjectKey(ObjectKind.Table,"lab","scores_second");
+            var secondField=PgIndexColumn(secondTable,"score");
+            CatalogSnapshot Second(CatalogSnapshot snap,bool required)
+            {
+                var column=WithDefault(secondField,"7",!required);
+                return CatalogSnapshot.Create(Engine.PostgreSql,snap.Objects.Concat([PgIndexTable(secondTable),PgIndexPermission(secondTable),column]),
+                    snap.CoverageLimits.Concat(["PostgreSQL independent CHECK table: "+secondTable.Id,"PostgreSQL independent DEFAULT column: "+secondField.Id,
+                        "PostgreSQL direct view base type context: "+secondTable.Id,"PostgreSQL UNIQUE table outbound context: "+secondTable.Id,PdEvidence(secondField)]));
+            }
+            var two=Pair(Second(Side(true),true),Second(Side(false),false));
+            var requests=PostgreSqlAdapter.NullFillReview.CandidateRequests(two);
+            Check(requests.Length==2&&requests.All(r=>r.ObjectIds.Length==1)&&requests.SelectMany(r=>r.ObjectIds).ToHashSet(StringComparer.Ordinal).SetEquals([field.Id,secondField.Id]),
+                "Two valid independent legacy fills each receive their own single-column request");
+            var firstRequest=Request(two);var firstProof=PostgreSqlAdapter.MatchFillDefaults(two,firstRequest,left,right);
+            var firstPromoted=PostgreSqlAdapter.NullFillReview.Classify(two,firstRequest,"physical",firstProof!);
+            Check(firstPromoted.Rows.Single(r=>r.Id==field.Id).Selectable&&!firstPromoted.Rows.Single(r=>r.Id==secondField.Id).Selectable&&
+                PostgreSqlAdapter.NullFillReview.CandidateRequests(firstPromoted).SelectMany(r=>r.ObjectIds).SequenceEqual([secondField.Id]),
+                "Qualifying first fill cannot consume or fabricate independent proof for second");
             Check(Planning.CloseSelection(classified, selection).SequenceEqual([field.Id]), "Normal exact selection");
             var refusedGeneric = false;
             try { PostgreSqlAdapter.Plan(classified, selection); }

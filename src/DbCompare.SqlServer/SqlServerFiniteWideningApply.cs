@@ -177,7 +177,7 @@ public static class SqlServerFiniteWideningApply
             var source=report.Source.Objects.SingleOrDefault(x=>x.Id==id);var target=report.Target.Objects.SingleOrDefault(x=>x.Id==id);
             var parent=report.Source.Objects.SingleOrDefault(x=>x.Id==table.Id);
             var difference=report.Differences.SingleOrDefault(x=>x.Id==id);
-            var stats=SqlServerWideningStatisticsReview.For(report);
+            var stats=SqlServerWideningStatisticsReview.For(report,table);
             var preview=SqlServerWideningStatisticsReview.ForPlan(plan);
             if(source is null||target is null||parent is null||difference is null||stats is null||!SqlServerWideningStatisticsReview.SameReview(stats,preview)||stats.Source.Table!=table||stats.Target.Table!=table||
                 difference.Key!=key||difference.Action!=ChangeAction.Change||!difference.ExportSupported||!difference.Dependencies.IsEmpty||

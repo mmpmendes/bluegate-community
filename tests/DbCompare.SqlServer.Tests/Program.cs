@@ -2,6 +2,36 @@ using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using DbCompare.Core;
 using DbCompare.SqlServer;
+if(args is ["--typed-existing-default-fill-lab"])return await TypedExistingDefaultFillLab.Run();
+if(args is ["--typed-null-fill-offline"])return SqlServerTypedNullFillTests.Run();
+if(args is ["--additional-scalar-offline"])return SqlServerAdditionalScalarTests.Run();
+if(args is ["--additional-nullable-append-offline"])return SqlServerAdditionalNullableAppendTests.Run();
+if(args is ["--additional-required-empty-native-lab"])return await AdditionalRequiredEmptyAppendNativeLab.Run();
+if(args is ["--additional-nullable-append-native-lab"])return await AdditionalNullableAppendNativeLab.Run();
+if(args is ["--additional-scalar-native-lab"])return await AdditionalScalarNativeLab.Run();
+if(args is ["--integer-default-native-lab"])return await IntegerDefaultNativeLab.Run();
+if(args is ["--additional-default-native-lab"])return await AdditionalDefaultNativeLab.Run();
+if(args is ["--additional-direct-null-offline"])return AdditionalDirectNullabilityOffline.Run();
+if(args is ["--additional-direct-null-lab"])return await AdditionalDirectNullabilityLab.Run();
+if(args is ["--additional-existing-fill-lab"])return await AdditionalExistingDefaultFillLab.Run();
+if(args is ["--additional-existing-fill-offline"])return AdditionalFillNativeOffline.Run();
+if(args is ["--additional-default-native-offline"])return AdditionalDefaultNativeOffline.Run();
+if(args is ["--typed-default-native-offline"])return TypedDefaultNativeOffline.Run();
+if(args is ["--nullable-with-values-native-lab"])return await NullableWithValuesNativeLab.Run();
+if(args is ["--typed-default-native-lab"])return await TypedDefaultNativeLab.Run();
+if(args is ["--integer-default-contract-offline"])return SqlServerIntegerDefaultContractTests.Run();
+if(args is ["--typed-literal-default-offline"])return SqlServerTypedLiteralDefaultTests.Run();
+if(args is ["--required-empty-append-native-lab"])return await RequiredEmptyAppendNativeLab.Run();
+if(args is ["--append-nullable-native-lab"])return await AppendNullableNativeLab.Run();
+if(args is ["--mixed-additional-suffix-offline"])return MixedAdditionalSuffixOffline.Run();
+if(args is ["--mixed-additional-suffix-native-lab"])return await MixedAdditionalSuffixNativeLab.Run();
+if(args is ["--multi-default-append-native-lab"])return await MultiDefaultAppendNativeLab.Run();
+if(args is ["--append-nullable-offline"])return SqlServerAppendNullableColumnsOffline.Run();
+if(args is ["--native-widening-lab"])return await NativeWideningLab.Run();
+if(args is ["--closed-widening-offline"])return SqlServerClosedWideningContractTests.Run();
+if(args is ["--native-existing-default-fill-lab"])return await NativeExistingDefaultFillLab.Run();
+if(args is ["--native-direct-nullability-lab"])return await NativeDirectNullabilityLab.Run();
+if(args is ["--direct-nullability-contract-offline"])return SqlServerDirectNullabilityContractTests.Run();
 if(args is ["--ordinary-table-commands-offline"])return SqlServerOrdinaryTableCommandsTests.Run();
 if(args is ["--new-table-components-offline"])return SqlServerNewTableComponentContractTests.Run();
 if(args is ["--schema-composition-observation-readonly"])return await SchemaCompositionReadOnlyLab.Run();
@@ -721,6 +751,7 @@ fillSrc[0]=fillSrc[0] with {Definition=fillSourceTable.ToJsonString()};
 var fillState=State(VersionSnap(16,fillSrc),VersionSnap(16,fillDst));
 var fillReport=fillState.Report;var fillRequest=Selection(fillReport,fillSrc[1].Id);
 var fillCandidate=SqlServerNullFillPreview.Observe(fillReport,fillRequest);
+Check(SqlServerNativeFillReview.Describe(fillReport,fillSrc[1].Key)is null&&SqlServerNativeFillReview.Promote(fillReport)==fillReport,"legacy positive single-column fill remains on existing review path");
 Check(fillCandidate is {Literal:7} && fillCandidate.Column==fillSrc[1].Key && fillCandidate.Constraint==fillSrc[^1].Key,
     "SQL NULL fill identifies same named literal DEFAULT in ordinary int heap");
 Check(!fillReport.Differences.Single(x=>x.Id==fillSrc[1].Id).ExportSupported &&
@@ -1474,6 +1505,44 @@ var vrOld=VarcharWidenSet(10,false);var vrNew=VarcharWidenSet(40,false);
 Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(vrNew),AutoRelaxSnap(vrOld),vrNew[1],vrOld[1],vrNew[0].Key)==SqlServerFiniteWideningApply.Scope.FiniteString,"legacy varchar required scope unchanged");
 var vnOld=VarcharWidenSet(20,true,"nvarchar");var vnNew=VarcharWidenSet(80,true,"nvarchar");
 Check(SqlServerFiniteWideningApply.Classify(AutoRelaxSnap(vnNew),AutoRelaxSnap(vnOld),vnNew[1],vnOld[1],vnNew[0].Key)==SqlServerFiniteWideningApply.Scope.FiniteString,"legacy nullable nvarchar scope unchanged");
+// Multiple independent legacy finite widening differences remain selectable one at a time.
+CatalogObject[] OtherWide(int length)=>RelaxSet("widen_unicode_other",true,"nvarchar",length,0,c=>{
+    c["is_ansi_padded"]=true;c["collation_name"]="SQL_Latin1_General_CP1_CI_AS";});
+var mwOld=AutoRelaxSnap(vwOld.Concat(OtherWide(20)).ToArray());
+var mwNew=AutoRelaxSnap(vwNew.Concat(OtherWide(80)).ToArray());
+var mwState=AutoRelaxState(mwNew,mwOld);
+var unicodeDelta=OtherWide(80)[1].Key;var bothKeys=new[]{vwNew[1].Key,unicodeDelta};
+SqlServerWideningStatisticsReview.Review MultiEvidence(ObjectKey t)
+{
+    SqlServerWideningStatisticsReview.Bound B(DropObservation observation)=>SqlServerWideningStatisticsReview.Bind(observation,t,
+        new(observation.Objects[t.Id].ObjectId,t.Schema,t.Name,[new(null,null,null,null,null,null,null)]))!;
+    return SqlServerWideningStatisticsReview.Make(B(mwState.SourceDrop!),B(mwState.TargetDrop!))!;
+}
+var firstReview=MultiEvidence(vwNew[0].Key);
+var secondReview=MultiEvidence(OtherWide(80)[0].Key);
+SqlServerWideningStatisticsReview.Remember(mwState.Report,firstReview);
+SqlServerWideningStatisticsReview.Remember(mwState.Report,secondReview);
+Check(bothKeys.All(k=>mwState.Report.Differences.Any(d=>d.Id==k.Id&&d.ExportSupported))&&
+    SqlServerWideningStatisticsReview.ForSelection(mwState.Report,bothKeys[0].Id)==firstReview&&
+    SqlServerWideningStatisticsReview.ForSelection(mwState.Report,bothKeys[1].Id)==secondReview,
+    "mixed actual comparison retains independently keyed native widening reviews");
+var firstWidenPlan=SqlServerAdapter.PlanCatalog(mwState,Selection(mwState.Report,bothKeys[0].Id));
+var secondWidenPlan=SqlServerAdapter.PlanCatalog(mwState,Selection(mwState.Report,bothKeys[1].Id));
+Check(SqlServerFiniteWideningApply.Prepare(firstWidenPlan,mwState.Report)is null&&SqlServerFiniteWideningApply.Prepare(secondWidenPlan,mwState.Report)is null,
+    "mixed comparison review alone never authorizes either writer");
+SqlServerWideningStatisticsReview.RememberPlan(firstWidenPlan,firstReview);
+SqlServerWideningStatisticsReview.RememberPlan(secondWidenPlan,secondReview);
+Check(SqlServerFiniteWideningApply.Prepare(firstWidenPlan,mwState.Report)?.Table==firstReview.Source.Table&&
+    SqlServerFiniteWideningApply.Prepare(secondWidenPlan,mwState.Report)?.Table==secondReview.Source.Table,
+    "each exact independently bound plan retains original legacy execution and physical table");
+var crossPlan=SqlServerAdapter.PlanCatalog(mwState,Selection(mwState.Report,bothKeys[0].Id));
+SqlServerWideningStatisticsReview.RememberPlan(crossPlan,secondReview);
+Check(SqlServerFiniteWideningApply.Prepare(crossPlan,mwState.Report)is null&&
+    SqlServerWideningStatisticsReview.ForSelection(mwState.Report with{ },bothKeys[0].Id)is null,
+    "cross-table or copied report evidence cannot authorize selected widening");
+var groupedWidenPlan=SqlServerAdapter.PlanCatalog(mwState,Selection(mwState.Report,bothKeys[0].Id,bothKeys[1].Id));
+SqlServerWideningStatisticsReview.RememberPlan(groupedWidenPlan,firstReview);
+Check(SqlServerFiniteWideningApply.Prepare(groupedWidenPlan,mwState.Report)is null,"grouped legacy widening remains manual; one independent selection required");
 var vwValues=new[]{SqlServerNullableVarcharWideningRows.Encode(null),SqlServerNullableVarcharWideningRows.Encode([]),SqlServerNullableVarcharWideningRows.Encode([97]),
     SqlServerNullableVarcharWideningRows.Encode([97,32]),SqlServerNullableVarcharWideningRows.Encode([97,32])}.Order(StringComparer.Ordinal).ToImmutableArray();
 Check(SqlServerNullableVarcharWideningRows.Equivalent(vwValues,vwValues),"nullable varchar multiset distinguishes null, empty, bytes, spaces and duplicates");
@@ -1618,6 +1687,7 @@ var explicitRelax=AutoRelaxState(autoRelaxA,Acl(autoRelaxB,explicitRows));
 var explicitTighten=AutoRelaxState(autoRelaxB,Acl(autoRelaxA,explicitRows));
 
 Check(SqlServerExplicitAclNullability.Describe(explicitRelax.Report,Selection(explicitRelax.Report,relaxA[1].Id)) is {Tightening:false},"Explicit ACL relaxation structurally qualified");
+Check(SqlServerNativeNullabilityReview.Candidate(explicitRelax.Report.Source,explicitRelax.Report.Target,relaxA[1].Key)is null&&SqlServerNativeNullabilityReview.Candidate(explicitTighten.Report.Source,explicitTighten.Report.Target,relaxA[1].Key)is null,"legacy one-column ACL review remains outside multi-column direct scope");
 Check(SqlServerExplicitAclNullability.Describe(explicitTighten.Report,Selection(explicitTighten.Report,relaxA[1].Id)) is {Tightening:true},"Explicit ACL tightening structurally qualified");
 Check(SqlServerExplicitAclNullability.Describe(autoRelaxState.Report,Selection(autoRelaxState.Report,relaxA[1].Id)) is null,"Ordinary route stays separate");
 Check(SqlServerExplicitAclNullability.Describe(explicitRelax.Report,Selection(explicitRelax.Report,relaxA[0].Id)) is null,"Explicit ACL requires exact column selection");
@@ -2103,5 +2173,79 @@ var originalIntProposal=SqlServerAddRequiredDefaultProposal.Analyze(intRequiredC
 var reviewedIntProposal=SqlServerAddRequiredDefaultProposal.AnalyzeReviewed(intRequiredCatalog,bigRequiredB,intRequiredOrdinary[2].Key,intRequiredOrdinary[3].Key);
 Check(originalIntProposal is {ValueType:RequiredDefaultValueType.Int32,Literal:7}&&reviewedIntProposal is {ValueType:RequiredDefaultValueType.Int32,Literal:7}&&
     originalIntProposal.Sql==reviewedIntProposal.Sql&&originalIntProposal.ExpectedTarget.Fingerprint==reviewedIntProposal.ExpectedTarget.Fingerprint,"Required int original and reviewed planner preserve exact SQL and catalog");
+// Multiple legacy independently valid selections may coexist in a single full report.
+// Synthetic native evidence exercises actual promotion/plan binding, not a live DB proof.
+static CatalogObject[] RenameLegacyDefaultTable(CatalogObject[] input,string name)
+{
+    var old=input.Single(o=>o.Key.Kind==ObjectKind.Table).Key;
+    var table=old with{Name=name};
+    return input.Select(o=>o with{
+        Key=o.Key.Kind==ObjectKind.Table?table:o.Key with{Parent=name,Name=o.Key.Kind==ObjectKind.Constraint?"DF_"+name:o.Key.Name},
+        Definition=o.Definition.Replace("DF_one","DF_"+name,StringComparison.Ordinal),
+        Dependencies=o.Dependencies.Select(d=>d==old.Id?table.Id:d).ToImmutableArray()
+    }).ToArray();
+}
+var defMultiA=RenameLegacyDefaultTable(BigintDefaultFixture("((2))"),"legacy_one");
+var defMultiB=RenameLegacyDefaultTable(BigintDefaultFixture("((4))"),"legacy_two");
+var defMultiOldA=RenameLegacyDefaultTable(BigintDefaultFixture("((1))"),"legacy_one");
+var defMultiOldB=RenameLegacyDefaultTable(BigintDefaultFixture("((3))"),"legacy_two");
+var legacyRequired=RenameLegacyDefaultTable(BigIntRequiredDraftFixture(true),"legacy_required");
+var legacyRequiredOld=RenameLegacyDefaultTable(BigIntRequiredDraftFixture(false),"legacy_required");
+CatalogObject[] LegacyNullable(bool source)
+{
+    var a=BigIntRequiredDraftFixture(source,"((7))");
+    if(source)
+    {
+        var c=JsonNode.Parse(a[2].Definition)!.AsObject();c["is_nullable"]=true;
+        a[2]=a[2] with{Definition=c.ToJsonString()};
+        var table=JsonNode.Parse(a[0].Definition)!.AsObject();table["columns"]![1]=c.DeepClone();
+        a[0]=a[0] with{Definition=table.ToJsonString()};
+    }
+    return RenameLegacyDefaultTable(a,"legacy_nullable");
+}
+var legacyNullable=LegacyNullable(true);
+var legacyNullableOld=LegacyNullable(false);
+var legacyMultiSrc=VersionSnap(16,[..defMultiA,..defMultiB,..legacyRequired,..legacyNullable]);
+var legacyMultiDst=VersionSnap(16,[..defMultiOldA,..defMultiOldB,..legacyRequiredOld,..legacyNullableOld]);
+var legacyState=AutoRelaxState(legacyMultiSrc,legacyMultiDst);
+foreach(var selected in new[]{defMultiA[^1],defMultiB[^1]})
+{
+    var evidence=DefaultEvidence(legacyMultiSrc,legacyMultiDst,selected);
+    var blocked=SqlServerAdapter.CatalogOnly(legacyMultiSrc,legacyMultiDst,"Server=fixture-src;Database=fixture","Server=fixture-dst;Database=fixture",defaultReview:evidence)
+        .Report.Differences.Single(d=>d.Id==selected.Id);
+    legacyState=SqlServerAdapter.PromoteObservedDefault(legacyState,blocked,evidence);
+}
+SqlServerAddNullableDefaultEvidence.Bound LegacyBound(CatalogSnapshot snapshot,CatalogObject[] selected,bool present)
+{
+    var table=selected[0].Key;var physical=DropObs(present?"source":"target",present?"10.1.1.2":"10.1.1.3",snapshot);
+    var obj=physical.Objects[table.Id];
+    return new(snapshot,physical,new(obj.ObjectId,table.Schema,table.Name,[new(null,null,null,null,null,null,null)]),
+        new(obj.ObjectId,obj.SchemaId,"2026-01-01T00:00:00.000",1,present?2:null,present?601:null,present?"2026-01-01T00:00:00.000":null,
+            present?JsonNode.Parse(selected[^1].Definition)!["definition"]!.GetValue<string>():null));
+}
+var legacyRequiredReview=SqlServerAddRequiredDefaultEvidence.Bind(LegacyBound(legacyMultiSrc,legacyRequired,true),
+    LegacyBound(legacyMultiDst,legacyRequired,false),legacyRequired[2].Key,legacyRequired[^1].Key);
+var legacyNullableReview=SqlServerAddNullableDefaultEvidence.Bind(LegacyBound(legacyMultiSrc,legacyNullable,true),
+    LegacyBound(legacyMultiDst,legacyNullable,false),legacyNullable[2].Key,legacyNullable[^1].Key);
+Check(legacyRequiredReview is not null&&legacyNullableReview is not null,"legacy mixed comparison retains exact independent required and nullable native proposals");
+legacyState=SqlServerAdapter.PromoteRequiredDefault(legacyState,legacyRequiredReview!);
+legacyState=SqlServerAdapter.PromoteAddDefault(legacyState,legacyNullableReview!);
+var legacyMixedReport=legacyState.Report;
+var legacyFirstPlan=SqlServerAdapter.PlanCatalog(legacyState,Selection(legacyMixedReport,defMultiA[^1].Id));
+var legacySecondPlan=SqlServerAdapter.PlanCatalog(legacyState,Selection(legacyMixedReport,defMultiB[^1].Id));
+var legacyRequiredPlan=SqlServerAdapter.PlanCatalog(legacyState,Selection(legacyMixedReport,legacyRequired[2].Id));
+var legacyNullablePlan=SqlServerAdapter.PlanCatalog(legacyState,Selection(legacyMixedReport,legacyNullable[2].Id));
+Check(SqlServerExistingDefaultApply.Prepare(legacyFirstPlan,legacyMixedReport)?.Table==defMultiA[0].Key&&
+    SqlServerExistingDefaultApply.Prepare(legacySecondPlan,legacyMixedReport)?.Table==defMultiB[0].Key,
+    "legacy actual comparison: two distinct DEFAULT replacements retain selected review after other promotions");
+Check(SqlServerAddRequiredDefaultApply.Prepare(legacyRequiredPlan,legacyMixedReport)is not null&&
+    SqlServerAddNullableDefaultApply.Prepare(legacyNullablePlan,legacyMixedReport)is not null,
+    "legacy actual comparison: required and nullable DEFAULT addition remain independently applicable alongside replacements");
+Check(SqlServerExistingDefaultApply.Prepare(legacyFirstPlan,legacyMixedReport with{})is null&&
+    SqlServerExistingDefaultApply.Prepare(legacyFirstPlan with{Included=legacySecondPlan.Included},legacyMixedReport)is null&&
+    SqlServerAddRequiredDefaultApply.Prepare(legacyNullablePlan,legacyMixedReport)is null,
+    "legacy report-copy/cross-selection/operation evidence cannot authorize a writer");
+try{_=SqlServerAdapter.PlanCatalog(legacyState,Selection(legacyMixedReport,defMultiA[^1].Id,legacyRequired[2].Id));throw new Exception("Unexpected grouped legacy DEFAULT");}
+catch(PlanBlockedException){Check(true,"legacy mixed DEFAULT operations still require one exact selected operation");}
 if(AbsDefaultClosedLab.Offline()!=0)return 1;
 return 0;
