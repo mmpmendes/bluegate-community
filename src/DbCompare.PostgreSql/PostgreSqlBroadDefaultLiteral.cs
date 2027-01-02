@@ -15,7 +15,8 @@ internal static class PostgreSqlBroadDefaultLiteral
 {
     internal sealed record Literal(NativeScalarSpec Type,string Sql,string BinaryHex,string Digest)
     {internal bool CanApply=>false;}
-    internal sealed record NativeDefault(long Oid,string RawTree,string DeparsedExpression,string IndependentBinaryHex,string NativeEvidenceSha256);
+    internal sealed record NativeDefault(long Oid,string RawTree,string DeparsedExpression,string IndependentBinaryHex,string NativeEvidenceSha256,
+        [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? BoundedCharacterCoercionEvidenceSha256=null);
     internal sealed record BoundDefault(NativeDefault Native,Literal Value,string Digest)
     {internal bool CanApply=>false;}
     internal sealed record NativeMissing(bool Present,ImmutableArray<byte> ArraySend,string NativeEvidenceSha256);
@@ -177,10 +178,38 @@ internal static class PostgreSqlBroadDefaultLiteral
         catch(Exception e) when(e is ArgumentException or OverflowException or InvalidOperationException or PlanBlockedException){return null;}
     }
 
+    internal sealed record BoundedCharacterIdentity(uint FunctionOid,string Name);
+    internal static BoundedCharacterIdentity? BoundedCharacterCoercionIdentity(T.Observation type)=>T.Describe(type) is {Type.Kind:NativeScalarKind.Char,Type.Length:>0}&&type.Native.Oid==1042?new(668,"bpchar"):
+        T.Describe(type) is {Type.Kind:NativeScalarKind.VarChar,Type.Length:>0,Type.Unbounded:false}&&type.Native.Oid==1043?new(669,"varchar"):null;
+    // Exact 17.12 native FUNCEXPR envelope, three direct immutable CONSTs.
+    // Fixed-width text must already be fully padded, and varchar must fit as
+    // is; normalize the first raw datum through the unchanged scalar contract.
+    // No alternative node, function, location, nested coercion or typmod.
+    private static readonly Regex BoundedCharacterTree=new(@"\A\{FUNCEXPR :funcid (668|669) :funcresulttype (1042|1043) :funcretset false :funcvariadic false :funcformat 1 :funccollid 100 :inputcollid 100 :args \((\{CONST [^{}]+\}) (\{CONST [^{}]+\}) (\{CONST [^{}]+\})\) :location -1\}\z",
+        RegexOptions.CultureInvariant|RegexOptions.NonBacktracking);
+    internal static Literal? NormalizeBoundedCharacterCoercion(T.Observation type,string raw)
+    {
+        if(raw is null||raw.Length is <1 or >65536||BoundedCharacterCoercionIdentity(type) is not {} identity)return null;
+        var m=BoundedCharacterTree.Match(raw);if(!m.Success||m.Groups[1].Value!=N(identity.FunctionOid)||m.Groups[2].Value!=N(type.Native.Oid))return null;
+        // PostgreSQL native typmod and explicit-cast bool must be direct
+        // int4/bool constants in little endian, 8-byte Datum padded with zero.
+        var mod=type.Native.Typmod;var bytes=BitConverter.GetBytes(mod);if(!BitConverter.IsLittleEndian)return null;
+        var expectedMod="{CONST :consttype 23 :consttypmod -1 :constcollid 0 :constlen 4 :constbyval true :constisnull false :location -1 :constvalue 4 [ "+
+            string.Join(" ",bytes.Select(b=>N(unchecked((sbyte)b))))+" 0 0 0 0 ]}";
+        const string expectedExplicit="{CONST :consttype 16 :consttypmod -1 :constcollid 0 :constlen 1 :constbyval true :constisnull false :location -1 :constvalue 1 [ 1 0 0 0 0 0 0 0 ]}";
+        var literal=m.Groups[3].Value;
+        if(m.Groups[4].Value!=expectedMod||m.Groups[5].Value!=expectedExplicit||!literal.StartsWith("{CONST :consttype "+N(type.Native.Oid)+" :consttypmod -1 :constcollid 100 :constlen -1 :constbyval false :constisnull false :location -1 :constvalue ",StringComparison.Ordinal)||
+            Normalize(type,literal) is not {} value)return null;
+        return value with{Digest=H(new{Scope="pg17_12_bounded_character_coercion_literal_v1",Identity=identity,Raw=raw,Literal=value.Digest})};
+    }
+
     internal static BoundDefault? Bind(T.Observation type,NativeDefault value)
     {
         if(value is null||value.Oid<=0||!NativeScalarContract.IsDigest(value.NativeEvidenceSha256)||string.IsNullOrWhiteSpace(value.DeparsedExpression)||
-            value.DeparsedExpression.Length>65536||Normalize(type,value.RawTree) is not {} literal||literal.BinaryHex!=value.IndependentBinaryHex)return null;
+            value.DeparsedExpression.Length>65536)return null;
+        var literal=value.BoundedCharacterCoercionEvidenceSha256 is null?Normalize(type,value.RawTree):
+            NativeScalarContract.IsDigest(value.BoundedCharacterCoercionEvidenceSha256)?NormalizeBoundedCharacterCoercion(type,value.RawTree):null;
+        if(literal is null||literal.BinaryHex!=value.IndependentBinaryHex)return null;
         return new(value,literal,H(new{Scope="pg_broad_default_bound_v1",Native=value,Literal=literal.Digest}));
     }
 

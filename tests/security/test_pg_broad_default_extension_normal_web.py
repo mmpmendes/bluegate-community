@@ -47,4 +47,14 @@ class PgBroadDefaultExtension(unittest.TestCase):
         self.assertEqual([x['nativeTreeTop'] for x in asts],['CONST','FUNCEXPR']);self.assertEqual([x['singleton'] for x in asts],[True,False])
         self.assertEqual(asts[1]['ast'],'{FUNCEXPR :args ({CONST :consttype 1042})}');self.assertEqual(asts[1]['typmod'],8)
 
+    def test_exact_observed_bounded_character_envelope_only(self):
+        raw='{FUNCEXPR :funcid 668 :funcresulttype 1042 :funcretset false :funcvariadic false :funcformat 1 :funccollid 100 :inputcollid 100 :args ({CONST :consttype 1042 :consttypmod -1 :constcollid 100 :constlen -1 :constbyval false :constisnull false :location -1 :constvalue 9 [ 36 0 0 0 -61 -87 32 32 32 ]} {CONST :consttype 23 :consttypmod -1 :constcollid 0 :constlen 4 :constbyval true :constisnull false :location -1 :constvalue 4 [ 8 0 0 0 0 0 0 0 ]} {CONST :consttype 16 :consttypmod -1 :constcollid 0 :constlen 1 :constbyval true :constisnull false :location -1 :constvalue 1 [ 1 0 0 0 0 0 0 0 ]}) :location -1}'
+        self.assertTrue(N.exact_bounded_character_tree(raw,1042,8,'c3a9202020'))
+        self.assertFalse(N.exact_bounded_character_tree(raw,1042,8,'c3a9'))
+        self.assertFalse(N.exact_bounded_character_tree(raw,1042,9,'c3a9202020'))
+        self.assertFalse(N.exact_bounded_character_tree(raw.replace('funcid 668','funcid 669'),1042,8,'c3a9202020'))
+        column={'raw':{'atttypid':1042,'atttypmod':8},'ast':raw}
+        self.assertFalse(N.exact_current_tree(column,'Vc3a9202020'))
+        self.assertTrue(N.exact_current_tree(column,'Vc3a9202020',True))
+
 if __name__=='__main__':unittest.main()

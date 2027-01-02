@@ -92,6 +92,7 @@ WHERE n.nspname=@schema AND c.relname=@table AND a.attname=@column
             using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(6));var ct=timeout.Token;
             await Verify(r.Source,"dbcmp_reader",r.Nonce+":source",ct);await Verify(r.Target,"dbcmp_reader",r.Nonce+":target",ct);
             await Verify(r.Restore,"dbcmp_reader",r.Nonce+":target",ct);await Verify(r.Owner,"dbcmp_writer",r.Nonce+":target",ct);
+            using var boundedLab=Environment.GetEnvironmentVariable("BLUEGATE_PG_BOUNDED_CHAR_DEFAULT_NATIVE_PROOF")=="1"?BeginBoundedCharacterNativeLab(r.Table,false):null;
             var source=new Endpoint(Engine.PostgreSql,r.Source,true);var target=new Endpoint(Engine.PostgreSql,r.Target,true);var owner=new Endpoint(Engine.PostgreSql,r.Owner,true);
             var table=new ObjectKey(ObjectKind.Table,"bg_id_scope",r.Table);var adapter=new PostgreSqlAdapter();var report=await adapter.CompareAsync(source,target,ct);
             var op=r.Table=="bg_col_default_future"?E.Operation.SetFutureDefault:r.Table is "bg_col_default_nullable" or "bg_col_default_ext_nullable" or "bg_col_default_ext_integer_nullable" or "bg_col_default_ext_varchar_nullable"?E.Operation.AddNullableDefault:E.Operation.AddRequiredDefault;

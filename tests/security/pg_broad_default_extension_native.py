@@ -26,6 +26,35 @@ def pick(values,name):return tuple(values[i] for i in field_indices(name))
 def required(name):assert name in ALL_CASES;return name.endswith('_required')
 def expects_toast(name):return name not in INTEGER_CASES
 def native_singleton(c):return isinstance(c.get('ast'),str) and c['ast'].startswith('{CONST ') and c['ast'].count('{')==1
+BOUNDED_TREE_TYPES={1042:(668,'bpchar'),1043:(669,'varchar')}
+
+def exact_bounded_character_tree(raw,oid,typmod,hexbytes):
+    if oid not in BOUNDED_TREE_TYPES or typmod<5:return False
+    data=bytes.fromhex(hexbytes)
+    decoded=data.decode('utf-8')
+    if '\x00' in decoded or len(decoded)>typmod-4 or (oid==1042 and len(decoded)!=typmod-4):return False
+    func,_=BOUNDED_TREE_TYPES[oid];datum=((len(data)+4)*4).to_bytes(4,'little')+data
+    def signed(b):return ' '.join(str(x if x<128 else x-256) for x in b)
+    literal=f'{{CONST :consttype {oid} :consttypmod -1 :constcollid 100 :constlen -1 :constbyval false :constisnull false :location -1 :constvalue {len(datum)} [ {signed(datum)} ]}}'
+    mod='{CONST :consttype 23 :consttypmod -1 :constcollid 0 :constlen 4 :constbyval true :constisnull false :location -1 :constvalue 4 [ '+signed(typmod.to_bytes(4,'little')+bytes(4))+' ]}'
+    explicit='{CONST :consttype 16 :consttypmod -1 :constcollid 0 :constlen 1 :constbyval true :constisnull false :location -1 :constvalue 1 [ 1 0 0 0 0 0 0 0 ]}'
+    return raw==f'{{FUNCEXPR :funcid {func} :funcresulttype {oid} :funcretset false :funcvariadic false :funcformat 1 :funccollid 100 :inputcollid 100 :args ({literal} {mod} {explicit}) :location -1}}'
+
+def exact_current_tree(c,wire,bounded=False):
+    oid=int(c['raw']['atttypid']);typmod=int(c['raw']['atttypmod'])
+    if bounded and oid in BOUNDED_TREE_TYPES and typmod>=5:return exact_bounded_character_tree(c['ast'],oid,typmod,wire[1:])
+    return native_singleton(c)
+
+def pinned_coercion_catalog(lab,node):
+    return json.loads(lab.admin(node,"""SELECT jsonb_agg(jsonb_build_object('function',to_jsonb(p),'cast',to_jsonb(c),'schema',n.nspname,'language',l.lanname,'version',current_setting('server_version_num')) ORDER BY p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang JOIN pg_cast c ON c.castfunc=p.oid WHERE p.oid IN (668,669) AND c.castsource=c.casttarget;"""))
+
+def exact_coercion_catalog(values):
+    if len(values)!=2:return False
+    for v,(oid,(func,name)) in zip(values,BOUNDED_TREE_TYPES.items()):
+        p=v['function'];c=v['cast']
+        if not (v['version']=='170012' and v['schema']=='pg_catalog' and v['language']=='internal' and int(p['oid'])==func and p['proname']==p['prosrc']==name and int(p['proowner'])==10 and p['prokind']=='f' and p['provolatile']=='i' and p['proparallel']=='s' and p['proisstrict'] and not p['proretset'] and not p['prosecdef'] and int(p['provariadic'])==0 and p['pronargs']==3 and p['pronargdefaults']==0 and p['proargtypes']==f'{oid} 23 16' and int(p['prorettype'])==oid and all(p[k] is None for k in ('probin','proconfig','proacl','proallargtypes','proargmodes','proargdefaults')) and int(c['castsource'])==int(c['casttarget'])==oid and int(c['castfunc'])==func and c['castcontext']=='i' and c['castmethod']=='f'):return False
+    return True
+
 def ast_diagnostic(columns):
     return [{'column':c['name'],'type':c['type'],'ordinal':c['ordinal'],'nullable':c['nullable'],
            'typeOid':c['raw']['atttypid'],'typmod':c['raw']['atttypmod'],'collationOid':c['raw']['attcollation'],
@@ -71,12 +100,12 @@ SELECT d.classid,d.objid,d.objsubid,d.refclassid,d.refobjid,d.deptype FROM pg_sh
     def complete(self,node,name):return self.metadata(node,name)+(self.revisions(node,name),self.permissions(node,name),self.collation(node,name))
 
 
-def check_initial(h,lab,name,source,initial,restore,diagnose_only=False):
+def check_initial(h,lab,name,source,initial,restore,diagnose_only=False,bounded=False):
     src,dst=lab.names;expected=tuple(lab.literal(src,f) for f in lab.fields(name))
     h.check(expected==pick(CURRENT_WIRE,name),'exact independent typed integer limits, UTF-8 padded character and bounded/unbounded varchar native byte oracle')
     asts=source[1][2:]
     h.check(len(asts)==len(lab.fields(name)),'exact complete native source suffix observed')
-    if not diagnose_only:h.check(all(native_singleton(c) for c in asts),'actual native singleton CONST for every selected declaration (no expression/cast bypass)')
+    if not diagnose_only:h.check(all(exact_current_tree(c,v,bounded) for c,v in zip(asts,expected)),'actual native singleton or exact separately enabled bounded character envelope (no arbitrary expression/cast bypass)')
     h.check(all(missing_payload(c,v) for c,v in zip(asts,pick(OLD_WIRE,name))) and all(not missing_payload(c,v) for c,v in zip(asts,pick(CURRENT_WIRE,name))),'source old native missing array differs from independently typed current value for each member')
     h.check(len(source[3])==3 and all(tuple(r.split(':')[2:])==pick(OLD_WIRE,name) for r in source[3]) and len(initial[3])==3 and len(set(initial[3]))==2,'source historical old values and complete duplicate destination old rows independently observed')
     h.check(source[6]==pick(('small_value|-1|0||','big_value|-1|0||','fixed_value|8|100|default|d','bounded_value|16|100|default|d','unbounded_value|-1|100|default|d'),name) and not initial[6] and not restore[6],'exact native typmods and default collation for selected characters, no collation for integers')
@@ -84,12 +113,12 @@ def check_initial(h,lab,name,source,initial,restore,diagnose_only=False):
     return expected
 
 
-def check_after(h,lab,name,source,initial,after,backup,restore,expected):
+def check_after(h,lab,name,source,initial,after,backup,restore,expected,bounded=False):
     src,dst=lab.names;h.check(lab.case_logical(dst,name)==lab.case_logical(src,name) and [c['ordinal'] for c in after[1]]==list(range(1,3+len(expected))),'exact all cohort native declarations/physical ordinals and requiredness')
     h.check(after[1][:2]==initial[1] and after[4][:2]==initial[4] and after[5]==initial[5] and stable_main(initial[2],after[2]) and (ordinary_toast(after[2]) if expects_toast(name) else no_toast(after[2])),'old raw attributes, actual revisions and ACLs unchanged; same main relation/heap and exact expected TOAST presence')
     h.check(after[3]==tuple(sorted(r+':'+':'.join(expected) for r in initial[3])),'exact every original duplicate/NULL/other binary cell plus exact reviewed current historical defaults')
     tail=after[1][2:]
-    h.check(all(native_singleton(c) and missing_payload(c,v) for c,v in zip(tail,expected)) and after[6]==source[6],'actual current singleton raw trees, each native missing array exact, fixed padding and collations preserved')
+    h.check(all(exact_current_tree(c,v,bounded) and missing_payload(c,v) for c,v in zip(tail,expected)) and after[6]==source[6],'actual current exact raw trees, each native missing array exact, fixed padding and collations preserved')
     h.check(tuple(lab.omitted_rollback(dst,name))==expected and lab.complete(dst,name)==after,'future omission exact typed current bytes and rollback preserves state')
     probe=lab.fields(name)[0].name
     if required(name):lab.reject(dst,f'INSERT INTO {lab.qname(name)}(id,{probe}) VALUES(9192,NULL);',OWNER,'null value')
@@ -100,7 +129,7 @@ def check_after(h,lab,name,source,initial,after,backup,restore,expected):
     h.check(lab.snapshot_exact(dst)[0][1:]==initial[0][0][1:] and lab.marker(dst)==initial[0][1],'unselected security and keep sentinel unchanged')
 
 
-def run_case(h,root,frozen,out,name,diagnose_only=False):
+def run_case(h,root,frozen,out,name,diagnose_only=False,bounded=False):
     before=inventory(h);h.LAB='bluegate-sec-'+secrets.token_hex(5);h.LABEL='bluegate.security='+h.LAB;h.NETS=[h.LAB+'-net',h.LAB+'-alias']
     lab=Lab(h,'PostgreSql');src,dst=lab.names;made=False;n0=h.N
     try:
@@ -115,19 +144,23 @@ def run_case(h,root,frozen,out,name,diagnose_only=False):
         ast=out/(name+'-source-ast.json');ast.write_text(json.dumps(source[1][2:],indent=2)+'\n')
         diagnostic=ast_diagnostic(source[1][2:]);diag=out/(name+'-ast-diagnostic.json');diag.write_text(json.dumps(diagnostic,indent=2)+'\n')
         print('Native AST diagnostic:',[(c['column'],c['nativeTreeTop'],c['singleton'],c['typeOid'],c['typmod'],c['collationOid']) for c in diagnostic],flush=True)
-        expected=check_initial(h,lab,name,source,initial,restore,diagnose_only)
+        expected=check_initial(h,lab,name,source,initial,restore,diagnose_only,bounded)
+        if bounded:
+            catalog=[pinned_coercion_catalog(lab,node) for node in (src,dst,backup)]
+            (out/(name+'-coercion-identities.json')).write_text(json.dumps(catalog,indent=2)+'\n')
+            h.check(all(exact_coercion_catalog(c) for c in catalog) and catalog[0]==catalog[1]==catalog[2],'independently observed exact pinned self-cast function identity on all three endpoints')
         if diagnose_only:
             h.check(lab.complete(src,name)==source and lab.complete(dst,name)==initial and lab.complete(backup,name)==restore,'diagnostic only: all three complete catalogs, raw revisions and row witnesses unchanged')
             return {'case':name,'mode':'diagnostic-only','checks':h.N-n0,'sourceAstSha256':sha(ast),'diagnosticSha256':sha(diag),'singletonByColumn':{c['column']:c['singleton'] for c in diagnostic}}
         with ExitStack() as stack:
             sp,tp,rp=(stack.enter_context(h.relay_endpoint('PostgreSql',node,h.NETS[0])) for node in (src,dst,backup));assert len({sp,tp,rp})==3
             params={'source':h.connection('PostgreSql',sp,'dbcmp_reader',h.READ),'target':h.connection('PostgreSql',tp,'dbcmp_reader',h.READ),'restore':h.connection('PostgreSql',rp,'dbcmp_reader',h.READ),'owner':h.connection('PostgreSql',tp,OWNER,h.WRITE),'nonce':lab.nonce,'table':name}
-            result=subprocess.run([str(h.DOTNET),str(frozen[1]),P.DRIVER],input=json.dumps(params)+'\n',cwd=root,text=True,capture_output=True,timeout=480)
+            result=subprocess.run([str(h.DOTNET),str(frozen[1]),P.DRIVER],input=json.dumps(params)+'\n',cwd=root,text=True,capture_output=True,timeout=480,env={**os.environ,'BLUEGATE_PG_BOUNDED_CHAR_DEFAULT_NATIVE_PROOF':'1' if bounded else '0'})
         safe=result.stdout+'\n'+result.stderr
         for secret in (h.READ,h.WRITE,h.PASSWORD,lab.nonce,*lab.markers):safe=safe.replace(secret,'[redacted]')
         log=out/(name+'-driver.log');log.write_text(safe);print(safe,flush=True);count=sum(x.startswith('PASS ') for x in safe.splitlines())
         h.check(result.returncode==0 and count==P.EXPECTED_PASSES,'exact independent typed native extension driver count')
-        check_after(h,lab,name,source,initial,lab.complete(dst,name),backup,restore,expected)
+        check_after(h,lab,name,source,initial,lab.complete(dst,name),backup,restore,expected,bounded)
         return {'case':name,'checks':h.N-n0,'driverPassLines':count,'driverLogSha256':sha(log),'sourceAstSha256':sha(ast),'diagnosticSha256':sha(diag)}
     finally:
         for node in (*lab.names,lab.restore_name):h.cleanup_container(node)
@@ -138,19 +171,20 @@ def run_case(h,root,frozen,out,name,diagnose_only=False):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',choices=ALL_CASES);p.add_argument('--diagnose-only',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',choices=ALL_CASES);p.add_argument('--diagnose-only',action='store_true');p.add_argument('--bounded-coercion-proof',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated closed broad DEFAULT extension selector required')
-    root=a.candidate.resolve();frozen=exact_candidate(root,a.src,'PostgreSql');cases=tuple(a.case or (CASES if a.diagnose_only else INTEGER_CASES+VARCHAR_CASES));assert len(set(cases))==len(cases)
+    root=a.candidate.resolve();frozen=exact_candidate(root,a.src,'PostgreSql');cases=tuple(a.case or (CASES if a.diagnose_only or a.bounded_coercion_proof else INTEGER_CASES+VARCHAR_CASES));assert len(set(cases))==len(cases)
+    if a.bounded_coercion_proof and (a.diagnose_only or not set(cases).issubset(CASES)):raise SystemExit("Bounded coercion proof requires exact original five-column fixture cohort only")
     assert shutil.disk_usage(root).free>=120*2**30 and shutil.disk_usage('/').free>=35*2**30
     assert next(int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:'))>=12*1024**2
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip(),'exclusive Docker slot required'
     import run as h
     h.cmd(['docker','image','inspect',h.PG_IMAGE]);before=inventory(h);out=Path(tempfile.mkdtemp(prefix='f103-pg-broad-default-extension.',dir=root.parent));print('Evidence:',out,flush=True);results=[]
     try:
-        for n in cases:results.append(run_case(h,root,frozen,out,n,a.diagnose_only))
+        for n in cases:results.append(run_case(h,root,frozen,out,n,a.diagnose_only,a.bounded_coercion_proof))
     finally:
-        receipt={'candidateCommit':frozen[0],'src':a.src,'driverSha256':frozen[2],'providerSha256':frozen[3],'fixtureSha256':sha(Path(__file__)),'results':results,'inventoryUnchanged':inventory(h)==before,'sourceAndBuildUnchanged':exact_candidate(root,a.src,'PostgreSql')==frozen,'mode':'diagnostic-only' if a.diagnose_only else 'singleton-only-proof','scope':'Separate broad DEFAULT native extension; no gate change'}
+        receipt={'candidateCommit':frozen[0],'src':a.src,'driverSha256':frozen[2],'providerSha256':frozen[3],'fixtureSha256':sha(Path(__file__)),'results':results,'inventoryUnchanged':inventory(h)==before,'sourceAndBuildUnchanged':exact_candidate(root,a.src,'PostgreSql')==frozen,'mode':'diagnostic-only' if a.diagnose_only else 'bounded-coercion-native-proof' if a.bounded_coercion_proof else 'singleton-only-proof','scope':'Separate broad DEFAULT native extension; no gate change'}
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==len(cases) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()

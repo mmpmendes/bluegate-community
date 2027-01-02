@@ -67,3 +67,18 @@ BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_BROAD_DEFAULT_NATIVE_ONLY=1 \
 ```
 
 As duas coortes de prova continuam a exigir a árvore `CONST` única, além de todos os recibos nativos existentes, bytes históricos distintos da origem, rows completos, ordinal/ACL/TOAST (sem TOAST para os inteiros, criação prevista para varchar), rollback/commit. A mesma separação existe na fixture Web através de `--case`, mas só se executa após a prova nativa por coorte. As fixtures originais combinadas continuam disponíveis para diagnóstico. Não há alteração ao parser de produção, aos gates ou às semânticas admitidas: `character(n)` e `varchar(n)` com coerções não podem ficar qualificados por inferência de SQL descompilado, e o `varchar` sem typmod também deve recusar se não tiver árvore nativa aceite. Uma futura extensão precisa de identidade nativa exata e versão fixada da coerção, argumentos/typmod/collation/binary send e prova independente de histórico e rollback; não executar expressões arbitrárias nem normalizar árvores genericamente.
+
+### Candidato nativo fechado: coerção de typmod character/varchar
+
+O diagnóstico real PostgreSQL 17.12 confirmou `CONST` para int2/int8/varchar sem typmod e duas árvores `FUNCEXPR`: `bpchar` OID 668, `varchar` OID 669. Ambas têm três argumentos (`CONST` do tipo de destino, `int4` com typmod físico exacto, `bool true`), `funcformat=1`, collation por omissão OID 100 e sem variadic/set. O candidato de prova aceita **só** esta gramática nativa observada, valida o padding/UTF-8 e o comprimento do datum antes de construir o SQL literal do próprio Bluegate, e re-observa as identidades exatas de `pg_proc`, `pg_cast` e linguagem interna no servidor 17.12. O hash dessa observação fica ligado ao attrdef e ao send independente. Não avalia a expressão descompilada nem qualquer árvore arbitrária; não suporta outras coerções, padding/truncagem implícita, collation alterada ou outras versões. O gate nativo continua falso e o percurso Web não aceita esta forma. A prova descartável precisa de opção explícita e contexto interno do driver, após verificar os três endpoints e nonce da fixture.
+
+```sh
+SRC=$(git rev-parse HEAD:src)
+BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_BROAD_DEFAULT_NATIVE_ONLY=1 \
+  python3 -B -u tests/security/pg_broad_default_extension_native.py --candidate "$PWD" --src "$SRC" --bounded-coercion-proof
+BLUEGATE_LAB_TERMS_ACCEPTED=1 BLUEGATE_PG_BROAD_NULL_FILL_ONLY=1 \
+  python3 -B -u tests/security/pg_broad_null_fill_typed_native.py --candidate "$PWD" --src "$SRC" --bounded-coercion-proof \
+  --case bg_broad_fill_char --case bg_broad_fill_varchar_bounded
+```
+
+As fixtures registam identidade nativa e AST separadas e ainda requerem todos os antigos testemunhos de linhas históricas/current DEFAULT, ordinal, bytes, ACL, heap/TOAST, rollback e commit. O modo padrão continua a exigir `CONST` único. Novas admissões Web exigem prova nativa positiva e integração/qualificação de produto própria (incluindo preservação do gate futuro-only). Ainda não há recibo nativo positivo para estas coerções.

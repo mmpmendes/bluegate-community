@@ -71,11 +71,15 @@ SELECT to_jsonb(d)::text FROM pg_depend d WHERE (d.classid='pg_class'::regclass 
 
 from pg_fill_native_attribute_revision import exact_fill_attribute_revision
 
-def extension_oracle(lab,node,name,history,old,current):
+def extension_oracle(lab,node,name,history,old,current,bounded=False):
     if name not in EXTENSION_CASES:return True
     expected_mod={'bg_broad_fill_char':'8|100|default|d','bg_broad_fill_varchar_bounded':'16|100|default|d','bg_broad_fill_varchar_unbounded':'-1|100|default|d'}.get(name,'-1|0||')
-    return ((old,current)==EXTENSION_WIRE[name] and lab.selected_collation(node,name)==expected_mod and
-        history['rawDefault'].startswith('{CONST ') and history['rawDefault'].count('{')==1)
+    exact=history['rawDefault'].startswith('{CONST ') and history['rawDefault'].count('{')==1
+    if bounded and name in ('bg_broad_fill_char','bg_broad_fill_varchar_bounded'):
+        from pg_broad_default_extension_native import exact_bounded_character_tree
+        oid,mod=(1042,8) if name=='bg_broad_fill_char' else (1043,16)
+        exact=exact_bounded_character_tree(history['rawDefault'],oid,mod,current)
+    return ((old,current)==EXTENSION_WIRE[name] and lab.selected_collation(node,name)==expected_mod and exact)
 
 def canonical(rows):return sorted(json.dumps(r,sort_keys=True,separators=(',',':')) for r in rows)
 
@@ -91,7 +95,7 @@ def seed(lab,case):
             datum='true' if source or case==NEG[1] else 'NULL'
             lab.tx(node,f"CREATE TABLE {t}(a integer NULL,b integer NULL,n boolean{default}{nullability}); INSERT INTO {t} VALUES (1,2,{datum});",'COMMIT')
 
-def one(h,case,root,driver,out):
+def one(h,case,root,driver,out,bounded=False):
     h.LAB='bluegate-sec-'+secrets.token_hex(5);h.LABEL='bluegate.security='+h.LAB;h.NETS=[h.LAB+'-net',h.LAB+'-alias']
     lab=FillLab(h);src,dst=lab.names;before=inventory(h);made=False;n0=h.N;names=(case,*NEG)
     try:
@@ -110,7 +114,13 @@ def one(h,case,root,driver,out):
         assert current!=historical and history['missingWire'] is not None
         missing=bytes.fromhex(history['missingWire']);assert len(missing)>=24 and missing[24:].hex()==historical
         if case in EXTENSION_CASES:
-            h.check(extension_oracle(lab,dst,case,history,historical,current),'exact native default singleton, fixed-width padding, typmod/collation and signed integer/current history bytes')
+            ast=out/(case+'-default-ast.json');ast.write_text(json.dumps(history,indent=2,default=str)+'\n')
+            if bounded:
+                from pg_broad_default_extension_native import pinned_coercion_catalog,exact_coercion_catalog
+                catalogs=[pinned_coercion_catalog(lab,node) for node in (src,dst,backup)]
+                (out/(case+'-coercion-identities.json')).write_text(json.dumps(catalogs,indent=2)+'\n')
+                h.check(all(exact_coercion_catalog(c) for c in catalogs) and catalogs[0]==catalogs[1]==catalogs[2],'exact native self-cast function identity on three independent endpoints')
+            h.check(extension_oracle(lab,dst,case,history,historical,current,bounded),'exact native default tree, fixed-width padding, typmod/collation and signed integer/current history bytes')
             oid={'int2send':21,'int8send':20,'bpcharsend':1042,'varcharsend':1043}[CASES[case][1]]
             h.check([int.from_bytes(missing[i:i+4],'big',signed=True) for i in range(0,24,4)]==[1,0,oid,1,1,len(missing)-24] and
                 all(r[2]==historical for r in old if r[2] is not None),'exact native missing array shape and all old non-NULL binary cells')
@@ -125,7 +135,7 @@ def one(h,case,root,driver,out):
             sp,tp,rp=(stack.enter_context(h.relay_endpoint('PostgreSql',node,h.NETS[0])) for node in (src,dst,backup));assert len({sp,tp,rp})==3
             params={'source':h.connection('PostgreSql',sp,'dbcmp_reader',h.READ),'target':h.connection('PostgreSql',tp,'dbcmp_reader',h.READ),
                 'restore':h.connection('PostgreSql',rp,'dbcmp_reader',h.READ),'owner':h.connection('PostgreSql',tp,OWNER,h.WRITE),'nonce':lab.nonce,'table':case}
-            result=subprocess.run([str(h.DOTNET),str(driver),'--broad-null-fill-native-lab'],input=json.dumps(params)+'\n',cwd=root,text=True,capture_output=True,timeout=390)
+            result=subprocess.run([str(h.DOTNET),str(driver),'--broad-null-fill-native-lab'],input=json.dumps(params)+'\n',cwd=root,text=True,capture_output=True,timeout=390,env={**os.environ,'BLUEGATE_PG_BOUNDED_CHAR_DEFAULT_NATIVE_PROOF':'1' if bounded else '0'})
             safe=result.stdout+'\n'+result.stderr
             for secret in (h.READ,h.WRITE,h.PASSWORD,lab.nonce,*lab.markers):safe=safe.replace(secret,'[redacted]')
             log=out/(case+'-fill-native.log');log.write_text(safe);print(safe,flush=True)
@@ -136,7 +146,7 @@ def one(h,case,root,driver,out):
         h.check(exact_fill_attribute_revision(history,now),
             'exact native default OID/tree/generation, stable attoptions and old missing history retained; attnotnull and actual xmin/ctid revised')
         if case in EXTENSION_CASES:
-            h.check(lab.sibling_revisions(dst,case)==siblings and extension_oracle(lab,dst,case,now,historical,current) and
+            h.check(lab.sibling_revisions(dst,case)==siblings and extension_oracle(lab,dst,case,now,historical,current,bounded) and
                 lab.rows(src,case)==source_binary and lab.rows(backup,case)==restore_binary,'exact sibling revisions, declared collation and independent source/restore binary evidence unchanged')
         h.check(lab.catalog(src,case)==lab.catalog(dst,case) and lab.raw_metadata(dst,case,True)==raw and
             lab.permissions(dst,case)==acl and lab.physical(dst,case)==physical,'logical compare and raw affected metadata/ACL/heap exactly preserved')
@@ -156,7 +166,7 @@ def one(h,case,root,driver,out):
         h.check(inventory(h)==before,'exact owned Docker inventory restored')
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',required=True,choices=tuple(CASES));a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',required=True,choices=tuple(CASES));p.add_argument('--bounded-coercion-proof',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated closed native NULL fill selector required')
     root=a.candidate.resolve();frozen=exact_candidate(root,a.src,'PostgreSql')
@@ -164,15 +174,16 @@ def main():
     assert next(int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:'))>=12*1024**2
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip(),'exclusive Docker slot required'
     assert len(set(a.case))==len(a.case)
+    if a.bounded_coercion_proof and not set(a.case).issubset({"bg_broad_fill_char","bg_broad_fill_varchar_bounded"}):raise SystemExit("Bounded coercion proof requires the exact two bounded character fill cases only")
     import run as h
     h.cmd(['docker','image','inspect',h.PG_IMAGE]);before=inventory(h)
     out=Path(tempfile.mkdtemp(prefix='f103-pg-broad-fill-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[]
     try:
-        for c in a.case:results.append(one(h,c,root,frozen[1],out))
+        for c in a.case:results.append(one(h,c,root,frozen[1],out,a.bounded_coercion_proof))
     finally:
         receipt={'candidateCommit':frozen[0],'src':a.src,'driverSha256':frozen[2],'providerSha256':frozen[3],'fixtureSha256':sha(Path(__file__)),
             'results':results,'inventoryUnchanged':inventory(h)==before,'sourceAndBuildUnchanged':exact_candidate(root,a.src,'PostgreSql')==frozen,
-            'scope':'Closed native NULL fill and independent logical/physical reference only, not Web admission'}
+            'mode':'bounded-coercion-native-proof' if a.bounded_coercion_proof else 'singleton-only-proof','scope':'Closed native NULL fill and independent logical/physical reference only, not Web admission'}
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==len(a.case) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 

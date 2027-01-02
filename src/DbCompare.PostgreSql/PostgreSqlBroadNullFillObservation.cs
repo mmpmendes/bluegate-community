@@ -207,13 +207,13 @@ WHERE n.nspname=@schema AND t.relname=@table AND a.attname=@column
         L.BoundDefault? current=null;
         if(defaultOid>0)
         {
-            if(tree is null||expression is null||defaultSha is null||L.Normalize(type,tree) is not {} literal)return null;
+            if(tree is null||expression is null||defaultSha is null||await NormalizeObservedBroadDefault(db,tx,column,type,tree,ct) is not {} normalized)return null;
             // Only our own closed, escaped literal is evaluated, never the
             // original deparse/AST string. Native send confirms cast semantics.
-            await using var cmd=new NpgsqlCommand("SELECT "+declaration.SendSql+"("+literal.Sql+")",db,tx){CommandTimeout=10};
+            await using var cmd=new NpgsqlCommand("SELECT "+declaration.SendSql+"("+normalized.Literal.Sql+")",db,tx){CommandTimeout=10};
             if(await cmd.ExecuteScalarAsync(ct) is not byte[] actual)return null;
             var measured=Convert.ToHexString(actual).ToLowerInvariant();
-            current=L.Bind(type,new L.NativeDefault(defaultOid,tree,expression,measured,defaultSha));if(current is null)return null;
+            current=L.Bind(type,new L.NativeDefault(defaultOid,tree,expression,measured,defaultSha,normalized.CoercionEvidence));if(current is null)return null;
         }
         else if(tree is not null||expression is not null||defaultSha is not null)return null;
         return new(column,relation,ordinal,nullable,version,type,current,rawHistory,attrSha,
