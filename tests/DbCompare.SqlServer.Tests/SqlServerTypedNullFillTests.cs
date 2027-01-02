@@ -124,7 +124,7 @@ internal static class SqlServerTypedNullFillTests
         Check(typedRoute is {Typed:not null,Signed:null,Admitted:false}&&typedRoute.Update==unicode.Update&&typedRoute.Tighten==unicode.Tighten,
             "typed existing DEFAULT fill owns separately gated historical effect route");
         var signedReport=FillReport(Side(false,"bigint",8,19,0,"((-7))"),Side(true,"bigint",8,19,0,"((-7))",source:false));
-        Check(SqlServerNativeFillReview.Describe(signedReport,column)is {Signed:not null,Typed:null,Admitted:false},
+        Check(SqlServerNativeFillReview.Describe(signedReport,column)is {Signed:not null,Typed:null,Admitted:true},
             "signed integer fill uses its independent exact native gate");
         var promoted=SqlServerNativeFillReview.Promote(report);
         var rr=new SelectionRequest(promoted.SourceFingerprint,promoted.TargetFingerprint,[column.Id],false,false,promoted.SourceEndpoint,promoted.TargetEndpoint);

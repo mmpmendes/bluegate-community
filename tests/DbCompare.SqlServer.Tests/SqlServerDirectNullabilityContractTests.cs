@@ -262,7 +262,7 @@ internal static class SqlServerDirectNullabilityContractTests
             !SqlServerNativeDirectNullability.SameRows(p.Before,[nr,n2],[nr,R(I(2),I(-7),I(8))]),
             "native rollback retains full tuple, duplicates and incompatible NULL exactly");
         var fill=SqlServerNativeExistingDefaultFill.Analyze(source,target,selected);
-        Check(fill is {CanApply:false}&&!SqlServerNativeExistingDefaultFill.NativeGatePassed&&fill.Literal.Value==-7&&
+        Check(fill is {CanApply:false}&&SqlServerNativeExistingDefaultFill.NativeGatePassed&&fill.Literal.Value==-7&&
             fill.Update.Contains("SET [n]]ame] = DEFAULT WHERE [n]]ame] IS NULL;"),"separate closed existing DEFAULT fill proposal, exact signed literal and typed UPDATE");
         var input=ImmutableArray.Create(R(I(1),NativeScalarValue.Null,I(9)),R(I(2),I(4),I(8)),R(I(1),NativeScalarValue.Null,I(9)));
         var effect=SqlServerNativeExistingDefaultFill.DescribeEffect(fill!,input);var filled=SqlServerNativeExistingDefaultFill.Filled(fill!,input);

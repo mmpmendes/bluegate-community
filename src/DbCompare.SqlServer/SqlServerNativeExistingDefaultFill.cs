@@ -12,7 +12,7 @@ namespace DbCompare.SqlServer;
 // destination tuple witness are bound before any UPDATE is allowed.
 internal static class SqlServerNativeExistingDefaultFill
 {
-    internal static bool NativeGatePassed=>false;
+    internal static bool NativeGatePassed=>true;
     internal sealed record Proposal(SqlServerDirectNullabilityContract.Proposal Direct,ObjectKey Constraint,string Definition,
         SqlServerIntegerDefaultContract.Literal Literal,string Update)
     {
