@@ -34,7 +34,7 @@ internal static class SqlServerNativeExistingDefaultFill
     internal sealed class Witness(Review review,SqlConnection writer,SqlTransaction transaction)
     {
         internal Review Review{get;}=review;internal SqlConnection Writer{get;}=writer;internal SqlTransaction Transaction{get;}=transaction;
-        internal bool Updated{get;set;}internal SqlServerNativeDirectNullability.Side? Verified{get;set;}
+        internal bool Updated{get;set;}internal string? UpdatedPhysicalInventory{get;set;}internal SqlServerNativeDirectNullability.Side? Verified{get;set;}
     }
     static string Q(string x)=>"["+x.Replace("]","]]",StringComparison.Ordinal)+"]";
     static string? S(JsonNode? n,string k)=>n?[k]?.GetValue<string>();
@@ -116,7 +116,7 @@ WHERE d.parent_object_id=@table AND CONVERT(varbinary(256),d.name)=CONVERT(varbi
             Source=se,Target=te,p.Literal,p.Update,p.Tighten,Effect=effect}));
         return new(p,native,se,te,rows,effect,digest);
     }
-    static async Task<SqlServerNativeDirectNullability.Side> Boundary(Review r,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,bool post,CancellationToken token)
+    static async Task<SqlServerNativeDirectNullability.Side> Boundary(Review r,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,bool post,CancellationToken token,bool updated=false)
     {
         var p=r.Proposal.Direct;
         Need(src!=writer&&st.Connection==src&&wt.Connection==writer&&wt.IsolationLevel==IsolationLevel.Serializable,"native_fill_transaction");
@@ -127,7 +127,8 @@ WHERE d.parent_object_id=@table AND CONVERT(varbinary(256),d.name)=CONVERT(varbi
         Need(b is not null,"native_fill_boundary_target_unobserved");
         Need(SqlServerNativeDirectNullability.Same(r.Native.Source,a),"native_fill_boundary_source_changed");
         Need(SqlServerDirectNullabilityContract.WriterMatches(r.Native.Contract,b!.Acl,post),"native_fill_boundary_writer_mismatch");
-        Need(post?SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,r.Native.Target.PhysicalInventory,b.PhysicalInventory):r.Native.Target.PhysicalInventory==b.PhysicalInventory,
+        Need(post?SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,r.Native.Target.PhysicalInventory,b.PhysicalInventory):
+            updated?SqlServerNativeDirectNullability.PhysicalAfterExistingFillUpdate(p,r.Native.Target.PhysicalInventory,b.PhysicalInventory):r.Native.Target.PhysicalInventory==b.PhysicalInventory,
             post?"native_fill_boundary_post_physical_"+SqlServerNativeDirectNullability.PhysicalAfterMismatch(p,r.Native.Target.PhysicalInventory,b.PhysicalInventory):"native_fill_boundary_pre_physical");
         Need(await ReadDefault(src,st,r.Proposal,a!,token)==r.Source&&await ReadDefault(writer,wt,r.Proposal,b!,token)==r.Target,"native_fill_association");return b!;
     }
@@ -143,19 +144,23 @@ WHERE d.parent_object_id=@table AND CONVERT(varbinary(256),d.name)=CONVERT(varbi
         Need(w.Review==r&&w.Writer==writer&&w.Transaction==wt&&!w.Updated&&affected==r.Effect.NullCount,"native_fill_count");
         var p=r.Proposal.Direct;var rows=await SqlServerNativeDirectNullability.Rows(writer,wt,p,false,true,token);
         Need(SqlServerNativeDirectNullability.SameRows(p.Before,Filled(r.Proposal,r.Rows),rows),"native_fill_values");
-        await Boundary(r,src,st,writer,wt,false,token);w.Updated=true;
+        w.UpdatedPhysicalInventory=(await Boundary(r,src,st,writer,wt,false,token,updated:true)).PhysicalInventory;w.Updated=true;
     }
     internal static async Task VerifyAfter(Review r,Witness w,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
     {
         Need(w.Review==r&&w.Writer==writer&&w.Transaction==wt&&w.Updated&&w.Verified is null,"native_fill_witness");
         var p=r.Proposal.Direct;var rows=await SqlServerNativeDirectNullability.Rows(writer,wt,p,true,true,token);
         Need(SqlServerNativeDirectNullability.SameRows(p.After,Filled(r.Proposal,r.Rows),rows),"native_fill_values");
-        w.Verified=await Boundary(r,src,st,writer,wt,true,token);
+        var verified=await Boundary(r,src,st,writer,wt,true,token);
+        Need(w.UpdatedPhysicalInventory is not null&&SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,w.UpdatedPhysicalInventory,verified.PhysicalInventory),"native_fill_statistics_after_update");
+        w.Verified=verified;
     }
     internal static async Task VerifyRolledBack(Review r,Witness w,SqlConnection read,SqlTransaction tx,CancellationToken token)
     {
         var p=r.Proposal.Direct;var side=await SqlServerNativeDirectNullability.Read(read,tx,p,r.Native.TargetCatalog,p.Before,token,fillStatistics:true);
-        Need(w.Review==r&&w.Verified is not null&&side is not null&&SqlServerNativeDirectNullability.Same(r.Native.Target,side)&&
+        Need(w.Review==r&&w.Verified is not null&&side is not null&&w.UpdatedPhysicalInventory is not null&&
+            SqlServerNativeDirectNullability.PhysicalAfterExistingFillRollback(p,r.Native.Target.PhysicalInventory,w.UpdatedPhysicalInventory,side.PhysicalInventory)&&
+            SqlServerNativeDirectNullability.Same(r.Native.Target,side with{PhysicalInventory=r.Native.Target.PhysicalInventory})&&
             await ReadDefault(read,tx,r.Proposal,side!,token)==r.Target&&SqlServerNativeDirectNullability.SameRows(p.Before,r.Rows,
                 await SqlServerNativeDirectNullability.Rows(read,tx,p,false,false,token)),"native_fill_rollback");
     }

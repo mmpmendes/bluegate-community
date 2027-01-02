@@ -162,10 +162,13 @@ SELECT ISNULL((SELECT s.stats_id,s.name,s.auto_created,s.user_created,s.no_recom
         }
         catch(Exception e) when(e is System.Text.Json.JsonException or InvalidOperationException or ArgumentException){return false;}
     }
-    // Independent SQL Server 2022 native rollback reference shows ALTER of
-    // the selected column may drop its automatic, non-index single-column
-    // statistic. Nothing else is optional, and no DROP STATISTICS is issued.
-    internal static bool PhysicalAfterExistingFill(SqlServerDirectNullabilityContract.Proposal p,string before,string after)
+    // Independent SQL Server 2022 references establish that UPDATE may
+    // create one automatic statistic and ALTER may invalidate it. Permit
+    // only the native, single selected-column, non-index/user profile.
+    // No application-issued CREATE/DROP STATISTICS, no changes to any
+    // other native inventory, and no normalization of unrelated columns.
+    private static bool FillStatisticsTransition(SqlServerDirectNullabilityContract.Proposal p,string before,string after,
+        bool allowCreate,bool allowDrop,bool changedNullability)
     {
         try
         {
@@ -173,24 +176,41 @@ SELECT ISNULL((SELECT s.stats_id,s.name,s.auto_created,s.user_created,s.no_recom
             if(a is not {Length:8}||b is not {Length:8})return false;
             var ordinal=p.Before.Single(c=>c.Key==p.Column).Ordinal;
             var prior=JsonNode.Parse(a[7])!.AsArray();var current=JsonNode.Parse(b[7])!.AsArray();
-            // All rows must have complete observed native column and index evidence.
             bool Complete(JsonNode? n)=>n is JsonObject&&n["stats_id"]?.GetValue<int>()>0&&n["name"]?.GetValue<string>() is {Length:>0}&&
                 n["auto_created"]?.GetValue<bool>() is not null&&n["user_created"]?.GetValue<bool>() is not null&&
                 n["no_recompute"]?.GetValue<bool>() is not null&&n["has_filter"]?.GetValue<bool>() is not null&&
                 n["index_backed"]?.GetValue<bool>() is not null&&n["stats_columns"] is JsonArray {Count:>0} columns&&
                 columns.All(c=>c?["stats_column_id"]?.GetValue<int>()>0&&c?["column_id"]?.GetValue<int>()>0);
+            bool SelectedAuto(JsonNode? n)=>n?["auto_created"]?.GetValue<bool>()==true&&n["user_created"]?.GetValue<bool>()==false&&
+                n["no_recompute"]?.GetValue<bool>()==false&&n["has_filter"]?.GetValue<bool>()==false&&n["index_backed"]?.GetValue<bool>()==false&&
+                n["stats_columns"] is JsonArray {Count:1} c&&c[0]?["stats_column_id"]?.GetValue<int>()==1&&c[0]?["column_id"]?.GetValue<int>()==ordinal;
             if(!prior.All(Complete)||!current.All(Complete))return false;
             var old=prior.ToDictionary(n=>n!["stats_id"]!.GetValue<int>());var live=current.ToDictionary(n=>n!["stats_id"]!.GetValue<int>());
-            if(live.Any(x=>!old.TryGetValue(x.Key,out var previous)||!JsonNode.DeepEquals(previous,x.Value)))return false;
-            foreach(var x in old.Where(x=>!live.ContainsKey(x.Key)))
-            {
-                var n=x.Value!;
-                if(n["auto_created"]?.GetValue<bool>()!=true||n["user_created"]?.GetValue<bool>()!=false||
-                    n["no_recompute"]?.GetValue<bool>()!=false||n["has_filter"]?.GetValue<bool>()!=false||n["index_backed"]?.GetValue<bool>()!=false||
-                    n["stats_columns"] is not JsonArray {Count:1} c||c[0]?["stats_column_id"]?.GetValue<int>()!=1||c[0]?["column_id"]?.GetValue<int>()!=ordinal)return false;
-            }
+            if(live.Any(x=>old.TryGetValue(x.Key,out var previous)&&!JsonNode.DeepEquals(previous,x.Value)))return false;
+            var created=live.Where(x=>!old.ContainsKey(x.Key)).ToArray();var deleted=old.Where(x=>!live.ContainsKey(x.Key)).ToArray();
+            if(created.Length>1||deleted.Length>1||created.Any(x=>!allowCreate||!SelectedAuto(x.Value))||
+                deleted.Any(x=>!allowDrop||!SelectedAuto(x.Value)))return false;
             b[7]=a[7];
-            return PhysicalAfter(p,before,ModelJson.Serialize(b));
+            return changedNullability?PhysicalAfter(p,before,ModelJson.Serialize(b)):a.SequenceEqual(b);
+        }
+        catch(Exception e) when(e is System.Text.Json.JsonException or InvalidOperationException or ArgumentException){return false;}
+    }
+    internal static bool PhysicalAfterExistingFillUpdate(SqlServerDirectNullabilityContract.Proposal p,string before,string after)=>
+        FillStatisticsTransition(p,before,after,true,false,false);
+    internal static bool PhysicalAfterExistingFill(SqlServerDirectNullabilityContract.Proposal p,string before,string after)=>
+        FillStatisticsTransition(p,before,after,false,true,true);
+    // SQL Server can retain a newly created optimizer statistic even when
+    // the whole UPDATE + ALTER transaction has rolled back. Require it to be
+    // the same statistic actually observed in that fill transaction.
+    internal static bool PhysicalAfterExistingFillRollback(SqlServerDirectNullabilityContract.Proposal p,string before,string updated,string actual)
+    {
+        if(!PhysicalAfterExistingFillUpdate(p,before,updated)||!PhysicalAfterExistingFillUpdate(p,before,actual))return false;
+        try
+        {
+            var u=System.Text.Json.JsonSerializer.Deserialize<string[]>(updated)!;
+            var a=System.Text.Json.JsonSerializer.Deserialize<string[]>(actual)!;
+            var expected=JsonNode.Parse(u[7])!.AsArray();var returned=JsonNode.Parse(a[7])!.AsArray();
+            return returned.All(n=>expected.Any(e=>JsonNode.DeepEquals(n,e)));
         }
         catch(Exception e) when(e is System.Text.Json.JsonException or InvalidOperationException or ArgumentException){return false;}
     }

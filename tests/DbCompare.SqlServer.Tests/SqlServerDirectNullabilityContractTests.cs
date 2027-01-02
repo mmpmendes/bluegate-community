@@ -245,6 +245,18 @@ internal static class SqlServerDirectNullabilityContractTests
             !SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,WithStats(true,new {stats_id=4,name="s4",auto_created=true}),WithStats(false))&&
             !SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,WithStats(true,ownStat),WithStats(true)),
             "new, incompletely observed statistics and missing nullability change refused");
+        var noAuto=WithStats(true,indexStat,otherStat);var updatedAuto=WithStats(true,indexStat,ownStat,otherStat);
+        Check(SqlServerNativeDirectNullability.PhysicalAfterExistingFillUpdate(p,noAuto,updatedAuto)&&
+            SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,updatedAuto,WithStats(false,indexStat,otherStat)),
+            "fill UPDATE may create the selected automatic statistic which ALTER natively invalidates");
+        Check(!SqlServerNativeDirectNullability.PhysicalAfterExistingFillUpdate(p,noAuto,WithStats(true,indexStat,otherStat,Stat(7,3)))&&
+            !SqlServerNativeDirectNullability.PhysicalAfterExistingFillUpdate(p,noAuto,WithStats(true,indexStat))&&
+            !SqlServerNativeDirectNullability.PhysicalAfterExistingFillUpdate(p,noAuto,WithStats(true,indexStat,otherStat,ownStat,Stat(7,2))),
+            "fill UPDATE refuses new unrelated statistics, deletion or multiple new statistics");
+        Check(SqlServerNativeDirectNullability.PhysicalAfterExistingFillRollback(p,noAuto,updatedAuto,updatedAuto)&&
+            SqlServerNativeDirectNullability.PhysicalAfterExistingFillRollback(p,noAuto,updatedAuto,noAuto)&&
+            !SqlServerNativeDirectNullability.PhysicalAfterExistingFillRollback(p,noAuto,updatedAuto,WithStats(true,indexStat,otherStat,Stat(8,2))),
+            "rollback permits only exact optimizer statistic already observed inside the fill transaction");
         var nr=R(I(1),I(-7),I(9));var n2=R(I(2),NativeScalarValue.Null,I(8));
         Check(SqlServerNativeDirectNullability.SameRows(p.Before,[nr,n2,nr],[nr,nr,n2])&&
             !SqlServerNativeDirectNullability.SameRows(p.Before,[nr,n2],[nr,R(I(2),I(-7),I(8))]),

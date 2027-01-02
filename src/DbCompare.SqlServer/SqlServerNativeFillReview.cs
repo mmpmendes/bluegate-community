@@ -160,7 +160,7 @@ internal sealed class SqlServerNativeFillExecution(SqlServerNativeFillReview.Bou
     internal string Effect=>"Preencher exatamente "+NullCount.ToString(CultureInfo.InvariantCulture)+" de "+Rows.ToString(CultureInfo.InvariantCulture)+
         " linhas existentes do destino em "+Column.DisplayName+" com o DEFAULT nativo revisto "+bound.Candidate.Literal+
         "; manter os restantes valores. Depois, aplicar NOT NULL."+
-        (bound.Signed is not null?" O motor pode invalidar estatísticas automáticas exclusivamente da coluna selecionada; não são removidas estatísticas de utilizador, índices ou outras colunas.":"")+
+        (bound.Signed is not null?" O motor pode criar ou invalidar estatísticas automáticas exclusivamente da coluna selecionada; uma estatística automática criada pelo otimizador pode persistir mesmo após rollback. Estatísticas de utilizador, índices e outras colunas mantêm-se intactos.":"")+
         " Efeito SHA-256: "+EffectSha256+".";
     internal bool Accepts(string? effect,bool confirmed)=>confirmed&&effect==Effect&&NullCount>0&&Rows>=NullCount&&bound.Candidate.Admitted;
     internal bool MatchesPlan(ExportPlan p)=>SqlServerNativeFillReview.Matches(bound,p);
