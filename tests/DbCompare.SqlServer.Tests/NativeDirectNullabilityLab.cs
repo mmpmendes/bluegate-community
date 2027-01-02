@@ -81,6 +81,12 @@ internal static class NativeDirectNullabilityLab
                 Console.WriteLine("DIAG nativeSource="+(left is not null)+" nativeTarget="+(right is not null));
                 var bound=SqlServerDirectNullabilityContract.Bind(report,request,column,left?.Acl,right?.Acl);
                 Console.WriteLine("DIAG bound="+(bound is not null)+" targetOwner="+(right?.Acl.ActualOwnerReference==true));
+                var delta=report.Differences.SingleOrDefault(x=>x.Key==column);
+                Console.WriteLine("DIAG directCandidate="+(SqlServerNativeNullabilityReview.Candidate(report.Source,report.Target,column)is not null)+
+                    " delta="+(delta is not null)+" dependencies="+(delta?.Dependencies.Length??-1)+" dataLoss="+(delta?.Risks.Contains(Risk.PossibleDataLoss)==true)+
+                    " sourceDefinition="+(delta?.SourceDefinition==report.Source.Objects.Single(x=>x.Key==column).Definition)+" sourceSql="+(delta?.SourceDefinition==proposal.Sql)+
+                    " targetDefinition="+(delta?.TargetDefinition==report.Target.Objects.Single(x=>x.Key==column).Definition)+
+                    " legacy="+SqlServerNullabilityExport.Build(report.Source,report.Target,_=>"-- legacy").ContainsKey(column.Id));
             }
         }
         Need(!SqlServerNativeDirectNullability.NativeGatePassed&&review is not null&&review.Contract.CanApply==false,"closed_native_nullability_review_required");
