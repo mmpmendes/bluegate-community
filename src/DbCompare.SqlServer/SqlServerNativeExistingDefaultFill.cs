@@ -122,10 +122,13 @@ WHERE d.parent_object_id=@table AND CONVERT(varbinary(256),d.name)=CONVERT(varbi
         Need(src!=writer&&st.Connection==src&&wt.Connection==writer&&wt.IsolationLevel==IsolationLevel.Serializable,"native_fill_transaction");
         var a=await SqlServerNativeDirectNullability.Read(src,st,p,r.Native.SourceCatalog,p.After,token);
         var b=await SqlServerNativeDirectNullability.Read(writer,wt,p,post?p.ExpectedTarget:r.Native.TargetCatalog,post?p.After:p.Before,token);
-        Need(a is not null&&b is not null&&SqlServerNativeDirectNullability.Same(r.Native.Source,a)&&
-            SqlServerDirectNullabilityContract.WriterMatches(r.Native.Contract,b.Acl,post)&&
-            (post?SqlServerNativeDirectNullability.PhysicalAfter(p,r.Native.Target.PhysicalInventory,b.PhysicalInventory):r.Native.Target.PhysicalInventory==b.PhysicalInventory),
-            "native_fill_boundary");
+        // Distinguish the failed proof without logging any catalogue data.
+        Need(a is not null,"native_fill_boundary_source_unobserved");
+        Need(b is not null,"native_fill_boundary_target_unobserved");
+        Need(SqlServerNativeDirectNullability.Same(r.Native.Source,a),"native_fill_boundary_source_changed");
+        Need(SqlServerDirectNullabilityContract.WriterMatches(r.Native.Contract,b!.Acl,post),"native_fill_boundary_writer_mismatch");
+        Need(post?SqlServerNativeDirectNullability.PhysicalAfter(p,r.Native.Target.PhysicalInventory,b.PhysicalInventory):r.Native.Target.PhysicalInventory==b.PhysicalInventory,
+            post?"native_fill_boundary_post_physical":"native_fill_boundary_pre_physical");
         Need(await ReadDefault(src,st,r.Proposal,a!,token)==r.Source&&await ReadDefault(writer,wt,r.Proposal,b!,token)==r.Target,"native_fill_association");return b!;
     }
     internal static async Task<Witness> VerifyBefore(Review r,Consent consent,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
