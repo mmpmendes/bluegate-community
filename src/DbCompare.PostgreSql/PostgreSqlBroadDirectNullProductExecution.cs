@@ -55,7 +55,7 @@ public sealed partial class PostgreSqlAdapter
         Endpoint source,Endpoint target,Endpoint writer,CancellationToken ct)
     {
         bool sent=false;
-        if(!BroadDirectNullProductWebQualified||!review.Consume()||approval.Hash!=review.Hash||!approval.Reviewed||!approval.BackupConfirmed||!approval.MaintenanceConfirmed)
+        if(!BroadDirectNullProductWebQualified||!BroadDirectNullAdmittedFamily(review.Target.Scope.Native.Columns.Single(c=>c.Key==review.Target.Scope.Selected).Declaration.Canonical)||!review.Consume()||approval.Hash!=review.Hash||!approval.Reviewed||!approval.BackupConfirmed||!approval.MaintenanceConfirmed)
             return new("rejected","pg_broad_direct_consumed_or_confirmation");
         try
         {

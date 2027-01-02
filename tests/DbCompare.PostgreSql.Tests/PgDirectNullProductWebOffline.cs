@@ -33,6 +33,8 @@ internal static class PgDirectNullProductWebOffline
             Check(A.DirectNullProductCandidate(report,diff with{SourceDefinition=Col("payload",2,type,storage,tightening,"7").Definition}) is null,
                 "changed DEFAULT cannot be direct NULL "+type);
         }
-        Check(A.DirectNullProductWebQualified&&!A.BroadDirectNullProductWebQualified,"native basic direct cohort admitted; broad direct gate independently closed");
+        Check(A.DirectNullProductWebQualified&&A.BroadDirectNullProductWebQualified,"native basic and proved broad direct cohorts independently admitted");
+        Check(A.BroadDirectNullAdmittedFamily("uuid")&&A.BroadDirectNullAdmittedFamily("numeric(8,-2)")&&A.BroadDirectNullAdmittedFamily("numeric")&&
+            !A.BroadDirectNullAdmittedFamily("character(12)")&&!A.BroadDirectNullAdmittedFamily("smallint")&&!A.BroadDirectNullAdmittedFamily("character varying"),"broad gate restricted to independently proved selected type families");
     }
 }

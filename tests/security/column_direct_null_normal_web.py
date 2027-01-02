@@ -303,6 +303,10 @@ def pg_exercise(api,lab,cases,module,names,mode,bridge,source,restored,backup,re
                 api.compare('ddl');h.check(find(api,lab,n)['state']=='Equal','fresh normal direct NULL comparison equal')
                 after=lab.selected_native(dst,n)
                 h.check(after.split('|')[0]==('t' if tight else 'f') and native.split('|')[0]!=after.split('|')[0],'native attnotnull changed exact direction')
+                if module is PF and not legacy:
+                    old_rev,new_rev=native.split('|'),after.split('|')
+                    h.check(len(old_rev)==len(new_rev)==4 and old_rev[1]==new_rev[1] and old_rev[2]!=new_rev[2] and old_rev[3]!=new_rev[3],
+                        'native stable attoptions and independently revised xmin/ctid')
                 h.check(lab.catalog(src,n)==lab.catalog(dst,n) and pg_values(lab,dst,n,module is PF and not legacy)==old and lab.raw_affected(dst,n,True)==raw and lab.permissions(dst,n)==acl and lab.physical(dst,n)==physical,'native complete values, physical heap, other metadata and ACL exactly preserved')
                 q=f'INSERT INTO {lab.qname(n)}(n) VALUES (NULL);' if legacy else f'INSERT INTO {lab.qname(n)}(n,sentinel,flag) VALUES(NULL,9191,true);'
                 if tight:lab.reject(dst,q,OWNER,'null value')

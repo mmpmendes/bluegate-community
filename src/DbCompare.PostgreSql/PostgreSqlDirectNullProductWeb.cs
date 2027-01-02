@@ -12,7 +12,9 @@ public sealed partial class PostgreSqlAdapter
     private const string DirectNullProductGranularity="Independent PostgreSQL direct nullability (typed review)";
     private static readonly ConditionalWeakTable<ExportPlan,DirectNullProductWebExecution> DirectNullProductPlans=new();
     public static bool DirectNullProductWebQualified=>true;
-    public static bool BroadDirectNullProductWebQualified=>false;
+    public static bool BroadDirectNullProductWebQualified=>true;
+    internal static bool BroadDirectNullAdmittedFamily(string type)=>type is "uuid" or "bytea" or "date" or "numeric"||
+        ScalarWidenNumericDeclaration(type) is not null||ScalarWidenTemporalDeclaration(type) is not null||ScalarWidenVarcharLength(type,out _);
     // The first typed basic observer proves only these native declaration
     // shapes. Other recognized families must use the broad native observer,
     // never be promoted by the basic route's gate.
@@ -20,10 +22,10 @@ public sealed partial class PostgreSqlAdapter
     internal static bool BasicDirectNullAdmittedFamily(string type)=>type is "integer" or "bigint" or "boolean" or "text";
     private static bool NullProductQualified(bool broad,ComparisonReport report,ObjectKey selected)
     {
-        if(broad)return BroadDirectNullProductWebQualified;
-        if(!DirectNullProductWebQualified)return false;
         var obj=report.Source.Objects.SingleOrDefault(o=>o.Key==selected);
-        return obj is not null&&BasicDirectNullAdmittedFamily(Parse<ColumnDef>(obj.Definition).Type);
+        if(obj is null)return false;
+        var type=Parse<ColumnDef>(obj.Definition).Type;
+        return broad?BroadDirectNullProductWebQualified&&BroadDirectNullAdmittedFamily(type):DirectNullProductWebQualified&&BasicDirectNullAdmittedFamily(type);
     }
     private static bool NullProductBasicType(string type)=>
         type is "smallint" or "integer" or "bigint" or "boolean" or "uuid" or "text" or "character varying"||
