@@ -222,6 +222,29 @@ internal static class SqlServerDirectNullabilityContractTests
             !SqlServerNativeDirectNullability.PhysicalAfter(p,Inventory(true),Inventory(false,drift:true))&&
             !SqlServerNativeDirectNullability.PhysicalAfter(p,Inventory(true),Inventory(true)),
             "native component physical or unrelated column drift refused");
+        string WithStats(bool nullable,params object[] rows)
+        {
+            var inv=System.Text.Json.JsonSerializer.Deserialize<string[]>(Inventory(nullable))!;
+            inv[7]=ModelJson.Serialize(rows);
+            return ModelJson.Serialize(inv);
+        }
+        object Stat(int id,int col,bool automatic=true,bool user=false,bool indexed=false,bool filtered=false,bool noRecompute=false)=>
+            new {stats_id=id,name="s"+id,auto_created=automatic,user_created=user,no_recompute=noRecompute,has_filter=filtered,
+                index_backed=indexed,stats_columns=new[]{new {stats_column_id=1,column_id=col}}};
+        var ownStat=Stat(4,2);var indexStat=Stat(2,3,false,false,true);var otherStat=Stat(5,3);
+        Check(SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,WithStats(true,ownStat,indexStat,otherStat),WithStats(false,indexStat,otherStat))&&
+            !SqlServerNativeDirectNullability.PhysicalAfter(p,WithStats(true,ownStat,indexStat,otherStat),WithStats(false,indexStat,otherStat)),
+            "existing DEFAULT fill alone allows native drop of selected automatic single-column statistics");
+        Check(!SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,WithStats(true,ownStat,indexStat,otherStat),WithStats(false,indexStat))&&
+            !SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,WithStats(true,ownStat,indexStat),WithStats(false,ownStat))&&
+            !SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,WithStats(true,Stat(4,2,false,true)),WithStats(false))&&
+            !SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,WithStats(true,Stat(4,2,true,false,false,true)),WithStats(false))&&
+            !SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,WithStats(true,Stat(4,2,true,false,false,false,true)),WithStats(false)),
+            "unrelated, index-backed, user-created, filtered or no-recompute statistics preserved");
+        Check(!SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,WithStats(true,ownStat),WithStats(false,Stat(6,2)))&&
+            !SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,WithStats(true,new {stats_id=4,name="s4",auto_created=true}),WithStats(false))&&
+            !SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,WithStats(true,ownStat),WithStats(true)),
+            "new, incompletely observed statistics and missing nullability change refused");
         var nr=R(I(1),I(-7),I(9));var n2=R(I(2),NativeScalarValue.Null,I(8));
         Check(SqlServerNativeDirectNullability.SameRows(p.Before,[nr,n2,nr],[nr,nr,n2])&&
             !SqlServerNativeDirectNullability.SameRows(p.Before,[nr,n2],[nr,R(I(2),I(-7),I(8))]),

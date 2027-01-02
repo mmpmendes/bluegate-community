@@ -104,13 +104,13 @@ WHERE d.parent_object_id=@table AND CONVERT(varbinary(256),d.name)=CONVERT(varbi
         SqlConnection dst,SqlTransaction dt,CancellationToken token)
     {
         var p=Analyze(report.Source,report.Target,column);if(p is null||src==dst)return null;
-        var a=await SqlServerNativeDirectNullability.Read(src,st,p.Direct,report.Source,p.Direct.After,token);
-        var b=await SqlServerNativeDirectNullability.Read(dst,dt,p.Direct,report.Target,p.Direct.Before,token);
+        var a=await SqlServerNativeDirectNullability.Read(src,st,p.Direct,report.Source,p.Direct.After,token,fillStatistics:true);
+        var b=await SqlServerNativeDirectNullability.Read(dst,dt,p.Direct,report.Target,p.Direct.Before,token,fillStatistics:true);
         var contract=SqlServerDirectNullabilityContract.BindForFill(report,request,column,a?.Acl,b?.Acl);
         if(contract is null||a is null||b is null)return null;
         var se=await ReadDefault(src,st,p,a,token);var te=await ReadDefault(dst,dt,p,b,token);if(se is null||te is null)return null;
         var rows=await SqlServerNativeDirectNullability.Rows(dst,dt,p.Direct,false,false,token);var effect=DescribeEffect(p,rows);
-        if(effect is null||!SqlServerNativeDirectNullability.Same(b,await SqlServerNativeDirectNullability.Read(dst,dt,p.Direct,report.Target,p.Direct.Before,token)))return null;
+        if(effect is null||!SqlServerNativeDirectNullability.Same(b,await SqlServerNativeDirectNullability.Read(dst,dt,p.Direct,report.Target,p.Direct.Before,token,fillStatistics:true)))return null;
         var native=new SqlServerNativeDirectNullability.Review(contract,a,b,report.Source,report.Target);
         var digest=ModelJson.Hash(ModelJson.Serialize(new{Scope="sql_existing_default_fill_native_v1",Native=SqlServerNativeDirectNullability.Digest(native),
             Source=se,Target=te,p.Literal,p.Update,p.Tighten,Effect=effect}));
@@ -120,14 +120,14 @@ WHERE d.parent_object_id=@table AND CONVERT(varbinary(256),d.name)=CONVERT(varbi
     {
         var p=r.Proposal.Direct;
         Need(src!=writer&&st.Connection==src&&wt.Connection==writer&&wt.IsolationLevel==IsolationLevel.Serializable,"native_fill_transaction");
-        var a=await SqlServerNativeDirectNullability.Read(src,st,p,r.Native.SourceCatalog,p.After,token);
-        var b=await SqlServerNativeDirectNullability.Read(writer,wt,p,post?p.ExpectedTarget:r.Native.TargetCatalog,post?p.After:p.Before,token);
+        var a=await SqlServerNativeDirectNullability.Read(src,st,p,r.Native.SourceCatalog,p.After,token,fillStatistics:true);
+        var b=await SqlServerNativeDirectNullability.Read(writer,wt,p,post?p.ExpectedTarget:r.Native.TargetCatalog,post?p.After:p.Before,token,fillStatistics:true);
         // Distinguish the failed proof without logging any catalogue data.
         Need(a is not null,"native_fill_boundary_source_unobserved");
         Need(b is not null,"native_fill_boundary_target_unobserved");
         Need(SqlServerNativeDirectNullability.Same(r.Native.Source,a),"native_fill_boundary_source_changed");
         Need(SqlServerDirectNullabilityContract.WriterMatches(r.Native.Contract,b!.Acl,post),"native_fill_boundary_writer_mismatch");
-        Need(post?SqlServerNativeDirectNullability.PhysicalAfter(p,r.Native.Target.PhysicalInventory,b.PhysicalInventory):r.Native.Target.PhysicalInventory==b.PhysicalInventory,
+        Need(post?SqlServerNativeDirectNullability.PhysicalAfterExistingFill(p,r.Native.Target.PhysicalInventory,b.PhysicalInventory):r.Native.Target.PhysicalInventory==b.PhysicalInventory,
             post?"native_fill_boundary_post_physical_"+SqlServerNativeDirectNullability.PhysicalAfterMismatch(p,r.Native.Target.PhysicalInventory,b.PhysicalInventory):"native_fill_boundary_pre_physical");
         Need(await ReadDefault(src,st,r.Proposal,a!,token)==r.Source&&await ReadDefault(writer,wt,r.Proposal,b!,token)==r.Target,"native_fill_association");return b!;
     }
@@ -154,14 +154,14 @@ WHERE d.parent_object_id=@table AND CONVERT(varbinary(256),d.name)=CONVERT(varbi
     }
     internal static async Task VerifyRolledBack(Review r,Witness w,SqlConnection read,SqlTransaction tx,CancellationToken token)
     {
-        var p=r.Proposal.Direct;var side=await SqlServerNativeDirectNullability.Read(read,tx,p,r.Native.TargetCatalog,p.Before,token);
+        var p=r.Proposal.Direct;var side=await SqlServerNativeDirectNullability.Read(read,tx,p,r.Native.TargetCatalog,p.Before,token,fillStatistics:true);
         Need(w.Review==r&&w.Verified is not null&&side is not null&&SqlServerNativeDirectNullability.Same(r.Native.Target,side)&&
             await ReadDefault(read,tx,r.Proposal,side!,token)==r.Target&&SqlServerNativeDirectNullability.SameRows(p.Before,r.Rows,
                 await SqlServerNativeDirectNullability.Rows(read,tx,p,false,false,token)),"native_fill_rollback");
     }
     internal static async Task VerifyCommitted(Review r,Witness w,SqlConnection read,SqlTransaction tx,CancellationToken token)
     {
-        var p=r.Proposal.Direct;var side=await SqlServerNativeDirectNullability.Read(read,tx,p,p.ExpectedTarget,p.After,token);
+        var p=r.Proposal.Direct;var side=await SqlServerNativeDirectNullability.Read(read,tx,p,p.ExpectedTarget,p.After,token,fillStatistics:true);
         Need(w.Review==r&&w.Verified is not null&&side is not null&&w.Verified.PhysicalInventory==side.PhysicalInventory&&
             side.Acl.SecurityInventorySha256==r.Native.Target.Acl.SecurityInventorySha256&&side.Acl.PrincipalIdentitySha256==r.Native.Target.Acl.PrincipalIdentitySha256&&
             SqlServerDropExport.SameObservation(w.Verified.Acl.Physical,side.Acl.Physical)&&await ReadDefault(read,tx,r.Proposal,side!,token)==r.Target&&

@@ -52,7 +52,7 @@ internal static class SqlServerNativeDirectNullability
         return parts.Count==count?parts.ToArray():null;
     }
     internal static async Task<Side?> Read(SqlConnection db,SqlTransaction tx,SqlServerDirectNullabilityContract.Proposal proposal,
-        CatalogSnapshot expected,ImmutableArray<NativeScalarColumn> shapes,CancellationToken token)
+        CatalogSnapshot expected,ImmutableArray<NativeScalarColumn> shapes,CancellationToken token,bool fillStatistics=false)
     {
         if(tx.Connection!=db)return null;
         var scoped=await SqlServerAdapter.CapturePermissionTargetsInTransaction(db,tx,token);
@@ -61,7 +61,7 @@ internal static class SqlServerNativeDirectNullability
             !observed.Drop.DdlSafe||!observed.Drop.Objects.TryGetValue(proposal.Table.Id,out var physical))return null;
         await using var access=Query(db,tx,"SELECT CASE WHEN ("+SqlServerCatalogVisibility.CompleteMetadataQuery+")=1 AND "+
             "HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','VIEW SECURITY DEFINITION')=1 AND "+
-            string.Join(" AND ",new[]{"database_permissions","database_principals","database_role_members","tables","schemas","columns","objects","indexes","partitions","allocation_units","index_columns","stats"}.Select(n=>"HAS_PERMS_BY_NAME('sys."+n+"','OBJECT','SELECT')=1"))+" THEN 1 ELSE 0 END,"+
+            string.Join(" AND ",new[]{"database_permissions","database_principals","database_role_members","tables","schemas","columns","objects","indexes","partitions","allocation_units","index_columns","stats"}.Select(n=>"HAS_PERMS_BY_NAME('sys."+n+"','OBJECT','SELECT')=1"))+(fillStatistics?" AND HAS_PERMS_BY_NAME('sys.stats_columns','OBJECT','SELECT')=1":"")+" THEN 1 ELSE 0 END,"+
             "CASE WHEN USER_NAME()=N'dbo' AND IS_SRVROLEMEMBER('sysadmin')=0 AND SUSER_SID()=SUSER_SID(ORIGINAL_LOGIN()) AND EXISTS(SELECT 1 FROM sys.databases WHERE database_id=DB_ID() AND owner_sid=SUSER_SID(ORIGINAL_LOGIN())) THEN 1 ELSE 0 END,"+
             "CASE WHEN SUSER_SID()=SUSER_SID(ORIGINAL_LOGIN()) THEN 1 ELSE 0 END,IS_SRVROLEMEMBER('sysadmin'),IS_MEMBER('db_owner'),"+
             "HAS_PERMS_BY_NAME(NULL,NULL,'CONTROL SERVER'),HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CONTROL'),HAS_PERMS_BY_NAME(@table,'OBJECT','ALTER'),"+
@@ -104,6 +104,14 @@ SELECT ISNULL((SELECT index_id,index_column_id,column_id,key_ordinal,is_included
 FROM sys.index_columns WHERE object_id=@obj ORDER BY index_id,index_column_id FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');
 SELECT ISNULL((SELECT stats_id,name,auto_created,user_created,no_recompute,has_filter FROM sys.stats WHERE object_id=@obj ORDER BY stats_id FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');
 """);
+        if(fillStatistics)raw.CommandText=raw.CommandText.Replace(
+            "SELECT ISNULL((SELECT stats_id,name,auto_created,user_created,no_recompute,has_filter FROM sys.stats WHERE object_id=@obj ORDER BY stats_id FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');",
+            """
+SELECT ISNULL((SELECT s.stats_id,s.name,s.auto_created,s.user_created,s.no_recompute,s.has_filter,
+ CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM sys.indexes i WHERE i.object_id=s.object_id AND i.index_id=s.stats_id) THEN 1 ELSE 0 END) AS index_backed,
+ JSON_QUERY((SELECT c.stats_column_id,c.column_id FROM sys.stats_columns c WHERE c.object_id=s.object_id AND c.stats_id=s.stats_id ORDER BY c.stats_column_id FOR JSON PATH, INCLUDE_NULL_VALUES)) AS stats_columns
+ FROM sys.stats s WHERE s.object_id=@obj ORDER BY s.stats_id FOR JSON PATH, INCLUDE_NULL_VALUES),N'[]');
+""",StringComparison.Ordinal);
         raw.Parameters.Add("@obj",SqlDbType.Int).Value=physical.ObjectId;raw.Parameters.Add("@schema",SqlDbType.Int).Value=physical.SchemaId;
         var inventory=await JsonParts(raw,8,token);if(inventory is null)return null;
         var table=JsonNode.Parse(inventory[0])!.AsArray();var cols=JsonNode.Parse(inventory[1])!.AsArray();
@@ -151,6 +159,38 @@ SELECT ISNULL((SELECT stats_id,name,auto_created,user_created,no_recompute,has_f
                 next[ix]?["is_nullable"]?.GetValue<bool>()!=p.After[ix].Nullable)return false;
             old[ix]!["is_nullable"]=p.After[ix].Nullable;
             return JsonNode.DeepEquals(old,next)&&Enumerable.Range(0,8).Where(i=>i!=1).All(i=>a[i]==b[i]);
+        }
+        catch(Exception e) when(e is System.Text.Json.JsonException or InvalidOperationException or ArgumentException){return false;}
+    }
+    // Independent SQL Server 2022 native rollback reference shows ALTER of
+    // the selected column may drop its automatic, non-index single-column
+    // statistic. Nothing else is optional, and no DROP STATISTICS is issued.
+    internal static bool PhysicalAfterExistingFill(SqlServerDirectNullabilityContract.Proposal p,string before,string after)
+    {
+        try
+        {
+            var a=System.Text.Json.JsonSerializer.Deserialize<string[]>(before);var b=System.Text.Json.JsonSerializer.Deserialize<string[]>(after);
+            if(a is not {Length:8}||b is not {Length:8})return false;
+            var ordinal=p.Before.Single(c=>c.Key==p.Column).Ordinal;
+            var prior=JsonNode.Parse(a[7])!.AsArray();var current=JsonNode.Parse(b[7])!.AsArray();
+            // All rows must have complete observed native column and index evidence.
+            bool Complete(JsonNode? n)=>n is JsonObject&&n["stats_id"]?.GetValue<int>()>0&&n["name"]?.GetValue<string>() is {Length:>0}&&
+                n["auto_created"]?.GetValue<bool>() is not null&&n["user_created"]?.GetValue<bool>() is not null&&
+                n["no_recompute"]?.GetValue<bool>() is not null&&n["has_filter"]?.GetValue<bool>() is not null&&
+                n["index_backed"]?.GetValue<bool>() is not null&&n["stats_columns"] is JsonArray {Count:>0} columns&&
+                columns.All(c=>c?["stats_column_id"]?.GetValue<int>()>0&&c?["column_id"]?.GetValue<int>()>0);
+            if(!prior.All(Complete)||!current.All(Complete))return false;
+            var old=prior.ToDictionary(n=>n!["stats_id"]!.GetValue<int>());var live=current.ToDictionary(n=>n!["stats_id"]!.GetValue<int>());
+            if(live.Any(x=>!old.TryGetValue(x.Key,out var previous)||!JsonNode.DeepEquals(previous,x.Value)))return false;
+            foreach(var x in old.Where(x=>!live.ContainsKey(x.Key)))
+            {
+                var n=x.Value!;
+                if(n["auto_created"]?.GetValue<bool>()!=true||n["user_created"]?.GetValue<bool>()!=false||
+                    n["no_recompute"]?.GetValue<bool>()!=false||n["has_filter"]?.GetValue<bool>()!=false||n["index_backed"]?.GetValue<bool>()!=false||
+                    n["stats_columns"] is not JsonArray {Count:1} c||c[0]?["stats_column_id"]?.GetValue<int>()!=1||c[0]?["column_id"]?.GetValue<int>()!=ordinal)return false;
+            }
+            b[7]=a[7];
+            return PhysicalAfter(p,before,ModelJson.Serialize(b));
         }
         catch(Exception e) when(e is System.Text.Json.JsonException or InvalidOperationException or ArgumentException){return false;}
     }
