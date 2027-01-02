@@ -49,7 +49,7 @@ internal static class PgAdditionalDefaultWebPolicyTests
         var preserveIds=preserveDiffs.Select(d=>d.Id).Order(StringComparer.Ordinal).ToImmutableArray();
         var preserveRequest=new SelectionRequest(preserveSource.Fingerprint,preserveTarget.Fingerprint,preserveIds,false,false,se,te){HistoricalDefaultIntent=HistoricalDefaultIntents.PreserveNewNullableRowsAsNull};
         var preservePlan=Planning.CreatePlan(preserveReport,preserveRequest,preserveIds,"-- forged preserve history",[]) with{HistoricalDefaultRows=0,HistoricalDefaultEffectSha256=new string('a',64)};
-        Check(!PostgreSqlAdapter.PreserveHistoryDefaultWebQualified&&PostgreSqlAdapter.IsPreserveHistoryDefaultWebScope(preservePlan)&&Prepare(preservePlan,preserveReport) is null,"actual DdlApply refuses detached explicit PostgreSQL preserve plan");
+        Check(PostgreSqlAdapter.PreserveHistoryDefaultWebQualified&&PostgreSqlAdapter.IsPreserveHistoryDefaultWebScope(preservePlan)&&Prepare(preservePlan,preserveReport) is null,"actual DdlApply refuses detached explicit PostgreSQL preserve plan");
         var consent=assembly.GetType("DdlApply",true)!.GetMethod("PreserveHistoryDefaultConsentAccepted",BindingFlags.NonPublic|BindingFlags.Static)!;
         bool Accept(string? intent,string? effect,int? rows,bool yes)=>(bool)consent.Invoke(null,[null,intent,effect,rows,yes])!;
         Check(Accept(null,null,null,false)&&Accept(null,null,null,true)&&!Accept(HistoricalDefaultIntents.PreserveNewNullableRowsAsNull,new string('a',64),0,true)&&!Accept(null,null,0,true),"ordinary default consent unchanged, explicit PostgreSQL intent/count/digest cannot reach unrelated spec");

@@ -188,7 +188,7 @@ internal static class PgAdditionalDefaultOffline
             var effect=A.PreserveHistoryDefaultWebExecution.EffectDigest(d!,capturedSource,capturedTarget,preserveReport,preserveSelection);
             var changed=A.PreserveHistoryDefaultWebExecution.EffectDigest(d!,capturedSource,capturedTarget with{Read=capturedTarget.Read with{Rows=actual with{Digest=H("different actual row witness")}}},preserveReport,preserveSelection);
             var metadata=A.PreserveHistoryDefaultWebExecution.MetadataDigest(d!,capturedSource,capturedTarget,effect);
-            Check(effect!=changed&&metadata!=A.PreserveHistoryDefaultWebExecution.MetadataDigest(d!,capturedSource,capturedTarget with{Revisions=[new(1,new(9,0,1),null,null)]},effect)&&!A.PreserveHistoryDefaultWebQualified,
+            Check(effect!=changed&&metadata!=A.PreserveHistoryDefaultWebExecution.MetadataDigest(d!,capturedSource,capturedTarget with{Revisions=[new(1,new(9,0,1),null,null)]},effect)&&A.PreserveHistoryDefaultWebQualified,
                 "exact actual read-only historical row digest/count and target native revisions bound by closed explicit Web review");
             var witnessOnly=A.PreserveHistoryDefaultWitnessOnly(capturedTarget);
             Check(witnessOnly.Rows is {} retainedRows&&retainedRows.Values.IsEmpty&&retainedRows.Witness==actual.Witness&&retainedRows.Digest==actual.Digest&&

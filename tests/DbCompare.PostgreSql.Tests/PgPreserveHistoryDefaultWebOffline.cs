@@ -23,7 +23,7 @@ internal static class PgPreserveHistoryDefaultWebOffline
         {
             var r=Report(suffix);var ids=r.Differences.Select(d=>d.Id).Reverse().ToImmutableArray();var req=new SelectionRequest(r.SourceFingerprint,r.TargetFingerprint,ids,false,false,se,te){HistoricalDefaultIntent=HistoricalDefaultIntents.PreserveNewNullableRowsAsNull};
             Planning.ValidateFingerprints(r,req);
-            Check(!A.PreserveHistoryDefaultWebQualified&&ids.All(x=>A.CanChoosePreserveHistoryDefault(r,x))&&A.CanChoosePreserveHistoryDefaultSelection(r,ids),"complete explicit PG preserve-history selectable for review independently of ordinary closed route");
+            Check(A.PreserveHistoryDefaultWebQualified&&ids.All(x=>A.CanChoosePreserveHistoryDefault(r,x))&&A.CanChoosePreserveHistoryDefaultSelection(r,ids),"complete explicit PG preserve-history selectable for review independently of ordinary closed route");
             Check(!A.CanChoosePreserveHistoryDefaultSelection(r,ids.RemoveAt(0))&&!A.CanChoosePreserveHistoryDefaultSelection(r,ids.Add(ids[0])),"partial/duplicate suffix never qualifies");
             try{A.Plan(r,req);throw new Exception("explicit generic plan accepted");}catch(PlanBlockedException e){Check(e.Code=="pg_preserve_history_default_review","explicit preserve cannot escape to generic path");}
             try{Planning.ValidateFingerprints(r,req with{HistoricalDefaultIntent=HistoricalDefaultIntents.FillNewNullableRowsWithDefault});throw new Exception("opposite provider intent accepted");}catch(PlanBlockedException e){Check(e.Code=="historical_default_intent","SQL WITH VALUES intent rejected on PG");}

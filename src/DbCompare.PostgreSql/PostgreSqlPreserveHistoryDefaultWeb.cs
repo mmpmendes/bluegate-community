@@ -12,7 +12,7 @@ public sealed partial class PostgreSqlAdapter
     private const string PreserveHistoryDefaultDraftLabel="Catalog-verified PostgreSQL preserve historical NULL (application-only review)";
     private const string PreserveHistoryDefaultApplyLabel="Independently reviewed PostgreSQL preserve historical NULL";
     private static readonly ConditionalWeakTable<ExportPlan,PreserveHistoryDefaultWebExecution> PreserveHistoryDefaultPlans=new();
-    public static bool PreserveHistoryDefaultWebQualified=>false;
+    public static bool PreserveHistoryDefaultWebQualified=>true;
     public static bool IsPreserveHistoryDefaultWebScope(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&
         (plan.HistoricalDefaultIntent is not null||plan.HistoricalDefaultRows is not null||plan.HistoricalDefaultEffectSha256 is not null||
          plan.Changes.Any(c=>c.SelectionGranularity is PreserveHistoryDefaultDraftLabel or PreserveHistoryDefaultApplyLabel)||PreserveHistoryDefaultPlans.TryGetValue(plan,out _));
