@@ -75,8 +75,13 @@ public sealed partial class PostgreSqlAdapter
         plan=plan with{HistoricalDefaultRows=draft!.OldRows.RowCount,HistoricalDefaultEffectSha256=effect,
             Changes=plan.Changes.Select(c=>c with{SelectionGranularity=PreserveHistoryDefaultWebQualified?PreserveHistoryDefaultApplyLabel:PreserveHistoryDefaultDraftLabel,
                 Risks=c.Risks.Where(r=>r!=Risk.Unsupported).Append(Risk.Unknown).Distinct().ToImmutableArray()}).ToImmutableArray()};
-        PreserveHistoryDefaultPlans.Add(plan,new(plan,report,selection,draft,a,b,effect,evidence));return plan;
+        // The sealed preview needs only the complete row witness and digest,
+        // never the private raw binary tuples. Fresh preview and real owner
+        // independently reconstruct them before approval/locked execution.
+        PreserveHistoryDefaultPlans.Add(plan,new(plan,report,selection,draft,a,PreserveHistoryDefaultWitnessOnly(b),effect,evidence));return plan;
     }
+    internal static MixedDefaultRead PreserveHistoryDefaultWitnessOnly(MixedDefaultRead observed)=>observed.Rows is {} rows?
+        observed with{Read=observed.Read with{Rows=rows with{Values=[]}}}:observed;
     public static string? CapturedPreserveHistoryDefaultEffect(ExportPlan plan)=>PreserveHistoryDefaultPlans.TryGetValue(plan,out var actual)&&actual.MatchesPlan(plan)?actual.ExistingRowsEffect:null;
     private static PgAdditionalDefaultWebExecution? PreparePreserveHistoryDefaultWebExecution(ExportPlan plan,ComparisonReport report)=>
         PreserveHistoryDefaultWebQualified&&PreserveHistoryDefaultPlans.TryGetValue(plan,out var actual)&&actual.MatchesPlan(plan)&&actual.MatchesReport(report)?actual:null;

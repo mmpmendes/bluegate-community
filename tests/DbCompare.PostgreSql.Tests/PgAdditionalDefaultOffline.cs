@@ -190,6 +190,10 @@ internal static class PgAdditionalDefaultOffline
             var metadata=A.PreserveHistoryDefaultWebExecution.MetadataDigest(d!,capturedSource,capturedTarget,effect);
             Check(effect!=changed&&metadata!=A.PreserveHistoryDefaultWebExecution.MetadataDigest(d!,capturedSource,capturedTarget with{Revisions=[new(1,new(9,0,1),null,null)]},effect)&&!A.PreserveHistoryDefaultWebQualified,
                 "exact actual read-only historical row digest/count and target native revisions bound by closed explicit Web review");
+            var witnessOnly=A.PreserveHistoryDefaultWitnessOnly(capturedTarget);
+            Check(witnessOnly.Rows is {} retainedRows&&retainedRows.Values.IsEmpty&&retainedRows.Witness==actual.Witness&&retainedRows.Digest==actual.Digest&&
+                A.PreserveHistoryDefaultWebExecution.EffectDigest(d!,capturedSource,witnessOnly,preserveReport,preserveSelection)==effect&&
+                A.PreserveHistoryDefaultWebExecution.MetadataDigest(d!,capturedSource,witnessOnly,effect)==metadata,"sealed preserve preview retains only complete witness and digest, not raw tuple values; fresh effect and metadata identity unchanged");
             Check(d!.ExpectedTarget.CoverageLimits.Contains(PreserveProof(preserveTail[0].Column.Key),StringComparer.Ordinal)&&!d.Intermediate.CoverageLimits.Contains(PreserveProof(preserveTail[0].Column.Key),StringComparer.Ordinal)&&
                 d.Intermediate.CoverageLimits.Contains(PreserveMarker(preserveTail[0].Column.Key),StringComparer.Ordinal)&&d.ExpectedTarget.CoverageLimits.Contains("target unrelated",StringComparer.Ordinal)&&!d.ExpectedTarget.CoverageLimits.Contains("source unrelated",StringComparer.Ordinal),"exact intermediate no-default vs final current DEFAULT coverage preserved");
             Check(A.BindPreserveHistoryDefaultDraft(preserveReport,preserveSelection,"fill_new_nullable_rows_with_default",preserveSource,mixedTarget,actual) is null&&

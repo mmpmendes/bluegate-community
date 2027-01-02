@@ -44,6 +44,7 @@ def exercise(api,lab,name,old,mode,writer,reader):
     h.check(set(rows)==set(names) and all(x['row']['state']=='SourceOnly' for x in rows.values()),'full new nullable DEFAULT suffix observed')
     ids=[rows[n]['row']['differenceId'] or rows[n]['row']['id'] for n in reversed(names)];positive=name!=CASES[4]
     h.check(all(x['canChooseHistoricalDefaultPreserve']==positive for x in rows.values()),'candidate choice independent of ordinary selectable path')
+    h.check(all(x['historicalDefaultPreserveWebQualified']==(mode=='admitted') for x in rows.values()),'server qualification flag matches exact fixture mode, independent of actionable row evidence')
     if not positive:
         status,error,_,_=explicit_preview(api,ids);h.check(status==409 and error.get('code')=='historical_default_intent' and lab.complete(dst,name)==old,'required mixed member exact fail closed');return 'invalid'
     for separate,overrides in [(ids,{'intent':'fill_new_nullable_rows_with_default'}),(ids,{'includeDependencies':True})]+([(ids[:-1],{})] if len(ids)>1 else []):
