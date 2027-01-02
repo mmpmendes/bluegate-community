@@ -224,7 +224,7 @@ internal static class SqlServerAppendNullableColumnsOffline
         var defs=new[]{Default("df_default",da,"((-7))"),Default("df_unicode",db,"(N'Å漢 ')"),Default("df_big",dd,"((-9223372036854775808.))"),Default("df_later",de,"((1))")};
         var mixed=Snap([id,n,da,db,dd,dp,de],[..components,..defs]);var requestIds=ImmutableArray.Create(dp.Id,dd.Id,db.Id,da.Id);
         var group=SqlServerMultiDefaultAppend.Project(mixed,before,Table,requestIds);
-        Check(group is {CanApply:false}&&!SqlServerMultiDefaultAppend.NativeGatePassed&&group.Added.Select(x=>x.Column.Key).SequenceEqual([da.Key,db.Key,dd.Key,dp.Key])&&
+        Check(group is {CanApply:false}&&!SqlServerMultiDefaultAppend.NativeGatePassed&&SqlServerMultiDefaultAppend.OperationAllowed(group)&&!SqlServerMultiDefaultAppend.WebQualified(group)&&group.Added.Select(x=>x.Column.Key).SequenceEqual([da.Key,db.Key,dd.Key,dp.Key])&&
             group.ExpectedSelected.Length==8&&group.NewComponents.Length==3&&group.ExpectedTarget.Fingerprint==Snap([id,n,da,db,dd,dp],[..components,..defs.Take(3)]).Fingerprint,
             "closed mixed selected exact ordinal prefix with named constraints, unselected later DEFAULT excluded");
         Check(group!.Sql.Contains("[tail_default] int NULL CONSTRAINT [df_default] DEFAULT (-7)")&&

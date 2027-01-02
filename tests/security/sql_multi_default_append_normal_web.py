@@ -87,7 +87,9 @@ def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup):
                 cutoff=len(c.prefix)+len(c.selected)
                 h.check(lab.ordered_columns(dst,c)==list(c.prefix)+list(c.selected) and lab.typed_catalog(dst,c,cutoff)==lab.typed_catalog(src,c,cutoff) and lab.check_associations(dst,c),'exact native selected ordinals/type/collation and default-object associations')
                 h.check(lab.all_rows(dst,c.name)==expected and lab.physical(dst,c.name)==original,'complete old tuple bytes/multiplicity, historical literal or NULL and physical/native counter unchanged')
-                h.check(lab.future_probe(dst,c),'independent native future omitted values and original live allocator preserved')
+                committed=lab.state_columns(dst,names)
+                h.check(lab.future_probe(dst,c),'independent native future omitted/default/explicit/NULL and original live allocator preserved')
+                h.check(lab.state_columns(dst,names)==committed,'all exact committed native association and allocation identities preserved after future probes')
                 h.check(lab.unrelated(dst,c.name,names)==unselected and lab.snapshot_exact(dst)[0][1:3]==initial[0][0][1:3] and lab.marker(dst)==initial[0][1],'all unrelated catalog/ACL/data unchanged')
                 state='committed'
         h.check(lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored,'original source and actual independent backup exact')
@@ -95,7 +97,7 @@ def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup):
     return results
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',choices=tuple(c.name for c in CASES));a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',choices=tuple(c.name for c in CASES));p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated SQL mixed DEFAULT append Web selector required')
     root=a.candidate.resolve();frozen=exact_build(root,a.src)
@@ -105,7 +107,7 @@ def main():
     import run as h
     engine='SqlServer';h.cmd(['docker','image','inspect',h.SQL_IMAGE]);before=inventory(h)
     lab=MultiLab(h);src,dst=lab.names;cases=tuple(c for c in CASES if not a.case or c.name in a.case);assert cases and (not a.case or len(cases)==len(a.case));names=tuple(c.name for c in cases)
-    out=Path(tempfile.mkdtemp(prefix='f103-sql-multi-default-append-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[];made=False;log=out/'web.log'
+    out=Path(tempfile.mkdtemp(prefix='f103-sql-multi-default-append-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[];made=False;batcher=None;log=out/'web.log'
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
         for i,node in enumerate(lab.names):
@@ -114,6 +116,9 @@ def main():
             for node,is_source in ((src,True),(dst,False)):
                 lab.tx(node,lab.create(c,is_source),'COMMIT');lab.insert(node,c,is_source)
         backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
+        if a.batch_snapshots:
+            from native_snapshot_batch import SnapshotBatcher
+            batcher=SnapshotBatcher(lab);lab.state_columns=batcher
         source=lab.state_columns(src,names);restored=lab.state_columns(backup,names)
         h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and all(lab.catalog(dst,n)==lab.catalog(backup,n) and lab.all_rows(dst,n)==lab.all_rows(backup,n) for n in names),'actual independent restored target shape and old data')
         with ExitStack() as stack:
@@ -140,6 +145,7 @@ def main():
             h.cmd(['docker','network','rm',h.NETS[0]])
         clean=inventory(h)==before;h.check(clean,'exact Docker inventory restored')
         receipt={'engine':engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
+        if batcher is not None:receipt['snapshotBatching']=batcher.receipt()
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==len(cases) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()

@@ -45,6 +45,13 @@ internal static class TypedDefaultNativeOffline
         }
         var cases=new (string Type,int Bytes,int Precision,int Scale,string Literal,string? Collation,NativeScalarKind Kind)[]
         {
+            ("tinyint",1,3,0,"(255)",null,NativeScalarKind.TinyInt),
+            ("smallint",2,5,0,"(-32768)",null,NativeScalarKind.SmallInt),
+            ("char",4,0,0,"('A''B ')",coll,NativeScalarKind.Char),
+            ("varchar",8,0,0,"('ASCII ')","Latin1_General_100_CI_AS_SC_UTF8",NativeScalarKind.VarChar),
+            ("nchar",12,0,0,"(N'Å漢𝄞  ')",coll,NativeScalarKind.NChar),
+            ("binary",4,0,0,"(0x00AF00FF)",null,NativeScalarKind.Binary),
+            ("numeric",9,12,3,"(-123.450)",null,NativeScalarKind.Numeric),
             ("bit",1,1,0,"((1))",null,NativeScalarKind.Bit),
             ("uniqueidentifier",16,0,0,"('ffffffff-ffff-ffff-ffff-ffffffffffff')",null,NativeScalarKind.UniqueIdentifier),
             ("nvarchar",16,0,0,"(N'Å漢𝄞 ')",coll,NativeScalarKind.NVarChar),
@@ -59,7 +66,7 @@ internal static class TypedDefaultNativeOffline
         {
             var source=Source(c.Type,c.Bytes,c.Precision,c.Scale,required,c.Literal,c.Collation);
             var p=Describe(source,target,column,constraint,required);
-            Check(p is {CanApply:false}&&p.Effect.Column.Type.Kind==c.Kind&&p.Effect.RequiresHistoricalConfirmation==required&&p.Effect.Commands.Length==1&&
+            Check(p is {CanApply:false}&&p.Effect.Column.Type.Kind==c.Kind&&p.Effect.RequiresHistoricalConfirmation==required&&p.Effect.Commands.Length==1&&OperationAllowed(p)&&!WebQualified(p)&&
                 p.ExpectedTarget.Objects.Single(o=>o.Key==other).Definition==unrelated.Definition,
                 "exact native shape and typed append descriptor "+c.Type+"/required="+required);
         }
@@ -67,6 +74,14 @@ internal static class TypedDefaultNativeOffline
         Check(Describe(Source("bit",1,1,0,true,"(ABS(-1))"),target,column,constraint,true)is null,"function expression cannot become typed literal");
         var unicode=Source("nvarchar",16,0,0,true,"(N'Å漢𝄞 ')",coll);
         var p0=Describe(unicode,target,column,constraint,true)!;
+        Check(!OperationAllowed(p0 with{Effect=p0.Effect with{Operation=SqlServerTypedLiteralDefault.Operation.ExistingAdd}})&&
+            !OperationAllowed(p0 with{Effect=p0.Effect with{Operation=SqlServerTypedLiteralDefault.Operation.ExistingReplace}})&&
+            !OperationAllowed(p0 with{Effect=p0.Effect with{Historical=SqlServerTypedLiteralDefault.HistoricalEffect.AppendNull}})&&
+            !OperationAllowed(Describe(Source("bigint",8,19,0,true,"(-7)"),target,column,constraint,true)!),
+            "exact typed single operation allowlist excludes existing DEFAULT changes, mismatched history and signed legacy integer");
+        Check(Describe(Source("bit",1,1,0,true,"(NULL)"),target,column,constraint,true)is null&&
+            Describe(Source("nvarchar",16,0,0,false,"(NULL)",coll),target,column,constraint,false)is {} nullAppend&&OperationAllowed(nullAppend)&&!WebQualified(nullAppend),
+            "literal NULL only admits nullable historical append draft, gate closed");
         Check(Describe(unicode,Snap(target.Objects.Append(Obj(new(ObjectKind.Constraint,"dbo","df_ITEMS","other"),"collision",other.Id)).ToArray()),column,constraint,true)is null,"case-folded namespace collision refused");
         Check(Describe(Snap(unicode.Objects.Select(o=>o.Key==constraint?o with{Definition="{}"}:o).ToArray()),target,column,constraint,true)is null,"independently observed nested/standalone constraint mismatch refused");
         Observation Observe(CatalogSnapshot catalog,bool source,bool present,int codePage=1252)

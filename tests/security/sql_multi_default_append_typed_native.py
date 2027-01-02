@@ -49,6 +49,22 @@ REQUIRED=(
     Col('tail_offset','datetimeoffset(7)',"'2024-02-29T12:34:56.1234567+03:00'",True,source_value="'2020-01-01T01:02:03.0000000+00:00'"),
     Col('tail_guid','uniqueidentifier',"'ffffffff-ffff-ffff-ffff-ffffffffffff'",True,source_value="'00000000-0000-0000-0000-000000000000'"),
 )
+FINITE1=(
+    Col('tail_tiny','tinyint','255',True,source_value='0'),
+    Col('tail_small','smallint','-32768',source_value='32767'),
+    Col('tail_char','char(4)',"'A''B '",False,'Latin1_General_100_CI_AS_SC',"'ABCD'"),
+    Col('tail_binary','binary(4)','0x00AF00FF',True,source_value='0xFF000011'),
+    Col('tail_later','numeric(12,3)','1.250',source_value='2.500'),
+)
+FINITE2=(
+    Col('tail_numeric','numeric(12,3)','-123.450',True,source_value='1.250'),
+    Col('tail_nchar','nchar(6)',"N'Å漢𝄞  '",True,'Latin1_General_100_CI_AS_SC',"N'other '"),
+    Col('tail_varchar','varchar(8)',"'ASCII '",False,'Latin1_General_100_CI_AS_SC_UTF8',"'other'"),
+    Col('tail_time','time(0)',"'23:59:59'",source_value="'00:00:00'"),
+    Col('tail_dt','datetime2(7)',"'2024-02-29T12:30:41.1234567'",source_value="'2000-01-02T00:00:00.0000000'"),
+    Col('tail_offset','datetimeoffset(7)',"'2024-02-29T12:30:41.1234567-04:00'",source_value="'2000-01-02T00:00:00.0000000+05:30'"),
+    Col('tail_null','bit','NULL',source_value='1'),
+)
 GAP=(Col('tail_a','int','7',True,source_value='8'),Col('tail_b','int','1',source_value='2'),Col('tail_c','int',source_value='3'))
 EXPR=(Col('tail_a','int','ABS(7)',source_value='12'),Col('tail_b','int','1',source_value='2'))
 CASES=(
@@ -57,6 +73,8 @@ CASES=(
     Case('bg_multi_default_required',('id','n'),REQUIRED,tuple(c.name for c in REQUIRED)),
     Case('bg_multi_default_gap',('id',),GAP,('tail_b','tail_c'),True),
     Case('bg_multi_default_expression',('id',),EXPR,('tail_a','tail_b'),True),
+    Case('bg_multi_default_finite1',('id',),FINITE1,tuple(c.name for c in FINITE1[:4])),
+    Case('bg_multi_default_finite2',('id','n'),FINITE2,tuple(c.name for c in FINITE2)),
 )
 
 def tokens(output,arity):
@@ -95,6 +113,19 @@ class MultiLab(ColumnLab):
             vals.append('('+','.join(old+([x.source_value for x in c.source_cols] if source else []))+')')
         if source:cols.extend(x.name for x in c.source_cols)
         self.tx(node,self.batch(f'INSERT INTO {n}({",".join(cols)}) VALUES '+','.join(vals)+';'),'COMMIT')
+    def physical(self,node,name):
+        n=self.qname(name)
+        return super().physical(node,name)+'\n'+self.admin(node,f"""SELECT u.allocation_unit_id,u.type,u.container_id,u.data_space_id
+FROM sys.allocation_units u WHERE EXISTS(SELECT 1 FROM sys.partitions p WHERE p.object_id=OBJECT_ID(N'{n}') AND
+ ((u.type IN(1,3) AND u.container_id=p.hobt_id) OR(u.type=2 AND u.container_id=p.partition_id)))
+ORDER BY u.allocation_unit_id;""")
+    def native_associations(self,node,name):
+        n=self.qname(name)
+        return self.admin(node,f"""SELECT c.column_id,c.default_object_id,d.object_id,d.parent_object_id,d.parent_column_id,d.name,d.definition,d.is_system_named
+FROM sys.columns c JOIN sys.default_constraints d ON d.object_id=c.default_object_id AND d.parent_object_id=c.object_id
+WHERE c.object_id=OBJECT_ID(N'{n}') ORDER BY c.column_id;""")
+    def state_columns(self,node,names):
+        return (*super().state_columns(node,names),tuple((n,self.native_associations(node,n)) for n in names))
     def ordered_columns(self,node,c):
         return [x.split(':',1)[1] for x in self.ordinal(node,c.name)]
     def query_tokens(self,n,expressions):
@@ -110,29 +141,41 @@ class MultiLab(ColumnLab):
         n=self.qname(c.name)
         return self.admin(node,f"""SELECT c.column_id,c.name,TYPE_NAME(c.system_type_id),TYPE_NAME(c.user_type_id),c.max_length,c.precision,c.scale,c.is_nullable,c.is_identity,c.is_computed,COALESCE(c.collation_name,''),COALESCE(d.name,''),COALESCE(d.definition,''),COALESCE(d.is_system_named,0),CASE WHEN c.default_object_id=0 AND d.object_id IS NULL OR d.object_id=c.default_object_id AND d.parent_column_id=c.column_id THEN 1 ELSE 0 END
 FROM sys.columns c LEFT JOIN sys.default_constraints d ON d.parent_object_id=c.object_id AND d.parent_column_id=c.column_id WHERE c.object_id=OBJECT_ID(N'{n}') AND c.column_id<={cutoff} ORDER BY c.column_id;""")
-    def expected_omitted(self,node,c):
+    def expected_future(self,node,c,mode):
         # The native literal is independently cast by the engine, not copied
         # from source values or dynamically retrieved executable SQL.
-        expr=[f'CONVERT({x.typ},{x.literal if x.literal is not None else "NULL"})' for x in c.added]
+        assert mode in ('omitted','default','explicit','nullable_null')
+        expr=[f'CONVERT({x.typ},{x.source_value if mode=="explicit" or mode=="nullable_null" and x.required else "NULL" if mode=="nullable_null" else x.literal if x.literal is not None else "NULL"})' for x in c.added]
         values=[f"CASE WHEN ({e}) IS NULL THEN 'N' ELSE 'V'+CONVERT(varchar(max),CONVERT(varbinary(max),({e})),2) END" for e in expr]
         return tokens(self.admin(node,'SELECT '+"+'|'+".join(values)+';'),len(expr))
+    def expected_omitted(self,node,c):return self.expected_future(node,c,"omitted")
     def check_associations(self,node,c):
         n=self.qname(c.name)
         result=self.admin(node,f"""SELECT c.name+'|'+CONVERT(varchar(1),CASE WHEN c.default_object_id=0 AND d.object_id IS NULL OR d.object_id=c.default_object_id AND d.parent_column_id=c.column_id AND d.is_system_named=0 THEN 1 ELSE 0 END)+'|'+COALESCE(d.name,'-')
  FROM sys.columns c LEFT JOIN sys.default_constraints d ON d.parent_object_id=c.object_id AND d.parent_column_id=c.column_id WHERE c.object_id=OBJECT_ID(N'{n}') AND c.column_id>{len(c.prefix)} ORDER BY c.column_id;""").splitlines()
         return result==[x.name+'|1|'+(f'DF_{c.name}_{x.name}' if x.literal is not None else '-') for x in c.added]
-    def omit_statement(self,c):
+    def probe_statement(self,c,mode):
         n=self.qname(c.name)
         fields='n' if c.identity else ','.join(c.prefix)
         values='123' if c.identity else '111,NULL' if 'n' in c.prefix else '111'
+        assert mode in ('omitted','default','explicit','nullable_null','required_null')
+        if mode!='omitted':
+            fields+=','+','.join(x.name for x in c.added)
+            vals=['DEFAULT' if mode=='default' else x.source_value if mode=='explicit' or mode=='nullable_null' and x.required or mode=='required_null' and not x.required else 'NULL' for x in c.added]
+            values+=','+','.join(vals)
         parts=[f"CASE WHEN inserted.{x.name} IS NULL THEN 'N' ELSE 'V'+CONVERT(varchar(max),CONVERT(varbinary(max),inserted.{x.name}),2) END" for x in c.added]
         return self.batch(f'INSERT INTO {n}({fields}) OUTPUT '+"+'|'+".join(parts)+f' VALUES ({values});')
+    def omit_statement(self,c):return self.probe_statement(c,"omitted")
     def future_probe(self,node,c):
         h=self.h;old=self.all_rows(node,c.name);original=self.physical(node,c.name)
-        expected=self.expected_omitted(node,c)
+        modes=('omitted','default','explicit','nullable_null')
+        expected={mode:self.expected_future(node,c,mode) for mode in modes}
         if not c.identity:
-            actual=tokens(self.tx(node,self.omit_statement(c),'ROLLBACK'),len(c.added))
-            return actual==expected and self.all_rows(node,c.name)==old and self.physical(node,c.name)==original
+            for mode in modes:
+                actual=tokens(self.tx(node,self.probe_statement(c,mode),'ROLLBACK'),len(c.added))
+                h.check(actual==expected[mode] and self.all_rows(node,c.name)==old and self.physical(node,c.name)==original,'native future '+mode+' exact typed bytes, rollback historical tuples and identities unchanged')
+            if c.required_cells:self.reject(node,self.probe_statement(c,'required_null'),OWNER,'515')
+            return self.all_rows(node,c.name)==old and self.physical(node,c.name)==original
         # Preserve actual target IDENTITY counter: real native clone of the
         # committed disposable DB on the same owned SQL instance, not a product
         # endpoint. Original independent pre-change restored cluster unchanged.
@@ -144,16 +187,24 @@ FROM sys.columns c LEFT JOIN sys.default_constraints d ON d.parent_object_id=c.o
             clone_before=tokens(self.admin(node,query,db=db),len(expr));assert clone_before==old
             h.assert_own(node)
             args=['docker','exec','-i','-e','SQLCMDPASSWORD',node,'/opt/mssql-tools18/bin/sqlcmd','-S','127.0.0.1,1433','-U',OWNER,'-C','-b','-d',db,'-h','-1','-W']
-            statement='SET NOCOUNT ON; SET XACT_ABORT ON; BEGIN TRANSACTION;\nGO\n'+self.omit_statement(c)+'ROLLBACK;\nGO\n'
-            actual=tokens(h.cmd(args,input=statement,env={**os.environ,'SQLCMDPASSWORD':h.WRITE}),len(c.added))
-            h.check(actual==expected and tokens(self.admin(node,query,db=db),len(expr))==clone_before,'actual restored committed clone native omission/default and rolled-back probe rows exact')
+            def probe(mode):
+                statement='SET NOCOUNT ON; SET XACT_ABORT ON; BEGIN TRANSACTION;\nGO\n'+self.probe_statement(c,mode)+'ROLLBACK;\nGO\n'
+                return h.cmd(args,input=statement,env={**os.environ,'SQLCMDPASSWORD':h.WRITE})
+            for mode in modes:
+                actual=tokens(probe(mode),len(c.added))
+                h.check(actual==expected[mode] and tokens(self.admin(node,query,db=db),len(expr))==clone_before,'actual restored committed clone '+mode+' exact native bytes and rolled-back probe rows')
+            if c.required_cells:
+                try:probe('required_null')
+                except RuntimeError as ex:assert '515' in str(ex)
+                else:raise AssertionError('required explicit NULL unexpectedly accepted')
+                h.check(tokens(self.admin(node,query,db=db),len(expr))==clone_before,'clone refuses required NULL, all historical rows exact')
         finally:
             if made:self.admin(node,f'DROP DATABASE {db};',False,'master')
         return self.all_rows(node,c.name)==old and self.physical(node,c.name)==original
 
-def run(h,cases,root,driver,out,results):
+def run(h,cases,root,driver,out,results,batch_snapshots=False):
     h.LAB='bluegate-sec-'+secrets.token_hex(5);h.LABEL='bluegate.security='+h.LAB;h.NETS=[h.LAB+'-net',h.LAB+'-alias']
-    lab=MultiLab(h);src,dst=lab.names;names=tuple(c.name for c in cases);before=inventory(h);made=False
+    lab=MultiLab(h);src,dst=lab.names;names=tuple(c.name for c in cases);before=inventory(h);made=False;batcher=None
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
         for i,node in enumerate(lab.names):
@@ -162,6 +213,9 @@ def run(h,cases,root,driver,out,results):
             for node,source in ((src,True),(dst,False)):
                 lab.tx(node,lab.create(c,source),'COMMIT');lab.insert(node,c,source)
         backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
+        if batch_snapshots:
+            from native_snapshot_batch import SnapshotBatcher
+            batcher=SnapshotBatcher(lab);lab.state_columns=batcher
         source=lab.state_columns(src,names);restored=lab.state_columns(backup,names)
         h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and all(lab.catalog(dst,n)==lab.catalog(backup,n) and lab.all_rows(dst,n)==lab.all_rows(backup,n) for n in names),'actual independent original target backup restores logical definitions and all old native tuple bytes')
         with ExitStack() as stack:
@@ -185,11 +239,14 @@ def run(h,cases,root,driver,out,results):
                     cutoff=len(c.prefix)+len(c.selected)
                     h.check(lab.ordered_columns(dst,c)==list(c.prefix)+list(c.selected) and lab.typed_catalog(dst,c,cutoff)==lab.typed_catalog(src,c,cutoff) and lab.check_associations(dst,c),c.name+' exact native selected ordinal/types/collation and named DEFAULT associations; unselected suffix absent')
                     h.check(lab.all_rows(dst,c.name)==expected and lab.physical(dst,c.name)==original,c.name+' complete old tuple multiplicity and each historical required literal/new nullable NULL exact; original physical objects/counter retained')
+                    committed=lab.state_columns(dst,names)
                     h.check(lab.future_probe(dst,c),c.name+' independent omitted values match all typed DEFAULTs and plain NULL; actual old allocator/rows untouched')
+                    h.check(lab.state_columns(dst,names)==committed,'all native physical allocations and named DEFAULT association identities preserved by future probes')
                     h.check(lab.unrelated(dst,c.name,names)==unselected and lab.snapshot_exact(dst)[0][1:3]==initial[0][0][1:3] and lab.marker(dst)==initial[0][1],c.name+' unrelated metadata/ACL/rows preserved')
                 h.check(lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored,c.name+' original source and physically independent backup unchanged')
                 results.append({'case':c.name,'rejected':c.negative,'requiredHistoricalCells':c.required_cells,'driverPassLines':count,'harnessChecks':h.N-start,'driverLogSha256':sha(log)})
     finally:
+        if batcher is not None:(out/"snapshot-batching.json").write_text(json.dumps(batcher.receipt(),indent=2)+"\n")
         for node in (*lab.names,lab.restore_name):h.cleanup_container(node)
         if made:
             assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB
@@ -197,7 +254,7 @@ def run(h,cases,root,driver,out,results):
         h.check(inventory(h)==before,'exact owned Docker inventory restored')
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',choices=tuple(c.name for c in CASES));a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',choices=tuple(c.name for c in CASES));p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated closed mixed DEFAULT native selector required')
     cases=tuple(c for c in CASES if not a.case or c.name in a.case);assert cases and (not a.case or len(cases)==len(a.case))
@@ -207,9 +264,10 @@ def main():
     assert not subprocess.check_output(['docker','ps','-q'],text=True).strip()
     import run as h
     h.cmd(['docker','image','inspect',h.SQL_IMAGE]);before=inventory(h);out=Path(tempfile.mkdtemp(prefix='f103-sql-multi-default-typed-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[]
-    try:run(h,cases,root,frozen[1],out,results)
+    try:run(h,cases,root,frozen[1],out,results,a.batch_snapshots)
     finally:
         receipt={'candidateCommit':frozen[0],'src':a.src,'driverSha256':frozen[2],'providerSha256':frozen[3],'fixtureSha256':sha(Path(__file__)),'results':results,'harnessChecks':h.N,'inventoryUnchanged':inventory(h)==before,'sourceAndBuildUnchanged':exact_candidate(root,a.src,'SqlServer')==frozen,'scope':'Closed typed native mixed DEFAULT append, not Web admission'}
+        if (out/'snapshot-batching.json').exists():receipt['snapshotBatching']=json.loads((out/'snapshot-batching.json').read_text())
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==len(cases) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()

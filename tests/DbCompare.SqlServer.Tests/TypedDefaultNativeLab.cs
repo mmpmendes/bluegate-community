@@ -12,6 +12,7 @@ internal static class TypedDefaultNativeLab
     private sealed record Case(NativeScalarSpec Type,string Literal,bool Required,bool Reject=false);
     private static NativeScalarSpec T(NativeScalarKind k,int? length=null,int? precision=null,int? scale=null,NativeScalarCollation? coll=null)=>new(Engine.SqlServer,k,Length:length,Precision:precision,Scale:scale,Collation:coll);
     private static readonly NativeScalarCollation Collation=new("","Latin1_General_100_CI_AS_SC");
+    private static readonly NativeScalarCollation Utf8Collation=new("","Latin1_General_100_CI_AS_SC_UTF8");
     private static readonly Dictionary<string,Case> Cases=new(StringComparer.Ordinal)
     {
         ["bg_td_bit_req"]=new(T(NativeScalarKind.Bit),"(1)",true),
@@ -29,6 +30,29 @@ internal static class TypedDefaultNativeLab
         ["bg_td_guid_null"]=new(T(NativeScalarKind.UniqueIdentifier),"('00000000-0000-0000-0000-000000000000')",false),
         ["bg_td_bit_null"]=new(T(NativeScalarKind.Bit),"(0)",false),
         ["bg_td_date_null"]=new(T(NativeScalarKind.Date),"('20240229')",false),
+        ["bg_td_tiny_req"]=new(T(NativeScalarKind.TinyInt),"(255)",true),
+        ["bg_td_tiny_null"]=new(T(NativeScalarKind.TinyInt),"(0)",false),
+        ["bg_td_small_req"]=new(T(NativeScalarKind.SmallInt),"(-32768)",true),
+        ["bg_td_small_null"]=new(T(NativeScalarKind.SmallInt),"(32767)",false),
+        ["bg_td_char_req"]=new(T(NativeScalarKind.Char,4,coll:Collation),"('A''B ')",true),
+        ["bg_td_char_null"]=new(T(NativeScalarKind.Char,4,coll:Collation),"('X   ')",false),
+        ["bg_td_vc_req"]=new(T(NativeScalarKind.VarChar,8,coll:Collation),"('ASCII ')",true),
+        ["bg_td_vc_null"]=new(T(NativeScalarKind.VarChar,8,coll:Collation),"('A''B ')",false),
+        ["bg_td_nchar_req"]=new(T(NativeScalarKind.NChar,6,coll:Collation),"(N'Å漢𝄞  ')",true),
+        ["bg_td_nchar_null"]=new(T(NativeScalarKind.NChar,6,coll:Collation),"(N'other ')",false),
+        ["bg_td_binary_req"]=new(T(NativeScalarKind.Binary,4),"(0x00AF00FF)",true),
+        ["bg_td_binary_null"]=new(T(NativeScalarKind.Binary,4),"(0xFF000011)",false),
+        ["bg_td_numeric_req"]=new(T(NativeScalarKind.Numeric,precision:12,scale:3),"(-123.450)",true),
+        ["bg_td_numeric_null"]=new(T(NativeScalarKind.Numeric,precision:12,scale:3),"(0.001)",false),
+        ["bg_td_time_null"]=new(T(NativeScalarKind.Time,scale:0),"('23:59:59')",false),
+        ["bg_td_dt_null"]=new(T(NativeScalarKind.DateTime2,scale:7),"('2024-02-29T12:30:41.1234567')",false),
+        ["bg_td_dto_null"]=new(T(NativeScalarKind.DateTimeOffset,scale:7),"('2024-02-29T12:30:41.1234567-04:00')",false),
+        ["bg_td_utf8_req"]=new(T(NativeScalarKind.VarChar,8,coll:Utf8Collation),"('ASCII ')",true),
+        ["bg_td_utf8_null"]=new(T(NativeScalarKind.Char,4,coll:Utf8Collation),"('A''B ')",false),
+        ["bg_td_literal_null"]=new(T(NativeScalarKind.NVarChar,8,coll:Collation),"(NULL)",false),
+        ["bg_td_round_num"]=new(T(NativeScalarKind.Decimal,precision:6,scale:2),"(1.234)",true,true),
+        ["bg_td_pad_char"]=new(T(NativeScalarKind.Char,4,coll:Collation),"('A')",true,true),
+        ["bg_td_nonascii"]=new(T(NativeScalarKind.VarChar,8,coll:Collation),"('é')",true,true),
         ["bg_td_collision"]=new(T(NativeScalarKind.Bit),"(1)",true,true),
         ["bg_td_expr"]=new(T(NativeScalarKind.Bit),"(ABS(-1))",true,true)
     };
@@ -60,7 +84,7 @@ internal static class TypedDefaultNativeLab
         var p=Describe(report.Source,report.Target,col,def,expected.Required);
         if(p is null)return null;
         var literal=SqlServerTypedLiteralDefault.Parse(expected.Type,!expected.Required,expected.Literal);
-        Need(!p.CanApply&&!NativeGatePassed&&p.Effect.Column.Type==expected.Type&&literal is not null&&
+        Need(!p.CanApply&&!NativeGatePassed&&OperationAllowed(p)&&!WebQualified(p)&&p.Effect.Column.Type==expected.Type&&literal is not null&&
             p.Effect.Literal.ValueSha256==literal.ValueSha256&&p.Effect.RequiresHistoricalConfirmation==expected.Required,"closed_fixture_exact_literal");
         var request=new SelectionRequest(report.SourceFingerprint,report.TargetFingerprint,[col.Id],SourceEndpoint:report.SourceEndpoint,TargetEndpoint:report.TargetEndpoint);
         var a=await ReadSide(src,i.SourceMarker,p,true,token);var b=await ReadSide(dst,i.TargetMarker,p,false,token);

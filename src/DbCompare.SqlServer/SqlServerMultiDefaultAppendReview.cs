@@ -80,7 +80,7 @@ internal static class SqlServerMultiDefaultAppendReview
             await using var st=(SqlTransaction)await a.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
             await using var tt=(SqlTransaction)await b.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
             var review=await SqlServerMultiDefaultAppend.Capture(draft.Report,draft.Request,draft.Table,a,st,b,tt,token);
-            if(review is null||!SqlServerDropExport.SameObservation(draft.Source,review.Source.Native.Physical)||
+            if(review is null||!SqlServerMultiDefaultAppend.WebQualified(review.Proposal)||!SqlServerDropExport.SameObservation(draft.Source,review.Source.Native.Physical)||
                 !SqlServerDropExport.SameObservation(draft.Target,review.Target.Native.Physical))return plan;
             await st.CommitAsync(token);await tt.CommitAsync(token);
             var reviewed=plan with{Changes=plan.Changes.Select(d=>d with{SelectionGranularity=ApplyLabel}).ToImmutableArray(),Warnings=Warnings(review.Proposal)};
@@ -90,7 +90,7 @@ internal static class SqlServerMultiDefaultAppendReview
     }
     internal static SqlServerMultiDefaultAppendExecution? Prepare(ExportPlan p,ComparisonReport report)
     {
-        if(!SqlServerMultiDefaultAppend.NativeGatePassed||!Qualified.TryGetValue(p,out var bound)||bound.Consumed||!ReferenceEquals(bound.Plan,p)||
+        if(!Qualified.TryGetValue(p,out var bound)||!SqlServerMultiDefaultAppend.WebQualified(bound.Review.Proposal)||bound.Consumed||!ReferenceEquals(bound.Plan,p)||
             p.Engine!=Engine.SqlServer||report.Engine!=p.Engine||p.DestructiveAllowed||!p.AddedDependencies.IsEmpty||
             p.SourceEndpoint!=report.SourceEndpoint||p.TargetEndpoint!=report.TargetEndpoint||p.SourceFingerprint!=report.SourceFingerprint||p.TargetFingerprint!=report.TargetFingerprint||
             p.Included.Length!=p.Requested.Length||!p.Included.ToHashSet(StringComparer.Ordinal).SetEquals(p.Requested)||
@@ -104,7 +104,7 @@ internal static class SqlServerMultiDefaultAppendReview
             projected.ExpectedTarget.Fingerprint!=original.ExpectedTarget.Fingerprint)return null;
         return new(bound);
     }
-    internal static bool Matches(Bound old,ExportPlan fresh)=>SqlServerMultiDefaultAppend.NativeGatePassed&&!old.Consumed&&
+    internal static bool Matches(Bound old,ExportPlan fresh)=>SqlServerMultiDefaultAppend.WebQualified(old.Review.Proposal)&&!old.Consumed&&
         Qualified.TryGetValue(fresh,out var now)&&!now.Consumed&&fresh.PlanSha256==old.Plan.PlanSha256&&fresh.Script==old.Plan.Script&&
         old.Review.Digest==now.Review.Digest&&old.Review.Historical.ConfirmationSha256==now.Review.Historical.ConfirmationSha256;
 }
@@ -133,7 +133,7 @@ internal sealed class SqlServerMultiDefaultAppendExecution(SqlServerMultiDefault
     internal async Task<SqlServerMultiDefaultAppend.Witness> VerifyBefore(SqlConnection source,SqlTransaction st,SqlConnection writer,SqlTransaction wt,
         string? effect,bool confirmed,CancellationToken token)
     {
-        if(!SqlServerMultiDefaultAppend.NativeGatePassed||!Accepts(effect,confirmed)||!bound.Consume())
+        if(!SqlServerMultiDefaultAppend.WebQualified(bound.Review.Proposal)||!Accepts(effect,confirmed)||!bound.Consume())
             throw new PlanBlockedException("multi_default_consent","Exact unconsumed mixed DEFAULT review and historical effect confirmation required.");
         var r=bound.Review;
         return await SqlServerMultiDefaultAppend.VerifyBefore(r,new(r.Historical.ConfirmationSha256,HistoricalRows,RequiredHistoricalCells,true,confirmed,true,true,r.Digest),

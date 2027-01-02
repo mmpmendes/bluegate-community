@@ -19,6 +19,20 @@ namespace DbCompare.SqlServer;
 internal static class SqlServerTypedDefaultNative
 {
     internal static bool NativeGatePassed=>false;
+    // Explicit finite typed append operation allowlist; existing signed
+    // integer, existing DEFAULT replace/add, MAX and legacy scalars belong to
+    // their own separate reviewed paths. No gate change here.
+    internal static bool FiniteKind(NativeScalarSpec t)=>t.Engine==Engine.SqlServer&&!t.Unbounded&&t.Kind is
+        NativeScalarKind.TinyInt or NativeScalarKind.SmallInt or NativeScalarKind.Int or NativeScalarKind.BigInt or NativeScalarKind.Bit or
+        NativeScalarKind.UniqueIdentifier or NativeScalarKind.Char or NativeScalarKind.VarChar or NativeScalarKind.NChar or NativeScalarKind.NVarChar or
+        NativeScalarKind.Binary or NativeScalarKind.VarBinary or NativeScalarKind.Decimal or NativeScalarKind.Numeric or
+        NativeScalarKind.Date or NativeScalarKind.Time or NativeScalarKind.DateTime2 or NativeScalarKind.DateTimeOffset;
+    internal static bool OperationAllowed(Proposal p)=>FiniteKind(p.Effect.Column.Type)&&
+        p.Effect.Column.Type.Kind is not (NativeScalarKind.Int or NativeScalarKind.BigInt)&&
+        (p.Effect.Operation==Operation.AppendNullable&&p.Effect.Column.Nullable&&p.Effect.Historical==HistoricalEffect.AppendNull||
+         p.Effect.Operation==Operation.AppendRequired&&!p.Effect.Column.Nullable&&p.Effect.Historical==HistoricalEffect.AppendLiteral&&
+            p.Effect.Literal.Value.Kind!=NativeScalarValueKind.Null);
+    internal static bool WebQualified(Proposal p)=>NativeGatePassed&&OperationAllowed(p);
     internal sealed record Proposal(Effect Effect,SqlServerAppendColumnType.Shape SeedShape,SqlServerAppendColumnType.Shape AddedShape,
         CatalogSnapshot ExpectedTarget,ImmutableArray<CatalogObject> ExpectedSelected)
     {internal bool CanApply=>false;}

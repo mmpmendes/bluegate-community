@@ -17,6 +17,13 @@ namespace DbCompare.SqlServer;
 internal static class SqlServerMultiDefaultAppend
 {
     internal static bool NativeGatePassed=>false;
+    internal static bool OperationAllowed(Proposal p)=>p.Added.Length>=2&&p.Added.Any(x=>x.Literal is not null)&&
+        !p.Old.IsDefaultOrEmpty&&p.Old.All(x=>SqlServerTypedDefaultNative.FiniteKind(x.Type))&&
+        p.SourceColumns.All(x=>SqlServerTypedDefaultNative.FiniteKind(x.Type))&&
+        p.Added.All(x=>SqlServerTypedDefaultNative.FiniteKind(x.Column.Type)&&
+            (x.Literal is null?x.Column.Nullable&&x.Constraint is null:
+                x.Constraint is not null&&x.Literal.Type==x.Column.Type&&(x.Column.Nullable||x.Literal.Value.Kind!=NativeScalarValueKind.Null)));
+    internal static bool WebQualified(Proposal p)=>NativeGatePassed&&OperationAllowed(p);
     internal sealed record Entry(NativeScalarColumn Column,CatalogObject Raw,CatalogObject? Constraint,Literal? Literal,string Definition)
     {
         internal NativeScalarValue Historical=>Column.Nullable?NativeScalarValue.Null:Literal!.Value;

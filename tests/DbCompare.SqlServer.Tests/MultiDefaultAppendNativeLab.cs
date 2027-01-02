@@ -15,8 +15,26 @@ internal static class MultiDefaultAppendNativeLab
     {
         ["bg_multi_default_mixed"]=["tail_default","tail_required_unicode","tail_required_big","tail_plain"],
         ["bg_multi_default_nullable"]=["tail_bytes","tail_date","tail_bit"],
-        ["bg_multi_default_required"]=["tail_decimal","tail_offset","tail_guid"]
+        ["bg_multi_default_required"]=["tail_decimal","tail_offset","tail_guid"],
+        ["bg_multi_default_finite1"]=["tail_tiny","tail_small","tail_char","tail_binary"],
+        ["bg_multi_default_finite2"]=["tail_numeric","tail_nchar","tail_varchar","tail_time","tail_dt","tail_offset","tail_null"]
     };
+    sealed record Entry(NativeScalarSpec Type,bool Required,string? Literal);
+    // Exact disposable manifest: caller-provided count/selection cannot widen
+    // the type, nullability, literal, or historical cell operation.
+    static readonly Dictionary<string,Entry[]> ExpectedEntries=new(StringComparer.Ordinal)
+    {
+        ["bg_multi_default_mixed"]=[new(new(Engine.SqlServer,NativeScalarKind.Int),false,"(-7)"),new(new(Engine.SqlServer,NativeScalarKind.NVarChar,Length:12,Collation:new("","Latin1_General_100_CI_AS_SC")),true,"(N'Å漢 ')"),new(new(Engine.SqlServer,NativeScalarKind.BigInt),true,"(-9223372036854775808)"),new(new(Engine.SqlServer,NativeScalarKind.VarBinary,Length:8),false,null)],
+        ["bg_multi_default_nullable"]=[new(new(Engine.SqlServer,NativeScalarKind.VarBinary,Length:8),false,"(0x00ff)"),new(new(Engine.SqlServer,NativeScalarKind.Date),false,"('20240229')"),new(new(Engine.SqlServer,NativeScalarKind.Bit),false,"(1)")],
+        ["bg_multi_default_required"]=[new(new(Engine.SqlServer,NativeScalarKind.Decimal,Precision:38,Scale:6),true,"(-99999999999999999999999999999999.999999)"),new(new(Engine.SqlServer,NativeScalarKind.DateTimeOffset,Scale:7),true,"('2024-02-29T12:34:56.1234567+03:00')"),new(new(Engine.SqlServer,NativeScalarKind.UniqueIdentifier),true,"('ffffffff-ffff-ffff-ffff-ffffffffffff')")],
+        ["bg_multi_default_finite1"]=[new(new(Engine.SqlServer,NativeScalarKind.TinyInt),true,"(255)"),new(new(Engine.SqlServer,NativeScalarKind.SmallInt),false,"(-32768)"),new(new(Engine.SqlServer,NativeScalarKind.Char,Length:4,Collation:new("","Latin1_General_100_CI_AS_SC")),false,"('A''B ')"),new(new(Engine.SqlServer,NativeScalarKind.Binary,Length:4),true,"(0x00AF00FF)")],
+        ["bg_multi_default_finite2"]=[new(new(Engine.SqlServer,NativeScalarKind.Numeric,Precision:12,Scale:3),true,"(-123.450)"),new(new(Engine.SqlServer,NativeScalarKind.NChar,Length:6,Collation:new("","Latin1_General_100_CI_AS_SC")),true,"(N'Å漢𝄞  ')"),new(new(Engine.SqlServer,NativeScalarKind.VarChar,Length:8,Collation:new("","Latin1_General_100_CI_AS_SC_UTF8")),false,"('ASCII ')"),new(new(Engine.SqlServer,NativeScalarKind.Time,Scale:0),false,"('23:59:59')"),new(new(Engine.SqlServer,NativeScalarKind.DateTime2,Scale:7),false,"('2024-02-29T12:30:41.1234567')"),new(new(Engine.SqlServer,NativeScalarKind.DateTimeOffset,Scale:7),false,"('2024-02-29T12:30:41.1234567-04:00')"),new(new(Engine.SqlServer,NativeScalarKind.Bit),false,"(NULL)")],
+    };
+    static bool ExactEntry(SqlServerMultiDefaultAppend.Entry actual,Entry expected)=>
+        actual.Column.Type==expected.Type&&actual.Column.Nullable==!expected.Required&&
+        (expected.Literal is null?actual.Literal is null&&actual.Constraint is null:
+            actual.Constraint is not null&&SqlServerTypedLiteralDefault.Parse(expected.Type,!expected.Required,expected.Literal) is {} literal&&
+            actual.Literal?.ValueSha256==literal.ValueSha256);
     static readonly Dictionary<string,string[]> Negatives=new(StringComparer.Ordinal)
     {
         ["bg_multi_default_gap"]=["tail_b","tail_c"],["bg_multi_default_expression"]=["tail_a","tail_b"]
@@ -97,7 +115,8 @@ internal static class MultiDefaultAppendNativeLab
             var i=JsonSerializer.Deserialize<Input>(Console.ReadLine()??"",new JsonSerializerOptions{PropertyNameCaseInsensitive=true});
             if(i is null||!MarkerText(i.SourceMarker)||!MarkerText(i.TargetMarker)||i.SourceMarker==i.TargetMarker||i.Columns is null||
                 (i.ExpectRejected?!Negatives.TryGetValue(i.Table,out var rejected)||!i.Columns.SequenceEqual(rejected):
-                 !Positives.TryGetValue(i.Table,out var allowed)||!i.Columns.SequenceEqual(allowed)))return 2;
+                 !Positives.TryGetValue(i.Table,out var allowed)||!i.Columns.SequenceEqual(allowed)||!ExpectedEntries.TryGetValue(i.Table,out var entries)||
+                 i.ExpectedRows!=3||i.ExpectedRequiredCells!=3*entries.Count(x=>x.Required)))return 2;
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(240));var token=timeout.Token;
             var src=Local(i.Source,"dbcmp_reader");var dst=Local(i.Target,"dbcmp_reader");var writer=Local(i.Writer,"dbcmp_writer");
             var a=new SqlConnectionStringBuilder(i.Source);var b=new SqlConnectionStringBuilder(i.Target);var c=new SqlConnectionStringBuilder(i.Writer);
@@ -115,7 +134,8 @@ internal static class MultiDefaultAppendNativeLab
                 Pass("independent source and destination native catalogs unchanged");return 0;
             }
             Need(r is not null&&r.Digest.Length==64&&r.Historical.Before.RowCount==i.ExpectedRows&&r.Historical.RequiredHistoricalCells==i.ExpectedRequiredCells&&
-                r.Proposal.Added.Select(x=>x.Column.Key.Name).SequenceEqual(i.Columns)&&!r.Proposal.CanApply,"native_exact_multi_default_review_required");
+                r.Proposal.Added.Select(x=>x.Column.Key.Name).SequenceEqual(i.Columns)&&
+                r.Proposal.Added.Zip(ExpectedEntries[i.Table]).All(x=>ExactEntry(x.First,x.Second))&&!r.Proposal.CanApply&&SqlServerMultiDefaultAppend.OperationAllowed(r.Proposal)&&!SqlServerMultiDefaultAppend.WebQualified(r.Proposal),"native_exact_multi_default_review_required");
             var consent=new SqlServerMultiDefaultAppend.Consent(r!.Historical.ConfirmationSha256,r.Historical.Before.RowCount,r.Historical.RequiredHistoricalCells,
                 true,r.Proposal.RequiresHistoricalConfirmation,true,true,r.Digest);
             Need(SqlServerMultiDefaultAppend.Accepts(r,consent)&&!SqlServerMultiDefaultAppend.Accepts(r,consent with{NativeReviewSha256="wrong"})&&!SqlServerMultiDefaultAppend.Accepts(r.Historical,consent with{RowCount=consent.RowCount+1})&&

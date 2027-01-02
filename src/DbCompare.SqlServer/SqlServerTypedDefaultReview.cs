@@ -43,7 +43,7 @@ internal static class SqlServerTypedDefaultReview
                 if(col is null||target.Objects.Any(x=>x.Key==key)||JsonNode.Parse(col.Definition)?["is_nullable"] is not JsonValue nv||!nv.TryGetValue<bool>(out var nullable))continue;
                 var proposal=SqlServerTypedDefaultNative.Describe(source,target,key,constraint.Key,!nullable);
                 // Leave all original integer paths in their original independent gate.
-                if(proposal is null||proposal.Effect.Column.Type.Kind is NativeScalarKind.Int or NativeScalarKind.BigInt)continue;
+                if(proposal is null||!SqlServerTypedDefaultNative.OperationAllowed(proposal))continue;
                 result.Add(key.Id,proposal);
             }
             catch(Exception ex) when(ex is System.Text.Json.JsonException or InvalidOperationException or ArgumentException or FormatException){}
@@ -78,7 +78,7 @@ internal static class SqlServerTypedDefaultReview
     ];
     internal static async Task<ExportPlan> Qualify(ExportPlan p,string source,string target,CancellationToken token)
     {
-        if(!SqlServerTypedDefaultNative.NativeGatePassed||!Drafts.TryGetValue(p,out var draft)||!ReferenceEquals(p,draft.Plan))return p;
+        if(!Drafts.TryGetValue(p,out var draft)||!SqlServerTypedDefaultNative.WebQualified(draft.Candidate)||!ReferenceEquals(p,draft.Plan))return p;
         try
         {
             await using var a=new SqlConnection(new SqlConnectionStringBuilder(source){Pooling=false}.ConnectionString);
@@ -99,7 +99,7 @@ internal static class SqlServerTypedDefaultReview
     }
     internal static SqlServerTypedDefaultExecution? Prepare(ExportPlan p,ComparisonReport report)
     {
-        if(!SqlServerTypedDefaultNative.NativeGatePassed||!Qualified.TryGetValue(p,out var bound)||bound.Consumed||!ReferenceEquals(bound.Plan,p)||
+        if(!Qualified.TryGetValue(p,out var bound)||!SqlServerTypedDefaultNative.WebQualified(bound.Review.Proposal)||bound.Consumed||!ReferenceEquals(bound.Plan,p)||
             p.Engine!=Engine.SqlServer||report.Engine!=p.Engine||p.DestructiveAllowed||!p.AddedDependencies.IsEmpty||
             p.SourceEndpoint!=report.SourceEndpoint||p.TargetEndpoint!=report.TargetEndpoint||p.SourceFingerprint!=report.SourceFingerprint||p.TargetFingerprint!=report.TargetFingerprint||
             p.Included is not [var id]||!p.Requested.SequenceEqual(p.Included)||p.Changes is not [var c]||c.Key.Id!=id||c.SelectionGranularity!=ApplyLabel||
@@ -108,7 +108,7 @@ internal static class SqlServerTypedDefaultReview
             !Candidates(report.Source,report.Target).TryGetValue(id,out var candidate)||ModelJson.Serialize(candidate)!=ModelJson.Serialize(bound.Review.Proposal))return null;
         return new(bound);
     }
-    internal static bool Matches(Bound old,ExportPlan fresh)=>SqlServerTypedDefaultNative.NativeGatePassed&&!old.Consumed&&
+    internal static bool Matches(Bound old,ExportPlan fresh)=>SqlServerTypedDefaultNative.WebQualified(old.Review.Proposal)&&!old.Consumed&&
         Qualified.TryGetValue(fresh,out var next)&&!next.Consumed&&fresh.PlanSha256==old.Plan.PlanSha256&&fresh.Script==old.Plan.Script&&
         old.Review.ReviewSha256==next.Review.ReviewSha256&&old.Review.Historical.ConfirmationSha256==next.Review.Historical.ConfirmationSha256;
 }
@@ -136,7 +136,7 @@ internal sealed class SqlServerTypedDefaultExecution(SqlServerTypedDefaultReview
     }
     internal async Task<Witness> VerifyBefore(SqlConnection source,SqlTransaction st,SqlConnection writer,SqlTransaction wt,string? effect,bool confirmed,CancellationToken token)
     {
-        if(!SqlServerTypedDefaultNative.NativeGatePassed||!Accepts(effect,confirmed)||!bound.Consume())
+        if(!SqlServerTypedDefaultNative.WebQualified(bound.Review.Proposal)||!Accepts(effect,confirmed)||!bound.Consume())
             throw new PlanBlockedException("typed_default_consent","Exact unconsumed typed DEFAULT review required.");
         return new(await SqlServerTypedDefaultNative.VerifyBefore(bound.Review,source,st,writer,wt,EffectSha256,confirmed,token));
     }

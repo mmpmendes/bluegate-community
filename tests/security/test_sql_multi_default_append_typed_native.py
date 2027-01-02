@@ -6,6 +6,7 @@ class H:LAB='offline'
 class MultiDefaultTests(unittest.TestCase):
     def test_fixed_matrix(self):
         self.assertEqual([c.required_cells for c in CASES[:3]],[6,0,9])
+        self.assertEqual([c.required_cells for c in CASES[-2:]],[6,6])
         self.assertTrue(CASES[3].negative and CASES[4].negative)
         self.assertEqual(CASES[0].selected,('tail_default','tail_required_unicode','tail_required_big','tail_plain'))
         self.assertNotIn('tail_later',CASES[0].selected)
@@ -29,6 +30,16 @@ class MultiDefaultTests(unittest.TestCase):
             probe=l.omit_statement(c)
             for n in c.selected:self.assertIn('inserted.'+n,probe)
             self.assertNotIn('tail_later',probe)
+    def test_mixed_future_modes_exact_selected_columns(self):
+        l=MultiLab(H());c=CASES[-2]
+        for mode in ('default','explicit','nullable_null','required_null'):
+            probe=l.probe_statement(c,mode)
+            self.assertNotIn('tail_later',probe)
+            self.assertTrue(all('inserted.'+n in probe for n in c.selected))
+        self.assertIn('DEFAULT,DEFAULT,DEFAULT,DEFAULT',l.probe_statement(c,'default'))
+        self.assertIn("0,32767,'ABCD',0xFF000011",l.probe_statement(c,'explicit'))
+        self.assertIn('0,NULL,NULL,0xFF000011',l.probe_statement(c,'nullable_null'))
+        self.assertIn("NULL,32767,'ABCD',NULL",l.probe_statement(c,'required_null'))
     def test_complete_tuple_tokens_preserve_duplicates_and_null(self):
         self.assertEqual(tokens('V00|N\nV00|N\nVff|V\n',2),('V00|N','V00|N','VFF|V'))
         with self.assertRaises(AssertionError):tokens('V00|bad',2)

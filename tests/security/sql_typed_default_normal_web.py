@@ -55,7 +55,7 @@ def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup):
             r=review(api,h,c,identifier,mode=='admitted')
             if mode=='closed':api.apply(r,writer,'export-only');state='closed';h.check(lab.state_columns(dst,names)==initial,'closed reviewed operation no mutation')
             else:
-                identity=lab.table_identity(dst,c.name);old=lab.all_rows(dst,c.name);unselected=lab.unrelated(dst,c.name,names)
+                identity=lab.table_identity(dst,c.name);physical=lab.physical(dst,c.name);old=lab.all_rows(dst,c.name);unselected=lab.unrelated(dst,c.name,names)
                 d=r['ddl']
                 wrong=({'backupConfirmed':False},{'existingRowsConfirmed':not c.required})
                 wrong+=(({EFFECT:None},{EFFECT:'0'*64},{ROWS:2},{ROWS:4}) if c.required else ({EFFECT:'0'*64},{ROWS:3}))
@@ -67,9 +67,11 @@ def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup):
                 outcome=api.wait()['applyOutcome'];h.check(outcome['state']=='committed' and outcome['code']=='ok' and outcome['changes']==1,'actual typed single append committed')
                 code,e=api.req('apply',bound_body(r,writer,c));h.check(code==409 and e.get('code')=='approval_invalid','exact review effect cannot replay')
                 api.compare('ddl');h.check(selected_rows(api,lab,c.name,('n',))['n']['state']=='Equal','fresh normal selected column comparison equal')
-                h.check(lab.catalog(dst,c.name)==lab.catalog(src,c.name) and lab.ordinal(dst,c.name)==lab.ordinal(src,c.name) and lab.table_identity(dst,c.name)==identity,'native exact named DEFAULT/codepage/declaration/ordinal original table identity')
+                h.check(lab.catalog(dst,c.name)==lab.catalog(src,c.name) and lab.ordinal(dst,c.name)==lab.ordinal(src,c.name) and lab.table_identity(dst,c.name)==identity and lab.physical(dst,c.name)==physical and lab.association_exact(dst,c),'native exact named DEFAULT/codepage/declaration/ordinal original table identity')
                 h.check(lab.historical(dst,c,old),'exact historical duplicate rows and native required literal or nullable NULL')
+                committed=lab.state_columns(dst,names);association=lab.association(dst,c)
                 lab.future(dst,c)
+                h.check(lab.state_columns(dst,names)==committed and lab.association(dst,c)==association,'future probes preserve exact native committed state')
                 h.check(lab.unrelated(dst,c.name,names)==unselected and lab.counter(dst)=='12' and lab.snapshot_exact(dst)[0][1:3]==initial[0][0][1:3] and lab.marker(dst)==initial[0][1],'unselected metadata/permissions/rows/live counter unchanged')
                 state='committed'
         h.check(lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored and lab.counter(src)==lab.counter(backup)=='12','actual independent original restored target and source unchanged')
@@ -77,7 +79,7 @@ def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup):
     return results
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',choices=tuple(c.name for c in CASES));a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',choices=tuple(c.name for c in CASES));p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated SQL broad typed DEFAULT Web selector required')
     root=a.candidate.resolve();frozen=exact_build(root,a.src)
@@ -87,7 +89,7 @@ def main():
     import run as h
     engine='SqlServer';h.cmd(['docker','image','inspect',h.SQL_IMAGE]);before=inventory(h)
     lab=TypedLab(h);src,dst=lab.names;cases=tuple(c for c in CASES if not a.case or c.name in a.case);assert cases and (not a.case or len(cases)==len(a.case));names=tuple(c.name for c in cases)+(GUARD,)
-    out=Path(tempfile.mkdtemp(prefix='f103-sql-typed-default-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[];made=False;log=out/'web.log'
+    out=Path(tempfile.mkdtemp(prefix='f103-sql-typed-default-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[];made=False;batcher=None;log=out/'web.log'
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
         for i,node in enumerate(lab.names):
@@ -97,6 +99,9 @@ def main():
                 lab.tx(node,lab.create_case(c,is_source),'COMMIT');lab.insert_case(node,c,is_source)
             if c.reject=='collision':lab.tx(dst,lab.batch(f'ALTER TABLE dbo.{GUARD} ADD x int NULL CONSTRAINT DF_{c.name} DEFAULT(17);'),'COMMIT')
         backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
+        if a.batch_snapshots:
+            from native_snapshot_batch import SnapshotBatcher
+            batcher=SnapshotBatcher(lab);lab.state_columns=batcher
         source=lab.state_columns(src,names);restored=lab.state_columns(backup,names)
         h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and all(lab.catalog(dst,n)==lab.catalog(backup,n) and lab.all_rows(dst,n)==lab.all_rows(backup,n) for n in names),'actual independent restored target shape and old data')
         with ExitStack() as stack:
@@ -123,6 +128,7 @@ def main():
             h.cmd(['docker','network','rm',h.NETS[0]])
         clean=inventory(h)==before;h.check(clean,'exact Docker inventory restored')
         receipt={'engine':engine,'candidateCommit':frozen[0],'src':a.src,'mode':a.mode,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
+        if batcher is not None:receipt['snapshotBatching']=batcher.receipt()
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==len(cases) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()
