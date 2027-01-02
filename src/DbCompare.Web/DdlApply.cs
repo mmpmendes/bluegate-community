@@ -80,6 +80,7 @@ sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,Immuta
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? PgDirectNullProductTightens=null,
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.AdditionalAppendWebExecution? PgAdditionalAppend=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgAdditionalAppendEvidenceSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? PgAdditionalAppendOwnerRowsPending=null,
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.EmptyRequiredAppendWebExecution? PgEmptyRequiredAppend=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgEmptyRequiredAppendEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? PgEmptyRequiredAppendOwnerRowsPending=null,
@@ -111,7 +112,7 @@ static class DdlApply
     internal static DdlExecutionSpec AdditionalAppendSpec(PostgreSqlAdapter.AdditionalAppendWebExecution value)=>
         new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
             RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:value.AddedCoverage,RequiredDatabasePrincipal:value.Owner,ExpectedRemovedCoverage:value.RemovedCoverage,
-            PgAdditionalAppend:value,PgAdditionalAppendEvidenceSha256:value.EvidenceSha256);
+            PgAdditionalAppend:value,PgAdditionalAppendEvidenceSha256:value.EvidenceSha256,PgAdditionalAppendOwnerRowsPending:value.EmptyRequired?true:null);
 
     internal static DdlExecutionSpec EmptyRequiredAppendSpec(PostgreSqlAdapter.EmptyRequiredAppendWebExecution value)=>
         new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
@@ -1353,7 +1354,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         if(spec.PgAdditionalAppend is {} pgAdditionalAppend)
         {
             var expected=AdditionalAppendSpec(pgAdditionalAppend);
-            if(!PostgreSqlAdapter.AdditionalAppendWebQualified||!pgAdditionalAppend.MatchesPlan(plan)||
+            if(!pgAdditionalAppend.Qualified||!pgAdditionalAppend.MatchesPlan(plan)||
                 !pgAdditionalAppend.Bind(plan,DatePhysical(reviewedSource),DatePhysical(reviewedTarget),spec.PgAdditionalAppendEvidenceSha256)||
                 spec with{Tables=expected.Tables,ExpectedDefinitions=expected.ExpectedDefinitions,ExpectedAddedCoverage=expected.ExpectedAddedCoverage,ExpectedRemovedCoverage=expected.ExpectedRemovedCoverage}!=expected||
                 !spec.Tables.SequenceEqual(expected.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions)||

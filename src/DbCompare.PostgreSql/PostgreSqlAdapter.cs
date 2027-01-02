@@ -1209,7 +1209,7 @@ AND NOT EXISTS(SELECT 1 FROM pg_seclabel d WHERE (d.classoid='pg_constraint'::re
             differences[removed.Id]=removed with {Dependencies=deps.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray(),ExportSupported=removed.ExportSupported&&!blocked,
                 UnsupportedReason=blocked?"An unchanged/unsupported dependent object prevents removal":removed.UnsupportedReason};
         }
-        return PromoteAdditionalDefaultWebCandidates(PromoteEmptyRequiredAppendWebCandidates(PromoteBroadDefaultWebCandidates(PromoteFillProductCandidates(PromoteDirectNullProductCandidates(PromoteRequiredDefaultProductCandidates(PromoteScalarWidenCandidates(new(Engine.PostgreSql,a,b,differences.Values.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),Limits.ToImmutableArray()))))))));
+        return PromoteAdditionalEmptyRequiredAppendCandidates(PromoteAdditionalDefaultWebCandidates(PromoteEmptyRequiredAppendWebCandidates(PromoteBroadDefaultWebCandidates(PromoteFillProductCandidates(PromoteDirectNullProductCandidates(PromoteRequiredDefaultProductCandidates(PromoteScalarWidenCandidates(new(Engine.PostgreSql,a,b,differences.Values.OrderBy(x=>x.Id,StringComparer.Ordinal).ToImmutableArray(),Limits.ToImmutableArray())))))))));
     }
     public async Task<ComparisonReport> CompareAsync(Endpoint source,Endpoint target,CancellationToken cancellationToken)
     {

@@ -46,6 +46,18 @@ internal static class PgAdditionalAppendWebPolicyTests
             Check(PostgreSqlAdapter.RecognizedAdditionalAppendSelection(p,r)&&Prepare(p,r) is null,"Web refuses generic additional append even for qualified shape "+shape.Length);
             var detached=p with{Changes=p.Changes.Select(c=>c with{SelectionGranularity="Independent ordered PostgreSQL additional nullable append (typed review)"}).ToImmutableArray()};
             Check(PostgreSqlAdapter.IsAdditionalAppendWebReview(detached)&&Prepare(detached,r) is null,"Web refuses detached additional append even for qualified shape "+shape.Length);
+            var required=shape.Select((c,i)=>Col("new_"+i,retained.Length+i+1,c.Item1,c.Item2,false)).ToArray();
+            var requiredSource=CatalogSnapshot.Create(Engine.PostgreSql,new[]{t}.Concat(retained).Concat(required),[]);
+            var requiredDiffs=required.Select(c=>new Difference(c.Id,c.Key,ChangeAction.Add,c.Definition,null,true,null,[table.Id],[Risk.Locking])).ToImmutableArray();
+            var requiredReport=new ComparisonReport(Engine.PostgreSql,requiredSource,b,requiredDiffs,[],SourceEndpoint:se,TargetEndpoint:te);
+            var requiredIds=required.Select(c=>c.Id).ToImmutableArray();var requiredRequest=new SelectionRequest(requiredSource.Fingerprint,b.Fingerprint,requiredIds,false,false,se,te);
+            var unreviewed=Planning.CreatePlan(requiredReport,requiredRequest,requiredIds,"-- unreviewed empty required suffix",[]);
+            Check(!PostgreSqlAdapter.AdditionalEmptyRequiredAppendWebQualified&&PostgreSqlAdapter.RecognizedAdditionalAppendSelection(unreviewed,requiredReport)&&Prepare(unreviewed,requiredReport) is null,"Web required additional generic fallback denied independently");
+            foreach(var label in new[]{"Independent ordered PostgreSQL additional empty required append (typed review)","Independent ordered PostgreSQL additional nullable append (typed review)"})
+            {
+                var forged=unreviewed with{Changes=unreviewed.Changes.Select(c=>c with{SelectionGranularity=label}).ToImmutableArray()};
+                Check(PostgreSqlAdapter.IsAdditionalAppendWebReview(forged)&&Prepare(forged,requiredReport) is null,"Web detached required additional/nullable label cannot dispatch");
+            }
         }
     }
 }

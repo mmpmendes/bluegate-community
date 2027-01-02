@@ -70,6 +70,21 @@ internal static class PgAdditionalAppendWebOffline
         Check(A.QualifiedAdditionalAppendWebShape(Shape(new[]{("boolean","p"),("interval","p")},new[]{("interval year to month","p"),("real","p")}),table),"variable retained ordinary prefix and two-column additional suffix");
         Check(!A.QualifiedAdditionalAppendWebShape(Shape(new[]{("interval minute to second(6)","p")},new[]{("real","p"),("double precision","p")}),table),"unqualified retained extra declaration stays closed");
         Check(!A.QualifiedAdditionalAppendWebShape(Shape(prefix,tail,false),table),"required additional suffix stays closed");
+        foreach(var requiredTail in new[]{tail,tail.Append(("text","x")).ToArray()})
+        {
+            var required=Shape(prefix,requiredTail,false);var selected=required.Differences.Select(d=>d.Id).ToImmutableArray();
+            Check(A.AdditionalAppendWebSuffix(required,table,true).Length==requiredTail.Length&&A.QualifiedAdditionalAppendWebShape(required,table,true)&&
+                !A.QualifiedAdditionalAppendWebShape(required,table)&&!A.AdditionalEmptyRequiredAppendWebQualified,"independent closed required additional native suffix recognition");
+            var request=new SelectionRequest(required.SourceFingerprint,required.TargetFingerprint,selected,false,false,se,te);
+            var forged=Planning.CreatePlan(required,request,selected,"-- forged required additional",[]);
+            forged=forged with{Changes=forged.Changes.Select(d=>d with{SelectionGranularity="Independent ordered PostgreSQL additional empty required append (typed review)"}).ToImmutableArray()};
+            Check(A.IsAdditionalAppendWebReview(forged)&&A.RecognizedAdditionalAppendSelection(forged,required)&&A.PrepareAdditionalAppendWebExecution(forged,required) is null,
+                "detached required metadata cannot dispatch via admitted nullable flag");
+            try{A.Plan(required,request with{ObjectIds=selected.RemoveAt(0)});throw new Exception("required partial generic suffix accepted");}
+            catch(PlanBlockedException e){Check(e.Code=="pg_additional_nullable_append_review","required additional tail refuses partial generic fallback");}
+        }
+        Check(!A.QualifiedAdditionalAppendWebShape(Shape(prefix,new[]{("integer","p"),("boolean","p")},false),table,true)&&
+            !A.QualifiedAdditionalAppendWebShape(Shape(prefix,new[]{("time(6) with time zone","p"),("integer","p")},false),table,true),"common-only required and unproved extra typmods remain outside new Web scope");
         Check(!A.QualifiedAdditionalAppendWebShape(Shape(prefix,new[]{("real","p")}),table),"singleton extra route stays outside the new complete multi-selection");
         Check(!A.QualifiedAdditionalAppendWebShape(Shape(prefix,new[]{("integer","p"),("boolean","p")}),table),"finite/broad common-only suffix unchanged");
         var requiredOld=new[]{("integer",false),("real",true)};

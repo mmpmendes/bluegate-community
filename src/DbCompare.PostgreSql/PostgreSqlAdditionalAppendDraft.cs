@@ -85,7 +85,7 @@ public sealed partial class PostgreSqlAdapter
             foreach(var id in ordered)
             {
                 var d=report.Differences.SingleOrDefault(x=>x.Id==id);
-                if(right.ContainsKey(id)||d is null||(!emptyRequired&&!d.ExportSupported)||(emptyRequired&&d.ExportSupported)||d.Action!=ChangeAction.Add||d.Key!=left[id].Key||
+                if(right.ContainsKey(id)||d is null||(!emptyRequired&&!d.ExportSupported)||(emptyRequired&&d.ExportSupported&&(!AdditionalEmptyRequiredAppendWebQualified||d.SelectionGranularity!=AdditionalEmptyRequiredAppendGranularity))||d.Action!=ChangeAction.Add||d.Key!=left[id].Key||
                    d.SourceDefinition!=left[id].Definition||d.TargetDefinition is not null||d.Risks.Contains(Risk.PossibleDataLoss)||emptyRequired&&!d.Dependencies.SequenceEqual([table.Id]))return null;
             }
             var typed=AdditionalAppendProjection(source).Skip(target.Columns.Length).ToImmutableArray();

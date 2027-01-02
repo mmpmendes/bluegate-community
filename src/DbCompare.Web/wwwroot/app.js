@@ -646,7 +646,7 @@ $('existingRowsEffect').textContent=r.existingRowsEffect||'';$('existingRowsEffe
   $('planTechnicalInfo').append(el('p','Revisão nativa DEFAULT: '+d.sqlIntegerDefaultEvidenceSha256));
   if(d.sqlIntegerDefaultEffectSha256)$('planTechnicalInfo').append(el('p','Linhas históricas revistas: '+d.sqlIntegerDefaultHistoricalRows+' · efeito SHA-256: '+d.sqlIntegerDefaultEffectSha256));
  }
- if(r.ddl?.pgEmptyRequiredAppendOwnerRowsPending){
+ if(r.ddl?.pgEmptyRequiredAppendOwnerRowsPending||r.ddl?.pgAdditionalAppendOwnerRowsPending){
   $('executionInfo').append(el('p','Aviso · A operação só pode ser aplicada se a tabela estiver realmente vazia. Esta revisão de metadados ainda não confirmou zero linhas. O proprietário legítimo verificará a ausência de linhas antes e sob o bloqueio exclusivo; qualquer linha existente ou inserida entretanto impede a execução.','warning'),el('p','Não serão copiados dados da origem, preenchidos valores ou criados DEFAULTs. As colunas novas serão obrigatórias em inserções futuras.'));
   $('planTechnicalInfo').append(el('p','Revisão nativa dos metadados: '+r.ddl.pgEmptyRequiredAppendEvidenceSha256+' · prova de zero linhas pendente do proprietário.'));
  }

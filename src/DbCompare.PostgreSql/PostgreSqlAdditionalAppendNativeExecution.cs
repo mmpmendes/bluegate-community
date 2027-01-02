@@ -105,7 +105,7 @@ WHERE n.nspname='pg_toast' AND NOT(c.oid::bigint=ANY(@tables)) AND (EXISTS(
     internal static async Task<AdditionalAppendExecutionReview> PrepareAdditionalAppendExecutionReviewAsync(Endpoint source,Endpoint target,Endpoint owner,
         ComparisonReport report,SelectionRequest selection,CancellationToken ct,bool emptyRequired=false)
     {
-        RequireAdditionalAppend(!emptyRequired||AdditionalEmptyRequiredLabEnabled(),"pg_additional_empty_required_append_gate");
+        RequireAdditionalAppend(!emptyRequired||AdditionalEmptyRequiredLabEnabled()||AdditionalEmptyRequiredAppendWebQualified,"pg_additional_empty_required_append_gate");
         var s=ClusterConnection(source);var t=ClusterConnection(target);var w=ClusterConnection(owner);
         RequireAdditionalAppend(ClusterEndpoint(s)==report.SourceEndpoint&&ClusterEndpoint(t)==report.TargetEndpoint&&ClusterEndpoint(w)==ClusterEndpoint(t)&&
             ClusterEndpoint(s)!=ClusterEndpoint(t)&&w.Username!=s.Username&&w.Username!=t.Username&&selection.ObjectIds.Length is >=1 and <=64,"pg_additional_nullable_append_endpoint");
@@ -128,7 +128,7 @@ WHERE n.nspname='pg_toast' AND NOT(c.oid::bigint=ANY(@tables)) AND (EXISTS(
         Endpoint source,Endpoint target,Endpoint writer,bool rollbackForQualification,CancellationToken ct)
     {
         var d=review.Draft;bool sent=false;
-        if(d.EmptyRequired&&!AdditionalEmptyRequiredLabEnabled())return new("rejected","pg_additional_empty_required_append_gate");
+        if(d.EmptyRequired&&!AdditionalEmptyRequiredLabEnabled()&&!AdditionalEmptyRequiredAppendWebQualified)return new("rejected","pg_additional_empty_required_append_gate");
         if(!review.Consume()||approval.Hash!=review.Hash||!approval.Reviewed||!approval.BackupConfirmed||!approval.MaintenanceConfirmed)
             return new("rejected","pg_additional_nullable_append_consumed_or_confirmation");
         try
