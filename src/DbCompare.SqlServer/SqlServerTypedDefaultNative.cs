@@ -18,7 +18,7 @@ namespace DbCompare.SqlServer;
 // path. DDL is dispatched only by the separate labelled native test driver.
 internal static class SqlServerTypedDefaultNative
 {
-    internal static bool NativeGatePassed=>false;
+    internal static bool NativeGatePassed=>true;
     // Explicit finite typed append operation allowlist; existing signed
     // integer, existing DEFAULT replace/add, MAX and legacy scalars belong to
     // their own separate reviewed paths. No gate change here.

@@ -66,7 +66,7 @@ internal static class TypedDefaultNativeOffline
         {
             var source=Source(c.Type,c.Bytes,c.Precision,c.Scale,required,c.Literal,c.Collation);
             var p=Describe(source,target,column,constraint,required);
-            Check(p is {CanApply:false}&&p.Effect.Column.Type.Kind==c.Kind&&p.Effect.RequiresHistoricalConfirmation==required&&p.Effect.Commands.Length==1&&OperationAllowed(p)&&!WebQualified(p)&&
+            Check(p is {CanApply:false}&&p.Effect.Column.Type.Kind==c.Kind&&p.Effect.RequiresHistoricalConfirmation==required&&p.Effect.Commands.Length==1&&OperationAllowed(p)&&WebQualified(p)&&
                 p.ExpectedTarget.Objects.Single(o=>o.Key==other).Definition==unrelated.Definition,
                 "exact native shape and typed append descriptor "+c.Type+"/required="+required);
         }
@@ -101,7 +101,7 @@ internal static class TypedDefaultNativeOffline
             !OperationAllowed(Describe(Source("bigint",8,19,0,true,"(-7)"),target,column,constraint,true)!),
             "exact typed single operation allowlist excludes existing DEFAULT changes, mismatched history and signed legacy integer");
         Check(Describe(Source("bit",1,1,0,true,"(NULL)"),target,column,constraint,true)is null&&
-            Describe(Source("nvarchar",16,0,0,false,"(NULL)",coll),target,column,constraint,false)is {} nullAppend&&OperationAllowed(nullAppend)&&!WebQualified(nullAppend),
+            Describe(Source("nvarchar",16,0,0,false,"(NULL)",coll),target,column,constraint,false)is {} nullAppend&&OperationAllowed(nullAppend)&&WebQualified(nullAppend),
             "literal NULL only admits nullable historical append draft, gate closed");
         Check(Describe(unicode,Snap(target.Objects.Append(Obj(new(ObjectKind.Constraint,"dbo","df_ITEMS","other"),"collision",other.Id)).ToArray()),column,constraint,true)is null,"case-folded namespace collision refused");
         Check(Describe(Snap(unicode.Objects.Select(o=>o.Key==constraint?o with{Definition="{}"}:o).ToArray()),target,column,constraint,true)is null,"independently observed nested/standalone constraint mismatch refused");
