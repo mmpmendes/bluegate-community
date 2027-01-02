@@ -1,5 +1,5 @@
 import unittest
-from sql_mixed_additional_suffix_reference import CASES,MixedLab,stage_query,assess,tokens_of,parse_stages,LABELS,REFERENCE_CASES,MAX_LARGE,LARGE_VALUES,LargeMaxLab,POSITIONS,CHUNK,chunk_rows,chunk_query,layout_effect,row_tokens
+from sql_mixed_additional_suffix_reference import CASES,MixedLab,stage_query,assess,tokens_of,parse_stages,LABELS,REFERENCE_CASES,MAX_LARGE,LARGE_VALUES,LargeMaxLab,POSITIONS,CHUNK,chunk_rows,chunk_query,layout_effect,row_tokens,full_row_chunks
 
 class H:LAB='offline'
 
@@ -32,6 +32,8 @@ class MixedReferenceTests(unittest.TestCase):
             self.assertFalse(checks['oldCompleteTupleMultisetExact']);self.assertFalse(checks['historicalFullNativeBytesExact']);self.assertFalse(checks['layout']['unchanged']);self.assertEqual(checks['layout']['added'],[(13,3,11,1)])
             altered={**a,'columns':a['columns'][:2]+(a['columns'][2][:10]+('bad','999'),)+a['columns'][3:]}
             self.assertFalse(assess(c,source,b,altered,expected)['exactNativeAddedShapeCodepageAndOrdinal'])
+            stats={**a,'selectedStatistics':(('202','1','4100','1','0','0','0','1','1'),)}
+            self.assertFalse(assess(c,source,b,stats,expected)['sameUnrelatedAndSecurityStatistics'])
             if a['defaults']:
                 lost={**a,'defaults':a['defaults'][1:]};self.assertFalse(assess(c,source,b,lost,expected)['exactNativeNamedDefaults'])
     def test_complete_row_projection_and_atomic_mixed_reference(self):
@@ -71,11 +73,18 @@ class MixedReferenceTests(unittest.TestCase):
         # the source/future independent Python oracle refuses it.
         changed=list(raw);changed[idx]=changed[idx][:-2]+'00';self.assertNotEqual(row_tokens(chunk_rows(changed,7,3)),tokens)
         q=chunk_query(LargeMaxLab(H()),MAX_LARGE,'S',MAX_LARGE.prefix+MAX_LARGE.selected)
-        self.assertNotIn('WHERE ',q);self.assertIn('ROW_NUMBER() OVER(ORDER BY id,n)',q);self.assertIn('varchar(200)',q)
+        self.assertNotIn('WHERE ',q);self.assertIn('ROW_NUMBER() OVER(ORDER BY (SELECT NULL))',q);self.assertIn('varchar(200)',q)
         self.assertIn('CROSS JOIN (VALUES '+','.join(f'({x})' for x in POSITIONS)+') [chunk_pos]([byte_offset])',q)
-        self.assertEqual(q.count('[chunk_pos].[byte_offset]'),3);self.assertNotRegex(q,r'(?i)\boff\b')
+        self.assertEqual(q.count('[chunk_pos].[byte_offset]'),len(MAX_LARGE.prefix+MAX_LARGE.selected)+2);self.assertNotRegex(q,r'(?i)\boff\b');self.assertNotIn('CROSS APPLY',q)
         for column in MAX_LARGE.prefix+MAX_LARGE.selected:self.assertIn(f'CONVERT(varbinary(max),{column})',q)
-        self.assertIn('sys.allocation_units',stage_query(LargeMaxLab(H()),MAX_LARGE,'A'))
+        stage=stage_query(LargeMaxLab(H()),MAX_LARGE,'A');self.assertIn('sys.allocation_units',stage);self.assertIn("'A|J|'",stage)
+        grouped={}
+        for item in raw:
+            rid,col,length,converted,pos,value=item.split('|');grouped.setdefault((rid,pos),[]).extend((length,converted,value))
+        wide=['|'.join((*key,*values)) for key,values in grouped.items()]
+        self.assertEqual(chunk_rows(full_row_chunks(wide,7),7,3),parsed)
+        with self.assertRaises(AssertionError):full_row_chunks(wide+[wide[0]+'|extra'],7)
+        with self.assertRaises(AssertionError):chunk_rows(full_row_chunks(wide+[wide[0]],7),7,3)
     def test_exact_compound_lob_and_overflow_ids_classify_not_normalize(self):
         before={'table':('202','1','created','2','0'),'partition':(0,1,10,11,0),'allocations':((12,1,11,1),)}
         lob={'table':('202','1','created','7','1'),'partition':before['partition'],'allocations':((12,1,11,1),(13,2,10,1))}

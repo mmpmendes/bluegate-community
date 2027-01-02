@@ -57,17 +57,33 @@ class MixedLab(MultiLab):
 def chunk_query(lab,c,stage,columns):
     assert c==MAX_LARGE and stage in STAGES|{'D','F'} and tuple(columns) in (c.prefix,c.prefix+c.selected)
     t=lab.qname(c.name);projection=','.join(columns)
-    cells=','.join(f'({i},CONVERT(bigint,DATALENGTH({name})),CONVERT(varbinary(max),{name}))' for i,name in enumerate(columns,1))
     positions=','.join(f'({x})' for x in POSITIONS)
-    # Number each full observed tuple once; fixture duplicate IDs are exact
-    # duplicate tuples, so their row-number assignment is interchangeable.
-    # No data predicate: scan every row/cell/chunk, including all out-of-range
-    # empty chunks. Each SQLCMD output cell is bounded to 200 hex chars.
-    return f"""WITH numbered AS (SELECT ROW_NUMBER() OVER(ORDER BY id,n) AS rn,{projection} FROM {t})
-SELECT CONCAT('{stage}|K|',rn,'|',cells.ord,'|',COALESCE(CONVERT(varchar(20),cells.native_length),'N'),'|',COALESCE(CONVERT(varchar(20),DATALENGTH(cells.rawbytes)),'N'),'|',[chunk_pos].[byte_offset],'|',
-COALESCE(CONVERT(varchar(200),SUBSTRING(cells.rawbytes,[chunk_pos].[byte_offset],{CHUNK}),2),'N'))
-FROM numbered CROSS APPLY (VALUES {cells}) cells(ord,native_length,rawbytes) CROSS JOIN (VALUES {positions}) [chunk_pos]([byte_offset])
-ORDER BY rn,cells.ord,[chunk_pos].[byte_offset];"""
+    fields=[]
+    for name in columns:
+        raw=f'CONVERT(varbinary(max),{name})'
+        fields.extend((f"COALESCE(CONVERT(varchar(20),DATALENGTH({name})),'N')",f"COALESCE(CONVERT(varchar(20),DATALENGTH({raw})),'N')",f"COALESCE(CONVERT(varchar(200),SUBSTRING({raw},[chunk_pos].[byte_offset],{CHUNK}),2),'N')"))
+    joined=",'|',".join(fields)
+    # Number each full tuple once without sorting on user columns. Produce
+    # one bounded full-row record per byte offset; no per-column relational
+    # CROSS APPLY that caused optimizer statistics on all selected columns.
+    # Preserve every cell and every position including out-of-range chunks.
+    return f"""WITH numbered AS (SELECT ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) AS rn,{projection} FROM {t})
+SELECT CONCAT('{stage}|K|',rn,'|',[chunk_pos].[byte_offset],'|',{joined})
+FROM numbered CROSS JOIN (VALUES {positions}) [chunk_pos]([byte_offset])
+ORDER BY rn,[chunk_pos].[byte_offset];"""
+
+
+def full_row_chunks(lines,width):
+    # Turn each bounded tuple/offset record into the same strict independent
+    # cell/offset representation. Reject absent, excess or repeated chunks.
+    expanded=[]
+    for payload in lines:
+        parts=payload.split('|');assert len(parts)==2+3*width
+        row,position=parts[:2]
+        for ordinal in range(1,width+1):
+            length,converted,raw=parts[2+3*(ordinal-1):2+3*ordinal]
+            expanded.append('|'.join((row,str(ordinal),length,converted,position,raw)))
+    return expanded
 
 def chunk_rows(lines,width,count=None):
     assert width in (2,2+len(MAX_LARGE.selected))
@@ -102,7 +118,7 @@ def chunk_rows(lines,width,count=None):
 
 def rows_from_chunk_output(raw,stage,width,count=None):
     lines=raw.splitlines();prefix=stage+'|K|';assert lines and all(x.startswith(prefix) for x in lines)
-    return chunk_rows([x[len(prefix):] for x in lines],width,count)
+    return chunk_rows(full_row_chunks([x[len(prefix):] for x in lines],width),width,count)
 
 def row_tokens(rows):return tuple(sorted('|'.join('N' if x=='N' else 'V'+x for x in row[1::2]) for row in rows))
 
@@ -187,6 +203,9 @@ def stage_query(lab,c,stage):
         sql.append(hashed(stage,label,f"SELECT st.object_id,st.stats_id,st.name,st.auto_created,st.user_created,st.no_recompute,st.has_filter,sc.stats_column_id,sc.column_id FROM sys.stats st JOIN sys.tables t ON t.object_id=st.object_id LEFT JOIN sys.stats_columns sc ON sc.object_id=st.object_id AND sc.stats_id=st.stats_id WHERE t.is_ms_shipped=0 AND t.object_id{sign}{oid} ORDER BY st.object_id,st.stats_id,sc.stats_column_id"))
     sql.extend([hashed(stage,'other_rows',"SELECT id FROM dbo.bg_mixed_guard ORDER BY id"),
         hashed(stage,'keep_rows',"SELECT n FROM dbo.bg_keep ORDER BY n"),hashed(stage,'marker',"SELECT marker FROM dbo.bg_identity_lab_marker")])
+    # Capture raw selected statistics identities/columns as well as hash and
+    # count. No statistic transition is allowed by this reference contract.
+    sql.append(f"SELECT CONCAT('{stage}|J|',st.object_id,'|',st.stats_id,'|',CONVERT(varchar(512),CONVERT(varbinary(256),st.name),2),'|',CONVERT(int,st.auto_created),'|',CONVERT(int,st.user_created),'|',CONVERT(int,st.no_recompute),'|',CONVERT(int,st.has_filter),'|',COALESCE(CONVERT(varchar(20),sc.stats_column_id),'N'),'|',COALESCE(CONVERT(varchar(20),sc.column_id),'N')) FROM sys.stats st LEFT JOIN sys.stats_columns sc ON sc.object_id=st.object_id AND sc.stats_id=st.stats_id WHERE st.object_id={oid} ORDER BY st.stats_id,sc.stats_column_id;")
     # Explicitly capture absent other child/index/stat shapes.
     sql.extend([f"SELECT CONCAT('{stage}|X|',COUNT_BIG(*)) FROM sys.indexes WHERE object_id={oid} AND index_id>0;",
         f"SELECT CONCAT('{stage}|Y|',COUNT_BIG(*)) FROM sys.stats WHERE object_id={oid};",
@@ -200,7 +219,7 @@ def parse_stages(c,raw,stages,locked=False):
         if not line:continue
         stage,kind,payload=line.split('|',2);assert stage in groups
         if kind=='LOCK':assert stage=='B' and not lock and payload=='3';lock=True;continue
-        assert kind in ('T','P','L','C','F','G','R','K','H','X','Y','Z');groups[stage][kind].append(payload)
+        assert kind in ('T','P','L','C','F','G','R','K','H','X','Y','Z','J');groups[stage][kind].append(payload)
     assert lock==locked
     result={}
     for stage,g in groups.items():
@@ -212,14 +231,16 @@ def parse_stages(c,raw,stages,locked=False):
         columns=tuple(tuple(x.split('|')) for x in g['C']);assert len(columns)==width and all(len(x)==12 for x in columns) and tuple(int(x[0]) for x in columns)==tuple(range(1,width+1))
         defaults=tuple(tuple(x.split('|')) for x in g['F']);assert all(len(x)==8 and re.fullmatch(r'(?:[0-9A-F]{2})+',x[4]) for x in defaults) and len(defaults)==int(g['G'][0])
         if c==MAX_LARGE:
-            assert not g['R'];rows=chunk_rows(g['K'],width,3)
+            assert not g['R'];rows=chunk_rows(full_row_chunks(g['K'],width),width,3)
         else:
             assert not g['K'];rows=tuple(sorted(tuple(x.split('|')) for x in g['R']));assert len(rows)==(2 if stage=='S' else 3) and all(len(x)==2*width for x in rows)
         for row in rows:
             for length,raw_hex in zip(row[::2],row[1::2]):
                 assert (length,raw_hex)==('N','N') or int(length)>=0 and re.fullmatch(r'(?:[0-9A-F]{2})*',raw_hex) and len(raw_hex)==2*int(length)
         hashes=dict(x.split('|',1) for x in g['H']);assert len(g['H'])==len(hashes)==len(LABELS) and set(hashes)==LABELS and all(re.fullmatch(r'[0-9A-F]{64}',v) for v in hashes.values())
-        result[stage]={'table':table,'partition':partition,'allocations':allocations,'columns':columns,'defaults':defaults,'rows':rows,
+        selected_stats=tuple(tuple(line.split('|')) for line in g['J']);assert all(len(x)==9 and x[0]==table[0] and int(x[1])>0 and re.fullmatch(r'(?:[0-9A-F]{2})+',x[2]) and all(v in ('0','1') for v in x[3:7]) for x in selected_stats)
+        assert len({x[1] for x in selected_stats})==int(g['Y'][0]) and len(set(selected_stats))==len(selected_stats)
+        result[stage]={'selectedStatistics':selected_stats,'table':table,'partition':partition,'allocations':allocations,'columns':columns,'defaults':defaults,'rows':rows,
             'componentCounts':(int(g['X'][0]),int(g['Y'][0]),int(g['Z'][0])),'hashes':hashes}
     return result
 
@@ -272,7 +293,7 @@ def assess(c,source,before,after,expected):
         'exactNativeNamedDefaults':src_assoc is not None and src_assoc==dst_assoc and not before['defaults'],
         'oldCompleteTupleMultisetExact':old_rows,'historicalFullNativeBytesExact':tokens_of(after)==expected,
         'sameHeapAndPartition':before['table'][:3]==after['table'][:3] and before['partition']==after['partition'],
-        'sameUnrelatedAndSecurityStatistics':before['hashes']==after['hashes'] and before['componentCounts']==after['componentCounts']==(0,0,0),
+        'sameUnrelatedAndSecurityStatistics':before['hashes']==after['hashes'] and before['componentCounts']==after['componentCounts']==(0,0,0) and before['selectedStatistics']==after['selectedStatistics']==(),
         'layout':layout_effect(before,after)}
 
 def main():
