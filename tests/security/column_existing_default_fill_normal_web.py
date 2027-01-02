@@ -75,6 +75,10 @@ class SignedLab(S.FillLab):
         super().__init__(h)
         self.cases=(S.Case(LEGACY_SQL,'int',7,True),) if legacy else tuple(replace(c,acl=False,single=False) for c in S.CASES)+(S.Case('bg_sql_fill_acl_negative','bigint',-7,acl=True),)
     def seed(self,node,c,source):sql_seed(self,node,c,source,False)
+    def num_null(self,node,c):
+        # Read the complete native tuple witness without a WHERE predicate that
+        # could itself create optimizer statistics after the approved review.
+        return sum(row.split(":")[0 if c.single else 1]=="N" for row in self.rows(node,c.name))
     def initialize(self,node,source):super().initialize(node,source);low_user(self,node)
     def future(self,node,c):
         n=self.qname(c.name);old=self.all_rows(node,c.name)
