@@ -51,6 +51,6 @@ internal static class PgAdditionalNullProductWebOffline
         var alias=Report("real",true,schema:"other");Check(!A.AdditionalNullProductCandidate(alias,alias.Differences.Single(),false),"nonbuiltin type remains closed");
         var id=Report("real",true,identity:"a");Check(!A.AdditionalNullProductCandidate(id,id.Differences.Single(),false),"identity remains closed");
         var basic=Report("integer",true);Check(!A.AdditionalNullProductRecognized(basic,basic.Differences.Single(),false),"existing basic direct recognition unchanged");
-        Check(A.AdditionalDirectNullProductWebQualified&&!A.AdditionalFillProductWebQualified,"only native-proven additional direct Web gate in isolated qualification");
+        Check(A.AdditionalDirectNullProductWebQualified&&A.AdditionalFillProductWebQualified,"independently native-proven direct and historical fill Web gates");
     }
 }
