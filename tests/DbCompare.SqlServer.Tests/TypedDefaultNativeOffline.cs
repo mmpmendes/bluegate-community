@@ -217,6 +217,34 @@ internal static class TypedDefaultNativeOffline
         Check(ordinaryPlan.Script.Contains(noFill.Effect.Commands.Single())&&!ordinaryPlan.Script.Contains(" WITH VALUES")&&
             SqlServerTypedDefaultReview.Candidates(nullableSource,target)[column.Id].Effect.Historical==SqlServerTypedLiteralDefault.HistoricalEffect.AppendNull,
             "actual comparison/ordinary preview still emits nullable historical NULL without WITH VALUES");
+        var oldHash=ModelJson.Hash(ModelJson.Serialize(new {ordinaryPlan.Engine,ordinaryPlan.SourceEndpoint,ordinaryPlan.TargetEndpoint,
+            ordinaryPlan.SourceFingerprint,ordinaryPlan.TargetFingerprint,ordinaryPlan.Requested,ordinaryPlan.Included,ordinaryPlan.AddedDependencies,
+            ordinaryPlan.NotSelected,ordinaryPlan.Warnings,ordinaryPlan.Changes,ordinaryPlan.DependenciesAllowed,ordinaryPlan.DestructiveAllowed,ordinaryPlan.ScriptSha256}));
+        Check(ordinaryPlan.PlanSha256==oldHash&&ordinaryPlan.HistoricalDefaultIntent is null&&
+            !ModelJson.Serialize(ordinaryPlan).Contains("historicalDefaultIntent")&&!ModelJson.Serialize(ordinaryPlan).Contains("historicalDefaultRows"),
+            "ordinary nullable default preserves exact previous plan hash and JSON shape when no new intent requested");
+        var explicitRequest=ordinaryRequest with{HistoricalDefaultIntent=HistoricalDefaultIntents.FillNewNullableRowsWithDefault};
+        var explicitPlan=SqlServerAdapter.PlanCatalog(ordinary,explicitRequest);
+        Check(SqlServerNullableWithValuesReview.CanChoose(ordinary.Report,column.Id)&&
+            explicitPlan.HistoricalDefaultIntent==HistoricalDefaultIntents.FillNewNullableRowsWithDefault&&
+            explicitPlan.Changes.Single().SelectionGranularity==SqlServerNullableWithValuesReview.DraftLabel&&
+            explicitPlan.Script.Contains(withValues.Effect.Commands.Single())&&explicitPlan.Script.Contains("Application-only review")&&
+            explicitPlan.PlanSha256!=ordinaryPlan.PlanSha256&&SqlServerNullableWithValuesReview.Prepare(explicitPlan,ordinary.Report) is null&&!SqlServerNullableWithValuesReview.GateReady,
+            "explicit pre-preview intent creates separate guarded closed plan only; ordinary mode stays NULL");
+        var observed=explicitPlan with{HistoricalDefaultRows=3,HistoricalDefaultEffectSha256=closed!.HistoricalFillConfirmationSha256};
+        Check(observed.PlanSha256!=explicitPlan.PlanSha256&&(observed with{HistoricalDefaultRows=4}).PlanSha256!=observed.PlanSha256&&
+            (observed with{HistoricalDefaultEffectSha256=ModelJson.Hash("other")}).PlanSha256!=observed.PlanSha256&&
+            (observed with{HistoricalDefaultIntent=null}).PlanSha256!=observed.PlanSha256,
+            "mode, actual historical count and effect digest independently enter plan hash");
+        bool Blocked(SelectionRequest q){try{SqlServerAdapter.PlanCatalog(ordinary,q);return false;}catch(PlanBlockedException){return true;}}
+        Check(Blocked(explicitRequest with{IncludeDependencies=true})&&Blocked(explicitRequest with{AllowDestructive=true})&&
+            Blocked(explicitRequest with{ObjectIds=[column.Id,column.Id]})&&Blocked(explicitRequest with{ObjectIds=[table.Id]})&&
+            Blocked(explicitRequest with{HistoricalDefaultIntent=HistoricalDefaultIntents.PreserveNewNullableRowsAsNull})&&
+            Blocked(explicitRequest with{HistoricalDefaultIntent="unknown"}),
+            "unsupported intent, duplicate/parent or mixed policy selections fail closed, never ordinary fallback");
+        Check(!SqlServerNullableWithValuesReview.CanChoose(state.Report,column.Id)&&
+            SqlServerNullableWithValuesReview.Prepare(observed with{Changes=observed.Changes.Select(c=>c with{SelectionGranularity=SqlServerNullableWithValuesReview.ApplyLabel}).ToImmutableArray()},ordinary.Report) is null,
+            "required source cannot choose nullable historical fill; forged evidence and admitted label cannot dispatch");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

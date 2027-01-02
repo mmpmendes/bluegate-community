@@ -104,7 +104,12 @@ sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,Immuta
     [property:System.Text.Json.Serialization.JsonIgnore] SqlServerAdditionalRequiredEmptyAppendExecution? SqlAdditionalRequiredEmptyAppend=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlAdditionalRequiredEmptyAppendEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] long? SqlAdditionalRequiredEmptyAppendHistoricalRows=null,
-    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlAdditionalRequiredEmptyAppendPhysicalEffect=null);
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlAdditionalRequiredEmptyAppendPhysicalEffect=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] SqlServerNullableWithValuesExecution? SqlNullableWithValues=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlNullableWithValuesIntent=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlNullableWithValuesEvidenceSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? SqlNullableWithValuesEffectSha256=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? SqlNullableWithValuesHistoricalRows=null);
 static class DdlApply
 {
     static DdlExecutionSpec AddDefaultJournalSpec(PostgreSqlAdapter.AddDefaultWriterProtection protection)
@@ -234,6 +239,31 @@ static class DdlApply
         execution.Admitted&&execution.MatchesFreshPlan(plan)&&evidence==execution.EvidenceSha256&&rows==0&&rows==execution.HistoricalRows&&physicalEffect==execution.PhysicalEffect&&
         execution.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
 
+    internal static DdlExecutionSpec NullableWithValuesSpec(SqlServerNullableWithValuesExecution e)=>
+        new(e.Sql,[new TableRef(e.Table.Schema,e.Table.Name)],e.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)).ToImmutableArray(),
+            RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,SqlNullableWithValues:e,
+            SqlNullableWithValuesIntent:SqlServerNullableWithValuesReview.Intent,SqlNullableWithValuesEvidenceSha256:e.EvidenceSha256,
+            SqlNullableWithValuesEffectSha256:e.EffectSha256,SqlNullableWithValuesHistoricalRows:e.HistoricalRows);
+    internal static bool MatchesNullableWithValuesSpec(DdlExecutionSpec spec,SqlServerNullableWithValuesExecution e)
+    {
+        var expected=NullableWithValuesSpec(e);
+        return spec with{Tables=expected.Tables,ExpectedDefinitions=expected.ExpectedDefinitions}==expected&&
+            spec.Tables.SequenceEqual(expected.Tables)&&spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions);
+    }
+    internal static bool MatchesNullableWithValuesPhysical(ExportPlan plan,SqlServerNullableWithValuesExecution e,PhysicalDatabase a,PhysicalDatabase b,DdlExecutionSpec spec)=>
+        e.Admitted&&e.MatchesFreshPlan(plan)&&plan.HistoricalDefaultIntent==SqlServerNullableWithValuesReview.Intent&&
+        spec.SqlNullableWithValuesIntent==plan.HistoricalDefaultIntent&&spec.SqlNullableWithValuesEvidenceSha256==e.EvidenceSha256&&
+        plan.HistoricalDefaultEffectSha256==e.EffectSha256&&spec.SqlNullableWithValuesEffectSha256==e.EffectSha256&&
+        plan.HistoricalDefaultRows==e.HistoricalRows&&spec.SqlNullableWithValuesHistoricalRows==e.HistoricalRows&&e.HistoricalRows>0&&
+        e.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
+    internal static bool NullableWithValuesConsentAccepted(DdlExecutionSpec? spec,string? intent,string? effectSha256,int? rows,bool confirmed)
+    {
+        if(spec?.SqlNullableWithValuesIntent is null)return intent is null&&effectSha256 is null&&rows is null;
+        return confirmed&&spec.SqlNullableWithValuesIntent==SqlServerNullableWithValuesReview.Intent&&intent==spec.SqlNullableWithValuesIntent&&
+            spec.SqlNullableWithValuesHistoricalRows is >0&&rows==spec.SqlNullableWithValuesHistoricalRows&&
+            spec.SqlNullableWithValuesEffectSha256 is {Length:64} hash&&effectSha256==hash;
+    }
+
     internal static bool MatchesAdditionalAppendPhysical(ExportPlan plan,SqlServerAdditionalAppendExecution execution,PhysicalDatabase a,PhysicalDatabase b,string? evidence)=>
         execution.MatchesFreshPlan(plan)&&evidence==execution.EvidenceSha256&&execution.MatchesPhysical(CompositionPhysical(a),CompositionPhysical(b));
 
@@ -307,6 +337,8 @@ static class DdlApply
     public static DdlExecutionSpec? Prepare(ExportPlan plan,ComparisonReport report,bool allowNullableGuidApply=true,
         PostgreSqlAdapter.NullFillReview? fill=null,SqlServerNullFillExecution? sqlFill=null,SqlServerExplicitAclNullability? explicitAcl=null)
     {
+        if(SqlServerNullableWithValuesReview.IsScope(plan))
+            return fill is null&&sqlFill is null&&explicitAcl is null&&SqlServerNullableWithValuesReview.Prepare(plan,report) is {} values?NullableWithValuesSpec(values):null;
         if(PostgreSqlAdapter.IsFillProductReview(plan))
             return fill is null&&sqlFill is null&&explicitAcl is null&&PostgreSqlAdapter.PrepareFillProductWebExecution(plan,report) is {} pgFill?FillProductSpec(pgFill):null;
         if(PostgreSqlAdapter.RecognizedFillProductSelection(plan,report))return null;
@@ -1131,6 +1163,14 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
     }
     public static async Task<ApplyOutcome> Execute(Endpoint source,Endpoint target,Endpoint writer,IDdlAdapter adapter,ExportPlan plan,DdlExecutionSpec spec,PhysicalDatabase reviewedSource,PhysicalDatabase reviewedTarget,CancellationToken token,string? approvedRequiredEffect=null,bool requiredEffectConfirmed=false,bool requiredReviewed=false,bool requiredBackupConfirmed=false,bool requiredMaintenanceConfirmed=false,bool physicalRewriteConfirmed=false)
     {
+        // An explicit historical mode must never enter a different provider
+        // or a generic execution branch, even for an internally forged spec.
+        if(SqlServerNullableWithValuesReview.IsScope(plan)!=(spec.SqlNullableWithValues is not null)||
+            SqlServerNullableWithValuesReview.IsScope(plan)&&
+            (plan.Engine!=Engine.SqlServer||spec.SqlNullableWithValues is not {} explicitValues||
+             !MatchesNullableWithValuesSpec(spec,explicitValues)||!MatchesNullableWithValuesPhysical(plan,explicitValues,reviewedSource,reviewedTarget,spec)))
+            throw new PlanBlockedException("nullable_with_values_scope","Explicit historical intent requires its exact independently qualified SQL Server execution.");
+
         // Every DDL execution requires reviewed consent and an exclusive maintenance
         // window. The HTTP check remains mandatory; do not rely on it alone.
         DdlMaintenanceConsent.Require(requiredReviewed,requiredBackupConfirmed,requiredMaintenanceConfirmed);
@@ -1823,6 +1863,16 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
              !MatchesRequiredEmptyAppendPhysical(plan,emptyAppend,reviewedSource,reviewedTarget,spec.SqlRequiredEmptyAppendEvidenceSha256,spec.SqlRequiredEmptyAppendHistoricalRows)||
              !MatchesRequiredEmptyAppendSpec(spec,emptyAppend)))
             throw new PlanBlockedException("required_empty_review","Exact independently reviewed empty required suffix required.");
+        if(SqlServerNullableWithValuesReview.IsScope(plan)!=(spec.SqlNullableWithValues is not null)||
+            (spec.SqlNullableWithValues is null)!=(spec.SqlNullableWithValuesIntent is null)||
+            (spec.SqlNullableWithValues is null)!=(spec.SqlNullableWithValuesEvidenceSha256 is null)||
+            (spec.SqlNullableWithValues is null)!=(spec.SqlNullableWithValuesEffectSha256 is null)||
+            (spec.SqlNullableWithValues is null)!=(spec.SqlNullableWithValuesHistoricalRows is null)||
+            spec.SqlNullableWithValues is { } withValues&&
+            (!withValues.Admitted||plan.Engine!=Engine.SqlServer||!requiredReviewed||!requiredBackupConfirmed||!requiredMaintenanceConfirmed||
+             !withValues.Accepts(approvedRequiredEffect,requiredEffectConfirmed)||!MatchesNullableWithValuesPhysical(plan,withValues,reviewedSource,reviewedTarget,spec)||
+             !MatchesNullableWithValuesSpec(spec,withValues)))
+            throw new PlanBlockedException("nullable_with_values_review","Exact explicit historical default intent, count, effect and approval required.");
         if(SqlServerAdditionalRequiredEmptyAppendReview.IsScope(plan)!=(spec.SqlAdditionalRequiredEmptyAppend is not null)||
             (spec.SqlAdditionalRequiredEmptyAppend is null)!=(spec.SqlAdditionalRequiredEmptyAppendEvidenceSha256 is null)||
             (spec.SqlAdditionalRequiredEmptyAppend is null)!=(spec.SqlAdditionalRequiredEmptyAppendHistoricalRows is null)||
@@ -1865,7 +1915,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
              !spec.ExpectedDefinitions.SequenceEqual(compound.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition,CompareJson:true)))||
              !spec.ExpectedAddedCoverage.SequenceEqual(compound.ExpectedCoverage)))
             throw new PlanBlockedException("compound_create_review_evidence","Compound CREATE requires its exact typed native review and namespace/catalog evidence");
-        var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint);
+        var request=new SelectionRequest(plan.SourceFingerprint,plan.TargetFingerprint,plan.Requested,plan.DependenciesAllowed,plan.DestructiveAllowed,plan.SourceEndpoint,plan.TargetEndpoint){HistoricalDefaultIntent=plan.HistoricalDefaultIntent};
         var fresh=await ApplyPreflight.Read(()=>explicitAcl is not null?DdlExplicitAcl.Rebuild(adapter,source,target,request,token):sqlFill is not null?DdlSqlFill.Rebuild(adapter,source,target,request,token):spec.SqlNativeFill is not null?DdlNativeFill.Rebuild(adapter,source,target,request,token):fill is not null?DdlFill.Rebuild(adapter,source,target,request,token):spec.ExistingRowsDefaultEffect is not null?DdlAddDefaultPreview.RebuildApproved(plan,adapter,source,target,request,token):adapter.ExportAsync(source,target,request,token));if(fresh.PlanSha256!=plan.PlanSha256)throw new PlanBlockedException("stale_plan","Revalidated DDL plan differs from reviewed plan");
         if(addJournal is not null&&!addJournal.MatchesFreshPlan(fresh))throw new PlanBlockedException("pg_add_default_review","Fresh ADD DEFAULT plan differs from reviewed writer protection.");
         if(SqlServerAdapter.IsSchemaCompositionManualReview(fresh)!=(spec.SchemaComposition is not null)||
@@ -1927,6 +1977,9 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
             throw new PlanBlockedException("integer_default_stale_review","Fresh native integer DEFAULT, historical rows or physical evidence differs from review.");
         if(SqlServerRequiredEmptyAppendReview.IsScope(fresh)!=(spec.SqlRequiredEmptyAppend is not null)||spec.SqlRequiredEmptyAppend is { } freshEmpty&&!freshEmpty.MatchesFreshPlan(fresh))
             throw new PlanBlockedException("required_empty_stale","Fresh exact empty target evidence differs; recompare.");
+        if(SqlServerNullableWithValuesReview.IsScope(fresh)!=(spec.SqlNullableWithValues is not null)||
+            spec.SqlNullableWithValues is { } freshWithValues&&!freshWithValues.MatchesFreshPlan(fresh))
+            throw new PlanBlockedException("nullable_with_values_stale","Fresh explicit historical fill review differs; recompare.");
         if(SqlServerAdditionalRequiredEmptyAppendReview.IsScope(fresh)!=(spec.SqlAdditionalRequiredEmptyAppend is not null)||spec.SqlAdditionalRequiredEmptyAppend is { } freshAdditionalEmpty&&!freshAdditionalEmpty.MatchesFreshPlan(fresh))
             throw new PlanBlockedException("additional_required_empty_stale","Fresh exact empty target evidence differs; recompare.");
         if(SqlServerAdditionalAppendReview.IsScope(fresh)!=(spec.SqlAdditionalAppend is not null)||spec.SqlAdditionalAppend is { } freshExtra&&!freshExtra.MatchesFreshPlan(fresh))
@@ -1952,6 +2005,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         SqlServerAdditionalNullableAppendNative.Witness? additionalAppendWitness=null;
         SqlServerRequiredEmptyAppend.Witness? requiredEmptyWitness=null;
         SqlServerAdditionalRequiredEmptyAppend.Witness? additionalRequiredEmptyWitness=null;
+        SqlServerNullableWithValuesClosed.Witness? withValuesWitness=null;
         SqlServerAppendNullableColumns.Witness? appendWitness=null;
         SqlServerVariableTableCreate.Witness? variableWitness=null;
         SqlServerCompoundTableCreate.Witness? compoundWitness=null;
@@ -2123,6 +2177,12 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     stage="required_empty_native_pre";
                     requiredEmptyWitness=await requiredEmpty.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
                         (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                }
+                if(spec.SqlNullableWithValues is { } withValuesPre)
+                {
+                    stage="nullable_with_values_native_pre";
+                    withValuesWitness=await withValuesPre.VerifyBefore((SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
+                        (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,approvedRequiredEffect,requiredEffectConfirmed,token);
                 }
                 if(spec.SqlAdditionalRequiredEmptyAppend is { } additionalRequiredEmpty)
                 {
@@ -2337,6 +2397,23 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token,false);
                 stage="required_empty_native_command";token.ThrowIfCancellationRequested();
                 sent=true;await session.ExecuteApproved(sql,[],token);
+            }
+            else if(spec.SqlNullableWithValues is { } withValuesCommand)
+            {
+                stage="nullable_with_values_native_boundary";
+                if(withValuesWitness is null)throw new PlanBlockedException("nullable_with_values_witness","Exact locked historical fill witness required.");
+                DatabaseGuard.Check(sa,tb,await session.ActualIdentity(token));
+                if(await session.ActualPrincipal(token)!=principal||await session.ActualDatabasePrincipal(token)!=effectivePrincipal)
+                    throw new PlanBlockedException("principal_changed","Writer changed before explicit nullable WITH VALUES.");
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa)throw new PlanBlockedException("stale_source","Source identity changed before explicit nullable WITH VALUES.");
+                await read.CheckDdlTriggerSafety(token);
+                var sql=await withValuesCommand.BeginDispatch(withValuesWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
+                    (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+                if(sql!=spec.Sql)throw new PlanBlockedException("nullable_with_values_command","Exact reviewed WITH VALUES command differs.");
+                await CheckCurrentDdlTriggerSafety(session,writer,sa,tb,principal,effectivePrincipal,token,false);
+                stage="nullable_with_values_native_command";token.ThrowIfCancellationRequested();sent=true;
+                await session.ExecuteApproved(sql,[],token);
             }
             else if(spec.SqlAdditionalRequiredEmptyAppend is { } additionalRequiredEmptyCommand)
             {
@@ -2618,6 +2695,17 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 await requiredEmptyPost.VerifyAfter(requiredEmptyWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
                     (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
             }
+            if(spec.SqlNullableWithValues is { } withValuesPost)
+            {
+                stage="nullable_with_values_native_post";
+                if(withValuesWitness is null)throw new PlanBlockedException("nullable_with_values_witness","Exact locked historical fill witness unavailable.");
+                await using var read=await DataSession.Open(source,true,token);
+                if(await read.ActualIdentity(token)!=sa||(await Catalog(read,token)).Fingerprint!=plan.SourceFingerprint)
+                    throw new PlanBlockedException("stale_source","Source changed before explicit nullable WITH VALUES commit.");
+                await read.CheckDdlTriggerSafety(token);
+                await withValuesPost.VerifyAfter(withValuesWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,
+                    (SqlConnection)session.Connection,(SqlTransaction)session.Transaction,token);
+            }
             if(spec.SqlAdditionalRequiredEmptyAppend is { } additionalRequiredEmptyPost)
             {
                 stage="additional_required_empty_native_post";
@@ -2828,6 +2916,16 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                 await read.CheckDdlTriggerSafety(verifyToken);
                 await requiredEmptyCommitted.VerifyCommitted(requiredEmptyWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
             }
+            if(spec.SqlNullableWithValues is { } withValuesCommitted)
+            {
+                stage="nullable_with_values_native_committed";
+                if(withValuesWitness is null)throw new PlanBlockedException("nullable_with_values_witness","Exact locked historical fill witness unavailable.");
+                using var verifyTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));var verifyToken=verifyTimeout.Token;
+                await using var read=await DataSession.Open(target,true,verifyToken);
+                if(await read.ActualIdentity(verifyToken)!=tb)throw new PlanBlockedException("destination_identity","Destination changed during independent WITH VALUES verification.");
+                await read.CheckDdlTriggerSafety(verifyToken);
+                await withValuesCommitted.VerifyCommitted(withValuesWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
+            }
             if(spec.SqlAdditionalRequiredEmptyAppend is { } additionalRequiredEmptyCommitted)
             {
                 stage="additional_required_empty_native_committed";
@@ -2899,6 +2997,19 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
                     await failedEmpty.VerifyRollbackAfterFailure(requiredEmptyWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
                 }
                 catch{return new("unknown",0,"required_empty_rollback_unconfirmed:"+code,"Independent rollback observation unavailable; inspect destination and recompare. Do not retry.");}
+            }
+            if(sent&&spec.SqlNullableWithValues is { } failedWithValues)
+            {
+                try
+                {
+                    if(withValuesWitness is null)throw new PlanBlockedException("nullable_with_values_witness","Exact rollback witness unavailable.");
+                    using var verifyTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));var verifyToken=verifyTimeout.Token;
+                    await using var read=await DataSession.Open(target,true,verifyToken);
+                    if(await read.ActualIdentity(verifyToken)!=tb)throw new PlanBlockedException("destination_identity","Destination changed during independent WITH VALUES rollback verification.");
+                    await read.CheckDdlTriggerSafety(verifyToken);
+                    await failedWithValues.VerifyRollback(withValuesWitness,(SqlConnection)read.Connection,(SqlTransaction)read.Transaction,verifyToken);
+                }
+                catch{return new("unknown",0,"nullable_with_values_rollback_unconfirmed:"+code,"Independent rollback observation unavailable; inspect destination and recompare. Do not retry.");}
             }
             if(sent&&spec.SqlAdditionalRequiredEmptyAppend is { } failedAdditionalEmpty)
             {

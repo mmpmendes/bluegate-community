@@ -1247,6 +1247,14 @@ ORDER BY s.name,t.name;
     public async Task<ExportPlan> ExportAsync(Endpoint source,Endpoint target,SelectionRequest selection,CancellationToken cancellationToken)
     {
         var state=await BuildState(source,target,cancellationToken);
+        if(selection.HistoricalDefaultIntent is not null)
+        {
+            var reviewed=SqlServerNullableWithValuesReview.Plan(state.Report,selection,state.SourceDrop,state.TargetDrop);
+            var sourceCs=ConnectionString(source);var targetCs=ConnectionString(target);
+            if(!await Revalidate(state,sourceCs,targetCs,cancellationToken,true))
+                throw new PlanBlockedException("nullable_with_values_stale","Exact comparison or physical evidence changed; recompare.");
+            return await SqlServerNullableWithValuesReview.Qualify(reviewed,sourceCs,targetCs,cancellationToken);
+        }
         if(state.Report.Differences.Any(d=>selection.ObjectIds.Contains(d.Id)&&d.SelectionGranularity==SqlServerReorderDraft.PreviewLabel))
             return (await ObserveReorderReview(state,selection,ConnectionString(source),ConnectionString(target),cancellationToken)).Plan;
         var plan=PlanCatalog(state,selection);
@@ -1341,6 +1349,8 @@ ORDER BY s.name,t.name;
     }
     internal static ExportPlan PlanCatalog(State state,SelectionRequest selection)
     {
+        if(selection.HistoricalDefaultIntent is not null)
+            return SqlServerNullableWithValuesReview.Plan(state.Report,selection,state.SourceDrop,state.TargetDrop);
         var selected=Planning.CloseSelection(state.Report,selection);
         if(state.Report.Differences.Any(d=>selected.Contains(d.Id)&&d.SelectionGranularity==SqlServerMultiDefaultAppendReview.DraftLabel))
             return SqlServerMultiDefaultAppendReview.Plan(state.Report,selection,selected,state.SourceDrop,state.TargetDrop);
