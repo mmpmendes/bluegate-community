@@ -34,6 +34,6 @@ internal static class PgFillProductWebOffline
         Check(!Profile("other",create,usage,reader)&&!Profile("reader",create,usage)&&!Profile("reader",create,usage,reader,reader with{Grantee=30,RoleName="other"}),"other principal, missing or additional grants rejected");
         Check(!Profile("reader",create,usage,reader with{Privilege="CREATE"})&&!Profile("reader",create,usage,reader with{Grantable=true})&&!Profile("reader",create,usage,reader with{Grantor=30})&&!Profile("reader",create,usage,reader with{Grantee=0,RoleName=null}),"CREATE, grant option, other grantor and PUBLIC rejected");
         Check(!Profile("reader",create,usage,reader with{OrdinaryLogin=false})&&!Profile("reader",create,usage,reader with{NotOwnerMember=false})&&!Profile("reader",create,usage,reader with{EffectiveUsageOnly=false}),"nonordinary/inherited owner/different effective schema privileges rejected");
-        Check(!A.NativeFillProductWebQualified&&!A.BroadFillProductWebQualified,"both new typed NULL fill Web gates closed");
+        Check(A.NativeFillProductWebQualified&&A.BroadFillProductWebQualified,"native-proven fill families in isolated Web qualification candidate");
     }
 }

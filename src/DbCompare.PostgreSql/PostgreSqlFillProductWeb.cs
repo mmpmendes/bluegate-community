@@ -12,8 +12,8 @@ public sealed partial class PostgreSqlAdapter
 {
     private const string FillProductGranularity="Independent PostgreSQL existing DEFAULT NULL fill (typed review)";
     private static readonly ConditionalWeakTable<ExportPlan,FillProductWebExecution> FillProductPlans=new();
-    public static bool NativeFillProductWebQualified=>false;
-    public static bool BroadFillProductWebQualified=>false;
+    public static bool NativeFillProductWebQualified=>true;
+    public static bool BroadFillProductWebQualified=>true;
     private static bool FillProductQualified(bool broad)=>broad?BroadFillProductWebQualified:NativeFillProductWebQualified;
     internal static bool? FillProductCandidate(ComparisonReport report,Difference d)
     {
