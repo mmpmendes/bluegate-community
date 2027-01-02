@@ -28,6 +28,23 @@ def expected_display(c):
 def bound_body(r,writer,c,**overrides):
     d=r['ddl'];echo={EFFECT:d[EFFECT],ROWS:d[ROWS]} if c.required else {}
     return body(r,writer,**{**echo,'existingRowsConfirmed':c.required,**overrides})
+def exact_review_diagnostic(r,c):
+    # Fixed proof diagnostics only: never print endpoint identities, arbitrary
+    # reason contents, actual SQL, connection strings or review capabilities.
+    d=r.get('ddl') or {};sql=d.get('sql');expected=expected_sql(c)
+    reason=r.get('reason')
+    known={None:'none',
+        'This DDL is export-only. Review the generated SQL and its dependencies before manual execution.':'prepare_export_only',
+        'Exact native typed DEFAULT review not bound to physical endpoints.':'typed_default_physical',
+        'Actual destination identity could not be established; export only.':'destination_identity',
+        'Required DEFAULT effect is not bound to the exact reviewed operation.':'required_default_effect'}
+    return {'eligible':r.get('eligible') is True,'destructive':r.get('destructive') is True,'ddlPresent':bool(d),
+        'sqlExact':sql==expected,'expectedSqlSha256':hashlib.sha256(expected.encode()).hexdigest(),
+        'actualSqlSha256':hashlib.sha256(sql.encode()).hexdigest() if isinstance(sql,str) else None,
+        'typedOperationPresent':d.get(OP) in ('AppendRequired','AppendNullable'),
+        'typedEvidencePresent':re.fullmatch('[0-9a-f]{64}',d.get(EVIDENCE,'') or '') is not None,
+        'reasonClass':known.get(reason,'other_blocked') if isinstance(reason,(str,type(None))) else 'other_blocked'}
+
 def review(api,h,c,identifier,admitted):
     status,result,p,r=preview(api,[identifier])
     h.check(status==202 and result['state']=='complete' and p is not None and r is not None,'normal broad literal DEFAULT preview complete')
@@ -37,6 +54,9 @@ def review(api,h,c,identifier,admitted):
     if not admitted:h.check(not r['eligible'] and r.get('ddl') is None,'gate closed, no executable review')
     else:
         d=r.get('ddl') or {}
+        diag=exact_review_diagnostic(r,c)
+        if not (diag['eligible'] and not diag['destructive'] and diag['sqlExact']):
+            print('TYPED DEFAULT WEB REVIEW DIAGNOSTIC '+json.dumps({'case':c.name,**diag},sort_keys=True),flush=True)
         h.check(r['eligible'] and not r['destructive'] and d.get('sql')==expected_sql(c),'exact typed executable ADD plus named DEFAULT, no extra SQL')
         h.check(re.fullmatch('[0-9a-f]{64}',d.get(EVIDENCE,'')) is not None and d.get(OP)==('AppendRequired' if c.required else 'AppendNullable') and d.get(LITERAL)==literal(c),'exact type/value operation and independently bound native evidence')
         if c.required:
