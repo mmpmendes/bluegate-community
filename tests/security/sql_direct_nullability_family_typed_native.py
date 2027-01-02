@@ -18,6 +18,7 @@ from table_compound_variable_writer_native import exact_candidate, sha
 SELECTOR='BLUEGATE_SQL_NATIVE_NULLABILITY_ONLY'
 DRIVER='--native-direct-nullability-lab'
 from sql_direct_nullability_typed_native import NullLab
+from native_snapshot_batch import SnapshotBatcher
 
 @dataclass(frozen=True)
 class Case:
@@ -80,7 +81,7 @@ WHERE p.object_id=OBJECT_ID(N'{n}') ORDER BY p.index_id,p.partition_number,a.all
         return super().components(node,name),self.allocation(node,name)
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--family',action='append');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--family',action='append');p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated disposable direct nullability selector required')
     assert not (a.case and a.family)
@@ -96,6 +97,7 @@ def main():
     out=Path(tempfile.mkdtemp(prefix='f103-sql-nullability-family-evidence.',dir=root.parent));print('Evidence:',out,flush=True)
     h.LAB='bluegate-sec-'+secrets.token_hex(5);h.LABEL='bluegate.security='+h.LAB;h.NETS=[h.LAB+'-net',h.LAB+'-alias']
     lab=FamilyLab(h);src,dst=lab.names;names=tuple(c.name for c in cases);results=[];made=False
+    batcher=SnapshotBatcher(lab) if a.batch_snapshots else None
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
         for i,node in enumerate(lab.names):
@@ -103,6 +105,7 @@ def main():
         for c in cases:
             lab.seed(src,c,True);lab.seed(dst,c,False)
         backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
+        if batcher is not None:lab.state_columns=batcher
         source=lab.state_columns(src,names);restored=lab.state_columns(backup,names)
         h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and all(lab.catalog(dst,n)==lab.catalog(backup,n) and lab.all_rows(dst,n)==lab.all_rows(backup,n) for n in names),
             'independent actual restored backup matches native logical declarations and full historical tuples')
@@ -140,7 +143,7 @@ def main():
             h.check(inventory(h)==before,'exact owned Docker inventory restored')
         finally:
             receipt={'engine':'SqlServer','candidateCommit':frozen[0],'src':a.src,'driverSha256':frozen[2],'providerSha256':frozen[3],
-                'fixtureSha256':sha(Path(__file__)),'results':results,'harnessChecks':h.N,'inventoryUnchanged':inventory(h)==before,
+                'fixtureSha256':sha(Path(__file__)),'results':results,'harnessChecks':h.N,'snapshotBatching':batcher.receipt() if batcher is not None else None,'inventoryUnchanged':inventory(h)==before,
                 'sourceAndBuildUnchanged':exact_candidate(root,a.src,'SqlServer')==frozen,'scope':'Closed direct native NULL/NOT NULL, finite native scalar families both directions; independent actual empty heap, no no-rewrite claim, no Web admission'}
             (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==len(cases) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
