@@ -19,7 +19,7 @@ public sealed partial class PostgreSqlAdapter
         internal AdditionalAppendExecutionReview(ComparisonReport report,SelectionRequest selection,AdditionalAppendDraft draft,AdditionalAppendRead source,AdditionalAppendRead target,AdditionalAppendRead owner)
         {
             Report=report;Selection=selection;Draft=draft;Source=source;Target=target;Owner=owner;
-            Hash=ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_additional_nullable_append_native_v1",draft.Digest,SourceReader=source.Principal,TargetReader=target.Principal,Owner=owner.Principal,
+            Hash=ModelJson.Hash(ModelJson.Serialize(new{Scope=draft.EmptyRequired?"pg_additional_empty_required_append_native_v1":"pg_additional_nullable_append_native_v1",draft.Digest,SourceReader=source.Principal,TargetReader=target.Principal,Owner=owner.Principal,
                 SourceRaw=source.RawDigest,TargetRaw=target.RawDigest,OwnerRaw=owner.RawDigest,owner.Rows}));
         }
         internal ComparisonReport Report{get;}
@@ -32,6 +32,8 @@ public sealed partial class PostgreSqlAdapter
         internal bool Consume()=>Interlocked.Exchange(ref consumed,1)==0;
         public override string ToString()=>"PostgreSQL additional nullable append execution review (redacted)";
     }
+    private static bool AdditionalEmptyRequiredLabEnabled()=>!AdditionalEmptyRequiredAppendNativeGatePassed&&
+        Environment.GetEnvironmentVariable("BLUEGATE_LAB_TERMS_ACCEPTED")=="1"&&Environment.GetEnvironmentVariable("BLUEGATE_PG_ADDITIONAL_EMPTY_REQUIRED_APPEND_ONLY")=="1";
     private static void RequireAdditionalAppend(bool ok,string code)
     {if(!ok)throw new PlanBlockedException(code,"Exact native additional nullable append proof required. Recompare.");}
 
@@ -81,7 +83,7 @@ WHERE n.nspname='pg_toast' AND NOT(c.oid::bigint=ANY(@tables)) AND (EXISTS(
         return ModelJson.Hash(ModelJson.Serialize(hashes));
     }
 
-    private static async Task<AdditionalAppendRead> ReadAdditionalAppendEndpoint(NpgsqlConnectionStringBuilder b,ObjectKey table,int? original,bool ownerRows,bool toastTransition,bool normalizeNew,CancellationToken ct,AdditionalAppendScope? desired=null)
+    private static async Task<AdditionalAppendRead> ReadAdditionalAppendEndpoint(NpgsqlConnectionStringBuilder b,ObjectKey table,int? original,bool ownerRows,bool toastTransition,bool normalizeNew,CancellationToken ct,AdditionalAppendScope? desired=null,bool emptyRequired=false)
     {
         await using var db=new NpgsqlConnection(b.ConnectionString);await db.OpenAsync(ct);
         await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);await ClusterExecSetup(db,tx,true,ct);
@@ -91,7 +93,7 @@ WHERE n.nspname='pg_toast' AND NOT(c.oid::bigint=ANY(@tables)) AND (EXISTS(
         var columns=original??native!.Columns.Length;
         RequireAdditionalAppend(columns>=1&&columns<=native!.Columns.Length&&native.Columns.Length-columns<=64&&(!ownerRows||principal==native.Environment.Owner),"pg_additional_nullable_append_owner_reader");
         var raw=await AdditionalAppendRawDigest(db,tx,native!,columns,toastTransition,normalizeNew,ct);
-        var values=ownerRows&&desired is not null?await ReadAdditionalAppendRows(db,tx,native!,desired,columns,ct):null;
+        var values=ownerRows&&desired is not null?await ReadAdditionalAppendRows(db,tx,native!,desired,columns,ct,emptyRequired):null;
         RequireAdditionalAppend(!ownerRows||values is not null,"pg_additional_nullable_append_row_witness");
         await tx.CommitAsync(ct);return new(catalog,native!,principal!,raw,values);
     }
@@ -101,8 +103,9 @@ WHERE n.nspname='pg_toast' AND NOT(c.oid::bigint=ANY(@tables)) AND (EXISTS(
         a.RawDigest==b.RawDigest&&a.Catalog.Fingerprint==b.Catalog.Fingerprint&&SameAdditionalAppendScope(a.Native,b.Native);
 
     internal static async Task<AdditionalAppendExecutionReview> PrepareAdditionalAppendExecutionReviewAsync(Endpoint source,Endpoint target,Endpoint owner,
-        ComparisonReport report,SelectionRequest selection,CancellationToken ct)
+        ComparisonReport report,SelectionRequest selection,CancellationToken ct,bool emptyRequired=false)
     {
+        RequireAdditionalAppend(!emptyRequired||AdditionalEmptyRequiredLabEnabled(),"pg_additional_empty_required_append_gate");
         var s=ClusterConnection(source);var t=ClusterConnection(target);var w=ClusterConnection(owner);
         RequireAdditionalAppend(ClusterEndpoint(s)==report.SourceEndpoint&&ClusterEndpoint(t)==report.TargetEndpoint&&ClusterEndpoint(w)==ClusterEndpoint(t)&&
             ClusterEndpoint(s)!=ClusterEndpoint(t)&&w.Username!=s.Username&&w.Username!=t.Username&&selection.ObjectIds.Length is >=1 and <=64,"pg_additional_nullable_append_endpoint");
@@ -113,10 +116,10 @@ WHERE n.nspname='pg_toast' AND NOT(c.oid::bigint=ANY(@tables)) AND (EXISTS(
         var transition=initial.Native.Toast is null&&a.Native.Toast is not null;
         var b=transition?await ReadAdditionalAppendEndpoint(t,table,null,false,true,false,ct):initial;
         RequireAdditionalAppend(SameAdditionalAppendScope(initial.Native,b.Native)&&initial.Catalog.Fingerprint==b.Catalog.Fingerprint,"pg_additional_nullable_append_stale_target");
-        var ownerRead=await ReadAdditionalAppendEndpoint(w,table,b.Native.Columns.Length,true,transition,false,ct,a.Native);
+        var ownerRead=await ReadAdditionalAppendEndpoint(w,table,b.Native.Columns.Length,true,transition,false,ct,a.Native,emptyRequired);
         RequireAdditionalAppend(SameAdditionalAppendMetadata(b,ownerRead)&&a.Catalog.Fingerprint==report.SourceFingerprint&&b.Catalog.Fingerprint==report.TargetFingerprint&&
             a.Principal!=a.Native.Environment.Owner&&b.Principal!=b.Native.Environment.Owner&&ownerRead.Principal==b.Native.Environment.Owner,"pg_additional_nullable_append_review_metadata");
-        var draft=BindAdditionalAppendDraft(report,selection,a.Native,b.Native,ownerRead.Rows!);
+        var draft=BindAdditionalAppendDraft(report,selection,a.Native,b.Native,ownerRead.Rows!,emptyRequired);
         RequireAdditionalAppend(draft is not null,"pg_additional_nullable_append_review_scope");
         return new(report,selection,draft!,a,b,ownerRead);
     }
@@ -125,6 +128,7 @@ WHERE n.nspname='pg_toast' AND NOT(c.oid::bigint=ANY(@tables)) AND (EXISTS(
         Endpoint source,Endpoint target,Endpoint writer,bool rollbackForQualification,CancellationToken ct)
     {
         var d=review.Draft;bool sent=false;
+        if(d.EmptyRequired&&!AdditionalEmptyRequiredLabEnabled())return new("rejected","pg_additional_empty_required_append_gate");
         if(!review.Consume()||approval.Hash!=review.Hash||!approval.Reviewed||!approval.BackupConfirmed||!approval.MaintenanceConfirmed)
             return new("rejected","pg_additional_nullable_append_consumed_or_confirmation");
         try
@@ -135,7 +139,7 @@ WHERE n.nspname='pg_toast' AND NOT(c.oid::bigint=ANY(@tables)) AND (EXISTS(
             var table=d.Table;var original=d.Target.Columns.Length;var transition=d.CreatesToast;
             async Task<bool> SourceUnchanged(CancellationToken token)=>SameAdditionalAppendRead(review.Source,await ReadAdditionalAppendEndpoint(s,table,null,false,false,false,token));
             async Task<bool> OriginalTarget(CancellationToken token,bool includeRows)=>SameAdditionalAppendRead(review.Target,await ReadAdditionalAppendEndpoint(t,table,original,false,transition,false,token))&&
-                (!includeRows||SameAdditionalAppendRead(review.Owner,await ReadAdditionalAppendEndpoint(w,table,original,true,transition,false,token,d.Source)));
+                (!includeRows||SameAdditionalAppendRead(review.Owner,await ReadAdditionalAppendEndpoint(w,table,original,true,transition,false,token,d.Source,d.EmptyRequired)));
             if(!await SourceUnchanged(ct)||!await OriginalTarget(ct,true))return new("rejected","pg_additional_nullable_append_stale_review");
             await using var db=new NpgsqlConnection(w.ConnectionString);await db.OpenAsync(ct);
             await using var tx=await db.BeginTransactionAsync(IsolationLevel.Serializable,ct);
@@ -149,10 +153,10 @@ WHERE n.nspname='pg_toast' AND NOT(c.oid::bigint=ANY(@tables)) AND (EXISTS(
                 stage="locked_preflight";
                 RequireAdditionalAppend(await ParameterizedCompoundWriterPrincipal(db,tx,d.Target.Environment,table.Schema,ct)==d.Owner,"pg_additional_nullable_append_owner");
                 var writerCatalog=await CatalogInTransaction(db,tx,ct);var before=await ObserveAdditionalAppendScope(db,tx,table,ct);
-                var rows=before is null?null:await ReadAdditionalAppendRows(db,tx,before,d.Source,original,ct);
+                var rows=before is null?null:await ReadAdditionalAppendRows(db,tx,before,d.Source,original,ct,d.EmptyRequired);
                 RequireAdditionalAppend(before is not null&&rows is not null&&d.Before(review.Source.Catalog,writerCatalog,d.Source,before,rows)&&
                     await AdditionalAppendRawDigest(db,tx,before,original,transition,false,ct)==review.Target.RawDigest&&await SourceUnchanged(ct)&&await OriginalTarget(ct,false),"pg_additional_nullable_append_locked_before");
-                var canonical=BindAdditionalAppendDraft(review.Report,review.Selection,d.Source,before!,rows!);
+                var canonical=BindAdditionalAppendDraft(review.Report,review.Selection,d.Source,before!,rows!,d.EmptyRequired);
                 RequireAdditionalAppend(canonical is not null&&canonical.Digest==d.Digest&&canonical.Commands.SequenceEqual(d.Commands),"pg_additional_nullable_append_canonical");
                 var transaction=await MissingKeyTransaction(db,tx,ct);
                 stage="native";
@@ -162,7 +166,7 @@ WHERE n.nspname='pg_toast' AND NOT(c.oid::bigint=ANY(@tables)) AND (EXISTS(
                 }
                 stage="postcondition";
                 var targetCatalog=await CatalogInTransaction(db,tx,ct);var after=await ObserveAdditionalAppendScope(db,tx,table,ct);
-                var finalRows=after is null?null:await ReadAdditionalAppendRows(db,tx,after,d.Source,original,ct);
+                var finalRows=after is null?null:await ReadAdditionalAppendRows(db,tx,after,d.Source,original,ct,d.EmptyRequired);
                 RequireAdditionalAppend(after is not null&&finalRows is not null&&d.After(review.Source.Catalog,targetCatalog,d.Source,after,finalRows)&&
                     await AdditionalAppendRawDigest(db,tx,after,original,transition,true,ct)==review.Target.RawDigest&&
                     await ParameterizedCompoundWriterPrincipal(db,tx,d.Target.Environment,table.Schema,ct)==d.Owner&&await MissingKeyTransaction(db,tx,ct)==transaction&&await SourceUnchanged(ct),"pg_additional_nullable_append_postcondition");
@@ -171,11 +175,11 @@ WHERE n.nspname='pg_toast' AND NOT(c.oid::bigint=ANY(@tables)) AND (EXISTS(
                 else{stage="commit";await completion.Commit(tx.CommitAsync);}
                 stage="readback";using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(90));var token=deadline.Token;
                 if(!await SourceUnchanged(token))return new("unknown","pg_additional_nullable_append_source_readback");
-                if(rollbackForQualification)return await OriginalTarget(token,true)?new("rolled_back","pg_additional_nullable_append_rollback_verified"):new("unknown","pg_additional_nullable_append_rollback_readback");
-                var actual=await ReadAdditionalAppendEndpoint(t,table,original,false,transition,true,token);var ownerRead=await ReadAdditionalAppendEndpoint(w,table,original,true,transition,true,token,d.Source);
+                if(rollbackForQualification)return await OriginalTarget(token,true)?new("rolled_back",d.EmptyRequired?"pg_additional_empty_required_append_rollback_verified":"pg_additional_nullable_append_rollback_verified"):new("unknown","pg_additional_nullable_append_rollback_readback");
+                var actual=await ReadAdditionalAppendEndpoint(t,table,original,false,transition,true,token);var ownerRead=await ReadAdditionalAppendEndpoint(w,table,original,true,transition,true,token,d.Source,d.EmptyRequired);
                 return actual.Principal==review.Target.Principal&&ownerRead.Principal==d.Owner&&SameAdditionalAppendMetadata(actual,ownerRead)&&
                     actual.Catalog.Fingerprint==d.ExpectedTarget.Fingerprint&&actual.RawDigest==review.Target.RawDigest&&SameAdditionalAppendScope(actual.Native,after!)&&ownerRead.Rows==finalRows
-                    ?new("committed","pg_additional_nullable_append_commit_verified"):new("unknown","pg_additional_nullable_append_commit_readback");
+                    ?new("committed",d.EmptyRequired?"pg_additional_empty_required_append_commit_verified":"pg_additional_nullable_append_commit_verified"):new("unknown","pg_additional_nullable_append_commit_readback");
             }
             catch
             {

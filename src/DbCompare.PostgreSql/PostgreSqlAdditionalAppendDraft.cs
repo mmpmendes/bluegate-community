@@ -10,7 +10,7 @@ public sealed partial class PostgreSqlAdapter
 {
     internal sealed record AdditionalAppendDraft(ObjectKey Table,string Owner,ImmutableArray<string> Selected,ImmutableArray<S.Column> TypedColumns,
         ImmutableArray<string> Commands,CatalogSnapshot InitialSource,CatalogSnapshot InitialTarget,CatalogSnapshot ExpectedTarget,
-        AdditionalAppendScope Source,AdditionalAppendScope Target,S.RowWitness OriginalRows,string Digest)
+        AdditionalAppendScope Source,AdditionalAppendScope Target,S.RowWitness OriginalRows,string Digest,bool EmptyRequired=false)
     {
         internal bool CanApply=>false;
         internal bool CreatesToast=>Target.Toast is null&&Source.Toast is not null;
@@ -35,7 +35,7 @@ public sealed partial class PostgreSqlAdapter
         scope.Columns.Length is >=1 and <=128&&scope.Columns.Select(c=>c.Key.Id).Distinct(StringComparer.Ordinal).Count()==scope.Columns.Length&&
         scope.Columns.Select((c,i)=>c.Key.Kind==ObjectKind.Column&&c.Key.Schema==scope.Table.Schema&&c.Key.Parent==scope.Table.Name&&c.Ordinal==i+1&&
             ValidIdentityName(c.Key.Name)&&c.AttributeVersion>0&&NativeScalarContract.IsDigest(c.NativeSha256)&&T.Describe(c.Native)==c.Common&&S.Describe(c.Native)==c.Extra&&(c.Common is null)!=(c.Extra is null)).All(v=>v);
-    internal static AdditionalAppendDraft? BindAdditionalAppendDraft(ComparisonReport report,SelectionRequest selection,AdditionalAppendScope source,AdditionalAppendScope target,S.RowWitness witness)
+    internal static AdditionalAppendDraft? BindAdditionalAppendDraft(ComparisonReport report,SelectionRequest selection,AdditionalAppendScope source,AdditionalAppendScope target,S.RowWitness witness,bool emptyRequired=false)
     {
         try
         {
@@ -49,6 +49,7 @@ public sealed partial class PostgreSqlAdapter
                source.Columns.Length!=target.Columns.Length+selection.ObjectIds.Length||
                !source.Columns.Take(target.Columns.Length).Select(AdditionalLogical).SequenceEqual(target.Columns.Select(AdditionalLogical)))return null;
             var expectedWitness=S.Capture(AdditionalAppendProjection(source),Array.Empty<ImmutableArray<NativeScalarValue>>());
+            if(emptyRequired&&witness!=expectedWitness)return null;
             if(witness.ShapeSha256!=expectedWitness.ShapeSha256||witness.SemanticsSha256!=expectedWitness.SemanticsSha256||
                 !NativeScalarContract.IsDigest(witness.ValueSha256)||witness.RowCount is <0 or >10000||witness.ByteCount is <0 or >16777216)return null;
             var table=source.Table;var schema=new ObjectKey(ObjectKind.Schema,table.Schema,table.Schema);var owner=target.Environment.Owner;
@@ -60,7 +61,7 @@ public sealed partial class PostgreSqlAdapter
                OwnerRole(report.Source,owner) is not {} role||OwnerRole(report.Target,owner)!=role||
                Parse<TableDef>(left[table.Id].Definition)!=new TableDef("r","p",false,false,false,null,null,null,"heap",null,"d",false))return null;
             var suffix=source.Columns.Skip(target.Columns.Length).ToArray();var ordered=suffix.Select(c=>c.Key.Id).ToImmutableArray();
-            if(!ordered.ToHashSet(StringComparer.Ordinal).SetEquals(selection.ObjectIds)||suffix.Any(c=>!c.Nullable)||
+            if(!ordered.ToHashSet(StringComparer.Ordinal).SetEquals(selection.ObjectIds)||suffix.Any(c=>c.Nullable==emptyRequired)||
                suffix.All(c=>c.Extra is null))return null; // separate proven integer path remains unchanged
             bool Shape(CatalogSnapshot snap,AdditionalAppendScope native)
             {
@@ -84,11 +85,11 @@ public sealed partial class PostgreSqlAdapter
             foreach(var id in ordered)
             {
                 var d=report.Differences.SingleOrDefault(x=>x.Id==id);
-                if(right.ContainsKey(id)||d is null||!d.ExportSupported||d.Action!=ChangeAction.Add||d.Key!=left[id].Key||
-                   d.SourceDefinition!=left[id].Definition||d.TargetDefinition is not null||d.Risks.Contains(Risk.PossibleDataLoss))return null;
+                if(right.ContainsKey(id)||d is null||(!emptyRequired&&!d.ExportSupported)||(emptyRequired&&d.ExportSupported)||d.Action!=ChangeAction.Add||d.Key!=left[id].Key||
+                   d.SourceDefinition!=left[id].Definition||d.TargetDefinition is not null||d.Risks.Contains(Risk.PossibleDataLoss)||emptyRequired&&!d.Dependencies.SequenceEqual([table.Id]))return null;
             }
             var typed=AdditionalAppendProjection(source).Skip(target.Columns.Length).ToImmutableArray();
-            var commands=suffix.Select(c=>"ALTER TABLE "+Name(table)+" ADD COLUMN "+Q(c.Key.Name)+" "+c.Sql+" NULL;").ToImmutableArray();
+            var commands=suffix.Select(c=>"ALTER TABLE "+Name(table)+" ADD COLUMN "+Q(c.Key.Name)+" "+c.Sql+(emptyRequired?" NOT NULL;":" NULL;")).ToImmutableArray();
 
             // Existing independent integer/UUID coverage is a structural
             // claim, not permission. Creating toast adds a native incoming
@@ -118,8 +119,8 @@ public sealed partial class PostgreSqlAdapter
                 if(date is not null)remove.Add(date);
             }
             var expected=CatalogSnapshot.Create(Engine.PostgreSql,report.Target.Objects.Concat(ordered.Select(id=>left[id])),report.Target.CoverageLimits.Where(e=>!remove.Contains(e)).Concat(add));
-            var digest=ModelJson.Hash(ModelJson.Serialize(new{Scope="pg_additional_nullable_append_v1",report.SourceFingerprint,report.TargetFingerprint,Expected=expected.Fingerprint,source,target,typed,commands,witness}));
-            return new(table,owner,ordered,typed,commands,report.Source,report.Target,expected,source,target,witness,digest);
+            var digest=ModelJson.Hash(ModelJson.Serialize(new{Scope=emptyRequired?"pg_additional_empty_required_append_v1":"pg_additional_nullable_append_v1",report.SourceFingerprint,report.TargetFingerprint,Expected=expected.Fingerprint,source,target,typed,commands,witness}));
+            return new(table,owner,ordered,typed,commands,report.Source,report.Target,expected,source,target,witness,digest,emptyRequired);
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException or PlanBlockedException){return null;}
     }

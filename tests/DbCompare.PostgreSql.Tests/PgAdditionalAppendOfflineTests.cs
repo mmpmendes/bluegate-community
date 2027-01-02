@@ -46,6 +46,26 @@ internal static class PgAdditionalAppendOfflineTests
             Check(BindAdditionalAppendDraft(report,request with{ObjectIds=ids.RemoveAt(0)},src,dst,witness) is null&&BindAdditionalAppendDraft(report,request with{ObjectIds=ids.Add(ids[0])},src,dst,witness) is null,"partial or duplicate tail refused");
             Check(BindAdditionalAppendDraft(report,request,src with{Columns=src.Columns.SetItem(1,src.Columns[1] with{Ordinal=9})},dst,witness) is null&&
                 BindAdditionalAppendDraft(report,request,src with{Columns=src.Columns.SetItem(1,src.Columns[1] with{Native=src.Columns[1].Native with{SendOid=18000}})},dst,witness) is null,"skipped ordinal or unpinned native send rejected");
+            // Separate required mode: exact zero witness (not merely a zero
+            // counter), all suffix columns required, no Web/export path.
+            var required=src with{Columns=[oldLeft,..suffix.Select(c=>c with{Nullable=false})]};
+            var requiredLeft=CatalogSnapshot.Create(Engine.PostgreSql,common.Concat(required.Columns.Select(CatalogCol)),env);
+            var requiredReport=Compare(requiredLeft,right) with{SourceEndpoint=se,TargetEndpoint=te};
+            var requiredRequest=request with{SourceFingerprint=requiredLeft.Fingerprint};
+            var empty=S.Capture(AdditionalAppendProjection(required),Array.Empty<ImmutableArray<NativeScalarValue>>());
+            var rd=BindAdditionalAppendDraft(requiredReport,requiredRequest,required,dst,empty,true);
+            Check(rd is {EmptyRequired:true,CanApply:false}&&!AdditionalEmptyRequiredAppendNativeGatePassed&&
+                rd.OriginalRows==empty&&rd.Commands.All(q=>q.EndsWith(" NOT NULL;",StringComparison.Ordinal)),"closed additional empty required suffix, exact zero rows and required SQL");
+            var requiredAfter=after with{Columns=[old,..after.Columns.Skip(1).Select(c=>c with{Nullable=false})]};
+            Check(rd!.Before(requiredLeft,right,required,dst,empty)&&rd.After(requiredLeft,requiredLeft,required,requiredAfter,empty),"empty-required exact ordered metadata and original physical identity");
+            Check(BindAdditionalAppendDraft(requiredReport,requiredRequest,required,dst,empty with{ValueSha256=ModelJson.Hash("forged")},true) is null&&
+                BindAdditionalAppendDraft(requiredReport,requiredRequest,required,dst,empty with{RowCount=1},true) is null&&
+                BindAdditionalAppendDraft(requiredReport,requiredRequest,required,dst,empty) is null,"forged empty witness, nonempty or ordinary nullable route rejected");
+            Check(BindAdditionalAppendDraft(requiredReport,requiredRequest with{ObjectIds=ids.RemoveAt(0)},required,dst,empty,true) is null&&
+                BindAdditionalAppendDraft(requiredReport,requiredRequest,required with{Columns=required.Columns.SetItem(1,required.Columns[1] with{Nullable=true})},dst,empty,true) is null,
+                "additional required append rejects skipped or mixed nullable suffix");
+            Check(!rd.After(requiredLeft,requiredLeft,required,requiredAfter,empty with{RowCount=1})&&
+                !rd.After(requiredLeft,requiredLeft,required,requiredAfter with{FileNode=999},empty),"required append late row or replaced heap rejected");
         }
     }
 static void Check(bool success,string label)

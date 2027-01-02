@@ -9,6 +9,7 @@ namespace DbCompare.PostgreSql;
 public sealed partial class PostgreSqlAdapter
 {
     internal static bool AdditionalNullableAppendNativeGatePassed=>false;
+    internal static bool AdditionalEmptyRequiredAppendNativeGatePassed=>false;
     internal sealed record AdditionalAppendColumn(ObjectKey Key,int Ordinal,bool Nullable,T.Observation Native,T.Declaration? Common,S.Descriptor? Extra,ulong AttributeVersion,string NativeSha256)
     {
         internal string Canonical=>Common?.Canonical??Extra!.Canonical;
@@ -93,11 +94,11 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
     internal static ImmutableArray<S.Column> AdditionalAppendProjection(AdditionalAppendScope desired)=>desired.Columns
         .Select(c=>new S.Column(c.Key,c.Ordinal,c.Native,c.Nullable,ModelJson.Hash(ModelJson.Serialize(new{c.Key,c.Ordinal,c.Nullable,c.Native,c.Canonical}))))
         .ToImmutableArray();
-    internal static async Task<S.RowWitness?> ReadAdditionalAppendRows(NpgsqlConnection db,NpgsqlTransaction tx,AdditionalAppendScope actual,AdditionalAppendScope desired,int original,CancellationToken ct)
+    internal static async Task<S.RowWitness?> ReadAdditionalAppendRows(NpgsqlConnection db,NpgsqlTransaction tx,AdditionalAppendScope actual,AdditionalAppendScope desired,int original,CancellationToken ct,bool emptyRequired=false)
     {
         if(!ReferenceEquals(tx.Connection,db)||original<1||original>actual.Columns.Length||actual.Columns.Length>desired.Columns.Length||
             !actual.Columns.Select(AdditionalLogical).SequenceEqual(desired.Columns.Take(actual.Columns.Length).Select(AdditionalLogical))||
-            desired.Columns.Skip(original).Any(c=>!c.Nullable))return null;
+            desired.Columns.Skip(original).Any(c=>c.Nullable==emptyRequired))return null;
         var columns=AdditionalAppendProjection(desired);
         var select=string.Join(", ",actual.Columns.Take(original).Select(c=>c.SendSql+"("+Q(c.Key.Name)+")").Concat(
             actual.Columns.Skip(original).Select(c=>Q(c.Key.Name)+" IS NULL")));
@@ -106,7 +107,7 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
         await using var reader=await q.ExecuteReaderAsync(ct);
         while(await reader.ReadAsync(ct))
         {
-            if(rows.Count==10000)return null;
+            if(emptyRequired||rows.Count==10000)return null;
             var cells=ImmutableArray.CreateBuilder<NativeScalarValue>(desired.Columns.Length);
             for(int i=0;i<original;i++)
             {
