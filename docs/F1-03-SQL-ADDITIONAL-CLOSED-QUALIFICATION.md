@@ -149,3 +149,29 @@ restore the original identities, and later review must be freshly bound.
 If a different partition, heap, allocation class or unrelated object changes,
 do not normalize away the mismatch or enable the MAX path. Independent
 native and normal Web proofs on the exact trial remain mandatory.
+
+The actual first independent reference (candidate `8a1b1de03e37bd57efecdaefadf83076c6ab6249`)
+demonstrated a different narrow effect: the original IN_ROW (type 1) and LOB
+(type 2) identities, filegroup, original table, partition and HOBT remained
+unchanged; ALTER added exactly one previously absent ROW_OVERFLOW (type 3)
+allocation in the original HOBT and same filegroup. Rollback removed it and
+restored the exact original layout. Complete selected row and unrelated data
+witnesses and all unrelated native hashes except the aggregate statistics
+hash were unchanged/restored. That hash was empty at B/A, non-empty at U/R;
+the initial reference rejected it before independent commit. The revised
+reference separately captures exact selected statistic identity/name (native
+name bytes), selected column ordinal/name, auto/user/index-backed/filter/
+no-recompute flags and object identity; no selected statistic is inferred
+from missing metadata. UPDATE may create precisely one native selected auto
+statistic; ALTER may invalidate only that same statistic; rollback may
+retain only the same actual UPDATE identity or restore the original one.
+All unrelated statistics still have a complete exact native inventory hash.
+An independent commit now starts from the actual rollback state, including
+any witnessed optimizer residue. A new overflow-only classification requires
+the original allocation inventory to contain exactly one type 1 and one
+type 2, both unchanged, with only one additional new type 3 in the same
+original HOBT and filegroup, and no other physical change. This classification
+permits an independent disposable commit replay/readback with
+`--verify-commit-reference`, not product admission. New allocation identity
+must be actually observed after ALTER and re-observed independently after
+commit. Any wider native effect remains unadmitted.
