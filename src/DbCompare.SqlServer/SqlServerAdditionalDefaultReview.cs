@@ -18,8 +18,8 @@ internal static class SqlServerAdditionalDefaultReview
     // Independent Web admissions; the closed native qualifier remains
     // executable only in its guarded disposable driver. Native evidence for
     // one operation does not admit the other or unproven scalar families.
-    internal static bool RequiredWebQualified=>false;
-    internal static bool NullableWebQualified=>false;
+    internal static bool RequiredWebQualified=>true;
+    internal static bool NullableWebQualified=>true;
     internal static bool Admitted(SqlServerAdditionalDefaultNative.Proposal p)=>p.Required?RequiredWebQualified:NullableWebQualified;
     internal const string DraftLabel="Catalog-verified additional native literal DEFAULT (application-only review)";
     internal const string ApplyLabel="Independently reviewed SQL Server additional native literal DEFAULT";

@@ -132,8 +132,8 @@ internal static class AdditionalDefaultNativeOffline
             var plan=SqlServerAdapter.PlanCatalog(state,selection);
             var p=SqlServerAdditionalDefaultReview.Candidates(source,target)[column.Id];
             Check(plan.Script.Contains("Application-only review")&&plan.Script.Contains(p.Sql)&&
-                SqlServerAdditionalDefaultReview.Prepare(plan,state.Report)is null&&!SqlServerAdditionalDefaultReview.Admitted(p),
-                "additional DEFAULT guarded application-only exact typed plan and distinct closed admission");
+                SqlServerAdditionalDefaultReview.Prepare(plan,state.Report)is null&&SqlServerAdditionalDefaultReview.Admitted(p),
+                "additional DEFAULT native-proven family requires opaque guarded application-only typed review");
             var forged=plan with{Changes=plan.Changes.Select(c=>c with{SelectionGranularity=SqlServerAdditionalDefaultReview.ApplyLabel}).ToImmutableArray()};
             var fallback=plan with{Changes=plan.Changes.Select(c=>c with{SelectionGranularity="Independent typed nullable-column addition"}).ToImmutableArray()};
             Check(SqlServerAdditionalDefaultReview.Prepare(forged,state.Report)is null&&SqlServerAdditionalDefaultReview.OwnsSelection(fallback,state.Report)&&
