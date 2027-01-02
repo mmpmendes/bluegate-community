@@ -14,7 +14,7 @@ namespace DbCompare.SqlServer;
 // native return type/semantics/dependencies and deterministic result.
 internal static class SqlServerTypedLiteralDefault
 {
-    internal enum Operation { ExistingAdd, ExistingReplace, AppendNullable, AppendRequired }
+    internal enum Operation { ExistingAdd, ExistingReplace, AppendNullable, AppendRequired, AppendNullableWithValues }
     internal enum HistoricalEffect { PreserveRows, AppendNull, AppendLiteral }
     internal sealed record Literal(NativeScalarSpec Type,NativeScalarValue Value,string Sql,string ObservedDefinitionSha256,string ValueSha256)
     { internal bool CanApply=>false; }
@@ -205,12 +205,14 @@ internal static class SqlServerTypedLiteralDefault
     // Pure typed model. Actual provider catalogue must separately prove named
     // constraint/column identity, old association/absence and any dependency.
     // WITH VALUES is not inferred from the source's DEFAULT definition.
+    // Only the explicit separate operation and explicit intent flag together
+    // can model it. Existing operation values never accept that flag.
     internal static Effect? BindEffect(Operation op,ObjectKey table,ObjectKey constraint,ImmutableArray<NativeScalarColumn> before,
         NativeScalarColumn desired,string observedDefinition,string? oldObservedDefinition=null,bool withValues=false)
     {
         try
         {
-            if(!Enum.IsDefined(op)||withValues||table.Kind!=ObjectKind.Table||table.Parent is not null||!Name(table.Schema)||!Name(table.Name)||
+            if(!Enum.IsDefined(op)||withValues!=(op==Operation.AppendNullableWithValues)||table.Kind!=ObjectKind.Table||table.Parent is not null||!Name(table.Schema)||!Name(table.Name)||
                 constraint.Kind!=ObjectKind.Constraint||constraint.Schema!=table.Schema||constraint.Parent!=table.Name||!Name(constraint.Name)||
                 Fold.Equals(constraint.Name,table.Name)||before.IsDefaultOrEmpty||before.Length>=1024||
                 before.Any(c=>c is null||!Name(c.Key.Name)||c.Key.Schema!=table.Schema||c.Key.Parent!=table.Name||
@@ -220,13 +222,14 @@ internal static class SqlServerTypedLiteralDefault
                 desired.Key.Schema!=table.Schema||desired.Key.Parent!=table.Name||!Name(desired.Key.Name)||
                 !Finite(NativeScalarContract.ValidateColumn(desired).Type)||
                 Parse(desired.Type,desired.Nullable,observedDefinition) is not {} literal)return null;
-            var append=op is Operation.AppendNullable or Operation.AppendRequired;
+            var append=op is Operation.AppendNullable or Operation.AppendRequired or Operation.AppendNullableWithValues;
             Literal? old=null;
             ImmutableArray<NativeScalarColumn> after;
             if(append)
             {
                 if(oldObservedDefinition is not null||desired.Ordinal!=before.Length+1||before.Any(c=>Fold.Equals(c.Key.Name,desired.Key.Name))||
-                    desired.Nullable!=(op==Operation.AppendNullable)||op==Operation.AppendRequired&&literal.Value.Kind==NativeScalarValueKind.Null)return null;
+                    desired.Nullable!=(op is Operation.AppendNullable or Operation.AppendNullableWithValues)||
+                    (op is Operation.AppendRequired or Operation.AppendNullableWithValues)&&literal.Value.Kind==NativeScalarValueKind.Null)return null;
                 after=before.Add(desired);
             }
             else
@@ -241,9 +244,9 @@ internal static class SqlServerTypedLiteralDefault
                 else if(oldObservedDefinition is not null)return null;
                 after=before.SetItem(desired.Ordinal-1,desired);
             }
-            var historical=op==Operation.AppendRequired?HistoricalEffect.AppendLiteral:op==Operation.AppendNullable?HistoricalEffect.AppendNull:HistoricalEffect.PreserveRows;
+            var historical=op is Operation.AppendRequired or Operation.AppendNullableWithValues?HistoricalEffect.AppendLiteral:op==Operation.AppendNullable?HistoricalEffect.AppendNull:HistoricalEffect.PreserveRows;
             var t=Q(table.Schema)+"."+Q(table.Name);var col=Q(desired.Key.Name);var named=Q(constraint.Name);
-            var add=append?"ALTER TABLE "+t+" ADD "+col+" "+TypeSql(desired.Type)+(desired.Nullable?" NULL":" NOT NULL")+" CONSTRAINT "+named+" DEFAULT "+literal.Sql+";":
+            var add=append?"ALTER TABLE "+t+" ADD "+col+" "+TypeSql(desired.Type)+(desired.Nullable?" NULL":" NOT NULL")+" CONSTRAINT "+named+" DEFAULT "+literal.Sql+(withValues?" WITH VALUES":"")+";":
                 "ALTER TABLE "+t+" ADD CONSTRAINT "+named+" DEFAULT "+literal.Sql+" FOR "+col+";";
             ImmutableArray<string> commands=op==Operation.ExistingReplace?["ALTER TABLE "+t+" DROP CONSTRAINT "+named+";",add]:[add];
             var digest=Identity(op,table,constraint,before,after,literal,old,historical,commands);
@@ -270,7 +273,7 @@ internal static class SqlServerTypedLiteralDefault
         // Re-derive from canonical typed literals, not arbitrary command
         // strings or a caller-edited effect. Raw source hashes remain bound
         // separately; this is not a substitute for native AST/catalogue proof.
-        var fresh=BindEffect(e.Operation,e.Table,e.Constraint,e.Before,e.Column,e.Literal.Sql,e.OldLiteral?.Sql);
+        var fresh=BindEffect(e.Operation,e.Table,e.Constraint,e.Before,e.Column,e.Literal.Sql,e.OldLiteral?.Sql,withValues:e.Operation==Operation.AppendNullableWithValues);
         return fresh is not null&&fresh.Historical==e.Historical&&fresh.After.SequenceEqual(e.After)&&
             fresh.Commands.SequenceEqual(e.Commands)&&fresh.Literal.ValueSha256==e.Literal.ValueSha256&&
             fresh.OldLiteral?.ValueSha256==e.OldLiteral?.ValueSha256&&

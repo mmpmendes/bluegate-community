@@ -137,6 +137,44 @@ internal static class TypedDefaultNativeOffline
             SqlServerTypedDefaultReview.Prepare(legacy,state.Report)is null,"forged label or fallback cannot manufacture broad typed native review");
         Check(!SqlServerTypedDefaultReview.Candidates(Source("bigint",8,19,0,true,"((-7))"),target).ContainsKey(column.Id),
             "integer DEFAULT keeps its independent legacy or signed route");
+        var nullableSource=Source("nvarchar",16,0,0,false,"(N'Å漢𝄞 ')",coll);
+        var noFill=Describe(nullableSource,target,column,constraint,false)!;
+        var withValues=DescribeWithValues(nullableSource,target,column,constraint)!;
+        Check(withValues is {CanApply:false}&&WithValuesNativeScope(withValues)&&!OperationAllowed(withValues)&&!WebQualified(withValues)&&
+            !SqlServerNullableWithValuesClosed.NativeGatePassed&&withValues.Effect.Commands.Single().EndsWith(" WITH VALUES;")&&
+            withValues.ExpectedTarget.Fingerprint==noFill.ExpectedTarget.Fingerprint&&withValues.Effect.EffectIdentitySha256!=noFill.Effect.EffectIdentitySha256,
+            "explicit native only descriptor differs from ordinary nullable historical NULL, same target catalogue");
+        Check(DescribeWithValues(Source("int",4,10,0,false,"(-7)"),target,column,constraint) is {} signed&&WithValuesNativeScope(signed)&&
+            DescribeWithValues(Source("nvarchar",16,0,0,false,"(NULL)",coll),target,column,constraint) is null&&
+            DescribeWithValues(Source("nvarchar",16,0,0,true,"(N'x')",coll),target,column,constraint) is null&&
+            DescribeWithValues(Source("nvarchar",800,0,0,false,"(N'x')",coll),target,column,constraint) is {} large&&!WithValuesNativeScope(large),
+            "explicit operation supports finite signed recut but bars null literal, required shape and unproved larger physical width");
+        var rr=report with{Source=nullableSource};
+        var wr=request with{SourceFingerprint=rr.SourceFingerprint};
+        Observation NullableSide(CatalogSnapshot snap,bool source)
+        {
+            var present=Observe(snap,source,true);var nativeCols=present.Columns.SetItem(1,present.Columns[1] with{Nullable=true});
+            var rows=present.Rows;
+            return present with{Columns=nativeCols,RowsWitness=NativeScalarWitness.Capture(withValues.Effect.After,rows,new(10000,8L*1024*1024),projection:"sql_broad_default_native_rows_v1")};
+        }
+        var na=NullableSide(nullableSource,true);
+        var sa=new SqlServerNullableWithValuesClosed.Side(na,new(101,1,13,14,1000));
+        var sb=new SqlServerNullableWithValuesClosed.Side(b,new(202,1,23,24,2000));
+        var closed=SqlServerNullableWithValuesClosed.Bind(rr,wr,withValues,sa,sb);
+        Check(closed is {CanApply:false,HistoricalRows:3}&&SqlServerNullableWithValuesClosed.Consent(closed,closed.HistoricalFillConfirmationSha256,true)&&
+            Bind(rr,wr,withValues,na,b) is null&&BindWithValues(rr,wr,noFill,na,b) is null&&
+            SqlServerNullableWithValuesClosed.Bind(rr,wr,withValues,sa,sb with{Physical=sb.Physical with{ObjectId=999}}) is null,
+            "separate explicit native binder binds exact historical rows and layout; ordinary binder cannot accept new intent");
+        Check(!SqlServerNullableWithValuesClosed.Consent(closed!,closed!.Native.Historical.ConfirmationSha256,true)&&
+            !SqlServerNullableWithValuesClosed.Consent(closed,closed.HistoricalFillConfirmationSha256,false)&&
+            !SqlServerNullableWithValuesClosed.Consent(closed with{Target=sb with{Physical=sb.Physical with{Allocation=2001}}},closed.HistoricalFillConfirmationSha256,true),
+            "typed effect alone is insufficient, exact layout and explicit fill consent required");
+        var ordinary=SqlServerAdapter.CatalogOnly(nullableSource,target,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",na.Bound.Physical,b.Bound.Physical);
+        var ordinaryRequest=new SelectionRequest(ordinary.Report.SourceFingerprint,ordinary.Report.TargetFingerprint,[column.Id],SourceEndpoint:ordinary.Report.SourceEndpoint,TargetEndpoint:ordinary.Report.TargetEndpoint);
+        var ordinaryPlan=SqlServerAdapter.PlanCatalog(ordinary,ordinaryRequest);
+        Check(ordinaryPlan.Script.Contains(noFill.Effect.Commands.Single())&&!ordinaryPlan.Script.Contains(" WITH VALUES")&&
+            SqlServerTypedDefaultReview.Candidates(nullableSource,target)[column.Id].Effect.Historical==SqlServerTypedLiteralDefault.HistoricalEffect.AppendNull,
+            "actual comparison/ordinary preview still emits nullable historical NULL without WITH VALUES");
         Console.WriteLine("Total: "+n);return 0;
     }
 }

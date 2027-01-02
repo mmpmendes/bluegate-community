@@ -109,6 +109,23 @@ internal static class SqlServerTypedLiteralDefaultTests
         Check(BindEffect(Operation.AppendNullable,table,constraint,[seed,second],desired with{Nullable=true},"(N'x')",withValues:true)is null&&
             BindEffect(Operation.AppendRequired,table,constraint,[seed,second],desired,"(NULL)")is null,
             "no implicit WITH VALUES or required NULL default");
+        var explicitFill=BindEffect(Operation.AppendNullableWithValues,table,constraint,[seed,second],desired with{Nullable=true},"(N'Å漢𝄞 ')",withValues:true);
+        var fillReview=ReviewRows(explicitFill!,rows);
+        Check(explicitFill is {Historical:HistoricalEffect.AppendLiteral,RequiresHistoricalConfirmation:true,CanApply:false}&&
+            explicitFill.Column.Nullable&&explicitFill.Commands.Single().EndsWith(" WITH VALUES;")&&
+            explicitFill.EffectIdentitySha256!=nullable!.EffectIdentitySha256&&explicitFill.After.SequenceEqual(nullable.After),
+            "explicit nullable WITH VALUES separate historical identity, same resulting nullable catalogue");
+        Check(fillReview is {ConfirmationSha256:not null}&&Consent(fillReview,fillReview.ConfirmationSha256,true)&&
+            !Consent(fillReview,null,true)&&!Consent(fillReview,fillReview.ConfirmationSha256,false)&&
+            !Consent(fillReview,review!.ConfirmationSha256,true)&&!Consent(nr!,fillReview.ConfirmationSha256,true)&&
+            VerifyRows(fillReview,rows.Reverse().Select(r=>r.Add(unicode!.Value)))&&
+            !VerifyRows(fillReview,rows.Select(r=>r.Add(NativeScalarValue.Null))),
+            "exact nullable fill requires its own historical confirmation and literal in every old row");
+        Check(BindEffect(Operation.AppendNullableWithValues,table,constraint,[seed,second],desired with{Nullable=true},"(N'x')") is null&&
+            BindEffect(Operation.AppendNullableWithValues,table,constraint,[seed,second],desired with{Nullable=true},"(NULL)",withValues:true) is null&&
+            BindEffect(Operation.AppendNullableWithValues,table,constraint,[seed,second],desired,"(N'x')",withValues:true) is null&&
+            BindEffect(Operation.AppendRequired,table,constraint,[seed,second],desired,"(N'x')",withValues:true) is null,
+            "explicit operation plus intent both required; NULL, required or unrequested effect rejected");
         var exist=BindEffect(Operation.ExistingAdd,table,constraint,[seed,second],second with{NativeDefinitionSha256=ModelJson.Hash("existing with default")},"('a')");
         var er=ReviewRows(exist!,rows);
         Check(exist is {Historical:HistoricalEffect.PreserveRows,RequiresHistoricalConfirmation:false}&&VerifyRows(er!,rows.Reverse())&&

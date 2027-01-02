@@ -17,6 +17,7 @@ if(args is ["--additional-existing-fill-lab"])return await AdditionalExistingDef
 if(args is ["--additional-existing-fill-offline"])return AdditionalFillNativeOffline.Run();
 if(args is ["--additional-default-native-offline"])return AdditionalDefaultNativeOffline.Run();
 if(args is ["--typed-default-native-offline"])return TypedDefaultNativeOffline.Run();
+if(args is ["--nullable-with-values-native-lab"])return await NullableWithValuesNativeLab.Run();
 if(args is ["--typed-default-native-lab"])return await TypedDefaultNativeLab.Run();
 if(args is ["--integer-default-contract-offline"])return SqlServerIntegerDefaultContractTests.Run();
 if(args is ["--typed-literal-default-offline"])return SqlServerTypedLiteralDefaultTests.Run();

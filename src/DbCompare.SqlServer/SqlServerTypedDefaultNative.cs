@@ -72,7 +72,20 @@ internal static class SqlServerTypedDefaultNative
         foreach(var c in normalized["columns"]!.AsArray())c!["defaultDefinition"]=null;
         return SqlServerNullabilityExport.OrdinaryTable(parent,normalized);
     }
-    internal static Proposal? Describe(CatalogSnapshot source,CatalogSnapshot target,ObjectKey column,ObjectKey constraint,bool required)
+    internal static Proposal? Describe(CatalogSnapshot source,CatalogSnapshot target,ObjectKey column,ObjectKey constraint,bool required)=>
+        DescribeCore(source,target,column,constraint,required,false);
+    // Closed explicit native fixture only. Comparison candidates always
+    // use Describe above; their historical nullable effect remains NULL.
+    internal static Proposal? DescribeWithValues(CatalogSnapshot source,CatalogSnapshot target,ObjectKey column,ObjectKey constraint)=>
+        DescribeCore(source,target,column,constraint,false,true);
+
+    internal static bool WithValuesNativeScope(Proposal p)=>p.Effect.Operation==Operation.AppendNullableWithValues&&
+        p.Effect.Column.Nullable&&p.Effect.Historical==HistoricalEffect.AppendLiteral&&
+        p.Effect.Literal.Value.Kind!=NativeScalarValueKind.Null&&FiniteKind(p.Effect.Column.Type)&&
+        p.AddedShape.Bytes is >0 and <=256&&p.Effect.Before.Length==1&&p.Effect.Before[0].Type.Kind==NativeScalarKind.BigInt&&
+        !OperationAllowed(p)&&!WebQualified(p);
+
+    private static Proposal? DescribeCore(CatalogSnapshot source,CatalogSnapshot target,ObjectKey column,ObjectKey constraint,bool required,bool withValues)
     {
         try
         {
@@ -109,7 +122,7 @@ internal static class SqlServerTypedDefaultNative
             if(!JsonNode.DeepEquals(st,tt))return null;
             var old=new NativeScalarColumn(seedKey,1,seedShape.Spec,false,ModelJson.Hash(seedSource!.Definition));
             var desired=new NativeScalarColumn(column,2,addedShape.Spec,!required,ModelJson.Hash(newCol!.Definition));
-            var effect=BindEffect(required?Operation.AppendRequired:Operation.AppendNullable,table,constraint,[old],desired,expression);
+            var effect=BindEffect(withValues?Operation.AppendNullableWithValues:required?Operation.AppendRequired:Operation.AppendNullable,table,constraint,[old],desired,expression,withValues:withValues);
             if(effect is null)return null;
             var expected=CatalogSnapshot.Create(Engine.SqlServer,target.Objects.Select(o=>o.Key==table?a:o).Concat([newCol!,newDef!]),target.CoverageLimits);
             return new(effect,seedShape,addedShape,expected,[a,newCol!,newDef!]);
@@ -247,12 +260,16 @@ FROM sys.sequences ORDER BY object_id FOR JSON PATH,INCLUDE_NULL_VALUES;
         a.RowsWitness.ShapeSha256==b.RowsWitness.ShapeSha256&&NativeScalarWitness.SameValues(a.RowsWitness,b.RowsWitness);
     private static string Digest(Observation o)=>ModelJson.Hash(ModelJson.Serialize(new{o.Bound.Catalog.Fingerprint,o.Bound.Physical.Identity,o.Bound.Physical.DdlSafe,
         Objects=o.Bound.Physical.Objects.OrderBy(x=>x.Key,Ordinal).Select(x=>x.Value),o.Bound.Statistics,o.Bound.Shape,o.HighWater,o.Columns,o.SecuritySha256,o.CountersSha256,o.RowsWitness}));
-    internal static Review? Bind(ComparisonReport report,SelectionRequest request,Proposal p,Observation? source,Observation? target)
+    internal static Review? Bind(ComparisonReport report,SelectionRequest request,Proposal p,Observation? source,Observation? target)=>
+        BindCore(report,request,p,source,target,false);
+    internal static Review? BindWithValues(ComparisonReport report,SelectionRequest request,Proposal p,Observation? source,Observation? target)=>
+        WithValuesNativeScope(p)?BindCore(report,request,p,source,target,true):null;
+    private static Review? BindCore(ComparisonReport report,SelectionRequest request,Proposal p,Observation? source,Observation? target,bool withValues)
     {
         try
         {
             Planning.ValidateFingerprints(report,request);var e=p.Effect;
-            if(report.Engine!=Engine.SqlServer||report.SourceEndpoint is null||report.TargetEndpoint is null||report.SourceEndpoint==report.TargetEndpoint||
+            if(withValues!=(e.Operation==Operation.AppendNullableWithValues)||report.Engine!=Engine.SqlServer||report.SourceEndpoint is null||report.TargetEndpoint is null||report.SourceEndpoint==report.TargetEndpoint||
                 request.SourceEndpoint!=report.SourceEndpoint||request.TargetEndpoint!=report.TargetEndpoint||request.AllowDestructive||!request.ObjectIds.SequenceEqual([e.Column.Key.Id])||
                 source is null||target is null||source.Bound.Catalog.Fingerprint!=report.SourceFingerprint||target.Bound.Catalog.Fingerprint!=report.TargetFingerprint||
                 !source.Bound.Physical.DdlSafe||!target.Bound.Physical.DdlSafe||!SqlServerDropExport.Distinct(source.Bound.Physical.Identity,target.Bound.Physical.Identity)||
@@ -269,13 +286,14 @@ FROM sys.sequences ORDER BY object_id FOR JSON PATH,INCLUDE_NULL_VALUES;
                 source.Bound.Shape.Definition is not {} definition||ModelJson.Hash(definition)!=e.Literal.ObservedDefinitionSha256||
                 target.Bound.Shape.ColumnId is not null||target.Bound.Shape.DefaultId is not null||target.Bound.Shape.DefaultCreated is not null||target.Bound.Shape.Definition is not null||
                 !ValidRows(source,e.After)||!ValidRows(target,e.Before)||
-                Describe(report.Source,report.Target,e.Column.Key,e.Constraint,e.Operation==Operation.AppendRequired) is not {} fresh||
+                (withValues?DescribeWithValues(report.Source,report.Target,e.Column.Key,e.Constraint):
+                    Describe(report.Source,report.Target,e.Column.Key,e.Constraint,e.Operation==Operation.AppendRequired)) is not {} fresh||
                 fresh.Effect.EffectIdentitySha256!=e.EffectIdentitySha256||fresh.ExpectedTarget.Fingerprint!=p.ExpectedTarget.Fingerprint||
                 !fresh.ExpectedSelected.All(o=>p.ExpectedSelected.Any(x=>Same(o,x)))||fresh.ExpectedSelected.Length!=p.ExpectedSelected.Length||
                 ReviewRows(e,target.Rows) is not {} historical)return null;
             var d=report.Differences.SingleOrDefault(d=>d.Id==e.Column.Key.Id);
             if(d is not {Action:ChangeAction.Add,TargetDefinition:null}||!d.Dependencies.IsEmpty||d.Risks.IsDefault||d.Risks.Contains(Risk.PossibleDataLoss))return null;
-            return new(p,source,target,historical,ModelJson.Hash(ModelJson.Serialize(new{Scope="closed_sql_broad_typed_default_native_v1",
+            return new(p,source,target,historical,ModelJson.Hash(ModelJson.Serialize(new{Scope=withValues?"closed_sql_nullable_with_values_native_v1":"closed_sql_broad_typed_default_native_v1",
                 report.SourceEndpoint,report.TargetEndpoint,request.ObjectIds,request.IncludeDependencies,request.AllowDestructive,e.EffectIdentitySha256,
                 Expected=p.ExpectedTarget.Fingerprint,Source=Digest(source),Target=Digest(target),historical.ConfirmationSha256})));
         }
