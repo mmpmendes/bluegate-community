@@ -59,6 +59,28 @@ def review(api,h,c,ids,admitted):
 def native_stage(lab,node,c,stage):
     return parse_stages(c,lab.login(node,stage_query(lab,c,stage)),(stage,))[stage]
 
+# Exact independent native int byte-length and tuple multiset of the
+# pinned fixture (duplicates and NULL association included). The late
+# change uses a table-wide arithmetic assignment: NULL + 2 is still NULL,
+# while the only non-NULL n value becomes 11. No row predicate means the
+# optimizer need not create native statistics on id or n for selectivity.
+LATE_BEFORE=(('4','00000001','N','N'),('4','00000001','N','N'),('4','00000002','4','00000009'))
+LATE_AFTER=(('4','00000001','N','N'),('4','00000001','N','N'),('4','00000002','4','0000000B'))
+
+def late_update_sql(lab,c):
+    assert c.name=='bg_mixed_extra_scalar' and c.prefix==('id','n')
+    return lab.batch(f'UPDATE {lab.qname(c.name)} SET n=n+2;')
+
+def late_change_diagnostic(before,after):
+    keys=set(before)|set(after)
+    before_hash=before.get('hashes',{});after_hash=after.get('hashes',{})
+    return {'exactOriginalRowMultiset':before.get('rows')==LATE_BEFORE,
+        'exactCompetingRowMultiset':after.get('rows')==LATE_AFTER,
+        'allOtherNativeFactsExact':set(before)==set(after) and all(before[k]==after[k] for k in keys-{'rows'}),
+        'changedFields':sorted(k for k in keys if before.get(k)!=after.get(k)),
+        'changedHashLabels':sorted(k for k in set(before_hash)|set(after_hash) if before_hash.get(k)!=after_hash.get(k)),
+        'componentCountsBefore':before.get('componentCounts'),'componentCountsAfter':after.get('componentCounts')}
+
 def expected_result(mode,c,gap=False,late=False):
     if c.name=='bg_mixed_extra_max' or gap:return 'blocked'
     return 'closed' if mode=='closed' else 'late-rejected' if late else 'committed'
@@ -72,7 +94,7 @@ def diagnostic(outcome):
 def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup,source_native,restore_native,results,failures,gap=False,late=False):
     h=lab.h;src,dst=lab.names
     for c in cases:
-        start=h.N;initial=lab.state_columns(dst,names);before=native_stage(lab,dst,c,'B');outcome=None;stage='compare'
+        start=h.N;initial=lab.state_columns(dst,names);before=native_stage(lab,dst,c,'B');outcome=None;late_diagnostic=None;stage='compare'
         try:
             api.compare('ddl');rows=selected_rows(api,lab,c.name,c.selected)
             h.check(all(x['state']=='SourceOnly' for x in rows.values()),'actual native mixed suffix all source-only before review')
@@ -106,10 +128,15 @@ def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup,sourc
                     h.check(api.req('review')[1]['revisionId']==r['revisionId'] and lab.state_columns(dst,names)==initial and native_stage(lab,dst,c,'B')==before,'predispatch failures retain revision and entire native state')
                     if late:
                         stage='actual competing row change after review'
-                        lab.tx(dst,lab.batch(f'UPDATE {lab.qname(c.name)} SET n=11 WHERE id=2 AND n=9;'),'COMMIT')
+                        h.check(before['rows']==LATE_BEFORE and lab.all_rows(dst,c.name)==tokens_of(before),'pinned complete native old multiset (two NULL duplicates and single n=9) independently observed before competing write')
+                        lab.tx(dst,late_update_sql(lab,c),'COMMIT')
                         competing=lab.state_columns(dst,names);changed=native_stage(lab,dst,c,'B')
-                        h.check(changed['rows']!=before['rows'] and {k:v for k,v in changed.items() if k!='rows'}=={k:v for k,v in before.items() if k!='rows'},
-                            'only legitimate late existing-row values changed; exact metadata, ACL, layout and unrelated state')
+                        late_diagnostic=late_change_diagnostic(before,changed)
+                        print('Late native diagnostic: '+json.dumps(late_diagnostic,sort_keys=True),flush=True)
+                        h.check(late_diagnostic['exactOriginalRowMultiset'] and late_diagnostic['exactCompetingRowMultiset'] and lab.all_rows(dst,c.name)==tokens_of(changed),
+                            'exact complete intended late n=9 to n=11 native tuple multiset, all duplicates and NULL association retained')
+                        h.check(late_diagnostic['allOtherNativeFactsExact'],
+                            'only legitimate late existing-row values changed; exact metadata, ACL, layout, statistics and unrelated state')
                     stage='actual normal Apply'
                     expected=lab.expected_history(dst,c)
                     code,_=api.req('apply',bound_body(r,writer));h.check(code==202,'mixed native suffix normal Apply accepted')
@@ -135,14 +162,14 @@ def exercise(api,lab,cases,names,mode,writer,reader,source,restored,backup,sourc
                 native_stage(lab,src,c,'S')==source_native[c.name] and native_stage(lab,backup,c,'B')==restore_native[c.name],
                 'actual source, physically independent restored backup and unrelated allocator/physical/ACL inventories exact')
             h.check(state==expected_result(mode,c,gap,late),'case exact expected outcome for dedicated proof mode')
-            results.append({'case':c.name,'state':state,'terminal':diagnostic(outcome),'checks':h.N-start,'requiredHistoricalCells':c.required_cells,
+            results.append({'case':c.name,'state':state,'terminal':diagnostic(outcome),'checks':h.N-start,'requiredHistoricalCells':c.required_cells,'lateNativeDiagnostic':late_diagnostic,
                 'targetBeforeSha256':sql_diagnostic_digest(initial),'targetAfterSha256':sql_diagnostic_digest(lab.state_columns(dst,names))})
         except Exception as exc:
             findings={}
             for role,node,original in (('target',dst,initial),('source',src,source),('restore',backup,restored)):
                 try:findings[role]=sql_endpoint_diagnostic(original,lab.state_columns(node,names))
                 except Exception as e:findings[role]={'observed':False,'errorType':type(e).__name__}
-            failures.append({'case':c.name,'stage':stage,'errorType':type(exc).__name__,'terminal':diagnostic(outcome),'readback':findings})
+            failures.append({'case':c.name,'stage':stage,'errorType':type(exc).__name__,'terminal':diagnostic(outcome),'readback':findings,'lateNativeDiagnostic':late_diagnostic})
             print('Failure:',failures[-1],flush=True);raise
 
 def main():
