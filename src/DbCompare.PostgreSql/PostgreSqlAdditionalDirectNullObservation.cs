@@ -18,14 +18,17 @@ public sealed partial class PostgreSqlAdapter
     private static readonly string AdditionalDirectScopeSql=BroadDirectScopeSql.Replace(
         "a.atttypid IN(16,17,20,21,23,25,1042,1043,1082,1083,1114,1184,1700,2950)",
         "a.atttypid IN(16,17,20,21,23,25,700,701,1042,1043,1082,1083,1114,1184,1186,1266,1700,2950)",StringComparison.Ordinal);
-    internal static async Task<(AdditionalAppendScope Native,ImmutableArray<PostgreSqlCatalogTupleRevision> Revisions,ImmutableArray<string> Invariants)?> ObserveAdditionalDirectScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey table,CancellationToken ct)
+    private static readonly string AdditionalFillScopeSql=BroadFillScopeSql.Replace(
+        "a.atttypid IN(16,17,20,21,23,25,1042,1043,1082,1083,1114,1184,1700,2950)",
+        "a.atttypid IN(16,17,20,21,23,25,700,701,1042,1043,1082,1083,1114,1184,1186,1266,1700,2950)",StringComparison.Ordinal);
+    internal static async Task<(AdditionalAppendScope Native,ImmutableArray<PostgreSqlCatalogTupleRevision> Revisions,ImmutableArray<string> Invariants)?> ObserveAdditionalDirectScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey table,CancellationToken ct,bool defaults=false)
     {
         if(table.Kind!=ObjectKind.Table||table.Parent is not null||!ValidIdentityName(table.Name)||!ValidIdentityName("_"+table.Name))return null;
-        var env=await ReadIdentityEnvironment(db,tx,table.Schema,ct);if(env is null)return null;
+        var env=defaults?await ReadFillIdentityEnvironment(db,tx,table.Schema,ct):await ReadIdentityEnvironment(db,tx,table.Schema,ct);if(env is null)return null;
         await using(var gate=new NpgsqlCommand("SELECT has_table_privilege('pg_catalog.pg_proc','SELECT') AND has_table_privilege('pg_catalog.pg_collation','SELECT')",db,tx){CommandTimeout=10})
             if(await gate.ExecuteScalarAsync(ct) is not true)return null;
         long oid,file,row,array,toastOid;int count;
-        await using(var q=new NpgsqlCommand(AdditionalDirectScopeSql,db,tx){CommandTimeout=45})
+        await using(var q=new NpgsqlCommand(defaults?AdditionalFillScopeSql:AdditionalDirectScopeSql,db,tx){CommandTimeout=45})
         {
             q.Parameters.AddWithValue("schema",table.Schema);q.Parameters.AddWithValue("table",table.Name);
             await using var r=await q.ExecuteReaderAsync(ct);if(!await r.ReadAsync(ct))return null;
@@ -79,10 +82,10 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
         return count==columns.Count?(new AdditionalAppendScope(env,new(db.Host+":"+db.Port,db.Database),table,oid,file,row,array,toast,columns.ToImmutable()),revisions.ToImmutable(),invariants.ToImmutable()):null;
     }
 
-    internal static async Task<E.Scope?> ReadAdditionalDirectScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey selected,CatalogSnapshot catalog,CancellationToken ct)
+    internal static async Task<E.Scope?> ReadAdditionalDirectScope(NpgsqlConnection db,NpgsqlTransaction tx,ObjectKey selected,CatalogSnapshot catalog,CancellationToken ct,bool defaults=false)
     {
         if(selected.Kind!=ObjectKind.Column||selected.Parent is null||!ValidIdentityName(selected.Name))return null;
-        var table=new ObjectKey(ObjectKind.Table,selected.Schema,selected.Parent);var observed=await ObserveAdditionalDirectScope(db,tx,table,ct);
+        var table=new ObjectKey(ObjectKind.Table,selected.Schema,selected.Parent);var observed=await ObserveAdditionalDirectScope(db,tx,table,ct,defaults);
         if(observed is not {} actual||actual.Native.Columns.Count(c=>c.Key==selected)!=1)return null;var native=actual.Native;
         if(native.Columns.Single(c=>c.Key==selected).Extra is null)return null;
         var obj=catalog.Objects.ToDictionary(o=>o.Id,StringComparer.Ordinal);
@@ -98,7 +101,7 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 ORDER BY a.attnum
             if(!obj.TryGetValue(col.Key.Id,out var c)||!c.Supported||!c.Dependencies.SequenceEqual([table.Id]))return null;
             var d=Parse<ColumnDef>(c.Definition);
             if(d.Position!=col.Ordinal||d.Type!=col.Canonical||d.TypeSchema!="pg_catalog"||d.NotNull==col.Nullable||
-                d.Default is not null||d.Identity!=""||d.Generated!=""||d.OwnedSequence||d.Collation is not null||d.CollationSchema is not null||
+                !defaults&&d.Default is not null||d.Identity!=""||d.Generated!=""||d.OwnedSequence||d.Collation is not null||d.CollationSchema is not null||
                 d.Storage!=col.Native.Native.Storage||d.TypeStorage!=col.Native.Native.Storage||d.Compression!=""||d.StatisticsTarget!=-1||d.Options is not null||!d.IsLocal||d.InheritanceCount!=0)return null;
         }
         var logical=AdditionalDirectHash(new{Table=tr,Schema=sr,TablePermission=tpr,SchemaPermission=spr,Owner=OwnerRole(catalog,native.Environment.Owner),

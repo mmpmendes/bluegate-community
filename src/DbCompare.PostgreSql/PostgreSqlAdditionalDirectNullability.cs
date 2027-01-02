@@ -59,16 +59,21 @@ internal static class PostgreSqlAdditionalDirectNullability
         if(r is null||Describe(r.Source,r.Target,r.Permission,r.Before) is not {} canonical||canonical.Digest!=r.Digest||canonical.Tightens!=r.Tightens||
             ScopeDigest(source)!=ScopeDigest(r.Source)||!Valid(after)||!ValidRows(after,rows)||!S.SameValues(r.Before.Witness,rows.Witness)||rows.SelectedNullCount!=0||
             !ValidPermissions(after,p)||N.PermissionDigest(p,after.Native.Columns.Length)!=N.PermissionDigest(r.Permission,r.Target.Native.Columns.Length))return false;
-        var old=r.Target.Native.Columns.Single(c=>c.Key==r.Target.Selected);var now=after.Native.Columns.SingleOrDefault(c=>c.Key==r.Target.Selected);
-        if(now is null||now.Nullable==r.Tightens||now.AttributeVersion!=old.AttributeVersion||now.NativeSha256==old.NativeSha256||
-            now!=(old with{Nullable=!r.Tightens,NativeSha256=now.NativeSha256})||
-            !r.Target.Native.Columns.Where(c=>c.Key!=r.Target.Selected).SequenceEqual(after.Native.Columns.Where(c=>c.Key!=r.Target.Selected)))return false;
+        return MatchesNativeAfter(r.Target,after,r.Tightens);
+    }
+    internal static bool MatchesNativeAfter(Scope target,Scope after,bool tightens)
+    {
+        if(!Valid(target)||!Valid(after))return false;
+        var old=target.Native.Columns.Single(c=>c.Key==target.Selected);var now=after.Native.Columns.SingleOrDefault(c=>c.Key==target.Selected);
+        if(now is null||now.Nullable==tightens||now.AttributeVersion!=old.AttributeVersion||now.NativeSha256==old.NativeSha256||
+            now!=(old with{Nullable=!tightens,NativeSha256=now.NativeSha256})||
+            !target.Native.Columns.Where(c=>c.Key!=target.Selected).SequenceEqual(after.Native.Columns.Where(c=>c.Key!=target.Selected)))return false;
         var ix=old.Ordinal-1;
         // Stable pg_attver, revised actual selected xmin/ctid, exact raw
         // selected attribute excluding attnotnull and identical sibling
         // native revisions/ACL/TOAST/raw metadata under the same lock.
-        if(!after.AttributeRevisions[ix].ChangedFrom(r.Target.AttributeRevisions[ix]))return false;
-        return ScopeDigest(after with{Native=after.Native with{Columns=r.Target.Native.Columns},
-            AttributeRevisions=after.AttributeRevisions.SetItem(ix,r.Target.AttributeRevisions[ix])})==ScopeDigest(r.Target);
+        if(!after.AttributeRevisions[ix].ChangedFrom(target.AttributeRevisions[ix]))return false;
+        return ScopeDigest(after with{Native=after.Native with{Columns=target.Native.Columns},
+            AttributeRevisions=after.AttributeRevisions.SetItem(ix,target.AttributeRevisions[ix])})==ScopeDigest(target);
     }
 }
