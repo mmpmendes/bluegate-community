@@ -28,7 +28,14 @@ internal static class SqlServerAdditionalNullableAppend
         string.Equals(o.Key.Parent,t.Name,StringComparison.OrdinalIgnoreCase);
     static JsonArray? Array(JsonObject root,string field)=>!root.ContainsKey(field)?null:root[field] is null?new JsonArray():root[field] as JsonArray;
 
-    internal static Proposal? Project(CatalogSnapshot source,CatalogSnapshot target,ObjectKey table,ImmutableArray<string> selection)
+    internal static Proposal? Project(CatalogSnapshot source,CatalogSnapshot target,ObjectKey table,ImmutableArray<string> selection)=>
+        ProjectCore(source,target,table,selection,true);
+
+    // Independent closed operation. Never admitted by nullable Apply.
+    internal static Proposal? ProjectRequiredEmpty(CatalogSnapshot source,CatalogSnapshot target,ObjectKey table,ImmutableArray<string> selection)=>
+        ProjectCore(source,target,table,selection,false);
+
+    private static Proposal? ProjectCore(CatalogSnapshot source,CatalogSnapshot target,ObjectKey table,ImmutableArray<string> selection,bool nullable)
     {
         try
         {
@@ -68,8 +75,8 @@ internal static class SqlServerAdditionalNullableAppend
                 else
                 {
                     // Only this additional native family suffix. All missing
-                    // columns must be exact ordinary nullable native shapes.
-                    if(A.Describe(c) is not {Nullable:true} shape||shape.Ordinal!=i+1||A.Declaration(shape) is null)return null;
+                    // columns must be exact ordinary native shapes of the selected nullability.
+                    if(A.Describe(c) is not {} shape||shape.Nullable!=nullable||shape.Ordinal!=i+1||A.Declaration(shape) is null)return null;
                     if(i<count+selection.Length)added.Add(shape);
                 }
             }
@@ -87,7 +94,7 @@ internal static class SqlServerAdditionalNullableAppend
             if(selectedObjects.Any(c=>target.Objects.Any(o=>o.Id==c.Id))||
                 source.Objects.Any(o=>!Child(o,table)&&o.Dependencies.Any(d=>selection.Contains(d)))||
                 target.Objects.Any(o=>o.Dependencies.Any(d=>selection.Contains(d))))return null;
-            var definitions=added.Select(c=>Q(c.Key.Name)+" "+A.Declaration(c)+" NULL").ToArray();
+            var definitions=added.Select(c=>Q(c.Key.Name)+" "+A.Declaration(c)+(nullable?" NULL":" NOT NULL")).ToArray();
             if(definitions.Any(x=>x is null))return null;
             var sql="ALTER TABLE "+Q(table.Schema)+"."+Q(table.Name)+" ADD "+string.Join(", ",definitions)+";";
             var rawSelected=ImmutableArray.Create(expectedParent).AddRange(selectedObjects);
@@ -98,13 +105,15 @@ internal static class SqlServerAdditionalNullableAppend
     }
 
 
-    private static string Digest(Proposal p)=>ModelJson.Hash(ModelJson.Serialize(new{Scope="sql_additional_append_nullable_v1",p.Table,p.SourceFingerprint,p.TargetFingerprint,p.Old,p.Added,p.OldComponents,p.ExpectedSelected,Expected=p.ExpectedTarget.Fingerprint,p.Sql}));
+    private static string Digest(Proposal p)=>ModelJson.Hash(ModelJson.Serialize(new{Scope=p.Added.All(c=>!c.Nullable)?"sql_additional_append_required_empty_v1":"sql_additional_append_nullable_v1",p.Table,p.SourceFingerprint,p.TargetFingerprint,p.Old,p.Added,p.OldComponents,p.ExpectedSelected,Expected=p.ExpectedTarget.Fingerprint,p.Sql}));
 
-    internal static bool HasExactDigest(Proposal p)=>p is not null&&NativeScalarContract.IsDigest(p.ReviewSha256)&&p.ExpectedTarget is not null&&p.ReviewSha256==Digest(p);
+    internal static bool HasExactDigest(Proposal p)=>p is not null&&!p.Added.IsDefaultOrEmpty&&NativeScalarContract.IsDigest(p.ReviewSha256)&&p.ExpectedTarget is not null&&p.ReviewSha256==Digest(p);
 
     // Source native metadata, independent of raw catalogue, must be the exact
     // selected suffix in order. Unbounded lengths/codepages remain observed.
-    internal static Bound? Bind(Proposal p,ImmutableArray<A.NativeMetadata> metadata)
+    internal static Bound? Bind(Proposal p,ImmutableArray<A.NativeMetadata> metadata)=>BindCore(p,metadata,true);
+    internal static Bound? BindRequiredEmpty(Proposal p,ImmutableArray<A.NativeMetadata> metadata)=>BindCore(p,metadata,false);
+    private static Bound? BindCore(Proposal p,ImmutableArray<A.NativeMetadata> metadata,bool nullable)
     {
         if(p is null||p.Added.IsDefaultOrEmpty||metadata.IsDefault||metadata.Length!=p.Added.Length||!NativeScalarContract.IsDigest(p.ReviewSha256)||!NativeScalarContract.IsDigest(p.SourceFingerprint)||!NativeScalarContract.IsDigest(p.TargetFingerprint)||
             p.ExpectedTarget is null||p.Old.IsDefaultOrEmpty||p.ExpectedSelected.IsDefault||p.OldComponents.IsDefault||p.ReviewSha256!=Digest(p))return null;
@@ -112,8 +121,8 @@ internal static class SqlServerAdditionalNullableAppend
         for(int i=0;i<metadata.Length;i++)
         {
             var c=p.Added[i];
-            if(!c.Nullable||A.Bind(c,metadata[i],c.IsMax?A.Representation.MaxCompleteBytes:A.Representation.NativeStorageBytes,
-                ModelJson.Hash("sql_additional_append_full_native_bytes_v1")) is not {} b)return null;
+            if(c.Nullable!=nullable||A.Bind(c,metadata[i],c.IsMax?A.Representation.MaxCompleteBytes:A.Representation.NativeStorageBytes,
+                ModelJson.Hash(nullable?"sql_additional_append_full_native_bytes_v1":"sql_additional_append_required_empty_no_historical_rows_v1")) is not {} b)return null;
             cols.Add(b);
         }
         var arr=cols.ToImmutable();

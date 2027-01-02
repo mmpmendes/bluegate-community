@@ -197,6 +197,40 @@ internal static class SqlServerAdditionalNullableAppendTests
         var finiteState=SqlServerAdapter.CatalogOnly(Snap([id,old,finite],components),before,"Server=fixture-src;Database=dbcmp","Server=fixture-dst;Database=dbcmp",srcPhysical,dstPhysical);
         Check(finiteState.Report.Differences.Single(d=>d.Id==finite.Id).SelectionGranularity==SqlServerAppendNullableColumns.DraftLabel&&
             !SqlServerAdditionalAppendReview.OwnsDifference(finiteState.Report,finite.Id),"existing admitted finite nullable append route preserved");
+        // Additional required-empty review is a distinct, closed contract.
+        var requiredSuffix=plainSuffix.Select(c=>Change(c,j=>j["is_nullable"]=false)).ToArray();
+        var requiredSource=Snap([purePlain,..requiredSuffix]);var requiredBefore=Snap([purePlain]);
+        var requiredIds=requiredSuffix.Select(c=>c.Id).ToImmutableArray();
+        var required=SqlServerAdditionalRequiredEmptyAppend.Describe(requiredSource,requiredBefore,Table,requiredIds,srcPhysical,dstPhysical);
+        Check(required is {CanApply:false}&&!SqlServerAdditionalRequiredEmptyAppend.NativeGatePassed&&
+            required.Proposal.Added.All(c=>!c.Nullable)&&required.Proposal.Sql.Contains("real NOT NULL")&&required.Proposal.Sql.Contains("varbinary(max) NOT NULL")&&
+            !required.Proposal.Sql.Contains("DEFAULT")&&required.Proposal.ExpectedTarget.Fingerprint==requiredSource.Fingerprint,
+            "closed additional required suffix emits only exact ordered native NOT NULL declarations");
+        Check(Project(requiredSource,requiredBefore,requiredSuffix) is null&&!SqlServerAdditionalAppendReview.Admitted(required!.Proposal)&&
+            SqlServerAdditionalRequiredEmptyAppend.Describe(Snap([purePlain,..plainSuffix]),requiredBefore,Table,requiredIds,srcPhysical,dstPhysical) is null,
+            "independent required operation cannot enter qualified nullable path or accept a nullable declaration");
+        Check(SqlServerAdditionalRequiredEmptyAppend.Describe(requiredSource,requiredBefore,Table,[requiredIds[0]],srcPhysical,dstPhysical) is null&&
+            SqlServerAdditionalRequiredEmptyAppend.Describe(requiredSource,requiredBefore,Table,requiredIds,srcPhysical,srcPhysical) is null,
+            "required additional scope needs complete suffix and distinct actual identities");
+        var reqMeta=required!.Proposal.Added.Select(c=>new SqlServerAdditionalScalar.NativeMetadata(16,c.Ordinal,c.SystemTypeId,c.SystemTypeId,c.CatalogBytes,c.Precision,c.Scale,c.Nullable,c.Collation,c.Collation is null?null:1252)).ToImmutableArray();
+        Check(SqlServerAdditionalNullableAppend.BindRequiredEmpty(required.Proposal,reqMeta) is {CanApply:false}&&
+            SqlServerAdditionalNullableAppend.Bind(required.Proposal,reqMeta) is null&&
+            SqlServerAdditionalNullableAppend.BindRequiredEmpty(required.Proposal,reqMeta.SetItem(0,reqMeta[0] with{Nullable=true})) is null,
+            "required metadata and native nullability bound separately from nullable witness");
+        Check(SqlServerAdditionalRequiredEmptyAppend.Empty(0)&&!SqlServerAdditionalRequiredEmptyAppend.Empty(1)&&!SqlServerAdditionalRequiredEmptyAppend.Empty(null),
+            "complete native count exactly zero required");
+        var heap=new SqlServerAppendNullableColumns.NativePartition(0,1,13,14,0);
+        var original=new SqlServerAdditionalRequiredEmptyAppend.Unit(100,1,14,1);
+        var lob=new SqlServerAdditionalRequiredEmptyAppend.Unit(101,2,13,1);
+        var layout=new SqlServerAdditionalRequiredEmptyAppend.Layout(heap,1,[original]);
+        var maxLayout=layout with{Units=[original,lob]};
+        Check(layout.EmptyAfter(layout,false)&&layout.EmptyAfter(maxLayout,true)&&!layout.EmptyAfter(maxLayout,false)&&!layout.EmptyAfter(layout,true),
+            "fixed layout preserves all allocation identities, MAX permits exactly one new LOB unit");
+        Check(!layout.EmptyAfter(maxLayout with{Units=[original with{Id=99},lob]},true)&&
+            !layout.EmptyAfter(maxLayout with{Units=[original,lob with{Container=14}]},true)&&
+            !layout.EmptyAfter(maxLayout with{Units=[original,lob,new(102,3,14,1)]},true)&&
+            !layout.EmptyAfter(maxLayout with{Heap=heap with{HobtId=15}},true),
+            "unexpected replacement, container, ROW_OVERFLOW and partition drift fail closed");
         Console.WriteLine("Total: "+n);return 0;
     }
 }
