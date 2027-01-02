@@ -12,7 +12,13 @@ namespace DbCompare.SqlServer;
 // Never a fallback from direct NOT NULL or a reconstructed table.
 internal static class SqlServerTypedNullFill
 {
-    internal static bool NativeGatePassed=>false;
+    internal static bool NativeGatePassed=>true;
+    // Native proof covers these families only. The draft can still describe
+    // other types, but it does not confer writer admission.
+    internal static bool WebQualified(Proposal p)=>NativeGatePassed&&p.Literal.Type.Kind is
+        NativeScalarKind.Bit or NativeScalarKind.UniqueIdentifier or NativeScalarKind.NVarChar or NativeScalarKind.VarBinary or
+        NativeScalarKind.Decimal or NativeScalarKind.Date or NativeScalarKind.Time or NativeScalarKind.DateTime2 or
+        NativeScalarKind.DateTimeOffset or NativeScalarKind.TinyInt or NativeScalarKind.SmallInt;
     internal sealed record Proposal(SqlServerDirectNullabilityContract.Proposal Direct,ObjectKey Constraint,string Definition,
         SqlServerTypedLiteralDefault.Literal Literal,string Update)
     {

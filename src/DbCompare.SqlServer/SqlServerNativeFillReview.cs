@@ -19,7 +19,7 @@ internal static class SqlServerNativeFillReview
         internal string Update=>Signed?.Update??Typed!.Update;
         internal string Tighten=>Direct.Sql;
         internal string Literal=>Signed?.Literal.Value.ToString(CultureInfo.InvariantCulture)??Typed!.Literal.Sql;
-        internal bool Admitted=>Signed is not null?SqlServerNativeExistingDefaultFill.NativeGatePassed:SqlServerTypedNullFill.NativeGatePassed;
+        internal bool Admitted=>Signed is not null?SqlServerNativeExistingDefaultFill.NativeGatePassed:Typed is not null&&SqlServerTypedNullFill.WebQualified(Typed);
     }
     private sealed record Draft(ExportPlan Plan,ComparisonReport Report,SelectionRequest Request,Candidate Candidate);
     internal sealed class Bound(ExportPlan plan,Candidate candidate,SqlServerNativeExistingDefaultFill.Review? signed,SqlServerTypedNullFill.Review? typed)
@@ -160,7 +160,7 @@ internal sealed class SqlServerNativeFillExecution(SqlServerNativeFillReview.Bou
     internal string Effect=>"Preencher exatamente "+NullCount.ToString(CultureInfo.InvariantCulture)+" de "+Rows.ToString(CultureInfo.InvariantCulture)+
         " linhas existentes do destino em "+Column.DisplayName+" com o DEFAULT nativo revisto "+bound.Candidate.Literal+
         "; manter os restantes valores. Depois, aplicar NOT NULL."+
-        (bound.Signed is not null?" O motor pode criar ou invalidar estatísticas automáticas exclusivamente da coluna selecionada; uma estatística automática criada pelo otimizador pode persistir mesmo após rollback. Estatísticas de utilizador, índices e outras colunas mantêm-se intactos.":"")+
+        " O motor pode criar ou invalidar estatísticas automáticas exclusivamente da coluna selecionada; uma estatística automática criada pelo otimizador pode persistir mesmo após rollback. Estatísticas de utilizador, índices e outras colunas mantêm-se intactos."+
         " Efeito SHA-256: "+EffectSha256+".";
     internal bool Accepts(string? effect,bool confirmed)=>confirmed&&effect==Effect&&NullCount>0&&Rows>=NullCount&&bound.Candidate.Admitted;
     internal bool MatchesPlan(ExportPlan p)=>SqlServerNativeFillReview.Matches(bound,p);

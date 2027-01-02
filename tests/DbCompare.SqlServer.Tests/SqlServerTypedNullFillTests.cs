@@ -121,8 +121,11 @@ internal static class SqlServerTypedNullFillTests
             return new(Engine.SqlServer,a,b,[d],[],SourceEndpoint:new("source","dbcmp"),TargetEndpoint:new("target","dbcmp"));
         }
         var report=FillReport(src,dst);var typedRoute=SqlServerNativeFillReview.Describe(report,column);
-        Check(typedRoute is {Typed:not null,Signed:null,Admitted:false}&&typedRoute.Update==unicode.Update&&typedRoute.Tighten==unicode.Tighten,
+        Check(typedRoute is {Typed:not null,Signed:null,Admitted:true}&&typedRoute.Update==unicode.Update&&typedRoute.Tighten==unicode.Tighten,
             "typed existing DEFAULT fill owns separately gated historical effect route");
+        Check(!WebQualified(unicode with{Literal=unicode.Literal with{Type=unicode.Literal.Type with{Kind=NativeScalarKind.Char}}})&&
+            !WebQualified(unicode with{Literal=unicode.Literal with{Type=unicode.Literal.Type with{Kind=NativeScalarKind.Binary}}}),
+            "typed Web admission limited to independently native-proven families");
         var signedReport=FillReport(Side(false,"bigint",8,19,0,"((-7))"),Side(true,"bigint",8,19,0,"((-7))",source:false));
         Check(SqlServerNativeFillReview.Describe(signedReport,column)is {Signed:not null,Typed:null,Admitted:true},
             "signed integer fill uses its independent exact native gate");
