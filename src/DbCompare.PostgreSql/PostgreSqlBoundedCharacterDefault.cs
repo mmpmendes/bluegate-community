@@ -87,14 +87,18 @@ FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
 JOIN pg_catalog.pg_language l ON l.oid=p.prolang
 JOIN pg_catalog.pg_cast c ON c.castfunc=p.oid
 WHERE current_setting('server_version_num')='170012'
- AND p.oid=@function::oid AND p.oid<16384 AND n.nspname='pg_catalog' AND p.proname=@name AND p.prosrc=@name
- AND p.proowner=10 AND p.prokind='f' AND NOT p.proretset AND NOT p.prosecdef AND p.proisstrict AND p.provolatile='i' AND p.proparallel='s'
+ AND p.oid=@function::oid AND p.oid<16384 AND n.oid=11 AND n.nspname='pg_catalog' AND p.proname=@name AND p.prosrc=@name
+ AND p.proowner=10 AND p.prokind='f' AND NOT p.proretset AND NOT p.prosecdef AND NOT p.proleakproof AND p.proisstrict AND p.provolatile='i' AND p.proparallel='s'
+ AND p.procost=1 AND p.prorows=0
+ AND ((p.oid=668 AND p.prosupport=0) OR (p.oid=669 AND EXISTS(SELECT 1 FROM pg_catalog.pg_proc support WHERE support.oid=p.prosupport AND support.oid<16384 AND support.pronamespace=11 AND support.proname='varchar_support')))
  AND p.provariadic=0 AND p.pronargs=3 AND p.pronargdefaults=0 AND p.proargtypes[0]=@type::oid AND p.proargtypes[1]=23 AND p.proargtypes[2]=16 AND p.prorettype=@type::oid
  AND p.probin IS NULL AND p.proconfig IS NULL AND p.proacl IS NULL AND p.proallargtypes IS NULL AND p.proargmodes IS NULL AND p.proargdefaults IS NULL
+ AND p.proargnames IS NULL AND p.prosqlbody IS NULL AND p.protrftypes IS NULL
  AND l.oid=12 AND l.lanname='internal'
- AND c.oid<16384 AND c.castsource=@type::oid AND c.casttarget=@type::oid AND c.castcontext='i' AND c.castmethod='f'
+ AND c.oid=@cast::oid AND c.oid<16384 AND c.castsource=@type::oid AND c.casttarget=@type::oid AND c.castcontext='i' AND c.castmethod='f'
 """,db,tx){CommandTimeout=10};
         q.Parameters.AddWithValue("function",(long)identity.FunctionOid);q.Parameters.AddWithValue("name",identity.Name);q.Parameters.AddWithValue("type",(long)type.Native.Oid);
+        q.Parameters.AddWithValue("cast",identity.FunctionOid==668?10204L:10205L);
         await using var r=await q.ExecuteReaderAsync(ct);if(!await r.ReadAsync(ct)||r.IsDBNull(0))return null;
         var raw=r.GetString(0);if(await r.ReadAsync(ct))return null;
         return ModelJson.Hash(ModelJson.Serialize(new{Scope="pg17_12_bounded_character_coercion_identity_v1",identity,type.Native.Oid,Raw=raw}));

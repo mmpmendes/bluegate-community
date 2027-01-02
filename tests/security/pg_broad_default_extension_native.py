@@ -49,10 +49,20 @@ def pinned_coercion_catalog(lab,node):
     return json.loads(lab.admin(node,"""SELECT jsonb_agg(jsonb_build_object('function',to_jsonb(p),'cast',to_jsonb(c),'schema',n.nspname,'language',l.lanname,'version',current_setting('server_version_num')) ORDER BY p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang JOIN pg_cast c ON c.castfunc=p.oid WHERE p.oid IN (668,669) AND c.castsource=c.casttarget;"""))
 
 def exact_coercion_catalog(values):
-    if len(values)!=2:return False
-    for v,(oid,(func,name)) in zip(values,BOUNDED_TREE_TYPES.items()):
-        p=v['function'];c=v['cast']
-        if not (v['version']=='170012' and v['schema']=='pg_catalog' and v['language']=='internal' and int(p['oid'])==func and p['proname']==p['prosrc']==name and int(p['proowner'])==10 and p['prokind']=='f' and p['provolatile']=='i' and p['proparallel']=='s' and p['proisstrict'] and not p['proretset'] and not p['prosecdef'] and int(p['provariadic'])==0 and p['pronargs']==3 and p['pronargdefaults']==0 and p['proargtypes']==f'{oid} 23 16' and int(p['prorettype'])==oid and all(p[k] is None for k in ('probin','proconfig','proacl','proallargtypes','proargmodes','proargdefaults')) and int(c['castsource'])==int(c['casttarget'])==oid and int(c['castfunc'])==func and c['castcontext']=='i' and c['castmethod']=='f'):return False
+    if not isinstance(values,list) or len(values)!=2:return False
+    try:
+        for v,(oid,(func,name)) in zip(values,BOUNDED_TREE_TYPES.items()):
+            p=v['function'];c=v['cast'];cast_oid,support=(10204,'-') if oid==1042 else (10205,'varchar_support')
+            # PostgreSQL 17.12 to_jsonb(pg_proc) encodes oidvector as an
+            # array of OID strings, not the textual oidvector display.
+            if not (v['version']=='170012' and v['schema']=='pg_catalog' and v['language']=='internal' and int(p['oid'])==func and
+                p['proname']==p['prosrc']==name and int(p['proowner'])==10 and int(p['pronamespace'])==11 and int(p['prolang'])==12 and
+                p['prokind']=='f' and p['provolatile']=='i' and p['proparallel']=='s' and p['proisstrict'] and not p['proretset'] and not p['prosecdef'] and
+                not p['proleakproof'] and p['procost']==1 and p['prorows']==0 and p['prosupport']==support and
+                int(p['provariadic'])==0 and p['pronargs']==3 and p['pronargdefaults']==0 and p['proargtypes']==[str(oid),'23','16'] and int(p['prorettype'])==oid and
+                all(p[k] is None for k in ('probin','proconfig','proacl','proallargtypes','proargmodes','proargdefaults','proargnames','prosqlbody','protrftypes')) and
+                int(c['oid'])==cast_oid and int(c['castsource'])==int(c['casttarget'])==oid and int(c['castfunc'])==func and c['castcontext']=='i' and c['castmethod']=='f'):return False
+    except (KeyError,TypeError,ValueError):return False
     return True
 
 def ast_diagnostic(columns):

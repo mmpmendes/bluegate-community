@@ -57,4 +57,18 @@ class PgBroadDefaultExtension(unittest.TestCase):
         self.assertFalse(N.exact_current_tree(column,'Vc3a9202020'))
         self.assertTrue(N.exact_current_tree(column,'Vc3a9202020',True))
 
+    def test_exact_native_pg17_oidvector_json_array_and_cast_identity(self):
+        from copy import deepcopy
+        values=[]
+        for oid,(func,name) in N.BOUNDED_TREE_TYPES.items():
+            p={'oid':str(func),'proname':name,'prosrc':name,'proowner':'10','pronamespace':'11','prolang':'12','prokind':'f','provolatile':'i',
+               'proparallel':'s','proisstrict':True,'proretset':False,'prosecdef':False,'proleakproof':False,'procost':1,'prorows':0,
+               'prosupport':'-' if oid==1042 else 'varchar_support','provariadic':'0','pronargs':3,'pronargdefaults':0,'proargtypes':[str(oid),'23','16'],'prorettype':str(oid),
+               **dict.fromkeys(('probin','proconfig','proacl','proallargtypes','proargmodes','proargdefaults','proargnames','prosqlbody','protrftypes'))}
+            c={'oid':'10204' if oid==1042 else '10205','castsource':str(oid),'casttarget':str(oid),'castfunc':str(func),'castcontext':'i','castmethod':'f'}
+            values.append({'version':'170012','schema':'pg_catalog','language':'internal','function':p,'cast':c})
+        self.assertTrue(N.exact_coercion_catalog(values))
+        for member,key,val in [('function','proargtypes','1042 23 16'),('function','proargtypes',['1042','23','23']),('function','prosupport','unexpected'),('cast','oid','10205'),('cast','castmethod','b'),('function','proleakproof',True)]:
+            changed=deepcopy(values);changed[0][member][key]=val;self.assertFalse(N.exact_coercion_catalog(changed))
+
 if __name__=='__main__':unittest.main()
