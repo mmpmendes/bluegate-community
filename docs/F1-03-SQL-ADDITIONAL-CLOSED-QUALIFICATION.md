@@ -65,3 +65,31 @@ Receipts must verify all expected successful and negative outcomes, code/build
 and Docker inventory unchanged. Merge the Web admission change only after a
 complete passing receipt; full integrated regression and CI still required.
 No native or Web lab was run from this isolated preparation clone.
+
+## MAX-fill diagnostic follow-up
+
+Integrated closed native candidate `80b65bbd3097269f6d205b1fdbd1870ddddab18e`
+passed real, float(53), money, smallmoney, datetime and smalldatetime. The
+first varchar(max) target `bg_af_vmax` rejected at the shared
+`additional_fill_boundary`; independent readback of the complete target,
+source, restored target and Docker inventory showed no persisted mutation.
+That code was shared by preflight, after UPDATE and after ALTER, so the
+receipt does not establish whether the failed check was a physical/runtime
+native effect or observation issue. Do not normalize allocation identities
+or weaken the row/ACL proof based on this evidence.
+
+The diagnostic-only candidate uses fixed stage/field codes such as
+`additional_fill_before_target_unobserved_statistics`,
+`additional_fill_after_update_target_complete_rows`, and
+`additional_fill_after_alter_target_allocation_layout`. Codes separate native
+observation failure (including actual DEFAULT probe, stats, metadata, complete
+row observation), source drift, target catalogue/association, exact allocation,
+column shape, permissions/counters, rows and global physical inventory. No
+catalogue contents, values or credentials are logged. The three original
+complete boundary predicates remain mandatory. Re-run the exact previously
+failed case only on the exclusive disposable lab before trying to qualify
+any MAX family or widening scope:
+
+```sh
+BLUEGATE_SQL_ADDITIONAL_FILL_NATIVE_ONLY=1 python3 -B -u tests/security/sql_additional_existing_default_fill_typed_native.py --candidate "$PWD" --src "$(git rev-parse HEAD:src)" --case bg_af_vmax --batch-snapshots
+```

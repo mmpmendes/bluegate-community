@@ -211,15 +211,17 @@ internal static class SqlServerAdditionalDefaultNative
     }
     internal static Task<Observation?> Read(SqlConnection db,SqlTransaction tx,Proposal p,bool present,bool locked,CancellationToken token)
         =>ReadObserved(db,tx,Scope(p),present,locked,token);
-    internal static async Task<Observation?> ReadObserved(SqlConnection db,SqlTransaction tx,ReadScope p,bool present,bool locked,CancellationToken token,bool additionalFill=false)
+    internal static async Task<Observation?> ReadObserved(SqlConnection db,SqlTransaction tx,ReadScope p,bool present,bool locked,CancellationToken token,bool additionalFill=false,Action<string>? diagnostic=null)
     {
-        if(tx.Connection!=db||locked&&tx.IsolationLevel!=IsolationLevel.Serializable)return null;
+        Observation? Reject(string reason){diagnostic?.Invoke(reason);return null;}
+        if(tx.Connection!=db||locked&&tx.IsolationLevel!=IsolationLevel.Serializable)return Reject("transaction");
         var e=p;var t=e.Table;
         // Reuse the previously narrow independent heap/dependency/ACL/default
         // association reader; it does not authorize the new typed family.
-        var bound=await SqlServerAddNullableDefaultEvidence.Read(db,tx,t,e.Seed,e.Column,e.Constraint,present,token,additionalFill);
-        if(bound is null||present&&(bound.Shape.Definition is not {} definition||ModelJson.Hash(definition)!=e.Literal.ObservedDefinitionSha256||
-            SqlServerAdditionalLiteralDefault.Parse(p.ColumnDefinition,definition)?.ValueSha256!=e.Literal.ValueSha256))return null;
+        var bound=await SqlServerAddNullableDefaultEvidence.Read(db,tx,t,e.Seed,e.Column,e.Constraint,present,token,additionalFill,diagnostic);
+        if(bound is null)return null;
+        if(present&&(bound.Shape.Definition is not {} definition||ModelJson.Hash(definition)!=e.Literal.ObservedDefinitionSha256||
+            SqlServerAdditionalLiteralDefault.Parse(p.ColumnDefinition,definition)?.ValueSha256!=e.Literal.ValueSha256))return Reject("default_literal");
         int high;
         var columns=ImmutableArray.CreateBuilder<NativeColumn>();
         await using(var q=Query(db,tx,"""
@@ -231,15 +233,16 @@ FROM sys.columns c WHERE c.object_id=@obj ORDER BY c.column_id;
         {
             q.Parameters.Add("@obj",SqlDbType.Int).Value=bound.Shape.TableId;
             await using var r=await q.ExecuteReaderAsync(token);
-            if(!await r.ReadAsync(token))return null;high=r.GetInt32(0);
-            if(await r.ReadAsync(token)||!await r.NextResultAsync(token))return null;
+            if(!await r.ReadAsync(token))return Reject("column_high_water_missing");high=r.GetInt32(0);
+            if(await r.ReadAsync(token)||!await r.NextResultAsync(token))return Reject("column_high_water_shape");
             while(await r.ReadAsync(token))columns.Add(new(r.GetInt32(0),r.GetString(1),r.GetInt32(2),r.GetInt32(3),r.GetInt32(4),r.GetInt32(5),r.GetInt32(6),
                 r.GetBoolean(7),r.IsDBNull(8)?null:r.GetString(8),r.IsDBNull(9)?null:r.GetInt32(9),r.GetInt32(10)));
         }
         var cols=columns.ToImmutable();
-        if(high!=(present?2:1)||cols.Length!=high||!SeedMatches(cols[0],p))return null;
+        if(high!=(present?2:1)||cols.Length!=high||!SeedMatches(cols[0],p))return Reject("column_inventory");
         var added=present?BindAdded(cols[1],p,bound.Shape.DefaultId):null;
-        if(present&&(added is null||!await ProbeLiteral(db,tx,p,added,token)))return null;
+        if(present&&added is null)return Reject("selected_native_metadata");
+        if(present&&!await ProbeLiteral(db,tx,p,added!,token))return Reject("selected_literal_probe");
         _=await SqlServerAdapter.ObserveNullabilityPermissions(db,tx,bound.Catalog,token);
         string[] parts;
         await using(var q=Query(db,tx,"""
@@ -258,13 +261,13 @@ FROM sys.sequences ORDER BY object_id FOR JSON PATH,INCLUDE_NULL_VALUES;
             do
             {
                 var text=new StringBuilder();
-                while(await r.ReadAsync(token)){if(r.IsDBNull(0))return null;text.Append(r.GetString(0));if(text.Length>8*1024*1024)return null;}
-                var value=text.Length==0?"[]":text.ToString();if(JsonNode.Parse(value)is not JsonArray)return null;result.Add(value);
+                while(await r.ReadAsync(token)){if(r.IsDBNull(0))return Reject("security_counter_missing");text.Append(r.GetString(0));if(text.Length>8*1024*1024)return Reject("security_counter_bound");}
+                var value=text.Length==0?"[]":text.ToString();if(JsonNode.Parse(value)is not JsonArray)return Reject("security_counter_shape");result.Add(value);
             }while(await r.NextResultAsync(token));
-            if(result.Count!=5)return null;parts=result.ToArray();
+            if(result.Count!=5)return Reject("security_counter_count");parts=result.ToArray();
         }
         var rows=await ReadRows(db,tx,p,present,locked,token);
-        if(CaptureRows(rows,added) is not {} witness)return null;
+        if(CaptureRows(rows,added) is not {} witness)return Reject("complete_rows_witness");
         return new(bound,high,cols,ModelJson.Hash(ModelJson.Serialize(parts.Take(3))),ModelJson.Hash(ModelJson.Serialize(parts.Skip(3))),added,witness,rows);
     }
 

@@ -129,9 +129,10 @@ internal static class SqlServerAdditionalExistingDefaultFill
     static SqlCommand Query(SqlConnection db,SqlTransaction tx,string sql)
     {var q=db.CreateCommand();q.Transaction=tx;q.CommandTimeout=45;q.CommandText=sql;return q;}
     static void Need(bool ok,string code){if(!ok)throw new PlanBlockedException(code,"Exact confirmed additional native DEFAULT fill unavailable.");}
-    internal static async Task<Side?> Read(SqlConnection db,SqlTransaction tx,N.ReadScope scope,bool locked,CancellationToken token)
+    internal static async Task<Side?> Read(SqlConnection db,SqlTransaction tx,N.ReadScope scope,bool locked,CancellationToken token,Action<string>? diagnostic=null)
     {
-        var native=await N.ReadObserved(db,tx,scope,true,locked,token,additionalFill:true);if(native is null)return null;
+        Side? Reject(string reason){diagnostic?.Invoke(reason);return null;}
+        var native=await N.ReadObserved(db,tx,scope,true,locked,token,additionalFill:true,diagnostic:diagnostic);if(native is null)return null;
         Association association;string layout;
         await using(var q=Query(db,tx,"""
 SELECT d.object_id,d.parent_object_id,d.parent_column_id,d.name,d.definition,CONVERT(varchar(30),o.create_date,126),CONVERT(varchar(30),o.modify_date,126)
@@ -153,17 +154,17 @@ ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
             q.Parameters.Add("@name",SqlDbType.NVarChar,128).Value=scope.Constraint.Name;
             q.Parameters.Add("@column",SqlDbType.NVarChar,128).Value=scope.Column.Name;
             await using var r=await q.ExecuteReaderAsync(token);
-            if(!await r.ReadAsync(token)||Enumerable.Range(0,7).Any(r.IsDBNull))return null;
+            if(!await r.ReadAsync(token)||Enumerable.Range(0,7).Any(r.IsDBNull))return Reject("default_association_missing");
             association=new(r.GetInt32(0),r.GetInt32(1),r.GetInt32(2),r.GetString(3),r.GetString(4),r.GetString(5),r.GetString(6));
-            if(await r.ReadAsync(token)||!await r.NextResultAsync(token))return null;
+            if(await r.ReadAsync(token)||!await r.NextResultAsync(token))return Reject("default_association_shape");
             var result=new List<string>();
             do
             {
-                var text=new StringBuilder();while(await r.ReadAsync(token)){if(r.IsDBNull(0))return null;text.Append(r.GetString(0));if(text.Length>8*1024*1024)return null;}
-                string raw=text.Length==0?"[]":text.ToString();if(JsonNode.Parse(raw)is not JsonArray)return null;result.Add(raw);
+                var text=new StringBuilder();while(await r.ReadAsync(token)){if(r.IsDBNull(0))return Reject("layout_missing");text.Append(r.GetString(0));if(text.Length>8*1024*1024)return Reject("layout_bound");}
+                string raw=text.Length==0?"[]":text.ToString();if(JsonNode.Parse(raw)is not JsonArray)return Reject("layout_shape");result.Add(raw);
             }while(await r.NextResultAsync(token));
             if(result.Count!=2||JsonNode.Parse(result[0]) is not JsonArray{Count:1} parts||
-                parts[0]?["index_id"]?.GetValue<int>()!=0||parts[0]?["partition_number"]?.GetValue<int>()!=1)return null;
+                parts[0]?["index_id"]?.GetValue<int>()!=0||parts[0]?["partition_number"]?.GetValue<int>()!=1)return Reject("layout_partition_shape");
             layout=ModelJson.Hash(ModelJson.Serialize(result));
         }
         // Allocation identifiers are actual observations; this first scope
@@ -245,14 +246,79 @@ ORDER BY u.allocation_unit_id FOR JSON PATH,INCLUDE_NULL_VALUES;
         return old.Bound.Physical.Objects.All(x=>actual.Bound.Physical.Objects.TryGetValue(x.Key,out var observed)&&
             (x.Key==p.Before.Table.Id?!string.IsNullOrWhiteSpace(observed.Modified)&&observed==x.Value with{Modified=observed.Modified}:observed==x.Value));
     }
+    // Diagnostic categories are fixed strings only; their checks are never
+    // used as authority in place of the original complete evidence checks.
+    internal static string BeforeFailure(Side old,Side current,ObjectKey table,ObjectKey col,bool updated,bool ignoreRows)
+    {
+        if(old.Association!=current.Association)return "default_association";
+        if(old.LayoutSha256!=current.LayoutSha256)return "allocation_layout";
+        var a=old.Native;var b=current.Native;
+        if(a.Bound.Catalog.Fingerprint!=b.Bound.Catalog.Fingerprint)return "catalog";
+        if(a.Bound.Shape!=b.Bound.Shape)return "bound_shape";
+        if(!SqlServerDropExport.SameObservation(a.Bound.Physical,b.Bound.Physical))return "physical_inventory";
+        if(!(updated?SqlServerAdditionalFillStatistics.Updated(a.Bound.Statistics,b.Bound.Statistics,table,col):SqlServerAdditionalFillStatistics.Same(a.Bound.Statistics,b.Bound.Statistics,table,col)))return "statistics";
+        if(a.HighWater!=b.HighWater||!a.Columns.SequenceEqual(b.Columns)||a.Added!=b.Added)return "native_columns";
+        if(a.SecuritySha256!=b.SecuritySha256)return "permissions";
+        if(a.CountersSha256!=b.CountersSha256)return "counters";
+        if(!ignoreRows&&a.RowsWitness!=b.RowsWitness)return "complete_rows";
+        return "native_witness";
+    }
+    internal static string PostFailure(Review r,Side after)
+    {
+        var p=r.Proposal;var prior=r.Target;var a=prior.Native;var b=after.Native;
+        if(b.Bound.Catalog.Fingerprint!=p.ExpectedTarget.Fingerprint)return "catalog";
+        if(after.Association!=prior.Association)return "default_association";
+        if(after.LayoutSha256!=prior.LayoutSha256)return "allocation_layout";
+        if(b.Bound.Shape!=a.Bound.Shape)return "bound_shape";
+        if(b.HighWater!=a.HighWater||b.Columns.Length!=2||b.Columns[0]!=a.Columns[0]||b.Columns[1]!=a.Columns[1] with{Nullable=false}||b.Added!=r.Source.Native.Added)return "native_columns";
+        if(b.SecuritySha256!=a.SecuritySha256)return "permissions";
+        if(b.CountersSha256!=a.CountersSha256)return "counters";
+        if(b.RowsWitness!=r.Effect.Tightened)return "complete_rows";
+        if(!SqlServerAdditionalFillStatistics.Tightened(a.Bound.Statistics,b.Bound.Statistics,p.Before.Table,p.Before.Column))return "statistics";
+        if(!Valid(after,p.After))return "side_invalid";
+        return "physical_inventory";
+    }
     static async Task<Side> Boundary(Review r,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,int phase,CancellationToken token)
     {
         Need(src!=writer&&st.Connection==src&&wt.Connection==writer&&wt.IsolationLevel==IsolationLevel.Serializable,"additional_fill_transaction");
         await CheckWriter(r,writer,wt,token);
-        var a=await Read(src,st,r.Proposal.After,false,token);var b=await Read(writer,wt,phase==2?r.Proposal.After:r.Proposal.Before,true,token);
-        Need(Same(r.Source,a)&&b is not null&&(phase==2?Post(r,b):
-            SameStructure(r.Target,b,r.Proposal.Before.Table,r.Proposal.Before.Column,phase==1)&&b.Native.RowsWitness==(phase==0?r.Effect.Before:r.Effect.Updated)),"additional_fill_boundary");
-        return b!;
+        string prefix=phase switch{0=>"additional_fill_before",1=>"additional_fill_after_update",2=>"additional_fill_after_alter",_=>throw new PlanBlockedException("additional_fill_invalid_phase","Invalid native boundary phase.")};
+        async Task<Side> Observe(SqlConnection db,SqlTransaction tx,N.ReadScope scope,bool locked,string role)
+        {
+            string? reason=null;Side? actual;
+            try{actual=await Read(db,tx,scope,locked,token,x=>reason=x);}
+            catch(PlanBlockedException e)
+            {
+                // No arbitrary remote error text or values. Fixed reasons
+                // classify actual row/byte/provider observation failure.
+                string failure=e.Code switch
+                {
+                    "additional_default_native_row_bound"=>"row_bound",
+                    "additional_default_native_byte_bound"=>"byte_bound",
+                    "additional_default_native_null"=>"native_null",
+                    "additional_default_native_length"=>"native_length",
+                    "additional_default_native_cell"=>"native_cell",
+                    "additional_default_native_money"=>"native_money",
+                    "additional_default_native_transaction"=>"transaction",
+                    _=>"read_blocked"
+                };
+                throw new PlanBlockedException(prefix+"_"+role+"_"+failure,"Exact confirmed additional native DEFAULT fill unavailable.");
+            }
+            return actual??throw new PlanBlockedException(prefix+"_"+role+"_unobserved_"+(reason??"unknown"),"Exact confirmed additional native DEFAULT fill unavailable.");
+        }
+        var a=await Observe(src,st,r.Proposal.After,false,"source");
+        if(!Same(r.Source,a))throw new PlanBlockedException(prefix+"_source_"+BeforeFailure(r.Source,a,r.Proposal.After.Table,r.Proposal.After.Column,false,false),"Exact confirmed additional native DEFAULT fill unavailable.");
+        var b=await Observe(writer,wt,phase==2?r.Proposal.After:r.Proposal.Before,true,"target");
+        if(phase==2)
+        {
+            if(!Post(r,b))throw new PlanBlockedException(prefix+"_target_"+PostFailure(r,b),"Exact confirmed additional native DEFAULT fill unavailable.");
+        }
+        else
+        {
+            if(!SameStructure(r.Target,b,r.Proposal.Before.Table,r.Proposal.Before.Column,phase==1))throw new PlanBlockedException(prefix+"_target_"+BeforeFailure(r.Target,b,r.Proposal.Before.Table,r.Proposal.Before.Column,phase==1,true),"Exact confirmed additional native DEFAULT fill unavailable.");
+            Need(b.Native.RowsWitness==(phase==0?r.Effect.Before:r.Effect.Updated),prefix+"_target_complete_rows");
+        }
+        return b;
     }
     internal static async Task<Witness> VerifyBefore(Review r,Approval approval,SqlConnection src,SqlTransaction st,SqlConnection writer,SqlTransaction wt,CancellationToken token)
     {

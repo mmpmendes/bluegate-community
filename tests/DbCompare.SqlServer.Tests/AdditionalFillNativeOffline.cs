@@ -154,6 +154,15 @@ internal static class AdditionalFillNativeOffline
         Check(SqlServerNativeFillReview.IsScope(plan)&&SqlServerNativeFillReview.Prepare(plan,promoted)is null&&
             !plan.Script.Split('\n').Any(line=>line.TrimStart().StartsWith("UPDATE",StringComparison.Ordinal)),
             "closed Web draft cannot dispatch writes or provide an executable script");
+        Check(PostFailure(review,expected with{LayoutSha256=ModelJson.Hash("changed layout")})=="allocation_layout"&&
+            PostFailure(review,expected with{Association=expected.Association with{DefaultId=42}})=="default_association"&&
+            PostFailure(review,expected with{Native=expected.Native with{SecuritySha256=ModelJson.Hash("changed ACL")}})=="permissions"&&
+            PostFailure(review,expected with{Native=expected.Native with{CountersSha256=ModelJson.Hash("changed counter")}})=="counters",
+            "fixed post-ALTER diagnostics distinguish layout, DEFAULT, ACL and counters without evidence content");
+        Check(BeforeFailure(b,b with{LayoutSha256=ModelJson.Hash("changed layout")},table,column,true,true)=="allocation_layout"&&
+            BeforeFailure(b,b with{Native=b.Native with{SecuritySha256=ModelJson.Hash("changed ACL")}},table,column,true,true)=="permissions"&&
+            BeforeFailure(b,b with{Native=b.Native with{RowsWitness=b.Native.RowsWitness with{Digest=ModelJson.Hash("changed rows")}}},table,column,false,false)=="complete_rows",
+            "fixed before/update diagnostics distinguish layout, ACL and exact complete row data");
         Check(!NativeGatePassed&&!WebQualified(p0),"additional native existing fill remains closed");
         Console.WriteLine("Total: "+n);return 0;
     }
