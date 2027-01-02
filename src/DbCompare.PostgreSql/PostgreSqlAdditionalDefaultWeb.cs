@@ -29,7 +29,7 @@ public sealed partial class PostgreSqlAdapter
     private static bool AdditionalDefaultRecognized(ComparisonReport report,Difference d)
     {
         if(report.Engine!=Engine.PostgreSql||d.Key.Kind!=ObjectKind.Column||d.Key.Parent is null||d.Action!=ChangeAction.Add)return false;
-        return d.SelectionGranularity==AdditionalDefaultWebGranularity||IsExtraDefaultAddition(d)||
+        return d.SelectionGranularity==AdditionalDefaultWebGranularity||MixedAdditionalDefaultRecognized(report,d)||IsExtraDefaultAddition(d)||
             report.Differences.Any(x=>x.Key.Schema==d.Key.Schema&&x.Key.Parent==d.Key.Parent&&IsExtraDefaultAddition(x));
     }
     internal static bool? AdditionalDefaultWebCandidate(ComparisonReport report,Difference d)
@@ -60,11 +60,10 @@ public sealed partial class PostgreSqlAdapter
     }
     private static ComparisonReport PromoteAdditionalDefaultWebCandidates(ComparisonReport report)
     {
-        if(!AdditionalRequiredDefaultWebQualified&&!AdditionalNullableDefaultWebQualified)return report;
-        return report with{Differences=report.Differences.Select(d=>AdditionalDefaultWebCandidate(report,d) is {} required&&AdditionalDefaultWebQualified(required)?
+        return report with{Differences=report.Differences.Select(d=>MixedAdditionalDefaultRecognized(report,d)?PromoteMixedDefaultDifference(report,d):AdditionalDefaultWebCandidate(report,d) is {} required&&AdditionalDefaultWebQualified(required)?
             d with{ExportSupported=true,UnsupportedReason=null,SelectionGranularity=AdditionalDefaultWebGranularity,Risks=d.Risks.Where(r=>r!=Risk.Unsupported).Append(Risk.Unknown).Distinct().ToImmutableArray()}:d).ToImmutableArray()};
     }
-    public static bool IsPgAdditionalDefaultWebReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.SelectionGranularity==AdditionalDefaultWebGranularity);
+    public static bool IsPgAdditionalDefaultWebReview(ExportPlan plan)=>plan.Engine==Engine.PostgreSql&&plan.Changes.Any(c=>c.SelectionGranularity is AdditionalDefaultWebGranularity or MixedAdditionalDefaultWebGranularity);
     private static bool RequestsAdditionalDefaultWeb(ComparisonReport report,SelectionRequest request)=>report.Differences.Any(d=>
         request.ObjectIds.Contains(d.Id,StringComparer.Ordinal)&&AdditionalDefaultRecognized(report,d));
     public static bool RecognizedPgAdditionalDefaultWebSelection(ExportPlan plan,ComparisonReport report)=>plan.Engine==Engine.PostgreSql&&report.Differences.Any(d=>
@@ -74,6 +73,8 @@ public sealed partial class PostgreSqlAdapter
     private static async Task<ExportPlan?> TryAdditionalDefaultWebPlan(ComparisonReport report,SelectionRequest selection,Endpoint source,Endpoint target,CancellationToken ct)
     {
         if(!RequestsAdditionalDefaultWeb(report,selection))return null;
+        if(report.Differences.Any(d=>selection.ObjectIds.Contains(d.Id,StringComparer.Ordinal)&&MixedAdditionalDefaultRecognized(report,d)))
+            return await TryMixedAdditionalDefaultWebPlan(report,selection,source,target,ct);
         if(selection.AllowDestructive||selection.IncludeDependencies||selection.ObjectIds.Length is <1 or >64||
             selection.ObjectIds.Distinct(StringComparer.Ordinal).Count()!=selection.ObjectIds.Length)
             throw new PlanBlockedException("pg_additional_default_web_selection","Select the complete independent additional DEFAULT suffix.");
@@ -104,49 +105,73 @@ public sealed partial class PostgreSqlAdapter
              "Scoped typed additional DEFAULT metadata SHA-256: "+proof]);
         AdditionalDefaultWebPlans.Add(plan,new(plan,report,draft!,a,b,proof));return plan;
     }
-    public static AdditionalDefaultWebExecution? PreparePgAdditionalDefaultWebExecution(ExportPlan plan,ComparisonReport report)=>
-        AdditionalDefaultWebPlans.TryGetValue(plan,out var value)&&value.Qualified&&value.MatchesPlan(plan)&&value.MatchesReport(report)?value:null;
-    public sealed class AdditionalDefaultWebExecution
+    public static PgAdditionalDefaultWebExecution? PreparePgAdditionalDefaultWebExecution(ExportPlan plan,ComparisonReport report)
+    {
+        if(MixedAdditionalDefaultWebPlans.TryGetValue(plan,out var mixed))return mixed.Qualified&&mixed.MatchesPlan(plan)&&mixed.MatchesReport(report)?mixed:null;
+        return AdditionalDefaultWebPlans.TryGetValue(plan,out var value)&&value.Qualified&&value.MatchesPlan(plan)&&value.MatchesReport(report)?value:null;
+    }
+    public abstract class PgAdditionalDefaultWebExecution
+    {
+        internal PgAdditionalDefaultWebExecution(){}
+        public abstract bool Qualified{get;}
+        public abstract string EvidenceSha256{get;}
+        public abstract string Operation{get;}
+        public abstract string Sql{get;}
+        public abstract ObjectKey Table{get;}
+        public abstract string Owner{get;}
+        public abstract string ExistingRowsEffect{get;}
+        public virtual bool? RequiresEmpty=>null;
+        public virtual bool? OwnerRowsPending=>null;
+        public abstract ImmutableArray<CatalogObject> Expected{get;}
+        public abstract ImmutableArray<string> AddedCoverage{get;}
+        public abstract ImmutableArray<string> RemovedCoverage{get;}
+        public abstract bool MatchesPlan(ExportPlan approved);
+        public abstract bool MatchesFreshPlan(ExportPlan fresh);
+        public abstract bool Bind(ExportPlan approved,DateProtectionIdentity a,DateProtectionIdentity b,string? digest);
+        public abstract Task<(string State,string Code)> ExecuteApproved(ExportPlan approved,ExportPlan fresh,Endpoint sourceReader,Endpoint targetReader,Endpoint writer,
+            DateProtectionIdentity a,DateProtectionIdentity b,string digest,bool reviewed,bool backup,bool maintenance,string? effect,bool historicalConfirmed,CancellationToken ct);
+    }
+    public sealed class AdditionalDefaultWebExecution:PgAdditionalDefaultWebExecution
     {
         private readonly ExportPlan plan;private readonly ComparisonReport report;private readonly AdditionalDefaultDraft draft;
         private readonly AdditionalDefaultRead source,target;private readonly string planHash;
         private DateProtectionIdentity? sourcePhysical,targetPhysical;private int consumed;
         internal AdditionalDefaultWebExecution(ExportPlan plan,ComparisonReport report,AdditionalDefaultDraft draft,AdditionalDefaultRead source,AdditionalDefaultRead target,string evidence)
         {this.plan=plan;this.report=report;this.draft=draft;this.source=source;this.target=target;EvidenceSha256=evidence;planHash=plan.PlanSha256;}
-        internal bool Qualified=>AdditionalDefaultWebQualified(draft.Required);
-        public string EvidenceSha256{get;}
-        public string Operation=>draft.Required?"addRequiredDefault":"addNullableDefault";
-        public string Sql=>string.Join("\n",draft.Commands);
-        public ObjectKey Table=>draft.Table;
-        public string Owner=>draft.Owner;
-        public string ExistingRowsEffect=>"PostgreSQL: serão adicionadas as colunas "+(draft.Required?"NOT NULL":"NULL")+
+        public override bool Qualified=>AdditionalDefaultWebQualified(draft.Required);
+        public override string EvidenceSha256{get;}
+        public override string Operation=>draft.Required?"addRequiredDefault":"addNullableDefault";
+        public override string Sql=>string.Join("\n",draft.Commands);
+        public override ObjectKey Table=>draft.Table;
+        public override string Owner=>draft.Owner;
+        public override string ExistingRowsEffect=>"PostgreSQL: serão adicionadas as colunas "+(draft.Required?"NOT NULL":"NULL")+
             " com os DEFAULT revistos em todas as linhas existentes e futuras inserções omissas: "+
             string.Join("; ",draft.Source.Columns.Skip(draft.Target.Columns.Length).Select(c=>c.Column.Key.Name+" = "+c.Sql))+
             ". Os valores e o histórico anteriores do destino permanecem intactos. Não são copiados dados da origem. Confirma explicitamente este efeito e um backup restaurável.";
-        public ImmutableArray<CatalogObject> Expected=>draft.ExpectedTarget.Objects.Where(o=>draft.Selection.ObjectIds.Contains(o.Id,StringComparer.Ordinal)).ToImmutableArray();
-        public ImmutableArray<string> AddedCoverage=>draft.ExpectedTarget.CoverageLimits.Except(report.Target.CoverageLimits,StringComparer.Ordinal).ToImmutableArray();
-        public ImmutableArray<string> RemovedCoverage=>report.Target.CoverageLimits.Except(draft.ExpectedTarget.CoverageLimits,StringComparer.Ordinal).ToImmutableArray();
+        public override ImmutableArray<CatalogObject> Expected=>draft.ExpectedTarget.Objects.Where(o=>draft.Selection.ObjectIds.Contains(o.Id,StringComparer.Ordinal)).ToImmutableArray();
+        public override ImmutableArray<string> AddedCoverage=>draft.ExpectedTarget.CoverageLimits.Except(report.Target.CoverageLimits,StringComparer.Ordinal).ToImmutableArray();
+        public override ImmutableArray<string> RemovedCoverage=>report.Target.CoverageLimits.Except(draft.ExpectedTarget.CoverageLimits,StringComparer.Ordinal).ToImmutableArray();
         internal static string MetadataDigest(AdditionalDefaultDraft d,AdditionalDefaultRead a,AdditionalDefaultRead b)=>ModelJson.Hash(ModelJson.Serialize(new{
             Scope="pg_additional_default_web_metadata_v1",d.Required,d.Table,d.Commands,Selection=d.Selection with{ObjectIds=d.Selection.ObjectIds.Order(StringComparer.Ordinal).ToImmutableArray()},
             InitialSource=d.Report.SourceFingerprint,InitialTarget=d.Report.TargetFingerprint,Expected=d.ExpectedTarget.Fingerprint,d.Source,d.Target,
             SourceReader=a.Principal,TargetReader=b.Principal,TargetJournal=b.Locked?.Digest,Policy="operator_restorable_backup_confirmation_not_content_attestation"}));
-        public bool MatchesPlan(ExportPlan approved)=>ReferenceEquals(approved,plan)&&approved.PlanSha256==planHash&&IsPgAdditionalDefaultWebReview(approved)&&
+        public override bool MatchesPlan(ExportPlan approved)=>ReferenceEquals(approved,plan)&&approved.PlanSha256==planHash&&IsPgAdditionalDefaultWebReview(approved)&&
             approved.Requested.ToHashSet(StringComparer.Ordinal).SetEquals(draft.Selection.ObjectIds)&&approved.Included.SequenceEqual(approved.Requested)&&
             approved.Changes.All(c=>c.SelectionGranularity==AdditionalDefaultWebGranularity&&c.Action==ChangeAction.Add)&&
             approved.AddedDependencies.IsEmpty&&!approved.DestructiveAllowed&&!approved.DependenciesAllowed&&approved.Script==AdditionalDefaultWebScript(draft);
         internal bool MatchesReport(ComparisonReport value)=>value.Engine==report.Engine&&value.SourceEndpoint==report.SourceEndpoint&&value.TargetEndpoint==report.TargetEndpoint&&
             value.SourceFingerprint==report.SourceFingerprint&&value.TargetFingerprint==report.TargetFingerprint&&
             ModelJson.Hash(ModelJson.Serialize(report.Differences))==ModelJson.Hash(ModelJson.Serialize(value.Differences));
-        public bool MatchesFreshPlan(ExportPlan fresh)=>Qualified&&AdditionalDefaultWebPlans.TryGetValue(fresh,out var other)&&other.Qualified&&
+        public override bool MatchesFreshPlan(ExportPlan fresh)=>Qualified&&AdditionalDefaultWebPlans.TryGetValue(fresh,out var other)&&other.Qualified&&
             other.MatchesPlan(fresh)&&other.EvidenceSha256==EvidenceSha256&&fresh.PlanSha256==planHash;
-        public bool Bind(ExportPlan approved,DateProtectionIdentity a,DateProtectionIdentity b,string? digest)
+        public override bool Bind(ExportPlan approved,DateProtectionIdentity a,DateProtectionIdentity b,string? digest)
         {
             if(!Qualified||Volatile.Read(ref consumed)!=0||!MatchesPlan(approved)||digest!=EvidenceSha256||a==b||
                 !a.Matches(draft.Source.Scope.Environment.Database)||!b.Matches(draft.Target.Scope.Environment.Database))return false;
             if(sourcePhysical is not null||targetPhysical is not null)return sourcePhysical==a&&targetPhysical==b;
             sourcePhysical=a;targetPhysical=b;return true;
         }
-        public async Task<(string State,string Code)> ExecuteApproved(ExportPlan approved,ExportPlan fresh,Endpoint sourceReader,Endpoint targetReader,Endpoint writer,
+        public override async Task<(string State,string Code)> ExecuteApproved(ExportPlan approved,ExportPlan fresh,Endpoint sourceReader,Endpoint targetReader,Endpoint writer,
             DateProtectionIdentity a,DateProtectionIdentity b,string digest,bool reviewed,bool backup,bool maintenance,string? effect,bool historicalConfirmed,CancellationToken ct)
         {
             if(!Bind(approved,a,b,digest)||!MatchesFreshPlan(fresh)||!reviewed||!backup||!maintenance||effect!=ExistingRowsEffect||!historicalConfirmed||

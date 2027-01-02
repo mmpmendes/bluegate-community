@@ -139,6 +139,13 @@ internal static class PgAdditionalDefaultOffline
             Check(predicted is not null&&predicted.CoverageLimits.ToHashSet(StringComparer.Ordinal).SetEquals(targetMarkers.Concat(new[]{Marker(tail[0].Column.Key),Marker(tail[2].Column.Key),Proof(tail[0].Column.Key)})),"mixed native coverage adds observed exact int4 and common integer markers, preserves target unrelated markers only");
             Check(A.ProjectMixedAdditionalDefaultCoverage(coverageReport with{Source=CatalogSnapshot.Create(Engine.PostgreSql,mixedLeft.Objects,sourceMarkers.Where(m=>m!=Proof(tail[0].Column.Key)))},coverageDraft) is null&&
                 A.ProjectMixedAdditionalDefaultCoverage(coverageReport with{Target=CatalogSnapshot.Create(Engine.PostgreSql,mixedRight.Objects,targetMarkers.Append(Marker(tail[0].Column.Key)))},coverageDraft) is null,"missing source native proof or target preexisting selected marker prevents coverage projection");
+            var placeholder=A.BindMixedAdditionalDefaultDraft(coverageReport,coverageRequest,mixedSource,mixedTarget,empty)!;
+            var previewSource=new A.MixedDefaultRead(new(coverageReport.Source,mixedSource,"source_reader",null),[]);
+            var previewTarget=new A.MixedDefaultRead(new(coverageReport.Target,mixedTarget,"target_reader",null),[]);
+            var metadataProof=A.MixedAdditionalDefaultWebExecution.MetadataDigest(placeholder,predicted!,previewSource,previewTarget,coverageReport,coverageRequest);
+            Check(metadataProof==A.MixedAdditionalDefaultWebExecution.MetadataDigest(coverageDraft,predicted!,previewSource,previewTarget,coverageReport,coverageRequest)&&
+                !A.MixedAdditionalDefaultWebQualified,"mixed Web metadata-only placeholder does not attest or bind a fictional row count");
+            Check(metadataProof!=A.MixedAdditionalDefaultWebExecution.MetadataDigest(coverageDraft,predicted!,previewSource,previewTarget with{Revisions=[new(1,new(9,0,1),null,null)]},coverageReport,coverageRequest),"actual target catalog tuple revisions bind mixed Web metadata");
             Check(A.BindMixedAdditionalDefaultDraft(mixedReport,mixedRequest with{ObjectIds=mixedRequest.ObjectIds.RemoveAt(0)},mixedSource,mixedTarget,boundRows) is null&&
                 A.BindMixedAdditionalDefaultDraft(mixedReport,mixedRequest,mixedSource,mixedTarget,boundRows with{Digest=H("forged rows")}) is null,"mixed composition partial suffix or detached row digest refused");
             if(needsEmpty)Check(A.BindMixedAdditionalDefaultDraft(mixedReport,mixedRequest,mixedSource,mixedTarget,populated) is null,"required no-default member requires entire target truly empty");

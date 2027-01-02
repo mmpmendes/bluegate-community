@@ -28,5 +28,19 @@ internal static class PgAdditionalDefaultWebPolicyTests
             var detached=p with{Changes=p.Changes.Select(c=>c with{SelectionGranularity="Independent PostgreSQL additional literal DEFAULT (typed review)"}).ToImmutableArray()};
             Check(PostgreSqlAdapter.IsPgAdditionalDefaultWebReview(detached)&&Prepare(detached,report) is null,"Web refuses detached typed additional DEFAULT required="+required);
         }
+        foreach(var needsEmpty in new[]{true,false})
+        {
+            var suffix=new[]{Col("new_int",3,"integer",false,"7"),Col("new_real",4,"real",true,"'2.5'::real"),Col("new_bigint",5,"bigint",true,"'8'::bigint"),Col("new_flag",6,"boolean",needsEmpty)};
+            var a=CatalogSnapshot.Create(Engine.PostgreSql,new[]{t,id,old}.Concat(suffix),[]);var b=CatalogSnapshot.Create(Engine.PostgreSql,[t,id,old],[]);
+            var ds=suffix.Select(c=>new Difference(c.Id,c.Key,ChangeAction.Add,c.Definition,null,true,null,[table.Id],[Risk.Locking])).ToImmutableArray();
+            var r=new ComparisonReport(Engine.PostgreSql,a,b,ds,[],SourceEndpoint:se,TargetEndpoint:te);var ids=ds.Select(d=>d.Id).ToImmutableArray();
+            var p=Planning.CreatePlan(r,new SelectionRequest(a.Fingerprint,b.Fingerprint,ids,false,false,se,te),ids,"-- unreviewed mixed",[]);
+            Check(!PostgreSqlAdapter.MixedAdditionalDefaultWebQualified&&PostgreSqlAdapter.RecognizedPgAdditionalDefaultWebSelection(p,r)&&Prepare(p,r) is null,"Web refuses unreviewed closed mixed suffix");
+            foreach(var label in new[]{"Independent PostgreSQL mixed literal DEFAULT suffix (typed review)","Independent PostgreSQL additional literal DEFAULT (typed review)"})
+            {
+                var detached=p with{Changes=p.Changes.Select(c=>c with{SelectionGranularity=label}).ToImmutableArray()};
+                Check(PostgreSqlAdapter.IsPgAdditionalDefaultWebReview(detached)&&Prepare(detached,r) is null,"Web refuses detached mixed/borrowed uniform label");
+            }
+        }
     }
 }

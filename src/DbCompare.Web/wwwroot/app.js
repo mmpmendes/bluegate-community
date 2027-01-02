@@ -590,6 +590,8 @@ function updateApply(){
 function showExecution(r){clearPreparation();if(r.reconstruction){$('reconstructionFields').hidden=false;$('finalInstruction').textContent=r.reconstruction.confirmation;$('finalCommands').textContent=r.reconstruction.commands||'';$('finalSpaceLabel').hidden=!r.reconstruction.spaceRequired;}if(r.preparation){$('preparationFields').hidden=false;$('prepInstruction').textContent=r.preparation.confirmation;$('prepCommands').textContent=r.preparation.commands||'';}
  $('existingRowsLabel').lastChild.textContent=r.ddl?.sqlNativeFillEffectSha256?
  ' Confirmo o preenchimento de exatamente '+r.ddl.sqlNativeFillNullCount+' NULL com o DEFAULT revisto, seguido de NOT NULL.':
+ r.ddl?.pgAdditionalDefaultOperation==='addMixedDefault'?
+ (r.ddl.pgMixedDefaultRequiresEmpty?' Confirmo que este grupo exige destino vazio (a verificar pelo proprietário sob bloqueio), sem copiar linhas da origem.':' Confirmo a adição ordenada das colunas com DEFAULT revisto ou NULL onde não existe DEFAULT, preservando todos os valores e histórico anteriores.'):
  (r.ddl?.pgBroadDefaultEvidenceSha256||r.ddl?.pgAdditionalDefaultEvidenceSha256)?
  ' Confirmo a adição das colunas com os DEFAULT revistos em todas as linhas existentes, preservando os valores e o histórico anteriores.':
  r.ddl?.pgRequiredDefaultProductEvidenceSha256?
@@ -645,6 +647,10 @@ $('existingRowsEffect').textContent=r.existingRowsEffect||'';$('existingRowsEffe
   if(op==='ExistingAdd'||op==='ExistingReplace')$('executionInfo').append(el('p','DEFAULT '+d.sqlIntegerDefaultLiteral+' apenas para inserções futuras; todos os valores históricos são preservados. '+(op==='ExistingReplace'?'A constraint nomeada recebe uma nova identidade física.':''),'warning'));
   $('planTechnicalInfo').append(el('p','Revisão nativa DEFAULT: '+d.sqlIntegerDefaultEvidenceSha256));
   if(d.sqlIntegerDefaultEffectSha256)$('planTechnicalInfo').append(el('p','Linhas históricas revistas: '+d.sqlIntegerDefaultHistoricalRows+' · efeito SHA-256: '+d.sqlIntegerDefaultEffectSha256));
+ }
+ if(r.ddl?.pgMixedDefaultOwnerRowsPending){
+  $('executionInfo').append(el('p',r.ddl.pgMixedDefaultRequiresEmpty?'Aviso · Este grupo inclui NOT NULL sem DEFAULT e exige destino vazio. A revisão não confirmou zero linhas. O proprietário verifica antes e sob o bloqueio exclusivo; qualquer linha existente ou tardia impede a execução.':'Aviso · A revisão de metadados ainda não confirmou a contagem nem os valores históricos. O proprietário lê todas as linhas e volta a verificar sob o bloqueio exclusivo; apenas os DEFAULT revistos serão aplicados, e as colunas NULL sem DEFAULT recebem NULL.','warning'));
+  $('planTechnicalInfo').append(el('p','Revisão nativa mista: '+r.ddl.pgAdditionalDefaultEvidenceSha256));
  }
  if(r.ddl?.pgEmptyRequiredAppendOwnerRowsPending||r.ddl?.pgAdditionalAppendOwnerRowsPending){
   $('executionInfo').append(el('p','Aviso · A operação só pode ser aplicada se a tabela estiver realmente vazia. Esta revisão de metadados ainda não confirmou zero linhas. O proprietário legítimo verificará a ausência de linhas antes e sob o bloqueio exclusivo; qualquer linha existente ou inserida entretanto impede a execução.','warning'),el('p','Não serão copiados dados da origem, preenchidos valores ou criados DEFAULTs. As colunas novas serão obrigatórias em inserções futuras.'));

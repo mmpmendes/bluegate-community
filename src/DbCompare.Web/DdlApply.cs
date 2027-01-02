@@ -90,9 +90,11 @@ sealed record DdlExecutionSpec(string Sql,ImmutableArray<TableRef> Tables,Immuta
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.FillProductWebExecution? PgFillProduct=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgFillProductEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] long? PgFillProductAffected=null,
-    [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.AdditionalDefaultWebExecution? PgAdditionalDefault=null,
+    [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.PgAdditionalDefaultWebExecution? PgAdditionalDefault=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgAdditionalDefaultEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgAdditionalDefaultOperation=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? PgMixedDefaultRequiresEmpty=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? PgMixedDefaultOwnerRowsPending=null,
     [property:System.Text.Json.Serialization.JsonIgnore] PostgreSqlAdapter.BroadDefaultWebExecution? PgBroadDefault=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgBroadDefaultEvidenceSha256=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PgBroadDefaultOperation=null,
@@ -144,10 +146,10 @@ static class DdlApply
             RequireUnselectedCatalogUnchanged:true,RequireCoverageUnchanged:true,RequiredDatabasePrincipal:value.Owner,NullabilityChange:true,
             PgDirectNullProduct:value,PgDirectNullProductEvidenceSha256:value.EvidenceSha256,PgDirectNullProductTightens:value.Tightens);
 
-    internal static DdlExecutionSpec PgAdditionalDefaultSpec(PostgreSqlAdapter.AdditionalDefaultWebExecution value)=>
+    internal static DdlExecutionSpec PgAdditionalDefaultSpec(PostgreSqlAdapter.PgAdditionalDefaultWebExecution value)=>
         new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
             RequireUnselectedCatalogUnchanged:true,ExpectedAddedCoverage:value.AddedCoverage,RequiredDatabasePrincipal:value.Owner,ExpectedRemovedCoverage:value.RemovedCoverage,
-            PgAdditionalDefault:value,PgAdditionalDefaultEvidenceSha256:value.EvidenceSha256,PgAdditionalDefaultOperation:value.Operation);
+            PgAdditionalDefault:value,PgAdditionalDefaultEvidenceSha256:value.EvidenceSha256,PgAdditionalDefaultOperation:value.Operation,PgMixedDefaultRequiresEmpty:value.RequiresEmpty,PgMixedDefaultOwnerRowsPending:value.OwnerRowsPending);
 
     internal static DdlExecutionSpec BroadDefaultSpec(PostgreSqlAdapter.BroadDefaultWebExecution value)=>
         new(value.Sql,[new TableRef(value.Table.Schema,value.Table.Name)],value.Expected.Select(o=>new ExpectedDefinition(o.Id,o.Definition)).ToImmutableArray(),
@@ -1260,7 +1262,7 @@ SELECT CASE WHEN CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))=16
         if(spec.PgAdditionalDefault is {} pgAdditionalDefault)
         {
             var expected=PgAdditionalDefaultSpec(pgAdditionalDefault);
-            if(!(PostgreSqlAdapter.AdditionalRequiredDefaultWebQualified||PostgreSqlAdapter.AdditionalNullableDefaultWebQualified)||!pgAdditionalDefault.MatchesPlan(plan)||approvedRequiredEffect!=pgAdditionalDefault.ExistingRowsEffect||!requiredEffectConfirmed||
+            if(!pgAdditionalDefault.Qualified||!pgAdditionalDefault.MatchesPlan(plan)||approvedRequiredEffect!=pgAdditionalDefault.ExistingRowsEffect||!requiredEffectConfirmed||
                 !pgAdditionalDefault.Bind(plan,DatePhysical(reviewedSource),DatePhysical(reviewedTarget),spec.PgAdditionalDefaultEvidenceSha256)||
                 spec with{Tables=expected.Tables,ExpectedDefinitions=expected.ExpectedDefinitions,ExpectedAddedCoverage=expected.ExpectedAddedCoverage,ExpectedRemovedCoverage=expected.ExpectedRemovedCoverage}!=expected||
                 !spec.Tables.SequenceEqual(expected.Tables)||!spec.ExpectedDefinitions.SequenceEqual(expected.ExpectedDefinitions)||

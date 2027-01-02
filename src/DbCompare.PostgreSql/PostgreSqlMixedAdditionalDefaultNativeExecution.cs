@@ -101,7 +101,7 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attn
     internal static async Task<MixedAdditionalDefaultReview> PrepareMixedAdditionalDefaultReviewAsync(Endpoint source,Endpoint target,Endpoint owner,
         ComparisonReport report,SelectionRequest selection,CancellationToken ct)
     {
-        RequireAdditionalDefault(MixedAdditionalDefaultLabEnabled(),"pg_mixed_default_gate");
+        RequireAdditionalDefault(MixedAdditionalDefaultLabEnabled()||MixedAdditionalDefaultWebQualified,"pg_mixed_default_gate");
         var s=ClusterConnection(source);var t=ClusterConnection(target);var w=ClusterConnection(owner);
         RequireAdditionalDefault(ClusterEndpoint(s)==report.SourceEndpoint&&ClusterEndpoint(t)==report.TargetEndpoint&&ClusterEndpoint(w)==ClusterEndpoint(t)&&
             ClusterEndpoint(s)!=ClusterEndpoint(t)&&w.Username!=s.Username&&w.Username!=t.Username&&selection.ObjectIds.Length is >=2 and <=64,"pg_mixed_default_endpoint");
@@ -122,7 +122,7 @@ WHERE a.attrelid=@oid::oid AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attn
     internal static async Task<AdditionalDefaultResult> ExecuteMixedAdditionalDefaultNativeAsync(MixedAdditionalDefaultReview review,AdditionalDefaultApproval approval,
         Endpoint source,Endpoint target,Endpoint writer,bool rollbackForQualification,CancellationToken ct)
     {
-        if(!MixedAdditionalDefaultLabEnabled())return new("rejected","pg_mixed_default_gate");
+        if(!MixedAdditionalDefaultLabEnabled()&&!MixedAdditionalDefaultWebQualified)return new("rejected","pg_mixed_default_gate");
         var d=review.Draft;bool sent=false;
         if(!review.Consume()||approval.Hash!=review.Hash||!approval.Reviewed||!approval.BackupConfirmed||!approval.MaintenanceConfirmed||!approval.ExistingRowsConfirmed)
             return new("rejected","pg_mixed_default_consumed_or_confirmation");

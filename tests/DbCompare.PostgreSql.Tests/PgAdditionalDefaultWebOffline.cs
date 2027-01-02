@@ -35,6 +35,27 @@ internal static class PgAdditionalDefaultWebOffline
                 Differences=ds.SetItem(0,ds[0] with{SourceDefinition=changed.Definition})};
             Check(A.AdditionalDefaultWebCandidate(altered,altered.Differences[0]) is null&&A.RecognizedPgAdditionalDefaultWebSelection(p,altered),"unknown expression still blocked from general route");
         }
+        foreach(var needsEmpty in new[]{false,true})
+        {
+            var suffix=new[]{Col("new_int",3,"integer","p",false,"7"),Col("new_real",4,"real","p",true,"'2.5'::real"),
+                Col("new_bigint",5,"bigint","p",true,"'8'::bigint"),Col("new_flag",6,"boolean","p",needsEmpty)};
+            var a=CatalogSnapshot.Create(Engine.PostgreSql,new[]{t,id,old}.Concat(suffix),[]);var b=CatalogSnapshot.Create(Engine.PostgreSql,[t,id,old],[]);
+            var ds=suffix.Select(c=>new Difference(c.Id,c.Key,ChangeAction.Add,c.Definition,null,true,null,[table.Id],[Risk.Locking])).ToImmutableArray();
+            var report=new ComparisonReport(Engine.PostgreSql,a,b,ds,[],SourceEndpoint:se,TargetEndpoint:te);var ids=ds.Select(d=>d.Id).Reverse().ToImmutableArray();
+            var req=new SelectionRequest(a.Fingerprint,b.Fingerprint,ids,false,false,se,te);
+            Check(!A.MixedAdditionalDefaultWebQualified&&ds.All(d=>A.MixedAdditionalDefaultRecognized(report,d)&&A.MixedAdditionalDefaultWebCandidate(report,d)&&A.AdditionalDefaultWebCandidate(report,d) is null),"complete mixed group separately closed, zero-only member="+needsEmpty);
+            var generic=Planning.CreatePlan(report,req,ids,"-- unreviewed mixed",[]);
+            foreach(var label in new[]{"Independent PostgreSQL mixed literal DEFAULT suffix (typed review)","Independent PostgreSQL additional literal DEFAULT (typed review)"})
+            {
+                var detached=generic with{Changes=generic.Changes.Select(d=>d with{SelectionGranularity=label}).ToImmutableArray()};
+                Check(A.IsPgAdditionalDefaultWebReview(detached)&&A.PreparePgAdditionalDefaultWebExecution(detached,report) is null,"detached mixed/borrowed uniform review label refused");
+            }
+            try{A.Plan(report,req with{ObjectIds=ids.RemoveAt(0)});throw new Exception("mixed partial generic accepted");}catch(PlanBlockedException e){Check(e.Code=="pg_additional_default_web_review","mixed partial selection cannot escape generic route");}
+            var extraNoDefault=Col("new_real",4,"real","p",false);var commonOnlyDefault=report with{Source=CatalogSnapshot.Create(Engine.PostgreSql,new[]{t,id,old,suffix[0],extraNoDefault,suffix[2],suffix[3]},[]),Differences=ds.SetItem(1,ds[1] with{SourceDefinition=extraNoDefault.Definition})};
+            Check(A.MixedAdditionalDefaultRecognized(commonOnlyDefault,commonOnlyDefault.Differences[0])&&A.MixedAdditionalDefaultWebCandidate(commonOnlyDefault,commonOnlyDefault.Differences[1]),"mixed extra no-default and common default still recognized as one whole suffix");
+            var date=Col("new_flag",6,"date","p",false);var unsupported=report with{Source=CatalogSnapshot.Create(Engine.PostgreSql,new[]{t,id,old,suffix[0],suffix[1],suffix[2],date},[]),Differences=ds.SetItem(3,ds[3] with{SourceDefinition=date.Definition})};
+            Check(A.MixedAdditionalDefaultRecognized(unsupported,unsupported.Differences[3])&&!A.MixedAdditionalDefaultWebCandidate(unsupported,unsupported.Differences[3]),"unproved date context recognized but not admitted");
+        }
         Check(A.AdditionalRequiredDefaultWebQualified&&A.AdditionalNullableDefaultWebQualified,"native-proven additional required and nullable DEFAULT gates in isolated Web trial");
     }
 }
