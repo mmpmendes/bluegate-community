@@ -24,6 +24,11 @@ LABELS={'table_properties','other_objects','other_columns','other_partitions','o
 
 class MixedLab(MultiLab):
     def __init__(self,h):super().__init__(h);self.cases=CASES
+    def initialize(self,node,source):
+        super().initialize(node,source)
+        self.admin(node,"CREATE TABLE dbo.bg_mixed_guard(id bigint IDENTITY(10,1) NOT NULL); INSERT dbo.bg_mixed_guard DEFAULT VALUES; INSERT dbo.bg_mixed_guard DEFAULT VALUES; INSERT dbo.bg_mixed_guard DEFAULT VALUES;",False)
+    def counter(self,node):
+        return self.admin(node,"SELECT CONVERT(varchar(40),last_value) FROM sys.identity_columns WHERE object_id=OBJECT_ID(N'dbo.bg_mixed_guard');")
     def qname(self,name):assert name in {c.name for c in CASES};return 'dbo.'+name
     def create(self,c,source):
         assert c in CASES
@@ -63,7 +68,7 @@ def stage_query(lab,c,stage):
         hashed(stage,'sequences',"SELECT object_id,CONVERT(varchar(100),current_value) AS current_value,CONVERT(varchar(100),last_used_value) AS last_used_value,is_exhausted FROM sys.sequences ORDER BY object_id")]
     for label,sign in (('selected_statistics','='),('other_statistics','<>')):
         sql.append(hashed(stage,label,f"SELECT st.object_id,st.stats_id,st.name,st.auto_created,st.user_created,st.no_recompute,st.has_filter,sc.stats_column_id,sc.column_id FROM sys.stats st JOIN sys.tables t ON t.object_id=st.object_id LEFT JOIN sys.stats_columns sc ON sc.object_id=st.object_id AND sc.stats_id=st.stats_id WHERE t.is_ms_shipped=0 AND t.object_id{sign}{oid} ORDER BY st.object_id,st.stats_id,sc.stats_column_id"))
-    sql.extend([hashed(stage,'other_rows',"SELECT n FROM dbo.bg_keep ORDER BY n"),
+    sql.extend([hashed(stage,'other_rows',"SELECT id FROM dbo.bg_mixed_guard ORDER BY id"),
         hashed(stage,'keep_rows',"SELECT n FROM dbo.bg_keep ORDER BY n"),hashed(stage,'marker',"SELECT marker FROM dbo.bg_identity_lab_marker")])
     # Explicitly capture absent other child/index/stat shapes.
     sql.extend([f"SELECT CONCAT('{stage}|X|',COUNT_BIG(*)) FROM sys.indexes WHERE object_id={oid} AND index_id>0;",
