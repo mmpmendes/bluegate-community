@@ -7,7 +7,7 @@ public sealed partial class PostgreSqlAdapter
 {
     // These are independently qualified only after the closed native and
     // actual normal Web fixtures pass; neither existing gate can admit them.
-    public static bool AdditionalDirectNullProductWebQualified=>false;
+    public static bool AdditionalDirectNullProductWebQualified=>true;
     public static bool AdditionalFillProductWebQualified=>false;
     internal static bool AdditionalDirectNullAdmittedFamily(string type)=>type is "real" or "double precision" or "time with time zone" or
         "time(3) with time zone" or "interval" or "interval day to second(3)";
