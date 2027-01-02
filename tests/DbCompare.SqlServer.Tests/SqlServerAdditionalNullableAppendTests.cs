@@ -273,9 +273,9 @@ internal static class SqlServerAdditionalNullableAppendTests
             !requiredReport.Differences.Any(d=>d.Id==Table.Id)&&requiredPlan.Script.Contains(required.Proposal.Sql)&&requiredPlan.Script.Contains("Application-only review")&&
             SqlServerAdditionalRequiredEmptyAppendReview.Prepare(requiredPlan,requiredReport) is null,
             "actual adapter owns exact required additional group as guarded application-only plan");
-        Check(SqlServerAdditionalRequiredEmptyAppendReview.WebQualified&&!SqlServerAdditionalRequiredEmptyAppendReview.MaxLayoutNativeQualified&&
-            !SqlServerAdditionalRequiredEmptyAppendReview.MaxLayoutWebQualified&&SqlServerAdditionalRequiredEmptyAppend.NativeGatePassed,
-            "finite native/Web gate qualified; separate MAX layout native/Web gates remain closed");
+        Check(SqlServerAdditionalRequiredEmptyAppendReview.WebQualified&&SqlServerAdditionalRequiredEmptyAppendReview.MaxLayoutNativeQualified&&
+            SqlServerAdditionalRequiredEmptyAppendReview.MaxLayoutWebQualified&&SqlServerAdditionalRequiredEmptyAppend.NativeGatePassed,
+            "finite native/Web and exact observed MAX layout gates qualified independently");
         var forgedRequired=requiredPlan with{Changes=requiredPlan.Changes.Select(c=>c with{SelectionGranularity=SqlServerAdditionalRequiredEmptyAppendReview.ApplyLabel}).ToImmutableArray()};
         var wrongRoute=requiredPlan with{Changes=requiredPlan.Changes.Select(c=>c with{SelectionGranularity=SqlServerRequiredEmptyAppendReview.ApplyLabel}).ToImmutableArray()};
         Check(SqlServerAdditionalRequiredEmptyAppendReview.Prepare(forgedRequired,requiredReport) is null&&

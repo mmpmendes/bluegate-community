@@ -15,8 +15,8 @@ internal static class SqlServerAdditionalRequiredEmptyAppendReview
     // Finite append has independent native and Web evidence. MAX retains
     // separate gates for the observed narrow native layout and Web qualification.
     internal static bool WebQualified=>true;
-    internal static bool MaxLayoutNativeQualified=>false;
-    internal static bool MaxLayoutWebQualified=>false;
+    internal static bool MaxLayoutNativeQualified=>true;
+    internal static bool MaxLayoutWebQualified=>true;
     internal const string ApplyLabel="Independently reviewed SQL Server additional native required append on empty table";
     private sealed record Draft(ExportPlan Plan,ComparisonReport Report,SelectionRequest Request,N.Scope Scope);
     internal sealed class Bound(ExportPlan plan,N.Review native)
