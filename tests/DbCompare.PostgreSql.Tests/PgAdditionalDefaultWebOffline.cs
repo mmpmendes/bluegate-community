@@ -43,7 +43,7 @@ internal static class PgAdditionalDefaultWebOffline
             var ds=suffix.Select(c=>new Difference(c.Id,c.Key,ChangeAction.Add,c.Definition,null,true,null,[table.Id],[Risk.Locking])).ToImmutableArray();
             var report=new ComparisonReport(Engine.PostgreSql,a,b,ds,[],SourceEndpoint:se,TargetEndpoint:te);var ids=ds.Select(d=>d.Id).Reverse().ToImmutableArray();
             var req=new SelectionRequest(a.Fingerprint,b.Fingerprint,ids,false,false,se,te);
-            Check(!A.MixedAdditionalDefaultWebQualified&&ds.All(d=>A.MixedAdditionalDefaultRecognized(report,d)&&A.MixedAdditionalDefaultWebCandidate(report,d)&&A.AdditionalDefaultWebCandidate(report,d) is null),"complete mixed group separately closed, zero-only member="+needsEmpty);
+            Check(A.MixedAdditionalDefaultWebQualified&&ds.All(d=>A.MixedAdditionalDefaultRecognized(report,d)&&A.MixedAdditionalDefaultWebCandidate(report,d)&&A.AdditionalDefaultWebCandidate(report,d) is null),"complete mixed group separately qualified, zero-only member="+needsEmpty);
             var generic=Planning.CreatePlan(report,req,ids,"-- unreviewed mixed",[]);
             foreach(var label in new[]{"Independent PostgreSQL mixed literal DEFAULT suffix (typed review)","Independent PostgreSQL additional literal DEFAULT (typed review)"})
             {

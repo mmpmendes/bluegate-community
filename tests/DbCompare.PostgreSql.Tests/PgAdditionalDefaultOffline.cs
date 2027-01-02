@@ -144,7 +144,7 @@ internal static class PgAdditionalDefaultOffline
             var previewTarget=new A.MixedDefaultRead(new(coverageReport.Target,mixedTarget,"target_reader",null),[]);
             var metadataProof=A.MixedAdditionalDefaultWebExecution.MetadataDigest(placeholder,predicted!,previewSource,previewTarget,coverageReport,coverageRequest);
             Check(metadataProof==A.MixedAdditionalDefaultWebExecution.MetadataDigest(coverageDraft,predicted!,previewSource,previewTarget,coverageReport,coverageRequest)&&
-                !A.MixedAdditionalDefaultWebQualified,"mixed Web metadata-only placeholder does not attest or bind a fictional row count");
+                A.MixedAdditionalDefaultWebQualified,"mixed Web metadata-only placeholder does not attest or bind a fictional row count");
             Check(metadataProof!=A.MixedAdditionalDefaultWebExecution.MetadataDigest(coverageDraft,predicted!,previewSource,previewTarget with{Revisions=[new(1,new(9,0,1),null,null)]},coverageReport,coverageRequest),"actual target catalog tuple revisions bind mixed Web metadata");
             Check(A.BindMixedAdditionalDefaultDraft(mixedReport,mixedRequest with{ObjectIds=mixedRequest.ObjectIds.RemoveAt(0)},mixedSource,mixedTarget,boundRows) is null&&
                 A.BindMixedAdditionalDefaultDraft(mixedReport,mixedRequest,mixedSource,mixedTarget,boundRows with{Digest=H("forged rows")}) is null,"mixed composition partial suffix or detached row digest refused");

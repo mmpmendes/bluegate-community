@@ -35,7 +35,7 @@ internal static class PgAdditionalDefaultWebPolicyTests
             var ds=suffix.Select(c=>new Difference(c.Id,c.Key,ChangeAction.Add,c.Definition,null,true,null,[table.Id],[Risk.Locking])).ToImmutableArray();
             var r=new ComparisonReport(Engine.PostgreSql,a,b,ds,[],SourceEndpoint:se,TargetEndpoint:te);var ids=ds.Select(d=>d.Id).ToImmutableArray();
             var p=Planning.CreatePlan(r,new SelectionRequest(a.Fingerprint,b.Fingerprint,ids,false,false,se,te),ids,"-- unreviewed mixed",[]);
-            Check(!PostgreSqlAdapter.MixedAdditionalDefaultWebQualified&&PostgreSqlAdapter.RecognizedPgAdditionalDefaultWebSelection(p,r)&&Prepare(p,r) is null,"Web refuses unreviewed closed mixed suffix");
+            Check(PostgreSqlAdapter.MixedAdditionalDefaultWebQualified&&PostgreSqlAdapter.RecognizedPgAdditionalDefaultWebSelection(p,r)&&Prepare(p,r) is null,"Web refuses unreviewed qualified mixed suffix");
             foreach(var label in new[]{"Independent PostgreSQL mixed literal DEFAULT suffix (typed review)","Independent PostgreSQL additional literal DEFAULT (typed review)"})
             {
                 var detached=p with{Changes=p.Changes.Select(c=>c with{SelectionGranularity=label}).ToImmutableArray()};

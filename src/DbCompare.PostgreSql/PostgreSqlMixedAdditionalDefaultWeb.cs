@@ -11,7 +11,7 @@ public sealed partial class PostgreSqlAdapter
 {
     private const string MixedAdditionalDefaultWebGranularity="Independent PostgreSQL mixed literal DEFAULT suffix (typed review)";
     private static readonly ConditionalWeakTable<ExportPlan,MixedAdditionalDefaultWebExecution> MixedAdditionalDefaultWebPlans=new();
-    public static bool MixedAdditionalDefaultWebQualified=>false;
+    public static bool MixedAdditionalDefaultWebQualified=>true;
     // Recognize a whole potentially mixed group even if no *extra* column
     // carries the default itself. No partial generic/older route escape.
     internal static bool MixedAdditionalDefaultRecognized(ComparisonReport report,Difference d)
