@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Closed additional SQL native direct NULL/NOT NULL; exact independent native data oracle."""
+import argparse
+from contextlib import ExitStack
+from dataclasses import replace
+import json,os,re,secrets,shutil,subprocess,tempfile
+from pathlib import Path
+from sql_additional_literal_default_typed_native import (AdditionalDefaultLab,CASES as ADD_CASES,GUARD,chunks_for_seed,decode_chunks)
+from sql_additional_existing_default_fill_typed_native import FillLab,decode_duplicate_chunks
+from table_compound_variable_writer_native import exact_candidate,sha
+from schema_composition_variable_native import OWNER,inventory
+
+SELECTOR='BLUEGATE_SQL_ADDITIONAL_DIRECT_NATIVE_ONLY'
+DRIVER='--additional-direct-null-lab'
+CASES=tuple(replace(c,name=c.name.replace('bg_ad_','bg_adn_').removesuffix('_req')+('_tight' if tight else '_relax'),required=tight)
+            for c in ADD_CASES if c.required and not c.reject for tight in (True,False))+(replace(next(c for c in ADD_CASES if c.name=='bg_ad_money_req'),name='bg_adn_null',reject=True),)
+PASS_POS=( 'PASS distinct actual fixture identities and marker',
+ 'PASS exact native additional scalar metadata and original complete historical tuples',
+ 'PASS review consent and replay refused; actual direct ALTER rolled back with exact old native tuples and identity',
+ 'PASS fresh independent native review after rollback',
+ 'PASS actual direct ALTER committed; all old tuple bytes and physical/security identity preserved',
+ 'PASS fresh actual comparison reproduces exact target projection')
+PASS_NEG=(PASS_POS[0],'PASS incompatible existing NULL rejected before dispatch','PASS independent catalogue identities unchanged')
+
+def safe_driver_log(stdout,stderr):
+    known=set(PASS_POS+PASS_NEG);lines=[]
+    for line in (stdout+'\n'+stderr).splitlines():
+        if line in known or re.fullmatch(r'additional_direct_(?:sql|blocked|failed):[A-Za-z0-9_:-]{1,128}',line):lines.append(line)
+        elif line:lines.append('UNRECOGNIZED_OUTPUT_OMITTED')
+    return '\n'.join(lines)+'\n'
+
+class DirectLab(FillLab):
+    def __init__(self,h):super().__init__(h);self.cases=CASES
+    def qname(self,name):assert name in {c.name for c in CASES}|{GUARD};return 'dbo.'+name
+    def seed(self,node,c,source):
+        assert c in CASES;required=c.required if source else not c.required
+        typ=c.typ+(' COLLATE '+c.coll if c.coll else '')
+        self.tx(node,self.batch(f'CREATE TABLE {self.qname(c.name)}(seed bigint NOT NULL, n {typ} '+('NOT NULL' if required else 'NULL')+');'),'COMMIT')
+        vals=f'(91,{c.explicit}),(92,{c.explicit2})' if source else f'(-7,{c.explicit}),(-7,{c.explicit}),(9,{c.explicit2}),(10,'+('NULL' if c.reject else c.literal)+')'
+        self.tx(node,self.batch(f'INSERT {self.qname(c.name)}(seed,n) VALUES {vals};'),'COMMIT')
+    def target_exact(self,node,c):
+        a=self.native_cert(node,c,c.explicit);b=self.native_cert(node,c,c.explicit2);d='N' if c.reject else self.native_cert(node,c,c.literal)
+        rows=self.all_rows(node,c.name)
+        assert tuple(sorted(rows.splitlines()))==tuple(sorted(('-7|'+a,'-7|'+a,'9|'+b,'10|'+d)))
+        return rows
+    def max_direct_history(self,node,c,source=False):
+        if c.full1 is None:return
+        for seed,value,mult in ((91,c.full1,1),(92,c.full2,1)) if source else ((-7,c.full1,2),(9,c.full2,1)):
+            output=self.admin(node,self.chunk_query(c,seed,len(value))).splitlines();chosen=chunks_for_seed(output,seed)
+            actual=decode_duplicate_chunks(chosen,len(value),mult)
+            self.h.check(actual==value,'every historical MAX payload independently reconstructed including duplicate multiplicity')
+    def future_direct(self,node,c):
+        table=self.qname(c.name);old=self.all_rows(node,c.name);stmt=f'INSERT {table}(seed,n) OUTPUT '+self.cert_expr('inserted.n')+' VALUES(111,NULL);'
+        if c.required:self.reject(node,self.batch(stmt),OWNER,'515')
+        else:self.h.check(self.tx(node,self.batch(stmt),'ROLLBACK')=='N','actual relaxed column accepts explicit NULL in independent rolled-back probe')
+        self.h.check(self.all_rows(node,c.name)==old,'future NULL probe leaves all old rows exact')
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append',choices=tuple(c.name for c in CASES));p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
+    active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
+    if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated closed additional direct native selector required')
+    selected=tuple(c for c in CASES if not a.case or c.name in a.case);assert selected and (not a.case or len(selected)==len(a.case))
+    root=a.candidate.resolve();frozen=exact_candidate(root,a.src,'SqlServer')
+    assert shutil.disk_usage(root).free>=120*2**30 and shutil.disk_usage('/').free>=35*2**30
+    assert next(int(x.split()[1]) for x in Path('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:'))>=12*1024**2
+    assert not subprocess.check_output(['docker','ps','-q'],text=True).strip()
+    import run as h
+    h.cmd(['docker','image','inspect',h.SQL_IMAGE]);before=inventory(h);h.LAB='bluegate-sec-'+secrets.token_hex(5);h.LABEL='bluegate.security='+h.LAB;h.NETS=[h.LAB+'-net',h.LAB+'-alias']
+    lab=DirectLab(h);src,dst=lab.names;names=tuple(c.name for c in selected)+(GUARD,);results=[];made=False;batcher=None;failure=None
+    out=Path(tempfile.mkdtemp(prefix='f103-sql-additional-direct-native-evidence.',dir=root.parent));print('Evidence:',out,flush=True)
+    try:
+        h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
+        for i,node in enumerate(lab.names):
+            actual,_=h.launch('SqlServer',('src','dst')[i]);assert actual==node;lab.initialize(node,i==0)
+        for c in selected:
+            lab.seed(src,c,True);lab.seed(dst,c,False);lab.source_exact(src,c);lab.target_exact(dst,c);lab.max_direct_history(dst,c)
+        backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
+        for c in selected:lab.max_direct_history(backup,c)
+        if a.batch_snapshots:
+            from native_snapshot_batch import SnapshotBatcher
+            batcher=SnapshotBatcher(lab);lab.state_columns=batcher
+        source=lab.state_columns(src,names);restored=lab.state_columns(backup,names)
+        h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and lab.counter(src)==lab.counter(dst)==lab.counter(backup)=='12' and all(lab.catalog(dst,n)==lab.catalog(backup,n) and lab.all_rows(dst,n)==lab.all_rows(backup,n) for n in names),'actual independent restored native declarations, complete data and unrelated allocator')
+        h.check(all(lab.statistics_inventory(n,names)=='' for n in (src,dst,backup)),'independent fixture statistics-free inventory')
+        with ExitStack() as stack:
+            sp,tp,rp=(stack.enter_context(h.relay_endpoint('SqlServer',n,h.NETS[0])) for n in (src,dst,backup));assert len({sp,tp,rp})==3
+            for c in selected:
+                start=h.N;initial=lab.state_columns(dst,names);old=lab.target_exact(dst,c);physical=lab.physical(dst,c.name);identity=lab.native_identity(dst,c.name);unselected=lab.unrelated(dst,c.name,names)
+                payload={'source':h.connection('SqlServer',sp,'dbcmp_reader',h.READ),'target':h.connection('SqlServer',tp,'dbcmp_reader',h.READ),'writer':h.connection('SqlServer',tp,OWNER,h.WRITE),'table':c.name,'sourceMarker':lab.markers[0],'targetMarker':lab.markers[1],'expectRejected':c.reject}
+                result=subprocess.run([str(h.DOTNET),str(frozen[1]),DRIVER],input=json.dumps(payload)+'\n',cwd=root,text=True,capture_output=True,timeout=260)
+                safe=safe_driver_log(result.stdout,result.stderr);log=out/(c.name+'-driver.log');log.write_text(safe);print(safe,flush=True)
+                passes=tuple(l for l in safe.splitlines() if l.startswith('PASS '))
+                if result.returncode or passes!=(PASS_NEG if c.reject else PASS_POS):
+                    h.check(lab.state_columns(dst,names)==initial,'failed closed trial preserved complete target state')
+                    raise AssertionError('additional direct native qualification failed: '+c.name)
+                h.check(result.returncode==0 and passes==(PASS_NEG if c.reject else PASS_POS),'complete actual native direct driver proof sequence')
+                if c.reject:h.check(lab.state_columns(dst,names)==initial,'NULL incompatible negative leaves all native state unchanged')
+                else:
+                    h.check(lab.catalog(dst,c.name)==lab.catalog(src,c.name) and lab.all_rows(dst,c.name)==old and lab.physical(dst,c.name)==physical and lab.native_identity(dst,c.name)==identity,'actual exact selected shape and all old row bytes, heap partition and allocation identities preserved')
+                    lab.max_direct_history(dst,c);lab.future_direct(dst,c)
+                h.check(lab.unrelated(dst,c.name,names)==unselected and lab.snapshot_exact(dst)[0][1:3]==initial[0][0][1:3] and lab.counter(dst)=='12' and lab.marker(dst)==initial[0][1],'unselected data, metadata, ACL, roles and allocator exact')
+                h.check(lab.state_columns(src,names)==source and lab.state_columns(backup,names)==restored and lab.counter(src)==lab.counter(backup)=='12','exact original source and independently restored backup unchanged')
+                h.check(all(lab.statistics_inventory(n,names)=='' for n in (src,dst,backup)),'complete independent statistics inventory remains unchanged')
+                results.append({'case':c.name,'state':'blocked' if c.reject else 'committed','driverPassLines':len(passes),'harnessChecks':h.N-start,'driverLogSha256':sha(log)})
+    except Exception as e:failure=type(e).__name__;raise
+    finally:
+        for node in (*lab.names,lab.restore_name):h.cleanup_container(node)
+        if made:
+            assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB
+            h.cmd(['docker','network','rm',h.NETS[0]])
+        h.check(inventory(h)==before,'exact owned Docker inventory restored')
+        receipt={'candidateCommit':frozen[0],'src':a.src,'driverSha256':frozen[2],'providerSha256':frozen[3],'fixtureSha256':sha(Path(__file__)),'results':results,'checks':h.N,'failure':failure,'completedMatrix':failure is None and len(results)==len(selected),'inventoryUnchanged':inventory(h)==before,'sourceAndBuildUnchanged':exact_candidate(root,a.src,'SqlServer')==frozen,'snapshotBatching':batcher.receipt() if batcher is not None else None,'scope':'Closed native additional direct immutable-data nullability only, no Web admission'}
+        (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
+    assert receipt['completedMatrix'] and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
+if __name__=='__main__':main()

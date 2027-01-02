@@ -42,7 +42,7 @@ internal static class SqlServerAdditionalNullableAppendNative
         return new(proposal,source,target,left,right);
     }
 
-    private static async Task<Side?> ReadGraph(SqlConnection db,SqlTransaction tx,ObjectKey table,CatalogSnapshot expected,CancellationToken token)
+    internal static async Task<Side?> ReadGraph(SqlConnection db,SqlTransaction tx,ObjectKey table,CatalogSnapshot expected,CancellationToken token)
     {
         if(tx.Connection!=db)return null;
         var catalog=await SqlServerAdapter.ObserveCatalogInTransaction(db,tx,token);
