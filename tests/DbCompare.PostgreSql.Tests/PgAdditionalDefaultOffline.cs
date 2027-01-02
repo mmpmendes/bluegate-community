@@ -26,6 +26,68 @@ internal static class PgAdditionalDefaultOffline
         BinaryPrimitives.WriteInt32BigEndian(a.AsSpan(12),1);BinaryPrimitives.WriteInt32BigEndian(a.AsSpan(16),1);
         BinaryPrimitives.WriteInt32BigEndian(a.AsSpan(20),v.Length);v.CopyTo(a,24);return new(true,a.ToImmutableArray(),H("observed missing"));
     }
+    // Synthetic descriptor only. Native execution and the normal Web path
+    // must independently prove these same invariants before admission.
+    private static void DraftChecks((T.Observation Type,byte[] Datum,string Wire,string Sql)[] cohort)
+    {
+        var table=new ObjectKey(ObjectKind.Table,"bg_id_scope","bg_col_default_extra");
+        var schema=new ObjectKey(ObjectKind.Schema,table.Schema,table.Schema);
+        var se=new EndpointIdentity("127.0.0.1:5432","dbcmp");var te=new EndpointIdentity("127.0.0.1:5433","dbcmp");
+        A.AdditionalAppendColumn Col(string name,int ordinal,T.Observation type,bool nullable,string side)=>new(
+            new(ObjectKind.Column,table.Schema,name,table.Name),ordinal,nullable,type,T.Describe(type),S.Describe(type),10,H(name+side));
+        var integer=Type(23,"int4",-1,"integer",4,true,"int4send");var real=cohort[0].Type;
+        var missing=new L.NativeMissing(false,ImmutableArray<byte>.Empty,H("absent historical bytes"));
+        var absent=new L.Missing(false,null,H("absent"));
+        A.DefaultColumn Old(A.AdditionalAppendColumn c)=>new(c,null,null,null,missing,absent,H("old "+c.Key.Name));
+        A.DefaultColumn Default(A.AdditionalAppendColumn c,T.Observation type,byte[] datum,string wire,string sql,string history)
+        {
+            var m=Missing(type,history);var native=new L.NativeDefault(12+c.Ordinal,Raw(type,datum),"typed "+sql,wire,H("default "+c.Key.Name));
+            return new(c,native,sql,wire,m,X.DecodeMissing(type,m)!,H("observed "+c.Key.Name+history));
+        }
+        CatalogObject CatalogCol(A.DefaultColumn c)=>new(c.Column.Key,ModelJson.Serialize(new{Position=c.Column.Ordinal,Type=c.Column.Canonical,TypeSchema="pg_catalog",NotNull=!c.Column.Nullable,
+            Default=c.Current?.DeparsedExpression,Identity="",Generated="",CollationSchema=(string?)null,Collation=(string?)null,OwnedSequence=false,Storage="p",TypeStorage="p",Compression="",StatisticsTarget=-1,Options=(string?)null,IsLocal=true,InheritanceCount=0}),true,null,[table.Id]);
+        var common=new[]{new CatalogObject(table,"{}",true,null,[schema.Id]),new CatalogObject(schema,"{}",true,null,[])};
+        A.AdditionalAppendScope Scope(bool source,ImmutableArray<A.DefaultColumn> defs)=>new(
+            new(new("dbcmp",1,source?"1234":"5678","127.0.0.1",source?5432:5433),source?10U:20U,"dbcmp_writer"),source?se:te,table,
+            source?100:200,source?101:201,source?102:202,source?103:203,null,defs.Select(c=>c.Column).ToImmutableArray());
+        A.AdditionalDefaultTable Table(A.AdditionalAppendScope scope,ImmutableArray<A.DefaultColumn> defs,string side)=>new(scope,defs,H("logical"),H("permissions"),H("raw "+side),H("table "+side));
+        NativeScalarValue Bytes(string hex)=>NativeScalarValue.NativeBytes(Convert.FromHexString(hex).ToImmutableArray());
+        foreach(var required in new[]{true,false})
+        {
+            ImmutableArray<A.DefaultColumn> targetDefs=[Old(Col("id",1,integer,false,"dst")),Old(Col("old_real",2,real,true,"dst"))];
+            var types=cohort.Select((x,i)=>Default(Col("c"+i,i+3,x.Type,!required,"src"),x.Type,x.Datum,x.Wire,x.Sql,i==0?"3fa00000":x.Wire)).ToImmutableArray();
+            ImmutableArray<A.DefaultColumn> sourceDefs=[Old(Col("id",1,integer,false,"src")),Old(Col("old_real",2,real,true,"src")),..types];
+            var a=Table(Scope(true,sourceDefs),sourceDefs,"src");var b=Table(Scope(false,targetDefs),targetDefs,"dst");
+            var left=CatalogSnapshot.Create(Engine.PostgreSql,common.Concat(sourceDefs.Select(CatalogCol)),[]);
+            var right=CatalogSnapshot.Create(Engine.PostgreSql,common.Concat(targetDefs.Select(CatalogCol)),[]);
+            var diffs=types.Select(c=>{var o=CatalogCol(c);return new Difference(o.Id,o.Key,ChangeAction.Add,o.Definition,null,true,null,[table.Id],[Risk.Locking]);}).ToImmutableArray();
+            var report=new ComparisonReport(Engine.PostgreSql,left,right,diffs,[],SourceEndpoint:se,TargetEndpoint:te);
+            var request=new SelectionRequest(left.Fingerprint,right.Fingerprint,diffs.Select(d=>d.Id).Reverse().ToImmutableArray(),false,false,se,te);
+            ImmutableArray<ImmutableArray<NativeScalarValue>> oldValues=[[Bytes("00000001"),Bytes("80000000")],[Bytes("00000001"),Bytes("80000000")],[Bytes("00000002"),NativeScalarValue.Null]];
+            A.AdditionalDefaultRows Rows(A.AdditionalDefaultTable t,ImmutableArray<ImmutableArray<NativeScalarValue>> values)
+            {var witness=S.Capture(A.AdditionalAppendProjection(t.Scope),values);return new(witness,values,ModelJson.Hash(ModelJson.Serialize(new{t.Digest,witness})));}
+            var old=Rows(b,oldValues);var draft=A.BindAdditionalDefaultDraft(report,request,a,b,old,required);
+            Check(draft is not null&&!draft.CanApply&&draft.Commands.SequenceEqual(types.Select(c=>"ALTER TABLE \"bg_id_scope\".\"bg_col_default_extra\" ADD COLUMN \""+c.Column.Key.Name+"\" "+c.Column.Sql+" DEFAULT "+c.Sql+(required?" NOT NULL;":" NULL;")))&&draft.ExpectedTarget.Fingerprint==left.Fingerprint,
+                "additional DEFAULT complete typed ordinal draft required="+required);
+            Check(A.BindAdditionalDefaultDraft(report,request with{ObjectIds=request.ObjectIds.RemoveAt(0)},a,b,old,required) is null&&
+                A.BindAdditionalDefaultDraft(report,request,a,b,old with{Digest=H("wrong")},required) is null,"partial suffix and detached old row proof rejected");
+            var newDefs=types.Select((c,i)=>Default(Col(c.Column.Key.Name,c.Column.Ordinal,cohort[i].Type,c.Column.Nullable,"dst"),cohort[i].Type,cohort[i].Datum,cohort[i].Wire,cohort[i].Sql,cohort[i].Wire)).ToImmutableArray();
+            ImmutableArray<A.DefaultColumn> afterDefs=[..targetDefs,..newDefs];
+            var after=Table(Scope(false,afterDefs),afterDefs,"dst");
+            var finalValues=oldValues.Select(r=>r.AddRange(cohort.Select(x=>Bytes(x.Wire)))).ToImmutableArray();
+            var final=Rows(after,finalValues);
+            Check(draft!.After(left,after,final)&&draft.AfterFailure(left,after,final) is null,"actual existing rows extended by current typed literals, not source history");
+            Check(draft.AfterFailure(right,after,final)=="catalog"&&draft.AfterFailure(left,after with{Scope=after.Scope with{FileNode=999}},final)=="physical"&&
+                draft.AfterFailure(left,after with{Raw=H("changed raw")},final)=="raw"&&draft.AfterFailure(left,after with{Permissions=H("other ACL")},final)=="logical_permissions",
+                "unrelated catalog, physical heap, raw and permission drift independently rejected");
+            Check(draft.AfterFailure(left,after with{Columns=after.Columns.SetItem(0,after.Columns[0] with{Digest=H("changed prefix")})},final)=="prefix"&&
+                draft.AfterFailure(left,after with{Columns=after.Columns.SetItem(2,after.Columns[2] with{BinaryHex="3fa00000"})},final)=="default_declaration"&&
+                draft.AfterFailure(left,after with{Columns=after.Columns.SetItem(2,after.Columns[2] with{Missing=a.Columns[2].Missing})},final)=="historical_missing",
+                "changed prefix, current default and copied historical missing literal independently rejected");
+            var lost=Rows(after,finalValues.RemoveAt(0));var changed=Rows(after,finalValues.SetItem(0,finalValues[0].SetItem(1,Bytes("00000000"))));
+            Check(draft.AfterFailure(left,after,lost)=="rows"&&draft.AfterFailure(left,after,changed)=="rows","complete duplicate and signed zero witnesses retained");
+        }
+    }
     internal static void Run()
     {
         var real=Type(700,"float4",-1,"real",4,true,"float4send");var dbl=Type(701,"float8",-1,"double precision",8,true,"float8send");
@@ -51,6 +113,7 @@ internal static class PgAdditionalDefaultOffline
         Check(X.Normalize(real,Raw(real,Convert.FromHexString("0000807f"))) is null&&X.Normalize(real,Raw(real,Convert.FromHexString("0100c07f"))) is null,"unqualified special floating defaults fail closed");
         Check(X.Normalize(timetz with{Native=timetz.Native with{Typmod=3,FormatType="time(3) with time zone"}},Raw(timetz,t)) is not null,"exact precision-valid temporal descriptor");
         Check(X.Normalize(timetz with{SendOid=20000},Raw(timetz,t)) is null&&X.Normalize(interval,Raw(interval,i[..12])) is null,"wrong native send or datum width refused");
+        DraftChecks(cohort);
         Check(!A.AdditionalDefaultNativeQualified,"additional literal route remains closed");
     }
 }
