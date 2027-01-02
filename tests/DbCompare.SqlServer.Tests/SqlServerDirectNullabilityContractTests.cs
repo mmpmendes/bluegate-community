@@ -334,6 +334,14 @@ internal static class SqlServerDirectNullabilityContractTests
         Check(!SqlServerNativeNullabilityReview.ComponentNativeGatePassed&&!SqlServerNativeNullabilityReview.ExplicitAclNativeGatePassed&&
             !SqlServerNativeNullabilityReview.Admitted(aclOnly!)&&!SqlServerNativeNullabilityReview.Admitted(componentsOnly!)&&!SqlServerNativeNullabilityReview.Admitted(aclAndComponents!),
             "component and explicit ACL gates remain independently closed");
+        Check(SqlServerNativeNullabilityReview.QualifiedFamilyProfile(NativeScalarKind.NVarChar,2,0,false)&&
+            SqlServerNativeNullabilityReview.QualifiedFamilyProfile(NativeScalarKind.Decimal,3,2,false)&&
+            SqlServerNativeNullabilityReview.QualifiedFamilyProfile(NativeScalarKind.Numeric,3,2,true)&&
+            SqlServerNativeNullabilityReview.QualifiedFamilyProfile(NativeScalarKind.UniqueIdentifier,2,0,true)&&
+            !SqlServerNativeNullabilityReview.QualifiedFamilyProfile(NativeScalarKind.NVarChar,2,1,false)&&
+            !SqlServerNativeNullabilityReview.QualifiedFamilyProfile(NativeScalarKind.Numeric,3,2,false)&&
+            !SqlServerNativeNullabilityReview.QualifiedFamilyProfile(NativeScalarKind.Int,0,0,false),
+            "specific native-proven family/component/ACL profiles, not global gate");
         var intOrdinary=SqlServerNativeNullabilityReview.Candidate(Side(false,false,true),Side(true,false,false),selected);
         var intExplicit=SqlServerNativeNullabilityReview.Candidate(Side(false,true,true),Side(true,true,false),selected);
         Check(intOrdinary is not null&&intExplicit is not null&&SqlServerNativeNullabilityReview.Admitted(intOrdinary)&&

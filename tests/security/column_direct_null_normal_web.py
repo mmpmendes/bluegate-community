@@ -19,6 +19,7 @@ import sql_direct_nullability_typed_native as S
 import sql_direct_nullability_family_typed_native as SF
 import pg_direct_null_typed_native as P
 import pg_broad_direct_null_typed_native as PF
+from native_snapshot_batch import SnapshotBatcher
 
 SELECTOR='BLUEGATE_F1_DIRECT_NULL_WEB_ONLY'
 PG_LABEL='Independent PostgreSQL direct nullability (typed review)'
@@ -254,7 +255,7 @@ def sql_exercise(api,lab,cases,names,mode,bridge,source,restored,backup,source_c
                         api.compare('ddl');h.check(find(api,lab,c.name)['state']=='Equal','fresh normal direct NULL comparison equal')
                         h.check(lab.catalog(dst,c.name)==lab.catalog(src,c.name) and lab.all_rows(dst,c.name)==old and lab.physical(dst,c.name)==physical and lab.components(dst,c.name)==components,'exact old full tuple values and physical/default/check/index identities retained')
                         n=lab.qname(c.name)
-                        sql=f'INSERT INTO {n}(payload) VALUES (NULL);' if legacy else f'INSERT INTO {n}(id,payload,keep) VALUES (9191,NULL,0);'
+                        sql=f'INSERT INTO {n}(payload) VALUES (NULL);' if legacy and not getattr(c,'empty',False) else f'INSERT INTO {n}(id,payload,keep) VALUES (9191,NULL,0);'
                         if c.tight:lab.reject(dst,lab.batch(sql),OWNER,'515')
                         else:lab.tx(dst,lab.batch(sql),'ROLLBACK')
                         h.check(lab.all_rows(dst,c.name)==old,'independent future NULL semantics and rollback exact')
@@ -320,13 +321,13 @@ def pg_exercise(api,lab,cases,module,names,mode,bridge,source,restored,backup,re
     return results
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('initial','families','compatible','families-acl','legacy','legacy-acl'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append')
-    p.add_argument('--label');p.add_argument('--evidence-key');p.add_argument('--terminal-code');p.add_argument('--acl-target-owner',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('initial','families','compatible','families-acl','legacy','legacy-acl','legacy-empty'),required=True);p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append')
+    p.add_argument('--label');p.add_argument('--evidence-key');p.add_argument('--terminal-code');p.add_argument('--acl-target-owner',action='store_true');p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated disposable direct NULL normal Web selector required')
     pg=a.engine=='PostgreSql';legacy=a.scope.startswith('legacy');acl=a.scope=='legacy-acl'
     compatible=a.scope in ('compatible','families-acl')
-    if pg and (compatible or a.acl_target_owner):p.error('SQL explicit ACL owner reference scope only')
+    if pg and (compatible or a.acl_target_owner or a.scope=='legacy-empty'):p.error('SQL explicit ACL owner reference scope only')
     families=a.scope in ('families','families-acl')
     bridge=Bridge(a.label or (PG_LABEL if pg else SQL_LABEL),a.evidence_key or (PG_EVIDENCE if pg else SQL_EVIDENCE),
                   a.terminal_code or (PG_BROAD if pg and families else PG_BASIC if pg else 'ok'),a.acl_target_owner or compatible)
@@ -342,11 +343,12 @@ def main():
         all_cases=lab.legacy_names if legacy else tuple(module.CASES)
         cases=tuple(x for x in all_cases if not a.case or x in a.case);names=cases if legacy else (*cases,*module.NEG)
     else:
-        lab=LegacySqlLab(h,acl) if legacy else SF.FamilyLab(h) if families else S.NullLab(h)
-        cases=tuple(c for c in lab.cases if not a.case or c.name in a.case);names=tuple(c.name for c in cases)
+        lab=SF.FamilyLab(h) if a.scope=='legacy-empty' else LegacySqlLab(h,acl) if legacy else SF.FamilyLab(h) if families else S.NullLab(h)
+        cases=tuple(c for c in lab.cases if (a.scope!='legacy-empty' or getattr(c,'empty',False)) and (not a.case or c.name in a.case));names=tuple(c.name for c in cases)
     assert cases and (not a.case or len(cases)==len(a.case))
     if legacy:assert not a.case,'run both directions of each legacy profile together'
     src,dst=lab.names;out=Path(tempfile.mkdtemp(prefix='f103-direct-null-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);made=False;results=[];failure=None;log=out/'web.log'
+    batcher=SnapshotBatcher(lab) if a.batch_snapshots else None
     try:
         h.cmd(['docker','network','create','--label',h.LABEL,h.NETS[0]]);made=True
         for i,node in enumerate(lab.names):
@@ -357,6 +359,7 @@ def main():
         else:
             for c in cases:lab.seed(src,c,True);lab.seed(dst,c,False)
         backup,db,_=lab.backup(dst);assert db=='dbcmp' and backup not in (src,dst)
+        if batcher is not None:lab.state_columns=batcher
         state=(lambda node:pg_state(lab,node,names)) if pg else (lambda node:lab.state_columns(node,names))
         source,restored=state(src),state(backup)
         h.check(lab.marker(dst)==lab.marker(backup) and lab.marker(src)!=lab.marker(dst) and all(lab.catalog(dst,n)==lab.catalog(backup,n) and lab.all_rows(dst,n)==lab.all_rows(backup,n) for n in names),'actual independent restored target logical shape and exact native tuple values')
@@ -392,7 +395,7 @@ def main():
             assert h.cmd(['docker','network','inspect',h.NETS[0],'--format','{{index .Labels "bluegate.security"}}'])==h.LAB
             h.cmd(['docker','network','rm',h.NETS[0]])
         clean=inventory(h)==before;h.check(clean,'exact owned Docker inventory restored')
-        receipt={'engine':a.engine,'scope':a.scope,'mode':a.mode,'candidateCommit':frozen[0],'src':a.src,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'results':results,'failureType':failure,'completedMatrix':failure is None and len(results)==len(cases)+(len(module.NEG) if pg and not legacy else 0),'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
+        receipt={'engine':a.engine,'scope':a.scope,'mode':a.mode,'candidateCommit':frozen[0],'src':a.src,'build':frozen[2],'fixtureSha256':sha(Path(__file__)),'snapshotBatching':batcher.receipt() if batcher is not None else None,'results':results,'failureType':failure,'completedMatrix':failure is None and len(results)==len(cases)+(len(module.NEG) if pg and not legacy else 0),'checks':h.N,'inventoryUnchanged':clean,'sourceAndBuildUnchanged':exact_build(root,a.src)==frozen}
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');print('Receipt:',receipt,flush=True)
     assert len(results)==len(cases)+(len(module.NEG) if pg and not legacy else 0) and receipt['inventoryUnchanged'] and receipt['sourceAndBuildUnchanged']
 if __name__=='__main__':main()

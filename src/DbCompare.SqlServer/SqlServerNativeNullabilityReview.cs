@@ -46,6 +46,21 @@ internal static class SqlServerNativeNullabilityReview
     // authenticates a proposal: Candidate, opaque native review and all the
     // original physical, permission, row and writer checks remain mandatory.
     internal static bool InitialNativeFamilyGatePassed=>true;
+    internal static bool QualifiedNativeFamilies=>true;
+    // Independently proved both directions for these exact ordinary sibling
+    // component/ACL profiles. No admission of arbitrary dependencies or ACL.
+    internal static bool QualifiedFamilyProfile(NativeScalarKind kind,int constraints,int indexes,bool explicitAcl)
+    {
+        if(!QualifiedNativeFamilies)return false;
+        return kind switch
+        {
+            NativeScalarKind.NVarChar or NativeScalarKind.VarBinary or NativeScalarKind.Bit or NativeScalarKind.Char or NativeScalarKind.NChar or NativeScalarKind.Binary=>constraints==2&&indexes==0&&!explicitAcl,
+            NativeScalarKind.Decimal or NativeScalarKind.Time or NativeScalarKind.DateTime2 or NativeScalarKind.Date or NativeScalarKind.TinyInt or NativeScalarKind.SmallInt or NativeScalarKind.BigInt=>constraints==3&&indexes==2&&!explicitAcl,
+            NativeScalarKind.Numeric=>constraints==3&&indexes==2&&explicitAcl,
+            NativeScalarKind.DateTimeOffset or NativeScalarKind.UniqueIdentifier=>constraints==2&&indexes==0&&explicitAcl,
+            _=>false
+        };
+    }
     internal static bool Admitted(SqlServerDirectNullabilityContract.Proposal p)
     {
         if(!InitialNativeFamilyGatePassed||p.Before.Length!=3||p.After.Length!=3||
@@ -54,6 +69,7 @@ internal static class SqlServerNativeNullabilityReview
             p.Before.Where(c=>c.Key!=p.Column).Any(c=>c.Type.Kind!=NativeScalarKind.Int))return false;
         var constraints=p.PreservedComponents.Count(c=>c.Kind==ObjectKind.Constraint);
         var indexes=p.PreservedComponents.Count(c=>c.Kind==ObjectKind.Index);
+        if(QualifiedFamilyProfile(selected.Type.Kind,constraints,indexes,HasExplicitScope(p)))return true;
         // Native direct INT tightening includes named DEFAULT, unrelated
         // CHECK, and optionally independently verified PK/backing index and
         // nonunique index. Explicit ACL was proved on the indexed profile.
