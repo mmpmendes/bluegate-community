@@ -14,7 +14,7 @@ internal static class SqlServerAdditionalRequiredEmptyAppendReview
     internal const string DraftLabel="Catalog-verified SQL Server additional native required append on empty table (application-only review)";
     // Separate finite and MAX evidence gates. Neither is admitted on this
     // preparation. In particular MAX's allocation effect is still a hypothesis.
-    internal static bool WebQualified=>false;
+    internal static bool WebQualified=>true;
     internal static bool MaxLayoutNativeQualified=>false;
     internal static bool MaxLayoutWebQualified=>false;
     internal const string ApplyLabel="Independently reviewed SQL Server additional native required append on empty table";

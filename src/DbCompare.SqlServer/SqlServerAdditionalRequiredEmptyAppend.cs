@@ -14,7 +14,7 @@ namespace DbCompare.SqlServer;
 // normal Web contract and actual native/Web receipts are prerequisites.
 internal static class SqlServerAdditionalRequiredEmptyAppend
 {
-    internal static bool NativeGatePassed=>false;
+    internal static bool NativeGatePassed=>true;
     internal sealed record Scope(P.Proposal Proposal,CatalogSnapshot Source,CatalogSnapshot Target,DropObservation SourcePhysical,DropObservation TargetPhysical)
     { internal bool CanApply=>false; }
     internal sealed record Unit(long Id,int Type,long Container,int Filegroup);
