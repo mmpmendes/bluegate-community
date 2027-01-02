@@ -14,6 +14,7 @@ internal static class TypedExistingDefaultFillLab
     sealed record Case(NativeScalarSpec Type,string Literal,bool Reject=false,bool NoNulls=false);
     static NativeScalarSpec T(NativeScalarKind k,int? length=null,int? precision=null,int? scale=null,NativeScalarCollation? coll=null)=>new(Engine.SqlServer,k,Length:length,Precision:precision,Scale:scale,Collation:coll);
     static readonly NativeScalarCollation Collation=new("","Latin1_General_100_CI_AS_SC");
+    static readonly NativeScalarCollation Utf8Collation=new("","Latin1_General_100_CI_AS_SC_UTF8");
     static readonly Dictionary<string,Case> Tables=new(StringComparer.Ordinal)
     {
         ["bg_tf_bit"]=new(T(NativeScalarKind.Bit),"(1)"),
@@ -27,6 +28,18 @@ internal static class TypedExistingDefaultFillLab
         ["bg_tf_dto"]=new(T(NativeScalarKind.DateTimeOffset,scale:6),"('2024-02-29T12:30:41.123456+05:30')"),
         ["bg_tf_tiny"]=new(T(NativeScalarKind.TinyInt),"(255)"),
         ["bg_tf_small"]=new(T(NativeScalarKind.SmallInt),"(-32768)"),
+        ["bg_tf_vc"]=new(T(NativeScalarKind.VarChar,8,coll:Collation),"('ASCII ')"),
+        ["bg_tf_vc_utf8"]=new(T(NativeScalarKind.VarChar,8,coll:Utf8Collation),"('ASCII ')"),
+        ["bg_tf_char"]=new(T(NativeScalarKind.Char,4,coll:Collation),"('A''B ')"),
+        ["bg_tf_char_utf8"]=new(T(NativeScalarKind.Char,4,coll:Utf8Collation),"('A''B ')"),
+        ["bg_tf_nchar"]=new(T(NativeScalarKind.NChar,6,coll:Collation),"(N'Å漢𝄞  ')"),
+        ["bg_tf_fixedbin"]=new(T(NativeScalarKind.Binary,4),"(0x00AF00FF)"),
+        ["bg_tf_numeric"]=new(T(NativeScalarKind.Numeric,precision:12,scale:3),"(-123.450)"),
+        ["bg_tf_pad_char"]=new(T(NativeScalarKind.Char,4,coll:Collation),"('A')",true),
+        ["bg_tf_pad_nchar"]=new(T(NativeScalarKind.NChar,6,coll:Collation),"(N'X')",true),
+        ["bg_tf_pad_bin"]=new(T(NativeScalarKind.Binary,4),"(0xAB)",true),
+        ["bg_tf_round_num"]=new(T(NativeScalarKind.Numeric,precision:6,scale:2),"(1.234)",true),
+        ["bg_tf_nonascii"]=new(T(NativeScalarKind.VarChar,8,coll:Collation),"('é')",true),
         ["bg_tf_missing"]=new(T(NativeScalarKind.Bit),"(1)",true),
         ["bg_tf_expr"]=new(T(NativeScalarKind.Bit),"(ABS(-1))",true),
         ["bg_tf_no_null"]=new(T(NativeScalarKind.Bit),"(1)",true,true),
@@ -62,7 +75,10 @@ internal static class TypedExistingDefaultFillLab
         await using var b=await DataSession.Open(owner,true,token);await Marker(b,i.TargetMarker,token);await b.CheckDdlTriggerSafety(token);
         var review=await SqlServerTypedNullFill.Capture(report,request,column,(SqlConnection)a.Connection,(SqlTransaction)a.Transaction,
             (SqlConnection)b.Connection,(SqlTransaction)b.Transaction,token);
-        Need(!SqlServerTypedNullFill.NativeGatePassed&&(review is null||review.Proposal.CanApply==false),"closed_native_fill_review_required");
+        // The global family gate is already true for earlier proven types.
+        // This isolated pinned native driver is not a Web dispatcher and
+        // cannot turn the opaque proposal into an Apply capability.
+        Need(review is null||review.Proposal.CanApply==false,"opaque_native_fill_review_required");
         return review;
     }
     static async Task Attempt(SqlServerTypedNullFill.Review r,Endpoint src,Endpoint dst,Endpoint owner,Endpoint writer,Input i,bool rollback,CancellationToken token)

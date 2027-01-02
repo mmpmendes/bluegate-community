@@ -60,7 +60,14 @@ internal static class SqlServerTypedNullFillTests
             ("datetime2",7,23,3,"('2024-02-29T12:30:41.123')",null,new(NativeScalarValueKind.Temporal,"2000-01-01T00:00:00.0000000")),
             ("datetimeoffset",10,33,6,"('2024-02-29T12:30:41.123456+05:30')",null,new(NativeScalarValueKind.Temporal,"2024-02-29T07:00:41.1234560+00:00")),
             ("smallint",2,5,0,"((-32768))",null,NativeScalarValue.Integer(13)),
-            ("tinyint",1,3,0,"((255))",null,NativeScalarValue.Integer(0))
+            ("tinyint",1,3,0,"((255))",null,NativeScalarValue.Integer(0)),
+            ("varchar",8,0,0,"('ASCII ')",coll,NativeScalarValue.NativeBytes([0xe9,0x20])),
+            ("varchar",8,0,0,"('ASCII ')","Latin1_General_100_CI_AS_SC_UTF8",NativeScalarValue.NativeBytes([0xc3,0xa9,0x20])),
+            ("char",4,0,0,"('A''B ')",coll,NativeScalarValue.NativeBytes([0xe9,0x20,0x20,0x20])),
+            ("char",4,0,0,"('A''B ')","Latin1_General_100_CI_AS_SC_UTF8",NativeScalarValue.NativeBytes([0xc3,0xa9,0x20,0x20])),
+            ("nchar",12,0,0,"(N'Å漢𝄞  ')",coll,NativeScalarValue.NativeBytes([0x58,0,0x20,0,0x20,0,0x20,0,0x20,0,0x20,0])),
+            ("binary",4,0,0,"(0x00AF00FF)",null,NativeScalarValue.NativeBytes([0xab,0,0,0])),
+            ("numeric",9,12,3,"(-123.450)",null,NativeScalarValue.ExactNumeric("1250",3))
         };
         foreach(var c in cases)
         {
@@ -80,7 +87,23 @@ internal static class SqlServerTypedNullFillTests
             Check(!Matches(p!,effect!,rows,expected,1,false)&&!Matches(p!,effect!,rows,expected.SetItem(0,expected[0].SetItem(1,p!.Literal.Value)),2,true),
                 "affected-count mismatch or altered nonnull value rejected "+c.Type);
             Check(DescribeEffect(p!,expected)is null,"no NULL rows is direct tightening, never fill "+c.Type);
+            if(c.Type is "varchar" or "char" or "nchar" or "binary" or "numeric")
+            {
+                Check(!WebQualified(p!),"remaining finite family still closed to Web "+c.Type);
+                if(c.Type is "char" or "nchar" or "binary")
+                {
+                    var shortCell=NativeScalarValue.NativeBytes([0x01]);
+                    Check(DescribeEffect(p!,rows.SetItem(2,rows[2].SetItem(1,shortCell)))is null&&
+                        !Matches(p!,effect!,rows,expected.SetItem(0,expected[0].SetItem(1,shortCell)),2,true),
+                        "fixed width native historical bytes and padding cannot be truncated "+c.Type);
+                }
+            }
         }
+        bool Rejected(string type,int bytes,int precision,int scale,string literal,string? collation=null)=>
+            Analyze(Side(false,type,bytes,precision,scale,literal,collation),Side(true,type,bytes,precision,scale,literal,collation,false),column)is null;
+        Check(Rejected("char",4,0,0,"('A')",coll)&&Rejected("nchar",12,0,0,"(N'X')",coll)&&
+            Rejected("binary",4,0,0,"(0xAB)")&&Rejected("numeric",5,6,2,"(1.234)")&&Rejected("varchar",8,0,0,"('é')",coll),
+            "padding-needed DEFAULT, rounded numeric and unsupported non-ASCII DEFAULT remain rejected");
         var src=Side(false,"nvarchar",16,0,0,"(N'Å漢𝄞 ')",coll);
         var dst=Side(true,"nvarchar",16,0,0,"(N'Å漢𝄞 ')",coll,false);
         var unicode=Analyze(src,dst,column)!;

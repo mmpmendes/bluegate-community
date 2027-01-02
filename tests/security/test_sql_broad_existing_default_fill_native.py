@@ -3,7 +3,7 @@ import os
 import sys
 import unittest
 from unittest.mock import Mock,patch
-from sql_broad_existing_default_fill_native import CASES, FillLab, main
+from sql_broad_existing_default_fill_native import CASES, REMAINING_CASES, ALL_CASES, FillLab, main, expected_text_or_binary, exact_stats_effect
 
 
 class FixtureTests(unittest.TestCase):
@@ -13,7 +13,7 @@ class FixtureTests(unittest.TestCase):
         lab.h=Mock()
         lab.tx=Mock()
         lab.admin=Mock()
-        for c in CASES:
+        for c in ALL_CASES:
             with self.subTest(c=c.name):
                 lab.tx.reset_mock()
                 lab.seed('src',c,True)
@@ -30,6 +30,23 @@ class FixtureTests(unittest.TestCase):
                 if c.reject!='no_null':
                     self.assertEqual(target_data.count('(1,NULL,9)'),2)
 
+    def test_remaining_finite_manifest_and_native_padded_bytes(self):
+        positive=[c for c in REMAINING_CASES if not c.reject]
+        self.assertEqual(len(positive),7)
+        self.assertEqual({c.typ.split('(')[0] for c in positive},{'varchar','char','nchar','binary','numeric'})
+        self.assertFalse(set(CASES)&set(REMAINING_CASES))
+        expected={'bg_tf_vc':'E920','bg_tf_vc_utf8':'C3A920','bg_tf_char':'E9202020','bg_tf_char_utf8':'C3A92020','bg_tf_nchar':'580020002000200020002000','bg_tf_fixedbin':'AB000000'}
+        for c in positive:
+            if c.name in expected:self.assertEqual(expected_text_or_binary(c,c.explicit),expected[c.name])
+        self.assertEqual({c.reject for c in REMAINING_CASES if c.reject},{'padding','rounding','encoding'})
+    def test_exact_selected_auto_statistic_scope(self):
+        auto=('selected','10','2','_WA_Sys','1','0','0','0','0','1','2','payload','1')
+        other=('other','11','2','other_stat','1','0','0','0','0','1','2','payload','1')
+        self.assertTrue(exact_stats_effect((other,),(auto,other),'selected'))
+        self.assertTrue(exact_stats_effect((),(),'selected'))
+        self.assertFalse(exact_stats_effect((other,),(auto,),'selected'))
+        self.assertFalse(exact_stats_effect((),(auto[:10]+('1','id','1'),),'selected'))
+        self.assertFalse(exact_stats_effect((),(auto[:4]+('0','1')+auto[6:],),'selected'))
     def test_exact_null_count_from_whole_tuple_tokens(self):
         lab=object.__new__(FillLab)
         c=CASES[0]

@@ -104,6 +104,11 @@ class BroadLab(SB.FillLab):
     def initialize(self,node,source):super().initialize(node,source);low_user(self,node)
     def seed(self,node,c,source):sql_seed(self,node,c,source,True)
 
+class BroadRemainingLab(BroadLab):
+    def __init__(self,h):
+        super().__init__(h)
+        self.cases=SB.REMAINING_CASES
+
 class AdditionalLab(SA.FillLab):
     additional=True
     def initialize(self,node,source):super().initialize(node,source);low_user(self,node)
@@ -225,10 +230,12 @@ def guard_negative(api,lab,name,writer,state,mode,case=None):
 def pg_state(lab,node,names):
     return lab.state_columns(node,names),tuple(lab.raw_metadata(node,n) for n in names),tuple(lab.permissions(node,n) for n in names)
 def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,backup,results):
-    h=lab.h;src,dst=lab.names;legacy=scope=='legacy';broad=scope in ('broad','pg-additional');additional=scope=='additional';pg_additional=lab.pg and scope=='pg-additional'
+    h=lab.h;src,dst=lab.names;legacy=scope=='legacy';broad=scope in ('broad','broad-remaining','pg-additional');additional=scope=='additional';pg_additional=lab.pg and scope=='pg-additional'
     pg_module=PA if pg_additional else PB if broad else P
     state=lambda node:pg_state(lab,node,names) if lab.pg else lab.state_columns(node,names)
     auth_done=False
+    source_stats=lab.statistics_inventory(src) if scope=="broad-remaining" else None
+    restored_stats=lab.statistics_inventory(backup) if scope=="broad-remaining" else None
     if lab.pg and not legacy:
         for name in pg_module.NEG:
             start=h.N;initial=state(dst)
@@ -239,6 +246,7 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                 diag=failure_readback(api,lab,state,initial,source,restored,backup);results.append({'case':name,'state':'failed','checks':h.N-start,'failureType':type(failed).__name__,'diagnostics':diag});print('DIAGNOSTIC historical fill '+json.dumps(diag),flush=True);raise
     for c in cases:
         name=c if lab.pg else c.name;start=h.N;initial=state(dst)
+        remaining=scope=='broad-remaining';stats_before=lab.statistics_inventory(dst) if remaining else None
         try:
             if not lab.pg and (getattr(c,'acl',False) or getattr(c,'reject',None)):
                 guard_negative(api,lab,name,writer,lambda:state(dst),mode,c);kind='blocked'
@@ -273,11 +281,15 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                         else:
                             old=lab.all_rows(dst,name);expected=lab.rows(dst,name,True);components=lab.components(dst,name)
                             h.check(lab.num_null(dst,c)==2 and len(old)==len(expected)==5,'exact complete original SQL tuple witness and two affected NULLs')
+                            if remaining:h.check(lab.validate_history(dst,c,old),'exact independent historical native storage, padding and codepage bytes')
                         physical=lab.physical(dst,name);unrelated=lab.unrelated(dst,name,names)
                         if additional:
                             max_effect=c.full1 is not None
                             code,e=api.req('apply',fill_body(r,writer,False,False,physicalRewriteConfirmed=not max_effect))
                             h.check(code==409 and e.get('code')=='physical_rewrite_confirmation_required' and api.req('review')[1]['revisionId']==r['revisionId'] and state(dst)==initial,'MAX requires explicit physical effect consent; non-MAX rejects unexpected physical consent before dispatch')
+                        if remaining:
+                            code,e=api.req('apply',fill_body(r,writer,False,False,physicalRewriteConfirmed=True))
+                            h.check(code==409 and e.get('code')=='physical_rewrite_confirmation_required' and api.req('review')[1]['revisionId']==r['revisionId'] and state(dst)==initial,'finite typed historical fill rejects unexpected MAX physical consent before mutation')
                         if not auth_done:
                             for wrong in ({'backupConfirmed':False},{'existingRowsConfirmed':False},{'reviewHash':'0'*64}):
                                 code,err=api.req('apply',fill_body(r,writer,lab.pg,legacy,**wrong));h.check(code==409 and isinstance(err.get('code'),str),'invalid backup, effect confirmation or exact review binding refused')
@@ -314,7 +326,9 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                             h.check(lab.counter(dst)==lab.counter(src)==lab.counter(backup)=='12','unrelated actual allocator unchanged')
                         else:
                             h.check(lab.all_rows(dst,name)==expected and lab.num_null(dst,c)==0 and lab.components(dst,name)==components,'native exact complete tuple bytes and DEFAULT/other physical components preserved')
+                            committed=state(dst) if remaining else None
                             lab.future(dst,c)
+                            if remaining:h.check(state(dst)==committed and lab.components(dst,name)==components,'future probes retain exact committed association, physical graph and tuples')
                         h.check(lab.catalog(dst,name)==lab.catalog(src,name) and lab.physical(dst,name)==physical and lab.unrelated(dst,name,names)==unrelated,'native selected shape and physical heap, unselected objects intact')
                         initial_base=initial[0] if lab.pg else initial
                         h.check(lab.snapshot_exact(dst)[0][1:3]==initial_base[0][0][1:3] and lab.marker(dst)==initial_base[0][1],'all global permissions and marker exact')
@@ -322,16 +336,20 @@ def exercise(api,lab,cases,names,scope,mode,writer,reader,low,source,restored,ba
                 if kind=='closed':h.check(state(dst)==initial,'closed native state exact')
             h.check(state(src)==source and state(backup)==restored,'exact original source and independently restored old target')
             if additional:h.check(all(lab.statistics_inventory(n,names)=='' for n in (src,dst,backup)),'independent original and committed complete fixture statistics inventories unchanged')
+            if remaining:
+                stats_after=lab.statistics_inventory(dst);actual_components=dict(state(dst)[2])
+                h.check(all(actual_components[n]==v for n,v in initial[2] if n!=name),"all independently observed unrelated native DEFAULT/allocation identities exact")
+                h.check((SB.exact_stats_effect(stats_before,stats_after,name) if kind=='committed' else stats_after==stats_before) and lab.statistics_inventory(src)==source_stats and lab.statistics_inventory(backup)==restored_stats,'independent unrelated/source/restore statistics exact; only witnessed selected auto-stat scope')
             results.append({'case':name,'state':kind,'checks':h.N-start})
         except Exception as failed:
             diag=failure_readback(api,lab,state,initial,source,restored,backup);results.append({'case':name,'state':'failed','checks':h.N-start,'failureType':type(failed).__name__,'diagnostics':diag});print('DIAGNOSTIC historical fill '+json.dumps(diag),flush=True);raise
     return results
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('basic','broad','legacy','additional','pg-additional'),required=True);p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
-    if a.engine=='PostgreSql' and a.scope=='additional':p.error('additional SQL Server scope only')
+    p=argparse.ArgumentParser();p.add_argument('--mode',choices=('closed','admitted'),required=True);p.add_argument('--candidate',type=Path,required=True);p.add_argument('--src',required=True);p.add_argument('--case',action='append');p.add_argument('--engine',choices=('SqlServer','PostgreSql'),required=True);p.add_argument('--scope',choices=('basic','broad','broad-remaining','legacy','additional','pg-additional'),required=True);p.add_argument('--batch-snapshots',action='store_true');a=p.parse_args()
+    if a.engine=='PostgreSql' and a.scope in ('additional','broad-remaining'):p.error('additional SQL Server scope only')
     if a.engine!='PostgreSql' and a.scope=='pg-additional':p.error('additional PostgreSQL scope only')
-    if a.batch_snapshots and a.scope!='additional':p.error('batching currently restricted to additional SQL Server oracle')
+    if a.batch_snapshots and a.scope not in ('additional','broad-remaining'):p.error('batching currently restricted to additional or remaining finite SQL Server oracle')
     active={k for k,v in os.environ.items() if k.startswith('BLUEGATE_') and k.endswith('_ONLY') and v=='1'}
     if not __debug__ or active!={SELECTOR} or os.environ.get('BLUEGATE_LAB_TERMS_ACCEPTED')!='1':raise SystemExit('Dedicated historical NULL fill normal Web selector required')
     root=a.candidate.resolve();frozen=exact_build(root,a.src)
@@ -346,8 +364,8 @@ def main():
         candidates=(LEGACY_PG,) if a.scope=='legacy' else tuple(module.CASES)
         cases=tuple(c for c in candidates if not a.case or c in a.case);names=LEGACY_PG_NAMES if a.scope=='legacy' else cases+module.NEG
     else:
-        lab=AdditionalLab(h) if a.scope=='additional' else BroadLab(h) if a.scope=='broad' else SignedLab(h,a.scope=='legacy')
-        cases=tuple(c for c in lab.cases if not a.case or c.name in a.case);names=tuple(c.name for c in cases)+((SA.GUARD,) if a.scope=='additional' else (SB.GUARD,) if a.scope=='broad' else ())
+        lab=AdditionalLab(h) if a.scope=='additional' else BroadRemainingLab(h) if a.scope=='broad-remaining' else BroadLab(h) if a.scope=='broad' else SignedLab(h,a.scope=='legacy')
+        cases=tuple(c for c in lab.cases if not a.case or c.name in a.case);names=tuple(c.name for c in cases)+((SA.GUARD,) if a.scope=='additional' else (SB.GUARD,) if a.scope in ('broad','broad-remaining') else ())
     src,dst=lab.names;assert cases and (not a.case or len(cases)==len(a.case))
     out=Path(tempfile.mkdtemp(prefix='f103-historical-null-fill-web-evidence.',dir=root.parent));print('Evidence:',out,flush=True);results=[];made=False;log=out/'web.log';batcher=None
     try:
@@ -364,6 +382,7 @@ def main():
         if a.scope=='additional':
             for c in cases:lab.source_exact(src,c);lab.target_original(dst,c);lab.max_history(backup,c)
             h.check(all(lab.statistics_inventory(n,names)=='' for n in (src,dst,backup)),'initial complete fixture statistics-free native inventory')
+        if a.scope=='broad-remaining':h.check(all(row[0] not in names for n in (src,dst,backup) for row in lab.statistics_inventory(n)),'initial selected finite fixture stats-free; observe complete native inventory')
         if a.batch_snapshots:
             from native_snapshot_batch import SnapshotBatcher
             batcher=SnapshotBatcher(lab);lab.state_columns=batcher
